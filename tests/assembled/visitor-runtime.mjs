@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, extname, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { PERSON_TOKEN } from '../browser/sign-in.mjs';
 import { createPublicHandler } from '../../web/worker-dist/worker.mjs';
 /** Where the journeys of this Playwright worker serve the app. Each worker has its own port. */
 export const assembledOrigin = `https://127.0.0.1:${Number(process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204) + Number(process.env.TEST_PARALLEL_INDEX || 0)}`;
@@ -82,7 +83,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   app = await createConfiguredApplication({ now, config: { dbPath: join(dir, 'state.sqlite'),
     servicesEnabled: true, sourceCommit: API_COMMIT, buildIdentity: 'assembled-local', runnerStatusPath: status,
     allowedOrigin: origin, trustedIngressSecret: ingressSecret, policiesReviewed: true, policyVersion: 'synthetic-reviewed', privacyUrl: origin + '/privacy.html', usageUrl: origin + '/usage.html',
-    policyLocales, policyAssetProof, signInCodeKey: SIGN_IN_CONFIG.signInCodeKey, personCheck: SIGN_IN_CONFIG.personCheck,
+    policyLocales, policyAssetProof, signInCodeKey: SIGN_IN_CONFIG.signInCodeKey,
   } });
   trackSockets(app.server, apiSockets);
   const db = app.store.db, records = app.services.find(service => typeof service.onModelMetric === 'function'), identity = app.services.find(service => service.identity)?.identity;
@@ -116,6 +117,9 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   const api = `http://127.0.0.1:${app.server.address().port}`, assetsRoot = resolve('web/dist');
   const upstream = async (target, options) => {
     const url = new URL(target), path = url.pathname, method = options?.method || 'GET';
+    // Cloudflare, which confirms the tokens of the stand-in for its script (tests/browser/sign-in.mjs).
+    if (url.hostname === 'challenges.cloudflare.com') return Response.json(JSON.parse(options.body).response.startsWith(PERSON_TOKEN)
+      ? { success: true, hostname: new URL(origin).hostname, action: 'sign_in_code' } : { success: false, 'error-codes': ['invalid-input-response'] });
     const body = options?.body ? await new Response(options.body).text() : undefined;
     const headers = new Headers(options?.headers);
     const call = { path, method, body: body ? JSON.parse(body) : null, locale: headers.get('X-Justup-Locale'),
@@ -139,7 +143,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
       const chunks = []; for await (const chunk of req) chunks.push(chunk);
       const incomingHeaders = new Headers(req.headers); incomingHeaders.set('CF-Connecting-IP', '203.0.113.25');
       const request = new Request(origin + req.url, { method: req.method, headers: incomingHeaders, signal: abort.signal, ...(['GET', 'HEAD'].includes(req.method) ? {} : { body: Buffer.concat(chunks) }) });
-      const result = await handle(request, { API_INGRESS_SECRET: ingressSecret, PUBLIC_ORIGIN: origin, API_ORIGIN: 'https://api.fixture.example', DEPLOYMENT_MODE: 'preview', RELEASE_JSON: JSON.stringify({ sourceSha: 'a'.repeat(40) }), RUNTIME_CONFIG_SHA256: 'f'.repeat(64), ASSETS: { fetch: async request => {
+      const result = await handle(request, { API_INGRESS_SECRET: ingressSecret, TURNSTILE_SITE_KEY: 'synthetic-site-key-value', TURNSTILE_SECRET_KEY: 'synthetic-secret-key-value', PUBLIC_ORIGIN: origin, API_ORIGIN: 'https://api.fixture.example', DEPLOYMENT_MODE: 'preview', RELEASE_JSON: JSON.stringify({ sourceSha: 'a'.repeat(40) }), RUNTIME_CONFIG_SHA256: 'f'.repeat(64), ASSETS: { fetch: async request => {
         const path = resolve(assetsRoot, '.' + new URL(request.url).pathname); if (!path.startsWith(assetsRoot + sep)) return new Response(null, { status: 404 });
         try { return new Response(readFileSync(path), { headers: { 'Content-Type': ({ '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html' })[extname(path)] || 'application/octet-stream' } }); } catch { return new Response(null, { status: 404 }); }
       } } });

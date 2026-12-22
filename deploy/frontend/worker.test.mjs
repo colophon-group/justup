@@ -285,3 +285,44 @@ test('signed webhook POST without browser Origin keeps exact bytes and signature
     assert.equal((await denied(request(path, { method: 'POST', body: '{}' }), environment())).status, 403);
   }
 });
+
+const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify', turnstile = { TURNSTILE_SITE_KEY: 'synthetic-site-key-value', TURNSTILE_SECRET_KEY: 'synthetic-secret-key-value' };
+// Sends one request through the Worker. Returns what the API got of the person check, and what Cloudflare was asked.
+async function personCheck({ env = turnstile, body = { email: 'reader@example.test', personCheck: 'token' }, path = '/api/v1/auth/code', headers = {}, cloudflare = () => Response.json({ success: true, hostname: 'preview.justup.test', action: 'sign_in_code', cdata: 'x' }) } = {}) {
+  const asked = [], text = JSON.stringify(body); let api;
+  const handle = createHandler(async (url, options) => {
+    if (url === SITEVERIFY) { asked.push(options); return cloudflare(options); }
+    api = { headers: options.headers, body: await new Response(options.body).text() }; return Response.json({});
+  });
+  const result = await handle(request(path, { method: 'POST', body: text, headers: { Origin: publicOrigin, 'Content-Type': 'application/json', 'Content-Length': String(text.length), ...headers } }), { ...environment(), ...env });
+  assert.equal(result.status, 200); assert.equal(api.body, text);
+  return { header: JSON.parse(api.headers.get('X-Justup-Person-Check')), asked };
+}
+
+test('the Worker asks Cloudflare about the token of a code request and tells the API the answer', async () => {
+  const { header, asked } = await personCheck();
+  assert.deepEqual(header, { siteKey: 'synthetic-site-key-value', result: { token: 'PEaenWxYddN6Q_NT1PiOYfz4EsZu7jRXRlpAsNpBU-A', success: true, hostname: 'preview.justup.test', action: 'sign_in_code' } });
+  assert.equal(asked.length, 1); assert.deepEqual(JSON.parse(asked[0].body), { secret: 'synthetic-secret-key-value', response: 'token' });
+  // Workers refuse redirect: 'error'.
+  assert.equal(asked[0].redirect, 'manual'); assert.ok(asked[0].signal instanceof AbortSignal);
+  assert.equal((await personCheck({ cloudflare: () => Response.json({ success: true, hostname: 'h\u00f6st', action: 7 }) })).header.result.hostname, null);
+});
+
+test('a refusal, a wrong key and no answer reach the API as different things', async () => {
+  const result = async cloudflare => { const { success, fault } = (await personCheck({ cloudflare })).header.result; return [success, fault]; };
+  for (const codes of [['invalid-input-response'], ['timeout-or-duplicate'], undefined]) assert.deepEqual(await result(() => Response.json({ success: false, 'error-codes': codes })), [false, null]);
+  assert.deepEqual(await result(() => Response.json({ success: false, 'error-codes': ['invalid-input-secret'] })), [false, 'invalid-input-secret']);
+  for (const answer of [() => { throw new Error('offline'); }, () => new Response('<html>', { status: 502 }), () => Response.json(null), () => new Response(null, { status: 302 })]) assert.deepEqual(await result(answer), [false, 'no_answer']);
+});
+
+test('Cloudflare is asked only about a well-formed token of a code request', async () => {
+  const header = { siteKey: 'synthetic-site-key-value' };
+  for (const options of [{ body: { email: 'reader@example.test' } }, ...[7, '', 'to ken', 't\n', 't\u00f6k', 'x'.repeat(2049)].map(token => ({ body: { personCheck: token } })), { body: [] }, { body: null }, { path: '/api/v1/auth/session' }, { headers: { 'Content-Length': '16385' } }])
+    assert.deepEqual(await personCheck(options), { header, asked: [] }, JSON.stringify(options).slice(0, 80));
+});
+
+test('a browser cannot send the answer itself, and a site without both keys tells the API nothing', async () => {
+  const own = { 'X-Justup-Person-Check': '{"siteKey":"mine"}' };
+  assert.equal((await personCheck({ headers: own, body: {} })).header.siteKey, 'synthetic-site-key-value');
+  for (const env of [{}, { TURNSTILE_SITE_KEY: turnstile.TURNSTILE_SITE_KEY }, { TURNSTILE_SECRET_KEY: turnstile.TURNSTILE_SECRET_KEY }]) assert.deepEqual(await personCheck({ env, headers: own }), { header: null, asked: [] });
+});

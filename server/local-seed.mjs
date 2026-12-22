@@ -6,13 +6,13 @@
 // coverage validators accept.
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { TEST_TOKEN } from './local-providers.mjs';
 import { DAY_MS } from './store.mjs';
 import { createTasks } from './tasks.mjs';
 import { createEntitlements } from './entitlements.mjs';
 import { createHiringWireService } from './hiring-wire.mjs';
 import { createHiringWireEditorial } from './hiring-wire-editorial.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
-import { TEST_TOKEN } from './person-check.mjs';
 import { LOCAL_ORIGIN, LOCAL_ROOT, localConfig, localPaths, newLocalKeys, openLocalApplication, openLocalRunner } from './local-runtime.mjs';
 import { companySetupCommand } from '../scripts/company-requests/setup.mjs';
 

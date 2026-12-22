@@ -80,7 +80,7 @@ without any provider. The runner receives its providers from the caller instead 
   page naming the company, so every request resolves through the real resolution checks and spend ledger;
 - the fake JEV client of `server/jev-fake.mjs` for the AI filter, behind the ordinary spend ledger;
 - a mail client that prints sign-in and deletion codes to the console in place of Resend, and a function that answers
-  the person check in place of Cloudflare.
+  the person check in place of the frontend Worker.
 
 Billing is off: there is no Stripe configuration, and the seeded paid account's month is a billing event
 written to the entitlement ledger. The deployed runner cannot select these stand-ins: its configuration

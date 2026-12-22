@@ -191,7 +191,7 @@ test('a stale same-choice success reconciles another session’s invalidated fol
   try {
     const bootstrap = await (await device.request.get(runtime.origin + '/api/v1/session')).json();
     const headers = { Origin: runtime.origin, 'X-CSRF-Token': bootstrap.csrfToken };
-    const requested = await device.request.post(runtime.origin + '/api/v1/auth/code', { headers, data: { email: READER, acceptance: { usageVersion: bootstrap.policies.version, locale: 'en', adultAndCapable: true }, personCheck: PERSON_TOKEN } });
+    const requested = await device.request.post(runtime.origin + '/api/v1/auth/code', { headers, data: { email: READER, acceptance: { usageVersion: bootstrap.policies.version, locale: 'en', adultAndCapable: true }, personCheck: PERSON_TOKEN + 'device' } });
     expect(requested.status()).toBe(202);
     const signedIn = await device.request.post(runtime.origin + '/api/v1/auth/session', { headers, data: { code: await runtime.codeFor(READER) } });
     expect(signedIn.status()).toBe(200);

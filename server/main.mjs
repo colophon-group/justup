@@ -18,7 +18,7 @@ import { JEV_PROVIDER } from './jev.mjs';
 import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
 import { assertRestoredBillingSettled } from './restored-billing.mjs';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
-import { createPersonCheck, personCheckFromEnv } from './person-check.mjs';
+import { createPersonCheck } from './person-check.mjs';
 import { createSignInCodes } from './sign-in-codes.mjs';
 import { expireRestoredVisitors } from './visitor.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
@@ -133,7 +133,6 @@ export function configFromEnv(env = process.env) {
     dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
     allowInsecureLocalhost: booleanEnv(env, 'ALLOW_LOCAL_HTTP'),
     sessionTtlMs: integerEnv(env, 'SESSION_TTL_MS'), signInCodeKey: runtimeEnv(env, 'SIGN_IN_CODE_KEY'),
-    personCheck: personCheckFromEnv(env, { allowTestKeys: booleanEnv(env, 'ALLOW_LOCAL_HTTP'), required: booleanEnv(env, 'POLICIES_REVIEWED') }),
     privacyUrl: runtimeEnv(env, 'PRIVACY_URL'), usageUrl: runtimeEnv(env, 'USAGE_URL'), policyVersion: runtimeEnv(env, 'POLICY_VERSION'),
     policiesReviewed: booleanEnv(env, 'POLICIES_REVIEWED'),
     policyLocales: policyJson(runtimeEnv(env,'POLICY_LOCALES')), policyFallbacks: policyJson(runtimeEnv(env,'POLICY_FALLBACKS')),

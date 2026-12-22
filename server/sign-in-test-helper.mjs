@@ -1,12 +1,17 @@
 // Code sign-in for tests: a mailbox that captures what the runner would send.
-import { localPersonCheck } from './local-providers.mjs';
-import { TEST_TOKEN } from './person-check.mjs';
+import { createHash } from 'node:crypto';
+import { localPersonCheck, TEST_SITE_KEY, TEST_TOKEN } from './local-providers.mjs';
 import { createSignInMailer } from './sign-in-codes.mjs';
 
 const CODE_KEY = 'synthetic-sign-in-code-key-0123456789';
 // Application settings that let codes be requested without a runner process.
 export const SIGN_IN_CONFIG = Object.freeze({ signInCodeKey: CODE_KEY, personCheck: localPersonCheck(),
   readiness: () => ({ ready: true, runner: { ready: true, identity: 'synthetic-runner' }, capabilities: { signInCodes: true } }) });
+
+// The header the frontend Worker adds to each request, and with which it confirms a token, for tests that call the API
+// behind an ingress secret.
+export const personCheckHeader = (origin, token) => ({ 'X-Justup-Person-Check': JSON.stringify({ siteKey: TEST_SITE_KEY,
+  result: token === undefined ? null : { token: createHash('sha256').update(token).digest('base64url'), success: true, hostname: new URL(origin).hostname, action: 'sign_in_code' } }) });
 
 // Waiting moves the clock, so pauses are measurable and take no time.
 export function instantClock() { let at = 0; return { clock: () => at, wait: async ms => { at += ms; } }; }

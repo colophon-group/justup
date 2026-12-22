@@ -3,7 +3,7 @@
 // fake model client (server/model-fake.mjs) use them; the deployed runner
 // composes the real providers. Company research has its own fake
 // (server/harness-fake.mjs).
-import { TEST_PERSON_CHECK, TEST_TOKEN } from './person-check.mjs';
+import { createHash } from 'node:crypto';
 
 const FILTERS = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
 const REASON = 'Synthetic title evidence.';
@@ -67,8 +67,10 @@ export function createConsoleMailClient({ write = line => console.log(line) } = 
   };
 }
 
-// The server half of the person check, with Cloudflare's published test keys and its answers to them.
+// Cloudflare's published test key of a widget that lets everyone through, and the token it gives.
+export const TEST_SITE_KEY = '1x00000000000000000000AA', TEST_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
+// Stands in for the frontend Worker, which asks Cloudflare whether a person wants a sign-in code. The page runs the real
+// widget with the test key.
 export function localPersonCheck() {
-  return { ...TEST_PERSON_CHECK, fetch: async (_url, { body }) => Response.json(JSON.parse(body).response === TEST_TOKEN
-    ? { success: true, hostname: 'example.com', 'error-codes': [] } : { success: false, 'error-codes': ['invalid-input-response'] }) };
+  return { siteKey: TEST_SITE_KEY, answer: (token, hostname) => ({ token: createHash('sha256').update(token).digest('base64url'), success: token === TEST_TOKEN, hostname, action: 'sign_in_code' }) };
 }

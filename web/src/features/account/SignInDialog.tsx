@@ -53,7 +53,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   const canRequest = Boolean(usageVersion) && session?.authentication.method === 'email_code' && session.authentication.codesEnabled;
   const personCheck = session?.authentication.personCheck ?? null, checkFirst = personCheck?.required === true;
 
-  const step = useCodeStep(session, 'sign_in', () => { setCode(''); if (!emailStep) setStatus(progress('That code has expired. Send a new one to continue.')); });
+  const step = useCodeStep(session, 'sign_in', () => { setCode(''); if (!emailStep && !busy) setStatus(progress('That code has expired. Send a new one to continue.')); });
   const codeFor = emailStep ? null : step.address, sentTo = step.fullAddress;
 
   // Returning from the mail app revalidates the session, and closing the dialog
@@ -159,7 +159,6 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
         <button id="sign-in-resend" className="text-link" disabled={busy || !canRequest} onClick={requestNewCode}>{t("Send a new code")}</button>
         <button id="sign-in-change-email" className="text-link" disabled={busy} onClick={() => { setEmailStep(true); setCode(''); setStatus(NO_STATUS); }}>{t("Use a different email")}</button>
       </div>
-      <div ref={checkArea} className="person-check" />
     </> : <>
       <h2 id="sign-in-title">{t("Your edition awaits.")}</h2>
       <p id="sign-in-reason">{notice(reason)}</p>
@@ -167,8 +166,11 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
         <label htmlFor="sign-in-email">{t("Email address")}</label><input ref={emailInput} id="sign-in-email" name="email" type="email" placeholder="you@example.com" autoComplete="email" required readOnly={busy} aria-invalid={status.refused} aria-describedby="auth-status" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} />
         <p id="registration-age-notice" className="small-print">{t("By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so.")}</p>
         <button id="auth-submit" className="button dark" disabled={busy}>{t("Continue ↗")}</button>
-        <div ref={checkArea} className="person-check" />
       </form>
+    </>}
+    {/* One place for both steps, so that a check goes on when the code expires meanwhile. */}
+    <div ref={checkArea} className="person-check" />
+    {codeFor ? null : <>
       <p id="sign-in-unavailable" role="status" hidden={canRequest}>{notice(session?.authentication.codesResumeAt ? codesPausedText(session.authentication.codesResumeAt) : "Sign-in is unavailable right now. Try again later.")}</p>
       {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("Our privacy notice and terms are in {language}.", { language: localeName[policyLinks.fallbackLocale] })}</p> : null}
       <p className="small-print">{t("Before signing in, read our")}{" "}<a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")} target="_blank" rel="noopener">{t("Privacy notice")}</a>{" "}{t("and")}{" "}<a href={policyLinks?.usage ?? policyDocument(locale, "usage")} target="_blank" rel="noopener">{t("Terms")}</a>.</p>

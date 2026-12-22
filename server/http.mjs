@@ -7,6 +7,7 @@ import { POLICY_LOCALES,policyState,policyScopes,requestLocale,validatePolicyCon
 import { problem, boundedJson } from './store.mjs';
 import { sessionHash } from './auth.mjs';
 import { clientSite, createTrustedIngress } from './ingress.mjs';
+import { PERSON_CHECK_HEADER } from './person-check.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
 import { TASK_ERROR_MESSAGES } from './tasks.mjs';
 
@@ -106,12 +107,12 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const maxBodyBytes = config.maxBodyBytes ?? 16_384;
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 || maxBodyBytes > 65_536) throw new TypeError('Invalid body limit.');
   const policies = (locale='en') => policyState(policyConfig,locale);
-  // `browser` holds the values of this browser's code and known-browser cookies.
+  // `browser` holds the values of this browser's code and known-browser cookies, and what the Worker says of its person check.
   function authentication(locale, browser = {}, accountId = null) {
     const reason = !policies(locale).reviewed ? 'policy_unavailable'
       : typeof auth.cleanup !== 'function' || config.authMaintenanceReady?.() === false ? 'dependency_unavailable' : null;
     const resumesAt = reason == null ? signInCodes?.resumesAt() ?? null : null;
-    const check = personCheck?.page(browser.known) ?? null, checkable = check !== null || personCheck?.known.remembered(browser.known) === true;
+    const check = personCheck?.page(browser.check ?? null, browser.known) ?? null, checkable = check !== null || personCheck?.known.remembered(browser.known) === true;
     return { loginEnabled: reason == null, codesEnabled: reason == null && checkable && signInCodes?.available() === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
       method: 'email_code', reason, personCheck: check, pendingCode: signInCodes?.pending({ token: browser.code, accountId }) ?? null };
   }
@@ -171,7 +172,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const explicitLocale=req.headers['x-justup-locale'];
       if(explicitLocale!==undefined&&(!POLICY_LOCALES.includes(explicitLocale)||(req.headersDistinct?.['x-justup-locale']?.length??1)!==1))throw problem('invalid_input');
       const parsedCookies = cookies(req.headers.cookie);
-      const browser = { code: parsedCookies[codeCookie], known: parsedCookies[knownCookie] };
+      const browser = { code: parsedCookies[codeCookie], known: parsedCookies[knownCookie], check: personCheck?.read(req.headers[PERSON_CHECK_HEADER]) ?? null };
       const token = parsedCookies[cookieName] ?? null, viewer = token ? auth.session(token) : null;
       const sessionToken = viewer ? token : null;
       const productRecords=services.find(s=>typeof s.observe==='function'&&typeof s.onModelMetric==='function');
@@ -234,7 +235,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if (Object.keys(asked).sort().join(',') !== 'acceptance,email' || asked.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
         const acceptance = auth.acceptPolicy(asked.acceptance);
         if (!personCheck) throw problem('dependency_unavailable', 503);
-        await personCheck.admit({ knownToken: browser.known, email: asked.email, token: checkToken });
+        try { personCheck.admit({ check: browser.check, knownToken: browser.known, email: asked.email, token: checkToken }); } catch (error) {
+          // The page repeats this one with a check, so it has a limit of its own.
+          if (checkToken === undefined && error.code === 'person_check_required') { limit.release(network, category); limit(network, 'unchecked'); }
+          throw error;
+        }
         return requestCode({ purpose: 'sign_in', email: asked.email, acceptance });
       }
       if (authRoute) {
@@ -253,7 +258,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const known = billing?.deletionConfirmed(signedIn.account.id) ? null : personCheck?.known.issue(signedIn.account.email) ?? null;
         res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known ? [cookie(knownCookie, known.token, known.expiresAt)] : [],
           ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
-        return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known?.token}),visitorHandoff});
+        return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known?.token,check:browser.check}),visitorHandoff});
       }
       // Signing out and deleting the account stay possible while processing is closed.
       if(viewer&&mutation&&method!=='DELETE'&&!['/session/logout','/account/deletion-code'].includes(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
@@ -323,7 +328,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       }
       if (method === 'GET' && path === '/health') {
         const readiness = typeof config.readiness === 'function' ? config.readiness() : { ready: true, runner: { ready: false, identity: null } };
-        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), coverage: feed.coverage(), ingest: feed.ingestStatus() });
+        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), personCheck: personCheck?.health(browser.check, authentication(interfaceLocale).loginEnabled) ?? { ok: true, reason: null }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
       }
       if (method === 'GET' && path === '/version') return finish(200, {
         sourceCommit: config.sourceCommit ?? null, schemaVersion: SCHEMA_VERSION, buildIdentity: config.buildIdentity ?? null,

@@ -255,5 +255,6 @@ ssh justup-deploy@<host> rollback
 The proof covers the notices in the release. The site serves them from its own [deployment](../frontend/README.md), so
 deploy the same release there.
 
-`host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
+`api-network.test.mjs` starts the API under the network limits of its unit on the CI machine and asks it for a sign-in
+code. `host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
 against a temporary root.

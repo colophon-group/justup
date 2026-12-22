@@ -52,7 +52,7 @@ export async function checkPerson({ siteKey, action, locale, container, signal, 
     };
     const cancel = () => end(() => reject(signal.reason));
     const fail = () => { end(() => reject(unavailable())); return true; };
-    const limit = setTimeout(fail, ANSWER_LIMIT_MS);
+    let limit = setTimeout(fail, ANSWER_LIMIT_MS);
     signal.addEventListener('abort', cancel);
     try {
       widget = turnstile.render(container, {
@@ -65,6 +65,7 @@ export async function checkPerson({ siteKey, action, locale, container, signal, 
         'error-callback': fail, 'unsupported-callback': fail,
         // From here on the reader decides how long it takes; closing the dialog ends it.
         'before-interactive-callback': () => { clearTimeout(limit); onQuestion(); },
+        'after-interactive-callback': () => { clearTimeout(limit); if (!ended) limit = setTimeout(fail, ANSWER_LIMIT_MS); },
       });
     } catch { fail(); return; }
     if (widget === undefined) fail();

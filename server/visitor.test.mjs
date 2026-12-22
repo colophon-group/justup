@@ -1,5 +1,6 @@
 // API/queue contracts for ephemeral visitor searches. All models, identities and
 // postings are synthetic; only localhost HTTP is used.
+import { TEST_TOKEN } from './local-providers.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +11,6 @@ import { skipRestoredBilling } from './restored-billing.mjs';
 import { openStore } from './store.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { createAuth } from './auth.mjs';
-import { TEST_TOKEN } from './person-check.mjs';
 import { createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';

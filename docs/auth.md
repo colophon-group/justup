@@ -10,7 +10,8 @@ A person signs in with an email address and a one-time code sent to it. The firs
 | File | Owns |
 | --- | --- |
 | [`server/sign-in-codes.mjs`](../server/sign-in-codes.mjs) | Code requests and checks in the API; the code generator and mail loop in the runner. |
-| [`server/person-check.mjs`](../server/person-check.mjs) | The check that a person asks for a sign-in code. |
+| [`server/person-check.mjs`](../server/person-check.mjs) | What the API accepts as the check that a person asks for a sign-in code. |
+| [`deploy/frontend/person-check.mjs`](../deploy/frontend/person-check.mjs) | The question to Cloudflare, in the frontend Worker. |
 | [`server/known-browser.mjs`](../server/known-browser.mjs) | The cookie of a browser that has signed in before. |
 | [`server/auth.mjs`](../server/auth.mjs) | Accounts, policy acceptance, sessions and deletion. |
 | [`server/http.mjs`](../server/http.mjs) | Routes, cookies, Origin and CSRF checks, request limits. |
@@ -45,18 +46,21 @@ Before a sign-in code goes to an address nobody has signed in with on this brows
 
 1. `/session` reports `authentication.personCheck`: null when no keys are set, else `{siteKey,action,required}`. `required` is false when the browser holds a `__Host-justup_known` cookie that is still valid by its date.
 2. When the sign-in dialog opens and the check is required, the page loads Turnstile's script from `https://challenges.cloudflare.com`, the only foreign origin the [security headers](../deploy/frontend/worker.mjs) allow for scripts and frames. Each request, "Send a new code" included, runs a new check. Most readers see nothing; some are asked to tick a box, which the dialog's status line announces and the next Tab reaches.
-3. The page sends the token as `personCheck`. The API asks Cloudflare before anything is stored, waits at most five seconds, and accepts only a token for its own host name and the action `sign_in_code`. It takes each token once. It sends Cloudflare the token and the secret key, never the address or the reader's IP address.
+3. The page sends the token as `personCheck`. The [frontend Worker](../deploy/frontend/person-check.mjs) asks Cloudflare about it and waits at most five seconds. It sends Cloudflare the token and the secret key, never the address or the reader's IP address.
+4. The Worker passes the answer to the API in `X-Justup-Person-Check`, beside the ingress secret, and removes such a header from a browser. The API asks nobody: its unit allows no connection. Before anything is stored it accepts only a successful answer about this very token, for its own host name and the action `sign_in_code`, and takes each token once.
 
 | Answer | Meaning |
 | --- | --- |
 | `person_check_required` (403) | No token, or one that Cloudflare, the host name or the action does not confirm. |
-| `person_check_unavailable` (503) | No keys, or no usable answer from Cloudflare. The page shows the same message when the script or the check fails in the browser. |
+| `person_check_unavailable` (503) | The Worker has no keys, or Cloudflare gave no usable answer. The page shows the same message when the script or the check fails in the browser. |
 
-Both are the same for every address. The API reports `person_check_unavailable` with the reason as a JSON event on standard error: at its start when the keys are not set, and at most once an hour for each other reason. Without keys, `codesEnabled` is false for unknown browsers.
+Both are the same for every address. A request without a token does not count as one of a network's sign-in requests, because the page repeats it with one; it has its own limit of twelve a minute.
+
+The API logs `person_check_unavailable` with its reason at most once an hour for each reason: `not_configured`, `no_answer`, `other_host` or Cloudflare's own code, such as `invalid-input-secret`. `/health` reports `personCheck:{ok,reason}`. A fault stays there until a check works again, at most an hour. Missing keys are a reason at all times, but `ok` is false only while sign-in is open. Without keys, `codesEnabled` is false for unknown browsers.
 
 Every sign-in sets `__Host-justup_known` for 180 days. It holds its end and a hash of that end and the address, keyed with the code key; nothing is stored on the server. It counts only for that address, so one sign-in does not open the way to others: a request for another address is refused with `person_check_required`, and the page then runs the check. Signing out keeps the cookie, deleting the account removes it from the browser that confirms the deletion, also while the deletion waits for Stripe; a sign-in to an account that is being deleted sets none.
 
-`TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` come from one widget in managed mode with the site's host name. While `JUSTUP_POLICIES_REVIEWED` is not `true`, sign-in is closed and both may be missing; the start then logs one line. With `true` the server refuses to start without them. It always refuses one of them alone, or with Cloudflare's [test keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/) unless `JUSTUP_ALLOW_LOCAL_HTTP` is true. The local run and the tests use the test keys and ask a function in place of Cloudflare. In the local run the page still loads Turnstile's script, so signing in there needs a network connection.
+`TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` come from one widget in managed mode with the site's host name. Only the Worker holds them; the [site's deployment](../deploy/frontend/README.md#site) uploads them and says when they may be missing. The local run has no Worker: the page loads the real script with Cloudflare's [test key](https://developers.cloudflare.com/turnstile/troubleshooting/testing/), so signing in there needs a network connection, and a function gives the Worker's answer. In the tests nothing contacts Cloudflare.
 
 ## Limits
 
@@ -130,4 +134,4 @@ Preparing a restored database [repeats the deletions](../server/README.md#privat
 
 ## Tests
 
-Run `node --test server/sign-in-codes.test.mjs server/person-check.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.
+Run `node --test server/sign-in-codes.test.mjs server/person-check.test.mjs deploy/frontend/worker.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.
