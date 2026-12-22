@@ -4,7 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {createProcessingAdmission} from './processing-admission.mjs';
 import {createStripeTestClient,verifyStripeWebhook,STRIPE_API_VERSION,STRIPE_TEST_KEY} from './account-provider-clients.mjs';
 import {stripeEventReference,stripeOffer,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,stripeHostedUrl,
-  STRIPE_GIVE_UP_MS,stripeSettledPeriod,stripeRequiredStop,stripeSubscriptionLive,stripeEntitlementSnapshot,stripeTerminationReady} from './stripe-billing-protocol.mjs';
+  STRIPE_GIVE_UP_MS,stripeSettledPeriod,stripeRequiredStop,stripeSubscriptionLive,stripeNeedsCardsOnly,stripeEntitlementSnapshot,stripeTerminationReady} from './stripe-billing-protocol.mjs';
 import {tidy} from './maintenance.mjs';
 import {createEntitlements} from './entitlements.mjs';
 import {problem,transaction} from './store.mjs';
@@ -361,6 +361,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
     // unordered events therefore cost at most one more check. A dispute on an unknown charge is kept, because it can
     // arrive before the check that records the charge.
     if(reference.customerId&&!CLOSING_EVENTS.includes(event.type)&&!db.prepare('SELECT 1 FROM justup_billing_accounts WHERE customer_id=?').get(reference.customerId))reportUnknownCustomer(reference.customerId);
+    if(!reference.customerId&&!reference.chargeId){tell(report,{event:'dispute_without_charge',type:event.type});return {status:200,body:{received:true}};}
     transaction(db,()=>{
       if(reference.chargeId)db.prepare(`INSERT INTO justup_billing_charges(charge_id,recorded_at,read_at,dispute_reported) VALUES(?,?,0,1)
         ON CONFLICT(charge_id) DO UPDATE SET dispute_reported=1`).run(reference.chargeId,now());
@@ -649,7 +650,21 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
       return stripeEntitlementSnapshot({subscription,settledPeriods:settled,newestInvoice:newest,binding:localBinding,
         prices:Object.fromEntries(Object.entries(settings.offers).map(([plan,offer])=>[plan,offer.priceId])),observedAt:now()});
     }});
+    await cardsOnly(subscription,operation,signal);
     return {status:'succeeded',output:null};
+  }
+  // After the access is stored, so that a failure here never costs a reader theirs. It is tried again with a check a
+  // quarter of an hour later; the operator hears of an account once, after several failures in a row.
+  const cardsOnlyFailures=new Map();
+  async function cardsOnly(subscription,operation,signal) {
+    // A repeated check whose access was already stored has read no subscription.
+    const owner=operation.account_id;if(!subscription||!stripeNeedsCardsOnly(subscription)||accountRow(db,owner)?.closing_revision!==0)return;
+    try{await client.setCardsOnly(subscription.id,providerOptions(operation,signal,'cards'));cardsOnlyFailures.delete(owner);}
+    catch{
+      const failures=(cardsOnlyFailures.get(owner)??0)+1;cardsOnlyFailures.set(owner,failures);
+      requestCheck(db,owner,now()+RENEWAL_CHECK_MS);
+      if(failures===REPORT_AFTER)tell(report,{event:'cards_only_failed',accountId:owner,subscriptionId:subscription.id});
+    }
   }
   // Cancels everything that charges the customer. The recorded subscription goes first and on its own, so that a
   // failing list cannot keep it running; the first failure is reported once everything has been tried.

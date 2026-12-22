@@ -174,6 +174,15 @@ Each charge that paid for a subscription is read again weekly for four months, i
 event about a dispute was lost. A dispute on a charge that is not recorded yet is kept for 30
 days and applied when a check records the charge.
 
+Only cards are accepted. Checkout asks for them, and it has no field that passes this on to the subscription. So the check sets
+`payment_settings.payment_method_types` to `card` on a subscription that goes on and names anything else, after the access is
+stored. A failure is tried again after 15 minutes and never costs access; after three in a row the runner writes
+`cards_only_failed` with the account and subscription ID, once. The portal follows the payment methods of the Stripe account.
+A payment by another method, whose charge can begin with `py_`, is checked like any other and gives access.
+
+A dispute event without a charge ID of a known form is answered with 200, because Stripe could only send the same again.
+Nothing is stored, and the API writes `dispute_without_charge` with the event type.
+
 A private current-checkout reference anchors replacement subscriptions; a late
 event for a canceled subscription cannot reclaim ownership from its replacement.
 The previous subscription remains bound until current provider evidence proves

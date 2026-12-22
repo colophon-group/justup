@@ -6,13 +6,15 @@ const fail = (code = 'billing_evidence_invalid', status = 400) => {
 };
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = (value, prefix) => typeof value === 'string' && new RegExp(`^${prefix}_[A-Za-z0-9]{1,128}$`).test(value);
+/** The ID of a charge. Stripe names charges of cards `ch_…`; those of other payment methods can begin with `py_`. */
+export const stripeChargeId = value => id(value,'ch') || id(value,'py');
 const ref = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(value);
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const objectId = value => typeof value === 'string' ? value : plain(value) ? value.id : null;
 const timestamp = value => Number.isSafeInteger(value) && value > 0 && Number.isSafeInteger(value * 1000);
-function testObject(value, object, identifier, prefix) {
-  if (!plain(value) || value.object !== object || value.livemode !== false
-      || !id(value.id, prefix) || value.id !== identifier) fail();
+// `identifier` has been checked by the caller.
+function testObject(value, object, identifier) {
+  if (!plain(value) || value.object !== object || value.livemode !== false || value.id !== identifier) fail();
 }
 function oneItem(value) {
   if (!plain(value) || value.object !== 'list' || value.has_more !== false
@@ -29,7 +31,7 @@ function priceIds(prices) {
 export function stripeOffer(price, {plan, prices} = {}) {
   priceIds(prices);
   if (!['weekly', 'monthly'].includes(plan)) fail();
-  testObject(price, 'price', prices[plan], 'price');
+  testObject(price, 'price', prices[plan]);
   if (price.active !== true || price.type !== 'recurring' || price.billing_scheme !== 'per_unit'
       || !Number.isSafeInteger(price.unit_amount) || price.unit_amount < 1 || price.unit_amount > 1_000_000_000
       || !/^[a-z]{3}$/.test(price.currency ?? '') || price.custom_unit_amount != null
@@ -41,7 +43,8 @@ export function stripeOffer(price, {plan, prices} = {}) {
 }
 
 // Whom an already signature-verified event is about: a customer, or for a dispute the charge, since a dispute names no
-// customer. Null when it is not Justup's business. Only the ID that is returned is checked; the others are not read,
+// customer. A dispute without a charge ID this file knows has neither: asking Stripe to send it again would not help.
+// Null when the event is not Justup's business. Only the ID that is returned is checked; the others are not read,
 // and an unexpected one must not lose the event. Event time, metadata claims and account ownership are ignored.
 export function stripeEventReference(event, {accountId} = {}) {
   if (!plain(event) || event.object !== 'event' || event.livemode !== false
@@ -69,8 +72,7 @@ export function stripeEventReference(event, {accountId} = {}) {
   if (!plain(value) || value.object !== objects[event.type] || value.livemode !== false) fail();
   if (value.object === 'dispute') {
     const chargeId = objectId(value.charge);
-    if (!id(chargeId, 'ch')) fail();
-    return {customerId:null, chargeId};
+    return {customerId:null, chargeId:stripeChargeId(chargeId) ? chargeId : null};
   }
   // Justup always sells to a customer; anything else in this Stripe account is not its business.
   if (value.customer == null) return null;
@@ -146,7 +148,7 @@ function subscriptionEvidence(subscription, binding, prices) {
   priceIds(prices);
   if (!plain(binding) || !id(binding.customerId,'cus') || !id(binding.subscriptionId,'sub')
       || !ref(binding.billingReference) || typeof binding.accountId !== 'string' || !binding.accountId) fail();
-  testObject(subscription,'subscription',binding.subscriptionId,'sub');
+  testObject(subscription,'subscription',binding.subscriptionId);
   if (objectId(subscription.customer) !== binding.customerId
       || subscription.metadata?.justup_reference !== binding.billingReference
       || subscription.collection_method !== 'charge_automatically' || subscription.on_behalf_of != null
@@ -170,7 +172,8 @@ function subscriptionEvidence(subscription, binding, prices) {
 export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,binding,prices,now=Date.now()} = {}) {
   const {item,offer} = subscriptionEvidence(subscription,binding,prices);
   if (!Number.isSafeInteger(now) || now <= 0) fail();
-  testObject(invoice,'invoice',invoice?.id,'in');
+  if (!id(invoice?.id,'in')) fail();
+  testObject(invoice,'invoice',invoice.id);
   if (objectId(invoice.customer) !== binding.customerId || invoice.status !== 'paid'
       || invoice.collection_method !== 'charge_automatically' || invoice.currency !== offer.currency
       || invoice.parent?.type !== 'subscription_details'
@@ -194,11 +197,11 @@ export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,b
       || payment.status !== 'paid' || objectId(payment.invoice) !== invoice.id
       || payment.amount_paid !== offer.amount || payment.currency !== offer.currency
       || payment.payment?.type !== 'payment_intent' || !id(payment.payment.payment_intent,'pi')) fail();
-  testObject(paymentIntent,'payment_intent',payment.payment.payment_intent,'pi');
+  testObject(paymentIntent,'payment_intent',payment.payment.payment_intent);
   if (objectId(paymentIntent.customer) !== binding.customerId || paymentIntent.status !== 'succeeded'
       || paymentIntent.currency !== offer.currency || paymentIntent.amount_received !== offer.amount
-      || paymentIntent.amount !== offer.amount || !id(objectId(paymentIntent.latest_charge),'ch')) fail();
-  testObject(charge,'charge',objectId(paymentIntent.latest_charge),'ch');
+      || paymentIntent.amount !== offer.amount || !stripeChargeId(objectId(paymentIntent.latest_charge))) fail();
+  testObject(charge,'charge',objectId(paymentIntent.latest_charge));
   if (objectId(charge.customer) !== binding.customerId || objectId(charge.payment_intent) !== paymentIntent.id
       || charge.currency !== offer.currency || charge.amount !== offer.amount || charge.amount_captured !== offer.amount
       || charge.paid !== true || charge.captured !== true || typeof charge.refunded !== 'boolean'
@@ -208,6 +211,12 @@ export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,b
 }
 
 const latest = periods => periods.reduce((newest, period) => !newest || period.paidThroughAt > newest.paidThroughAt ? period : newest, null);
+
+/** The subscription goes on and does not say yet that only cards may pay its invoices. Checkout has no field for that, and
+    without it the page of an unpaid invoice offers whatever the Stripe account allows. */
+export const stripeNeedsCardsOnly = subscription => ['active','past_due'].includes(subscription.status)
+  && !subscription.cancel_at_period_end && subscription.cancel_at == null
+  && subscription.payment_settings?.payment_method_types?.join() !== 'card';
 
 /** Stripe can still renew or collect this subscription. */
 export const stripeSubscriptionLive = subscription => !['canceled','incomplete_expired'].includes(subscription.status);

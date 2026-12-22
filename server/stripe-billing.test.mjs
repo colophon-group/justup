@@ -51,6 +51,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
     async listLiveSubscriptions(){called('subscription-list');await hooks.subscriptionList?.();return list(state.subscription&&state.subscription.status!=='canceled'?[structuredClone(state.subscription)]:[]);},
     async expireCheckout(identifier,options){called('checkout-expire');state.terminationKeys.push(options.idempotencyKey);await hooks.expire?.(options);const value=state.checkouts.find(value=>value.id===identifier);if(value.status!=='open')throw Object.assign(new Error('synthetic refusal'),{code:'provider_unavailable'});value.status='expired';return structuredClone(value);},
     async setRenewal(identifier,renews){called('subscription-renewal');assert.equal(identifier,state.subscription.id);state.subscription.cancel_at_period_end=!renews;return structuredClone(state.subscription);},
+    async setCardsOnly(identifier){called('subscription-cards');assert.equal(identifier,state.subscription.id);if(state.cardsRefused)throw Object.assign(new Error('synthetic refusal'),{code:'provider_unavailable'});state.subscription.payment_settings={payment_method_types:['card']};return structuredClone(state.subscription);},
     async listUnpaidInvoices(){called('invoice-list');return list(structuredClone([...Object.values(state.invoices??{}),state.invoice].filter(value=>value?.status==='open'||value?.status==='draft'&&value.auto_advance!==false)));},
     async stopInvoice({id,status},options){called('invoice-stop');await hooks.stopInvoice?.(options);const invoice=[...Object.values(state.invoices??{}),state.invoice].find(value=>value.id===id);assert.equal(status,invoice.status);if(status==='open')invoice.status='void';if(status==='draft')invoice.auto_advance=false;},
     async cancelSubscription(){called('subscription-cancel');state.subscription.status='canceled';await hooks.cancelled?.();return structuredClone(state.subscription);},
@@ -214,6 +215,33 @@ for(const [earlier,disputeId] of [[false,'du_Owner'],[true,'du_Owner'],[true,'dp
   assert.equal(await f.settle(),1);assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.access().kind,'cancelled');assert.equal(f.access().until,until);
   // A dispute on a charge nobody here paid is ignored.
   f.api.handleWebhook(f.notification('evt_Other',{id:'du_Other',object:'dispute',livemode:false,charge:'ch_Unknown'},'charge.dispute.created'));assert.equal(await f.settle(),0);
+});
+
+test('a dispute without a charge it can name is answered, told and not stored',async t=>{
+  const f=await fixture(t),rows=()=>f.app.store.db.prepare('SELECT count(*) n FROM justup_billing_charges').get().n;
+  for(const charge of [undefined,null,'pi_Owner'])assert.equal(f.api.handleWebhook(f.notification('evt_Odd',{id:'du_Odd',object:'dispute',livemode:false,charge},'charge.dispute.created')).status,200);
+  assert.equal(rows(),0);assert.deepEqual(f.events,Array(3).fill({event:'dispute_without_charge',type:'charge.dispute.created'}));
+});
+
+test('a payment whose charge begins with py_ gives access, renews and can be disputed',async t=>{
+  const f=await fixture(t);f.start();await f.settle();f.paid();f.state.charge.id=f.state.intent.latest_charge='py_Owner';f.api.handleWebhook(f.notification());await f.settle();
+  assert.equal(f.access().kind,'paid');f.advance(604_800_000);f.renew('paid');await f.settle();const {kind,until}=f.access();assert.equal(kind,'paid');
+  f.state.charges.py_Owner.disputed=true;f.api.handleWebhook(f.notification('evt_Dispute',{id:'du_Owner',object:'dispute',livemode:false,charge:'py_Owner'},'charge.dispute.created'));
+  await f.settle();assert.equal(f.state.subscription.cancel_at_period_end,true);assert.deepEqual([f.access().kind,f.access().until],['cancelled',until]);
+});
+
+test('a subscription is limited to cards once, after the access, and again after a failure',async t=>{
+  const f=await fixture(t),asked=()=>f.state.calls.filter(name=>name==='subscription-cards').length;f.start();await f.settle();f.paid();f.state.cardsRefused=true;
+  f.api.handleWebhook(f.notification());await f.settle();assert.equal(f.access().kind,'paid');assert.equal(asked(),1);
+  for(let i=0;i<3;i++){f.advance(15*60_000);await f.settle();}
+  assert.equal(asked(),4);assert.equal(f.access().kind,'paid');assert.deepEqual(f.events,[{event:'cards_only_failed',accountId:f.owner.account.id,subscriptionId:'sub_Owner'}]);
+  f.state.cardsRefused=false;f.advance(15*60_000);await f.settle();assert.equal(asked(),5);assert.deepEqual(f.state.subscription.payment_settings.payment_method_types,['card']);
+  f.advance(86_400_000);assert.equal(await f.settle(),1);assert.equal(asked(),5);
+});
+
+test('a subscription that is ending is not limited to cards',async t=>{
+  const f=await fixture(t);f.start();await f.settle();f.paid();f.state.subscription.cancel_at_period_end=true;f.api.handleWebhook(f.notification());await f.settle();
+  assert.equal(f.access().kind,'cancelled');assert.equal(f.state.calls.includes('subscription-cards'),false);
 });
 
 test('a reader who asks for a check while one waits gets that one',async t=>{
