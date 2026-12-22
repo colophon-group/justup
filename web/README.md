@@ -9,7 +9,7 @@ The browser application uses React and strict TypeScript, built by Vite. Its sou
 
 ## Develop and build
 
-Use Node 24.22.2, then run from the repository root:
+Use Node 24.24.0, then run from the repository root:
 
 ```sh
 npm ci
