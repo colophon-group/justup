@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { decodeSession } from '../api/decode.ts';
 import type { Session } from '../api/types.ts';
 import { sameReader } from '../api/sessionOwner.ts';
-import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, sessionBarrier, sessionDeadlineRemaining } from './sessionCoherence.ts';
+import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, retiredVisitor, sessionBarrier, sessionDeadlineRemaining } from './sessionCoherence.ts';
 
 const AT = Date.parse('2026-11-01T12:00:00Z');
 const iso = (offset: number) => new Date(AT + offset).toISOString();
@@ -80,6 +80,9 @@ test('only an owned visitor renewal keeps editing available, never an external i
   assert.equal(keepsOwnedVisitorEditor(visitor, true, true), false);
   assert.equal(keepsOwnedVisitorEditor(account, true, false), false);
   assert.equal(keepsOwnedVisitorEditor(null, true, false), false);
+  const guest = { ...visitor, visitor: null }, other = { ...visitor, visitor: { id: 'one', expiresAt: iso(60_000) } };
+  assert.equal(retiredVisitor(other, guest), true);
+  for (const [previous, next] of [[other, account], [other, other], [account, guest], [null, guest]] as const) assert.equal(retiredVisitor(previous, next), false);
 });
 
 test('a session check keeps content visible but inert, and hides it once its owner or access is in doubt', () => {

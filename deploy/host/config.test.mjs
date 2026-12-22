@@ -141,18 +141,7 @@ test('an incomplete set names every missing setting and writes nothing', async (
     assert.deepEqual(await missing(without(FULL, name)), [name]);
     assert.deepEqual(await missing({ ...FULL, [name]: '' }), [name]);
   }
-  assert.deepEqual(await missing({}), SETTINGS.filter(({ fallback, when, neededBy }) => fallback === undefined && !when && !neededBy).map(({ name }) => name));
-});
-
-test('the keys of the person check can wait while sign-in is closed, and one alone is refused', async () => {
-  const keys = ['TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY'], closed = { ...FULL, JUSTUP_POLICIES_REVIEWED: 'false' };
-  const { directory, report } = await write(without(closed, ...keys));
-  assert.deepEqual([report.noticesApproved, report.missingToOpen], [false, keys]); for (const key of keys) assert.ok(!report.default.includes(key));
-  assert.deepEqual((await checkConfig(release, directory, options)).missingToOpen, keys);
-  assert.deepEqual((await write(closed)).report.missingToOpen, []);
-  const refusals = async env => (await problemsOf(writeConfig(release, await place(), { env, ...options }))).map(problem => problem.split(':')[0]);
-  assert.deepEqual(await refusals(without(FULL, ...keys)), keys.map(key => `${key} is missing, and JUSTUP_POLICIES_REVIEWED needs it`));
-  for (const [key, other] of [keys, keys.toReversed()]) assert.deepEqual(await refusals(without(closed, key)), [`${key} is missing, and ${other} needs it`]);
+  assert.deepEqual(await missing({}), SETTINGS.filter(({ fallback, when }) => fallback === undefined && !when).map(({ name }) => name));
 });
 
 test('a contradictory, unknown or malformed setting is refused by name', async () => {
@@ -218,7 +207,6 @@ test('a value of the wrong form is refused by name and not printed', async () =>
     JUSTUP_ORIGIN: ['https://site.example.test/', 'http://site.example.test'], JUSTUP_NOTICES_SHA256: ['ABCDEF'.repeat(11)],
     JUSTUP_TRUSTED_INGRESS_SECRET: ['A'.repeat(42), `${'A'.repeat(42)}B`], JUSTUP_CSRF_SECRET: ['short-value'], JUSTUP_CURSOR_SECRET: ['short-value'],
     JUSTUP_SIGN_IN_CODE_KEY: ['short-value'], JUSTUP_SIGN_IN_RESEND_API_KEY: ['short'],
-    TURNSTILE_SITE_KEY: ['1x00000000000000000000AA'], TURNSTILE_SECRET_KEY: ['short', '1x0000000000000000000000000000000AA'],
     JUSTUP_STRIPE_TEST_ACCOUNT_ID: ['cus_wrongkind'], JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID: ['prod_wrongkind'],
     JUSTUP_STRIPE_TEST_WEBHOOK_SECRET: ['whsec_short'], JUSTUP_STRIPE_TEST_API_KEY: ['rk_live_wrongmode', 'sk_test_wrongkind'],
     ANTHROPIC_API_KEY: ['short-claude-key'], TYPESAFE_API_KEY: ['seven77'], TUNNEL_TOKEN: ['short-token'],

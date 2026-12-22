@@ -27,7 +27,7 @@ export function accessSegment(viewer) {
   return 'unknown';
 }
 
-export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEvents=10_000,maxExecutions=5_000}={}) {
+export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEvents=10_000,maxExecutions=5_000,deferred=false,maxWaiting=5_000}={}) {
   if(!db||typeof ownerAuthority!=='function'||![maxEvents,maxExecutions].every(n=>Number.isInteger(n)&&n>0)||maxEvents>10_000||maxExecutions>5_000)throw new TypeError('Invalid product record configuration.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_journey_events(
     owner_id TEXT NOT NULL,event_key TEXT NOT NULL,event TEXT NOT NULL,at INTEGER NOT NULL,
@@ -49,7 +49,18 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEv
   // deletion journal entry.
   const erase=work=>db.isTransaction?work():transaction(db,work);
   const evaluations=createEvaluationRecords({db,now,erase,ownerAuthority});
-  function cleanup() {
+  // A write waits for another process's lock and stops this one meanwhile. With
+  // `deferred`, events are collected here and written by cleanup() and close().
+  const waiting=new Map(),put=row=>db.prepare('INSERT OR IGNORE INTO justup_journey_events VALUES(?,?,?,?,?,?,?,?,?)').run(...row).changes===1;
+  function flush() {
+    if(!waiting.size)return;
+    const rows=[...waiting],known=new Map();
+    erase(()=>{for(const [,row] of rows){const owner=row[0];if(!known.has(owner))known.set(owner,!!retainedAuthority(owner));if(known.get(owner))put(row);}});
+    for(const [key] of rows)waiting.delete(key);
+  }
+  const take=matches=>[...waiting].filter(([,row])=>matches(row)).map(([key,row])=>{waiting.delete(key);return row;});
+  function cleanup() {flush();prune();}
+  function prune() {
     evaluations.cleanup();
     const tables=[['justup_journey_events',maxEvents],['justup_model_executions',maxExecutions]];
     if(!tables.some(([table,max])=>db.prepare(`SELECT count(*) n FROM ${table}`).get().n>max||db.prepare(`SELECT 1 FROM ${table} WHERE at<=? LIMIT 1`).get(now()-RECORD_RETENTION_MS)))return;
@@ -60,10 +71,12 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEv
       if(!data||Object.keys(data).some(k=>!['ownerId','event','key','viewer','locale','outcome','value','referenceId'].includes(k))||!EVENTS.has(data.event)||!token(data.key)||!OUTCOMES.has(data.outcome)||data.value!=null&&!number(data.value)||data.referenceId!=null&&!token(data.referenceId))return false;
       const current=authority(data.ownerId,data.locale);if(!current)return false;
       const locale=data.locale??current.interfaceLocale??'en';if(!LOCALES.has(locale))return false;
-      return save(()=>{
-        const changed=db.prepare('INSERT OR IGNORE INTO justup_journey_events VALUES(?,?,?,?,?,?,?,?,?)').run(data.ownerId,hash(`${data.event}:${data.key}`),data.event,now(),accessSegment(data.viewer??current),locale,data.outcome,data.value??null,data.referenceId??null).changes===1;
-        cleanup();return changed;
-      });
+      const row=[data.ownerId,hash(`${data.event}:${data.key}`),data.event,now(),accessSegment(data.viewer??current),locale,data.outcome,data.value??null,data.referenceId??null];
+      // An open transaction holds the lock already, and its rollback takes the event back.
+      if(!deferred||db.isTransaction)return save(()=>{const added=put(row);prune();return added;});
+      const key=`${row[0]} ${row[1]}`;
+      if(waiting.has(key)||waiting.size>=maxWaiting)return false;
+      waiting.set(key,row);return true;
     }catch{return false;}
   }
   // A model client reports each call: model, prompt and tool versions, usage and cost.
@@ -94,7 +107,7 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEv
           const cost=matching?(usageKnown&&output.attempts>0&&number(output.costNanodollars)?output.costNanodollars:null):usageKnown&&number(state.costNanodollars)?state.costNanodollars:null;
           db.prepare('INSERT OR IGNORE INTO justup_model_executions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(task.ownerId,task.id,task.attempts,task.kind,now(),model,prompt,matching?CLASSIFIER_VERSION:state.toolVersion??'none',outcome,Math.max(0,now()-started),usageKnown?(matching?output.inputTokens:state.inputTokens):null,usageKnown?(matching?output.outputTokens:state.outputTokens):null,cost,state.compilationFailures,state.repairs,matching&&number(output?.evaluated)?output.evaluated:null,matching&&number(output?.cacheHits)?output.cacheHits:null,matching&&number(output?.insufficient)?output.insufficient:null);
           if(task.kind==='search_intent'&&result?.committed===true)taskFinished(task);
-          cleanup();
+          prune();
         });
       }catch{ /* Evidence failure cannot change the task result. */ }
     }
@@ -102,19 +115,20 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEv
   function taskFinished(task) {
     try{const current=tasks?.get(task.ownerId,task.id);if(taskAuthority(task)&&task.kind==='search_intent'&&current?.attempts===task.attempts&&['succeeded','warning','failed'].includes(current.status))observe({ownerId:task.ownerId,event:'search_completed',key:task.id,referenceId:task.payload.searchId,outcome:current.status,locale:task.payload.presentationLocale});}catch{}
   }
-  function deleteAccountData(owner) {evaluations.deleteAccountData(owner);for(const table of ['justup_journey_events','justup_model_executions'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(owner);}
-  function deleteReference(owner,reference) {evaluations.deleteReference(owner,reference);for(const row of db.prepare('SELECT task_id FROM justup_model_executions WHERE owner_id=?').all(owner)){const task=tasks?.get(owner,row.task_id);if(!task||task.payload?.searchId===reference||task.payload?.requestId===reference)db.prepare('DELETE FROM justup_model_executions WHERE owner_id=? AND task_id=?').run(owner,row.task_id);}
+  function deleteAccountData(owner) {take(row=>row[0]===owner);evaluations.deleteAccountData(owner);for(const table of ['justup_journey_events','justup_model_executions'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(owner);}
+  function deleteReference(owner,reference) {take(row=>row[0]===owner&&row[8]===reference);evaluations.deleteReference(owner,reference);for(const row of db.prepare('SELECT task_id FROM justup_model_executions WHERE owner_id=?').all(owner)){const task=tasks?.get(owner,row.task_id);if(!task||task.payload?.searchId===reference||task.payload?.requestId===reference)db.prepare('DELETE FROM justup_model_executions WHERE owner_id=? AND task_id=?').run(owner,row.task_id);}
     db.prepare('DELETE FROM justup_journey_events WHERE owner_id=? AND reference_id=?').run(owner,reference);}
   function transferOwner(from,to) {
     if(!db.isTransaction||!retainedAuthority(to))throw new TypeError('Record handoff requires the authenticated transaction.');
     evaluations.transferOwner(from,to);
+    for(const row of take(row=>row[0]===from))put(row);
     for(const table of ['justup_journey_events','justup_model_executions']){db.prepare(`UPDATE OR IGNORE ${table} SET owner_id=? WHERE owner_id=?`).run(to,from);db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(from);}
   }
   function inspect(ctx,event) {
     const ownerId=ctx.viewer?.account?.id??ctx.viewer?.visitor?.id;if(!ownerId)return false;
     return observe({ownerId,event,key:`day:${Math.floor(now()/DAY_MS)}`,outcome:'accepted',locale:ctx.interfaceLocale});
   }
-  return {observe,onModelMetric,compilation,runTask,taskFinished,cleanup:()=>{try{cleanup();return true;}catch{return false;}},evaluations,deleteAccountData,deleteReference,transferOwner,inspect,report:()=>productReport({db,now})};
+  return {name:'product_records',observe,onModelMetric,compilation,runTask,taskFinished,cleanup,flush,close(){try{flush();}catch{ /* Events of the last minute are lost. */ }},evaluations,deleteAccountData,deleteReference,transferOwner,inspect,report:()=>productReport({db,now})};
 }
 
 export function productReport({db,now=Date.now}={}) {

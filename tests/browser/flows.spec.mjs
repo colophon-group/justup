@@ -200,7 +200,7 @@ test('a warned proposal keeps old results until its exact limitations are explic
   await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1); await submit(page, 'Library jobs with visa support');
   await expect(page.locator('#search-status')).toContainText('needs your decision'); expect(calls.some(call => call.key.endsWith('/confirm'))).toBe(false); await expect(page.locator('#feed')).toContainText('Librarian 1');
   await page.locator('#confirm-search-proposal').click(); await expect(page.locator('#search-status')).toContainText('temporarily unavailable'); await expect(page.locator('#feed')).toContainText('Librarian 1');
-  await page.locator('#confirm-search-proposal').click(); await expect(page.locator('#search-status')).toContainText('confirmed limitations');
+  await page.locator('#confirm-search-proposal').click(); await expect(page.locator('#search-status')).toContainText('confirmed limitations'); await expect(page.locator('#query')).toBeFocused();
   const attempts = calls.filter(call => call.key.endsWith('/confirm')); expect(attempts).toHaveLength(2); expect(attempts[0].body).toEqual({ proposalId: 'proposal-1', expectedRevision: 1 }); expect(attempts[1].body).toEqual(attempts[0].body); expect(attempts[1].headers['idempotency-key']).toBe(attempts[0].headers['idempotency-key']);
 });
 

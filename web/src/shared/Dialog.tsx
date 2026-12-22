@@ -27,17 +27,16 @@ export function Dialog({
 }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const suspended = useDialogSuspended();
-  const programmaticCloses = useRef(0);
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
     if (open && !suspended && !node.open) { node.showModal(); initialFocus?.current?.focus(); }
-    if ((!open || suspended) && node.open) { programmaticCloses.current++; node.close(); }
+    if ((!open || suspended) && node.open) node.close();
   }, [open, suspended, initialFocus]);
   useLayoutEffect(() => {
     const node = ref.current;
     return () => {
-      if (node?.open) { programmaticCloses.current++; node.close(); }
+      if (node?.open) node.close();
     };
   }, []);
   return (
@@ -51,8 +50,8 @@ export function Dialog({
         if (!suspended) onClose(false);
       }}
       onClose={() => {
-        if (programmaticCloses.current) { programmaticCloses.current--; return; }
-        if (open && !suspended && !ref.current?.open) onClose(true);
+        // The event arrives after the dialog has closed. A close by the page itself leaves it unwanted, suspended or open again.
+        if (open && !suspended && ref.current && !ref.current.open) onClose(true);
       }}
       onClick={(event) => {
         if (suspended || event.target !== event.currentTarget) return;
