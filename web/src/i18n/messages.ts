@@ -1667,6 +1667,12 @@ export const messages = {
     "La ricerca delle aziende ha raggiunto il limite di Justup per gli ultimi 32 giorni. Riprova tra qualche giorno: ogni giorno alle 00:00 UTC si libera nuovo margine.",
     "La búsqueda de empresas ha alcanzado el límite de Justup para los últimos 32 días. Vuelve a intentarlo en unos días; cada día a las 00:00 UTC se libera margen."
   ],
+  "We couldn’t confirm the company on this website. Check the address or try the company’s full name.": [
+    "Wir konnten das Unternehmen auf dieser Website nicht bestätigen. Prüfe die Adresse oder versuche es mit dem vollständigen Namen des Unternehmens.",
+    "Nous n’avons pas pu confirmer l’entreprise sur ce site. Vérifiez l’adresse ou essayez le nom complet de l’entreprise.",
+    "Non siamo riusciti a confermare l’azienda su questo sito. Controlla l’indirizzo o prova con il nome completo dell’azienda.",
+    "No pudimos confirmar la empresa en esta web. Comprueba la dirección o prueba con el nombre completo de la empresa."
+  ],
   "We couldn’t confidently identify this company. Try its website or full name.": [
     "Wir konnten dieses Unternehmen nicht eindeutig identifizieren. Versuche es mit seiner Website oder dem vollständigen Namen.",
     "Nous n’avons pas pu identifier cette entreprise avec certitude. Essayez son site ou son nom complet.",
