@@ -55,7 +55,7 @@ for (const locale of ['en', 'de', 'fr', 'it', 'es']) for (const width of [375, 3
   });
 }
 
-// The local faces index.css rescales to Anton, in stack order.
+// The local faces display-face.css rescales to Anton, in stack order.
 const rescaled = ['Anton Impact', 'Anton Arial Black', 'Anton Helvetica Neue Condensed Black', 'Anton Helvetica Neue Condensed Bold', 'Anton Arial Bold', 'Anton Roboto'];
 // The page's own stack first, then each phone face on its own; a machine without the face paints the generic sans.
 const stacks = [null, 'Anton Helvetica Neue Condensed Black', 'Anton Helvetica Neue Condensed Bold', 'Anton Arial Bold', 'Anton Roboto'];
