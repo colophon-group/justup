@@ -105,7 +105,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     },
     unsaved: () => {
       const lead = unsentLead.unsaved(sessionRef.current?.user?.id ?? null), texts = [...workspaceBridge.current?.unsavedTexts() ?? [], ...lead.texts], hidden = barrier === 'hidden';
-      return { texts: hidden ? [] : texts, more: lead.more || hidden && texts.length > 0 || unsentViewed.size > 0 || hasUnsavedChoices() };
+      return { texts: hidden ? [] : texts, more: lead.more || hidden && texts.length > 0 || workspaceBridge.current?.marksUnsent() === true || hasUnsavedChoices() };
     },
   }), [barrier, unsentLead, unsentViewed]);
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
