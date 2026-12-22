@@ -1,6 +1,6 @@
 // Application SQLite epoch. Read before changing launch compatibility, backups or persisted product names.
 
-export const SCHEMA_VERSION = 13; // stored verdicts
+export const SCHEMA_VERSION = 14; // company host counts and deleted-request counts
 const fail = () => { throw new Error('Unsupported or inconsistent application database schema.'); };
 export function assertCurrentSchema(db, { allowEmpty = false } = {}) {
   const rows = db.prepare("SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").all();

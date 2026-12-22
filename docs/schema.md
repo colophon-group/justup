@@ -5,7 +5,7 @@ read_when: Changing durable SQL names, the schema epoch or restoring a database.
 
 # Database schema
 
-The application SQLite schema epoch is **13**. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
+The application SQLite schema epoch is **14**. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
 auth-owned restore receipt report this same epoch. `server/schema.mjs` owns the epoch; each feature module
 creates its own tables with `CREATE TABLE IF NOT EXISTS` when it is constructed.
 
