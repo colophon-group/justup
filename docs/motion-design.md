@@ -64,7 +64,7 @@ Work refills the buffer according to actual consumption and proximity to the loa
 
 AI-based matching decisions may finish out of order. A match accepted late joins at its place in the newest-first order. Keep the row someone is reading where it is on the screen, and do not mark the late one New unless its posting arrived during the visit. While newer postings are unchecked, one line above the list says so.
 
-Retain existing rows as new rows are appended below them. Do not animate the height of the existing list, apply scroll resistance, or hijack wheel and touch input. If a user focuses a partly revealed row, complete its visual reveal immediately so the target is visible; the cadence deadline for disclosing the next job remains in force. Do not let the pagination loader become a scroll anchor that pulls the reader downward.
+A row that sorts above a shown one is shown at once; only rows below the last shown one wait for their turn. Retain existing rows as new rows are appended below them. Do not animate the height of the existing list, apply scroll resistance, or hijack wheel and touch input. If a user focuses a partly revealed row, complete its visual reveal immediately so the target is visible; the cadence deadline for disclosing the next job remains in force. Do not let the pagination loader become a scroll anchor that pulls the reader downward.
 
 ### Reduced motion keeps the same cadence
 

@@ -265,7 +265,7 @@ test('arrivals keep the header position while the reader is above the results', 
   expect(await page.locator('.topbar').evaluate(element => ({ top: element.getBoundingClientRect().top, y: scrollY }))).toEqual(before);
 });
 
-test('authoritative import churn retains surviving nodes and reintroduced older rows must pass the viewport gate again', async ({ page }) => {
+test('import churn retains surviving nodes, and an older row that returns above a shown one takes its place at once', async ({ page }) => {
   await open(page); await reveal(page, 8);
   const retained = await page.locator('[data-job="job-5"]').elementHandle();
   await page.evaluate(() => window.scrollTo(0, 0));
@@ -273,15 +273,12 @@ test('authoritative import churn retains surviving nodes and reintroduced older 
   fixture.setJobs(removed); fixture.snapshot({ items: removed });
   await expect(page.locator('[data-job="job-6"]')).toHaveCount(0);
   fixture.setJobs(fixture.jobs); fixture.snapshot({ items: fixture.jobs.slice(0, 2) });
+  await page.waitForTimeout(600); await expect(page.locator('[data-job="job-6"]')).toHaveCount(0);
   fixture.snapshot({ items: fixture.jobs });
-  await page.waitForTimeout(600);
-  await expect(page.locator('[data-job="job-6"]')).toHaveCount(0);
+  await expect(page.locator('[data-job="job-6"]')).toHaveCount(1);
+  expect(await page.locator('[data-job]').evaluateAll(rows => rows.slice(4, 7).map(row => row.dataset.job))).toEqual(['job-5', 'job-6', 'job-7']);
   expect(await retained.evaluate(element => element === document.querySelector('[data-job="job-5"]'))).toBe(true);
   await expect(page.locator('.is-new')).toHaveCount(0);
-  await page.locator('#feed-tail').scrollIntoViewIfNeeded();
-  await page.waitForTimeout(200); await expect(page.locator('[data-job="job-6"]')).toHaveCount(0);
-  await expect(page.locator('[data-job="job-6"]')).toHaveCount(1);
-  expect(await retained.evaluate(element => element === document.querySelector('[data-job="job-5"]'))).toBe(true);
 });
 test('a gesture holds back the removal of a withdrawn row, and a later partial snapshot keeps it', async ({ page }) => {
   await open(page); await reveal(page, 8);
@@ -439,11 +436,12 @@ test('a late answer for the previous revision removes nothing', async ({ page })
   await expect(page.locator('[data-job="job-4"]')).toHaveCount(1);
 });
 test('more arrivals than one snapshot holds are all reachable without a reload', async ({ page }) => {
+  test.setTimeout(60_000);
   await open(page); await reveal(page, 6);
   const arrivals = Array.from({ length: 10 }, (_, index) => ({ ...job(200 + index), firstObserved: new Date(Date.UTC(2026, 10, 2, 11, 0, -index)).toISOString() }));
   fixture.setJobs([...arrivals, ...fixture.jobs]); fixture.snapshot({ items: arrivals.slice(0, 4) });
   await expect(page.locator('#new-results')).toHaveText('4 new ↑');
-  await reveal(page, 20);
+  await reveal(page, arrivals.length + fixture.jobs.length);
   for (const arrival of arrivals) await expect(page.locator(`[data-job="${arrival.id}"]`)).toHaveCount(1);
 });
 test('a match accepted above a reader below the snapshot comes by paging once checks stop, and is not New', async ({ page }) => {
