@@ -47,6 +47,12 @@ test('Plus shows its renewal or access-until date and manages the plan in the bi
   assert.deepEqual(plus('paid', null).box, { kind: 'status', eyebrow: 'Plus active', line: null });
 });
 
+test('a failed renewal whose paid period is over leads to the billing portal, not to another purchase', () => {
+  assert.deepEqual(membershipView(session({ kind: 'past_due' }), 'en'), {
+    heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: 'Your last payment failed. Update your payment method to get full access back.' }, plans: false, action: 'manage', hint: null,
+  });
+});
+
 test('an account without full access buys Plus through Checkout, whatever ended', () => {
   for (const access of [{ kind: 'expired', ended: 'free_period' as const }, { kind: 'expired', ended: 'paid' as const }])
     assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, action: 'checkout', hint: freeHint });

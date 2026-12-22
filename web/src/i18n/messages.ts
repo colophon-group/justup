@@ -446,11 +446,17 @@ export const messages = {
     "Con questo account non è possibile attivare un abbonamento.",
     "Con esta cuenta no se puede contratar una suscripción."
   ],
-  "Your subscription is being stopped. Try deleting your account again in a moment.": [
-    "Dein Abo wird gerade beendet. Versuche gleich noch einmal, dein Konto zu löschen.",
-    "Votre abonnement est en cours de résiliation. Réessayez de supprimer votre compte dans un instant.",
-    "Il tuo abbonamento è in fase di chiusura. Riprova a eliminare l’account tra un momento.",
-    "Tu suscripción se está cancelando. Intenta eliminar tu cuenta de nuevo en un momento."
+  "We are making sure you will not be charged again. Try deleting your account again in a moment.": [
+    "Wir stellen sicher, dass dir nichts mehr berechnet wird. Versuche gleich noch einmal, dein Konto zu löschen.",
+    "Nous vérifions que plus rien ne vous sera facturé. Réessayez de supprimer votre compte dans un instant.",
+    "Ci assicuriamo che non ti venga addebitato altro. Riprova a eliminare l’account tra un momento.",
+    "Nos aseguramos de que no se te cobre nada más. Intenta eliminar tu cuenta de nuevo en un momento."
+  ],
+  "Your last payment failed. Update your payment method to get full access back.": [
+    "Deine letzte Zahlung ist fehlgeschlagen. Aktualisiere deine Zahlungsmethode, um wieder vollen Zugang zu haben.",
+    "Votre dernier paiement a échoué. Mettez à jour votre moyen de paiement pour retrouver l’accès complet.",
+    "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per riavere l’accesso completo.",
+    "Tu último pago ha fallado. Actualiza tu método de pago para recuperar el acceso completo."
   ],
   "Your subscription could not be stopped yet. Your account has not been deleted.": [
     "Dein Abo konnte noch nicht beendet werden. Dein Konto wurde nicht gelöscht.",

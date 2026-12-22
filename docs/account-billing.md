@@ -22,16 +22,16 @@ email, return URL, account override or arbitrary Stripe fields.
 | `GET /api/v1/account/billing/operations/:id` | Only the current owner's operation. Unknown/other-owner IDs return 404. |
 
 The [membership page](product.md#accounts-and-access) starts a checkout (without Plus) or the portal (with
-Plus), reads the operation every `retryAfterMs` until it is ready and then follows its URL. It stops reading
-after 60 seconds, when the operation fails, or when it is pending with `retryAfterMs: null` or
-`error.retryable: false`. It keeps one request key per plan and one for the portal, and replaces a key only
-after its operation comes back `failed` (which includes an expired or replaced checkout); when the first
-answer to a press is already `failed`, the page asks once more with a new key. A retry after a timeout or a
-press after returning from Stripe therefore gets the same operation and URL. Errors appear in the interface
+Plus, or when a renewal payment failed), reads the operation every `retryAfterMs` until it is ready and then
+follows its URL. It stops reading after 60 seconds, when the operation fails, or when it is pending with
+`retryAfterMs: null` or `error.retryable: false`. It keeps one request key per plan and one for the portal, and
+replaces a key once its operation has come back `failed` or the page has followed its URL; when the first answer
+to a press is already `failed`, the page asks once more with a new key. A retry after a timeout therefore gets
+the same operation, and a press after returning from Stripe has the queue look at the session first. Errors appear in the interface
 language: the billing problem messages (`server/http.mjs`) are in the interface catalogue, and any other text
 becomes "The service is unavailable. Please try again." ("The service could not complete this request." when
 the operation is not retryable). The page offers neither action while `capabilities.billing` is false, nor
-checkout to `limited` and `pending` accounts.
+checkout to `limited`, `pending` and `past_due` accounts.
 
 Stripe returns the reader to `/?billing=return#membership` (`/de/…`, `/fr/…`, `/it/…`, `/es/…` in those
 languages), after a payment, after cancelling and from the portal. The page then calls `reconcile`, waits for
@@ -39,10 +39,11 @@ the operation, removes the marker and rereads the session. The public Worker let
 jobs page and leaves it out of the canonical URL. The marker only asks for a check. The page does the
 same when a checkout fails with `billing_reconcile_required`: the reader has already paid.
 
-An account has at most one payable checkout session. A new request for the same plan returns the open one while
-it has more than five minutes left. Any other new checkout replaces it: the queue expires the open session at
-Stripe before it creates the next, and fails with `billing_reconcile_required` if the session turns out to be
-completed. From the moment the queue asks for the expiry, the old URL is not given out again.
+An account has at most one payable checkout session, and the queue reads it at Stripe before it does anything
+else. The same plan again takes the open session over while it has more than five minutes left. Any other new
+checkout replaces it: the queue expires the open session before it creates the next. If the reader has already
+paid, the operation fails with `billing_reconcile_required`. From the moment the queue asks for the expiry, the
+old URL is not given out again.
 
 An operation is `{id,kind,status,url,expiresAt,retryAfterMs,error}`. Kinds are
 `checkout`, `portal`, `reconcile` and `terminate`; status is `pending`, `ready` or
@@ -56,8 +57,8 @@ session, never assumed. The current checkout reference remains private ownership
 through ordinary cleanup and restart. Recovery can resolve a conclusively
 unstarted checkout without a mutation. A request Stripe rejects creates nothing. When the response to a
 session creation is lost, nobody has the session's URL, so it cannot have been paid; the next checkout expires
-the customer's open sessions first. When the response to a customer creation is lost, the next checkout repeats
-it with its original key. An operation whose task ended without recording an outcome (the runner stopped) comes
+the customer's open sessions first. When a customer creation fails or its response is lost, the next checkout
+creates a customer with a new key. An operation whose task ended without recording an outcome (the runner stopped) comes
 back `failed`, and the next request can start.
 
 `/session.capabilities.billing` and `access.billingEnabled` require enabled API
@@ -100,28 +101,58 @@ Its snapshot API version must match the pinned client. Browser Origin is rejecte
 The edge must preserve this header and the raw body only for that exact route.
 Other mutations retain their normal checks.
 
-A signed event selects a minimal resource reference for a locally known billing
-customer or settled charge. It never establishes ownership or access from
-metadata, event creation time or a success redirect. Unknown late events after
-deletion create no owner, operation or provider binding. Each newly accepted event
-atomically advances existing entitlement versions and pauses the paid projection,
-so a provider snapshot already in flight cannot clear that pause. Exact pending
-duplicates reuse their operation; failed or lost tasks can retry after a short
-cooldown. Already applied event receipts remain idempotent after operation history
-expires and do not pause settled access again.
+A signed event only says that something changed. If it names a known customer, or a
+charge that paid for a known subscription, the API makes that account's next check
+due at once and answers 200. It never establishes ownership or access from
+metadata, event creation time or a success redirect. Events about anyone else are
+answered 200 and ignored. Repeated, late and unordered events therefore cost at
+most one more check, and none of them changes access by itself. Signed events are not
+counted against the network request limit; anything else sent to the route is.
+
+### When the state is checked
+
+Each account has one next check time (`next_check_at`) and one reusable operation for
+it. The runner looks for the account that is due longest before it claims a task, and
+runs one such check at a time. A check is due:
+
+| Reason | When |
+| --- | --- |
+| A webhook | At once |
+| An open checkout | Every 10 minutes until it is paid or expired |
+| Any subscription that has not ended | At least once a day |
+| The end of a paid period | A minute after it, then every 15 minutes until the renewal settles |
+| A failed or interrupted check | After a minute, then after twice as long each time, up to an hour |
+
+A reader can also start a check. If one is waiting for the account, the reader gets
+that one. An account can start 10 checks in an hour and 32 checkout or portal pages in a day; above
+that the API answers `rate_limit` with the time to wait. The limits count one account
+alone. Webhooks, scheduled checks and account deletion are outside them.
+
+### What a check decides
 
 The queue uses the existing entitlement reservation/version transaction. It
 checks the current subscription, approved recurring price, actual invoice service
-line, successful invoice payment, PaymentIntent and current Charge. A paid invoice
-alone cannot prove an unrefunded, undisputed paid period. Invoice aggregate dates
-do not establish service duration. A failed renewal cannot extend a previously
-settled period. Unavailable, contradictory, refunded or disputed evidence stays
-fail-closed; this code invents no refund or grace policy. Current owner, lease,
-session where applicable, policy and billing closure are checked again at commit.
+line, successful invoice payment, PaymentIntent and current Charge. Invoice aggregate
+dates do not establish service duration. Unavailable or contradictory evidence changes
+nothing. Current owner, lease, session where applicable, policy and billing closure are
+checked again at commit.
+
+| State at Stripe | Access |
+| --- | --- |
+| The renewal is being billed | Full access until 3 hours after the paid period, unless the first attempt fails sooner |
+| A renewal attempt failed | To the end of the paid period. After it `past_due` without full access: the reader updates the card in the portal and cannot buy a second subscription |
+| Renewal cancelled (`cancel_at_period_end` or `cancel_at`) | To the end of the paid period |
+| The charge of the newest paid period was refunded in full | Ends at once; the queue also cancels the subscription |
+| A partial refund, or a refund of an earlier period | Unchanged |
+| A dispute on any charge of the subscription | To the end of the paid period; the queue also stops the renewal |
+
+A check that is waiting, running or failing leaves the last settled access in place,
+within the same limits. A new subscription gives access only once its payment is confirmed.
+
 A private current-checkout reference anchors replacement subscriptions; a late
 event for a canceled subscription cannot reclaim ownership from its replacement.
 The previous subscription remains bound until current provider evidence proves
-the replacement; while the new session is unpaid, a reconciliation settles the
+the replacement; while the new session is unpaid, a check settles the
 previous subscription. An ended or replaced subscription keeps the time it was
 paid through. One that never settled a payment has none, and counts neither as
 ended paid access nor against the free period.
@@ -134,6 +165,9 @@ URL disclosure stop immediately. The account and its private data remain until
 current provider termination is confirmed. `billing_termination_pending` (409) or
 `billing_termination_unavailable` (503) never means `deleted:true`. Read the
 termination operation, then retry the ordinary password-confirmed account delete.
+The queue repeats a failed termination by itself, after a minute and then after twice as
+long each time, up to an hour, so a subscription is cancelled even if the reader does not
+come back. The attempts do not depend on the configured prices, portal or origin.
 Retries inspect the actual queue task, preserve a live lease and reuse the same
 termination operation and provider idempotency keys after an exhausted or missing
 task, with a five-second cooldown. One owner-bound termination reservation is
@@ -162,9 +196,11 @@ epoch-2 API cannot erase ownership while leaving a possible renewal. Closure
 fences queued and in-flight checkout. The queue first cancels the recorded
 subscription and every other live one, each on its own, so that no failing list
 keeps a subscription running. It then expires the open hosted sessions, cancels
-any subscription one of them started meanwhile, and verifies against the same
+any subscription one of them started meanwhile (also when Stripe refuses an expiry because the reader has just paid), and verifies against the same
 closure revision that the customer has no open session and no live subscription.
-Lists are read in pages, up to 200 entries; a longer list is not a proof.
+Lists are read in pages, up to 200 entries; a longer list is not a proof. A session
+whose creation went unanswered can still appear for up to two minutes, because Stripe
+refuses a session with less than 30 minutes to run; the proof waits for that long.
 
 The Stripe customer is recorded before a session is created. An account without a
 recorded customer therefore has no session and no subscription, and is deleted
@@ -173,7 +209,8 @@ idempotency key, because Stripe repeats a stored failure for the same key. If th
 answer to a creation is lost, an empty customer can remain at Stripe; it cannot be
 charged.
 
-Only fresh termination proof and no remaining owned termination receipt allow
+The proof stays valid, since a closed account can start nothing at Stripe; a restore
+withdraws it. Only this proof and no remaining owned termination receipt allow
 the existing atomic local deletion to erase
 all owned billing, ordinary/welcome redemption, identity and private application
 rows. Session is rechecked after waits and during final SQL. Temporary accounts
@@ -184,12 +221,12 @@ URLs and invalidates termination proof; it cannot revive payment authority.
 ## Private state
 
 The application retains an owner mapping, random billing reference, minimal
-customer/subscription/current settled invoice/charge IDs, locale/policy context
+customer/subscription/current settled invoice IDs, the ID of every charge that paid for
+a subscription (so that a later dispute is recognised), locale/policy context
 and closure proof while that account exists. Bounded private operations retain
 request fingerprints, task/resource references, safe status and short-lived
-hosted URLs. Ordinary operation history has a global cap of 128 and per-account cap of 32,
-plus at most one reusable termination record per existing owner binding. Ordinary
-completed/failed operations are removed after 24 hours; the current checkout
+hosted URLs. Completed and failed checkout and portal operations are removed after 24 hours,
+checks after an hour; the current checkout
 reference, unresolved outcomes and termination remain until resolved, superseded
 by a safely admitted checkout, or account deletion. Adding the current-checkout
 field to older epoch-2 storage automatically anchors only an unambiguous single
@@ -208,6 +245,6 @@ part of reviewed notices and real qualification. No new analytics recipient,
 daemon, database epoch or package dependency is introduced.
 
 Adjacent suites use real SQLite/auth/task/HTTP boundaries and fake providers.
-They cover signature tampering/replay closure, duplicate/order behavior, refunds,
+They cover signature tampering/replay closure, repeated, unordered and missing events, refunds, disputes, renewals,
 current-state access, pending deletion, ambiguous customer creation, closure
 races, temporary-account denial, restore and old/unaware deletion rollback.

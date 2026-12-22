@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  stripeOffer,stripeEventReference,stripeHostedUrl,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,
+  stripeOffer,stripeRequiredStop,stripeEventReference,stripeHostedUrl,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,
   stripeSettledPeriod,stripeEntitlementSnapshot,stripeTerminationReady,
 } from './stripe-billing-protocol.mjs';
 
@@ -84,24 +84,21 @@ test('hosted URLs and checkout fields cannot redirect to arbitrary or live sessi
     {customer:binding.customerId,configuration:'bpc_Approved',return_url:args.returnTo});
 });
 
-test('settlement uses the actual service line and current successful unrefunded charge',()=>{
+test('settlement uses the actual service line and current successful charge',()=>{
   const f=fixture(),period=stripeSettledPeriod(f);
-  assert.deepEqual(period,{invoiceId:'in_Current',paidThroughAt:AT+(WEEK-100)*1000});
+  assert.deepEqual(period,{invoiceId:'in_Current',chargeId:f.charge.id,paidThroughAt:AT+(WEEK-100)*1000,refunded:false,disputed:false});
   const projected=stripeEntitlementSnapshot({...f,settledPeriods:[period],observedAt:AT});
   assert.deepEqual(projected,{accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt:AT,status:'active',plan:'weekly',paidThroughAt:period.paidThroughAt});
   assert.equal(JSON.stringify(projected).includes('synthetic-not-to-be-projected'),false);
 });
 
-test('unpaid, out-of-band, refunded, disputed, mismatched and incomplete evidence cannot establish paid access',()=>{
+test('unpaid, out-of-band, mismatched and incomplete evidence cannot establish paid access',()=>{
   const cases={
     'wrong customer':f=>f.invoice.customer='cus_Other',
     'wrong subscription':f=>f.invoice.parent.subscription_details.subscription='sub_Other',
     'unpaid invoice':f=>{f.invoice.status='open';f.invoice.amount_paid=0;},
     'out of band paid':f=>f.invoice.payments=list([]),
-    'credit note':f=>f.invoice.post_payment_credit_notes_amount=1,
-    'refund':f=>{f.charge.refunded=true;f.charge.amount_refunded=100;},
-    'partial refund':f=>f.charge.amount_refunded=1,
-    'dispute':f=>f.charge.disputed=true,
+    'contradictory refund':f=>f.charge.refunded=true,
     'uncaptured charge':f=>f.charge.captured=false,
     'wrong intent':f=>f.charge.payment_intent='pi_Other',
     'wrong amount':f=>f.paymentIntent.amount_received=99,
@@ -129,7 +126,20 @@ test('cancelled and past-due states retain only freshly verified settled periods
   assert.equal(result.status,'past_due');assert.equal(result.paidThroughAt,period.paidThroughAt);
   assert.equal(stripeEntitlementSnapshot({...f,settledPeriods:[],observedAt:AT}).paidThroughAt,null);
   assert.throws(()=>stripeEntitlementSnapshot({...f,settledPeriods:[{invoiceId:'in_Unrelated',paidThroughAt:period.paidThroughAt}],observedAt:AT}));
-  f.subscription.status='unpaid';assert.equal(stripeEntitlementSnapshot({...f,settledPeriods:[period],observedAt:AT}).paidThroughAt,null);
+  f.subscription.status='unpaid';assert.equal(stripeEntitlementSnapshot({...f,settledPeriods:[period],observedAt:AT}).status,'past_due');
+  f.subscription.status='incomplete';assert.equal(stripeEntitlementSnapshot({...f,settledPeriods:[period],observedAt:AT}).status,'ended');
+});
+
+test('a full refund of the newest period ends a subscription; a dispute on any period stops its renewal',()=>{
+  const f=fixture(),stop=(periods,extra)=>stripeRequiredStop({subscription:f.subscription,settledPeriods:periods,...extra});
+  const charge=change=>{const next=fixture();Object.assign(next.charge,change);return stripeSettledPeriod(next);};
+  const paid=charge({}),partial=charge({amount_refunded:1}),refunded=charge({refunded:true,amount_refunded:100}),disputed=charge({disputed:true}),earlier=value=>({...value,paidThroughAt:value.paidThroughAt-WEEK*1000});
+  assert.equal(stop([paid]),null);assert.equal(stop([partial]),null);assert.equal(partial.refunded,false);
+  assert.equal(stop([refunded]),'now');assert.equal(stop([paid,earlier(refunded)]),null);
+  assert.equal(stop([disputed]),'at_period_end');assert.equal(stop([paid,earlier(disputed)]),'at_period_end');assert.equal(stop([paid],{earlierDispute:true}),'at_period_end');
+  assert.equal(stripeEntitlementSnapshot({...f,settledPeriods:[refunded],observedAt:AT}).status,'ended');
+  f.subscription.cancel_at=SECOND+100;assert.equal(stop([disputed]),null);assert.equal(stripeEntitlementSnapshot({...f,settledPeriods:[paid],observedAt:AT}).status,'cancelled');
+  f.subscription.status='canceled';assert.equal(stop([refunded]),null);
 });
 
 test('billing termination requires current closure proof, complete owned lists and no ambiguous operation',()=>{

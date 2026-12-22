@@ -39,6 +39,7 @@ export function AccessNotice({ access, hidden, onSignIn }: Props) {
         <div role="status"><h2 id="hidden-matches-title">{heading}</h2></div>
         <p>{access.kind === "visitor" ? t("Sign in for a free week of full access. Older matches are available below.")
           : access.ended === "free_period" ? t("Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.")
+          : access.ended === "payment_due" ? t("Your last payment failed. Update your payment method to get full access back.")
           : access.ended === "paid" ? t("Paid access has ended.")
           : t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}</p>
         {countStatus ? <p id="hidden-matches-status" className="small-print" role="status">{countStatus}</p> : null}
@@ -47,7 +48,7 @@ export function AccessNotice({ access, hidden, onSignIn }: Props) {
         {access.kind === "visitor" ? <>
           <button type="button" className="button dark" onClick={onSignIn}>{t("Start your free week ↗")}</button>
           <span className="small-print">{t("No card required.")}</span>
-        </> : <a className="button dark" href={pageHref("membership", locale)}>{t("See Plus plans ↗")}</a>}
+        </> : <a className="button dark" href={pageHref("membership", locale)}>{t(access.ended === "payment_due" ? "Manage plan ↗" : "See Plus plans ↗")}</a>}
       </div>
     </div>
   );

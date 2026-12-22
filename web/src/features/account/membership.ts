@@ -33,12 +33,12 @@ export interface MembershipView {
   plans: boolean;
   /**
    * The page's button, only while the server can bill: "Continue with Plus ↗" (sign-in for visitors, Stripe
-   * Checkout for accounts without Plus) or, with Plus, "Manage plan ↗" (the Stripe billing portal). Accounts
+   * Checkout for accounts without Plus) or, with Plus or a payment due, "Manage plan ↗" (the Stripe billing portal). Accounts
    * the server cannot sell to yet (`limited`: not verified; `pending`: payment or deletion being settled) get
    * no button.
    */
   action: 'sign-in' | 'checkout' | 'manage' | null;
-  hint: MessageKey;
+  hint: MessageKey | null;
 }
 
 /** Accounts whose checkout the server refuses: not yet verified, or payment or deletion being settled. */
@@ -54,6 +54,11 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line: accessText(state, locale).body },
         plans: false, action: billing ? 'manage' : null, hint: 'Cancelling renewal keeps access open through your paid period.',
+      };
+    case 'payment-due':
+      return {
+        heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: accessText(state, locale).body },
+        plans: false, action: billing ? 'manage' : null, hint: null,
       };
     case 'free-period':
       return {
