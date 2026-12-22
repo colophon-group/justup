@@ -54,12 +54,29 @@ test('a slow or failing host answers within the given time, and requests keep th
   assert.equal(f.source.calls.body.filter((id) => id === 'busy').length, 2);
   // The wait the host asks for is longer than the caller has.
   const started = f.now();
-  assert.deepEqual(await f.reader.read(job('limited'), { until: started + 15_000 }), { error: 'unavailable' });
+  assert.deepEqual(await f.reader.read(job('limited'), { until: started + 15_000 }), { error: 'deferred', retryAt: started + 30_000 });
   assert.ok(f.now() < started + 15_000); assert.equal(f.source.calls.body.filter((id) => id === 'limited').length, 1);
   // Aborting the task sends nothing more.
   const before = f.urls.length;
-  assert.deepEqual(await f.reader.read(job('d'), { signal: AbortSignal.abort() }), { error: 'unavailable' });
+  assert.equal((await f.reader.read(job('d'), { signal: AbortSignal.abort() })).error, 'deferred');
   assert.equal(f.urls.length, before);
+});
+
+test('a posting the host was never asked for is deferred until the host can be asked', async () => {
+  const f = setup();
+  // Longer than a request may wait: later reads are held as well, for an hour at most.
+  f.source.fail = (kind, call) => call === 1 ? new Response('', { status: 429, headers: { 'Retry-After': '86400' } }) : null;
+  const retryAt = f.now() + 3_600_000;
+  assert.deepEqual(await f.reader.read(job('a')), { error: 'deferred', retryAt });
+  assert.deepEqual(await f.reader.read(job('b')), { error: 'deferred', retryAt });
+  assert.deepEqual(f.source.calls.body, ['a']);
+  f.advance(3_600_000); assert.deepEqual(await f.reader.read(job('b')), { text: 'B role.' });
+});
+
+test('texts older than an hour leave memory when another one is read', async () => {
+  const f = setup();
+  await f.reader.read(job('a')); f.advance(3_600_000); await f.reader.read(job('b'));
+  assert.deepEqual([f.reader.stats().cached, f.reader.stats().cachedCharacters], [1, 'B role.'.length]);
 });
 
 test('a rate halved by a 429 returns to the configured one after ten minutes without another', async () => {

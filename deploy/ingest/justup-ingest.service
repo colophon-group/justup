@@ -16,8 +16,8 @@ Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
 Environment=JUSTUP_SHARED_STATE=true
 EnvironmentFile=-/srv/justup_preview/config/ingest.env
 ExecStart=/srv/justup_preview/current/runtime/bin/node server/ingest.mjs
-# The run ends itself at JUSTUP_INGEST_DEADLINE_MS (default 40 min), before this stop.
-TimeoutStartSec=45min
+# The run ends itself at JUSTUP_INGEST_DEADLINE_MS (default 65 min), before this stop.
+TimeoutStartSec=70min
 MemoryMax=512M
 # Background work on a host shared with the renderer: at most half a core, lowest CPU priority.
 CPUQuota=50%

@@ -24,10 +24,14 @@ export const SOURCE_FIELDS = Object.freeze([
 ]);
 export const PAGE_SIZE = 250;
 export const DEFAULT_SEARCH_REQUESTS_PER_MINUTE = 120;
-// The unit stops a run at 45 minutes; the run ends itself before that.
-export const DEFAULT_RUN_DEADLINE_MS = 40 * 60_000;
 export const COMMIT_MARGIN_MS = 5 * 60_000;
-const SWEEP_SHORTFALL = 0.05, SWEEP_SHORTFALL_MIN = 25;
+// Time for one page of the largest window, lookups included. Pages are read one
+// after another, and the source needs about 1.2 seconds for each.
+const PAGE_ALLOWANCE_MS = 1500;
+// 65 minutes. The unit stops a run at 70; the run ends itself before that.
+export const DEFAULT_RUN_DEADLINE_MS = MAX_SWEEP_JOBS / PAGE_SIZE * PAGE_ALLOWANCE_MS + COMMIT_MARGIN_MS;
+// Each posting that closes while a sweep runs can hide one other posting at a page border.
+const SWEEP_SHORTFALL = 0.025, SWEEP_SHORTFALL_MIN = 25;
 const LOOKUP_BATCH = 100;
 const COMPANY_BATCH = 250;
 const JSON_LIMIT = 8 * 1024 * 1024;
@@ -41,6 +45,12 @@ const ATS_DOMAINS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayj
   'successfactors.com', 'oraclecloud.com'];
 
 const iso = (ms) => new Date(ms).toISOString();
+const SQLITE_FULL = 13;
+// The class a failed run is recorded and logged under.
+function failureCode(error) {
+  if (error?.errcode === SQLITE_FULL) return 'storage_full';
+  return error instanceof SourceFailure || /^[a-z][a-z0-9_]{0,63}$/u.test(error?.code ?? '') ? error.code : 'internal_error';
+}
 
 // The two source hosts of a run. `options` go to each host (server/source-host.mjs).
 export function createSourceClient({ keyUrl = DEFAULT_SOURCE.keyUrl, searchOrigin = DEFAULT_SOURCE.searchOrigin,
@@ -175,8 +185,8 @@ const idFilter = (ids) => `id:=[${ids.map((id) => `\`${id}\``).join(',')}]`;
 // One run: stage the window page by page, look up open jobs the sweep missed
 // and companies without a known host, then commit the difference in one
 // transaction. Memory holds one page and the IDs and hosts of those companies. `acceptDrop`
-// lets one run withdraw a large share of the listed postings.
-export async function runIngest({ store, client, now = Date.now, deadlineMs = DEFAULT_RUN_DEADLINE_MS, acceptDrop = false, log = () => {} }) {
+// lets one run withdraw a large share of the listed postings. `maxJobs` is below the store's own cap only in tests.
+export async function runIngest({ store, client, now = Date.now, deadlineMs = DEFAULT_RUN_DEADLINE_MS, acceptDrop = false, maxJobs = MAX_SWEEP_JOBS, log = () => {} }) {
   const startedAt = now();
   // Requests stop at the cutoff, which leaves COMMIT_MARGIN_MS of the deadline for the commit.
   const until = startedAt + deadlineMs - COMMIT_MARGIN_MS;
@@ -184,41 +194,43 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
   try {
     const windowStart = startedAt - SOURCE_WINDOW_MS;
     sweep = store.beginSweep(startedAt);
-    // Returns how many documents were usable postings.
+    // Returns how many documents were usable postings, and how many of those are new to this sweep.
     const stage = (docs, fetchedAt) => {
       const jobs = docs.map((raw) => normalizeDocument(raw, fetchedAt, windowStart, startedAt)).filter(Boolean);
-      rejected += sweep.stage(jobs).rejected;
-      return jobs.length;
+      const result = sweep.stage(jobs);
+      rejected += result.rejected;
+      return { usable: jobs.length, added: result.added };
     };
     const base = { collection: 'job_posting', q: '*', query_by: 'title', include_fields: SOURCE_FIELDS.join(',') };
     // The upper bound is pinned to the start, so arrivals during the sweep do
     // not shift later pages. Jobs that close mid-sweep can shift a page; the
     // lookup of open jobs below finds any known job a page skipped.
     const filter = `is_active:=true && has_content:=true && tdm_reserved:!=true && first_seen_at:>=${Math.ceil(windowStart / 1000)} && first_seen_at:<=${Math.floor(startedAt / 1000)}`;
-    let received = 0;
+    let received = 0, distinct = 0;
     for (let page = 1; ; page++) {
       const result = await client.query({ ...base, filter_by: filter, sort_by: 'first_seen_at:desc', per_page: PAGE_SIZE, page }, { until });
       if (found == null) {
         if (!Number.isSafeInteger(result.found) || result.found < 0) throw new SourceFailure('search_invalid');
         // Recorded first, so a run that fails on the size of the window still reports it.
         found = result.found;
-        if (found > MAX_SWEEP_JOBS) throw new SourceFailure('sweep_too_large');
+        if (found > maxJobs) throw new SourceFailure('sweep_too_large');
       }
       const fetchedAt = iso(now()), docs = documents(result, PAGE_SIZE);
       // The filter admits only eligible postings, so a dropped hit is malformed.
-      const usable = stage(docs, fetchedAt);
+      const { usable, added } = stage(docs, fetchedAt);
       rejected += docs.received - usable;
-      received += docs.received;
+      received += docs.received; distinct += added;
+      if (received > maxJobs) throw new SourceFailure('sweep_too_large');
       if (docs.received < PAGE_SIZE) break;
-      if (page * PAGE_SIZE >= MAX_SWEEP_JOBS) throw new SourceFailure('sweep_too_large');
     }
     // An incomplete answer would hide jobs. Postings closing mid-sweep shift
-    // pages a little; far fewer hits than `found` means pages were lost. This
-    // comes before the lookups, which would ask for every missing posting.
+    // pages a little; far fewer distinct postings than `found` means pages were
+    // lost or repeated. This comes before the lookups, which would ask for every
+    // missing posting.
     const { listed, missing, redated } = sweep.absence();
-    if (found - received > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL) || largeShare(rejected, received)
+    if (found - distinct - rejected > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL) || largeShare(rejected, received)
         || (!acceptDrop && largeShare(missing + redated, listed))) {
-      refused = { stored: listed, received, malformed: rejected, missing, redated };
+      refused = { stored: listed, received, distinct, malformed: rejected, missing, redated };
       throw new SourceFailure('sweep_incomplete');
     }
     for (let after = ''; ;) {
@@ -269,7 +281,7 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
     log(summary);
     return summary;
   } catch (error) {
-    const code = error instanceof SourceFailure || /^[a-z][a-z0-9_]{0,63}$/u.test(error?.code ?? '') ? error.code : 'internal_error';
+    const code = failureCode(error);
     const finishedAt = Math.max(now(), startedAt);
     try { store.recordFailedRun({ startedAt, finishedAt, error: code, found }); } catch { /* The log line still reports the failure. */ }
     log({ event: 'ingest', status: 'failed', error: code, found, ...(refused && { refused }), durationMs: finishedAt - startedAt, hosts: client.stats() });

@@ -278,17 +278,17 @@ test('a sweep that loses a large share of the listed postings fails before any l
     assert.deepEqual([f.feed.ingestStatus().lastRun.error, f.feed.ingestStatus().lastSuccess.finishedAt], ['sweep_incomplete', iso(good.finished_at)]);
   };
   // The index answers with ten postings, with none, and with every company name missing.
-  answer(all.slice(0, 10)); await refused({ received: 10, missing: 290 });
-  answer([]); await refused({ received: 0, missing: 300 });
-  answer(all.map(({ company_name, ...job }) => job)); await refused({ received: 300, malformed: 300, missing: 300 });
+  answer(all.slice(0, 10)); await refused({ received: 10, distinct: 10, missing: 290 });
+  answer([]); await refused({ received: 0, distinct: 0, missing: 300 });
+  answer(all.map(({ company_name, ...job }) => job)); await refused({ received: 300, distinct: 0, malformed: 300, missing: 300 });
   // The next normal answer is accepted without an operator.
   answer(all); f.advance(60_000);
   assert.equal((await f.run()).seen, 300); assert.equal(f.store.latestRun().status, 'succeeded');
   // Every discovery time moves by a second: the postings are returned, but each would be withheld.
-  answer(all.map((job) => ({ ...job, first_seen_at: job.first_seen_at - 1 }))); await refused({ received: 300, missing: 0, redated: 300 });
+  answer(all.map((job) => ({ ...job, first_seen_at: job.first_seen_at - 1 }))); await refused({ received: 300, distinct: 300, missing: 0, redated: 300 });
   // Missing and redated postings count together.
   answer(all.slice(0, 260).map((job, index) => index < 21 ? { ...job, first_seen_at: job.first_seen_at - 1 } : job));
-  await refused({ received: 260, missing: 40, redated: 21 });
+  await refused({ received: 260, distinct: 260, missing: 40, redated: 21 });
   // A fifth may go missing in one run; the bound counts from more than that.
   answer(all.slice(0, 239)); await refused({ received: 239, missing: 61 });
   answer(all.slice(0, 240)); f.advance(60_000);
@@ -298,6 +298,28 @@ test('a sweep that loses a large share of the listed postings fails before any l
   assert.equal((await f.run({ acceptDrop: true })).seen, 50); assert.equal(listed(), 50);
   answer(all.slice(0, 10)); f.advance(60_000);
   await assert.rejects(f.run(), { code: 'sweep_incomplete' }); assert.equal(listed(), 50);
+});
+
+test('a source that repeats a page fails the first sweep of an empty store', async (t) => {
+  const f = setup(t, { count: PAGE_SIZE * 3 + 7 }); let first = null;
+  f.source.page = (search, result) => {
+    if (!search.sort_by) return result;
+    first ??= result.hits;
+    return result.hits.length === PAGE_SIZE ? { ...result, hits: first } : result;
+  };
+  await assert.rejects(f.run(), { code: 'sweep_incomplete' });
+  const { received, distinct } = f.lines.at(-1).refused;
+  assert.deepEqual([received, distinct, f.visible().length], [PAGE_SIZE * 3 + 7, PAGE_SIZE + 7, 0]);
+  f.source.page = (search, result) => result; f.advance(60_000);
+  assert.equal((await f.run()).seen, PAGE_SIZE * 3 + 7);
+});
+
+test('a full database fails the run with its own class and keeps the old window', async (t) => {
+  const f = setup(t, { count: 5 }); await f.run();
+  f.source.jobs.push(...Array.from({ length: 600 }, (_, index) => sourceDocument(`more-${index}`, AT - DAY_MS - index * 1000)));
+  f.store.db.exec(`PRAGMA max_page_count=${f.store.db.prepare('PRAGMA page_count').get().page_count + 4}`); f.advance(60_000);
+  await assert.rejects(f.run(), { code: 'storage_full' });
+  assert.deepEqual([f.lines.at(-1).status, f.lines.at(-1).error, f.visible().length], ['failed', 'storage_full', 5]);
 });
 
 test('malformed postings are counted as failed, and a large share of them fails even an empty store', async (t) => {
@@ -366,6 +388,20 @@ test('a window larger than the sweep cap fails the run and still records the sou
   assert.deepEqual([f.store.latestRun().status, f.store.latestRun().found], ['failed', MAX_SWEEP_JOBS + 1]);
   assert.equal(f.feed.ingestStatus().lastRun.found, MAX_SWEEP_JOBS + 1);
   assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n, 0);
+});
+
+test('the sweep cap is 600,000 postings, and a window of exactly the cap is accepted', async (t) => {
+  const f = setup(t, { count: 3 });
+  for (const [found, code] of [[600_000, 'sweep_incomplete'], [600_001, 'sweep_too_large']]) {
+    f.source.page = (search, result) => search.sort_by ? { ...result, found } : result;
+    await assert.rejects(f.run(), { code }, `${found} postings`);
+  }
+  const full = setup(t, { count: PAGE_SIZE * 2 });
+  assert.equal((await full.run({ maxJobs: PAGE_SIZE * 2 })).seen, PAGE_SIZE * 2);
+  // One more arrives after the count.
+  full.source.jobs.push(sourceDocument('one-more', AT - DAY_MS)); full.advance(60_000);
+  full.source.page = (search, result) => search.sort_by ? { ...result, found: PAGE_SIZE * 2 } : result;
+  await assert.rejects(full.run({ maxJobs: PAGE_SIZE * 2 }), { code: 'sweep_too_large' });
 });
 
 test('only companies without a recorded host are looked up', async (t) => {

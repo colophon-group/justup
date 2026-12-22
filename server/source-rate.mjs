@@ -53,6 +53,8 @@ export function createPacer({ requestsPerMinute, sleep, now, recoverAfterMs = In
   const stats = { requests: 0, rateLimited: 0, retries: 0, pausedMs: 0, advertised: null };
   return {
     stats,
+    // When the next request could start.
+    readyAt: () => Math.max(now(), next),
     // Fails with `timeout` when the start would fall at or after `until`.
     async start(until = Infinity) {
       const at = now();

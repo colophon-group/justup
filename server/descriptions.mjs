@@ -9,6 +9,8 @@ export const MAX_DESCRIPTION_BYTES = 512 * 1024;
 const CACHE_CHARACTERS = 8 * 1024 * 1024, CACHE_TTL_MS = 3_600_000;
 // The queue runner lives for weeks: a slowed host returns to its configured rate after this long without a 429.
 const RATE_RECOVERY_MS = 10 * 60_000;
+// Failures of our pacing, the host's rate limit and the caller, not of the description.
+const DEFERRED = new Set(['timeout', 'cancelled', 'source_rate_limited']);
 
 const SKIP = new Set(['script', 'style', 'noscript', 'template', 'svg', 'head', 'iframe']);
 const RAW_TEXT_END = { script: /<\/script\s*>/giu, style: /<\/style\s*>/giu };
@@ -110,8 +112,10 @@ export function htmlText(html) {
 // Reads the visible text of a posting's description. `read` never throws. It
 // returns `{text}`, or `{error}`: `unavailable` (no usable answer in time) and
 // `missing` (not there, or empty) can change soon; `too_large` and `invalid` cannot.
-// Texts stay in memory for an hour, the least recently used dropped first, so
-// checks of the same posting for several readers share one request.
+// `deferred` says nothing about the posting: our own pacing, the host's rate limit
+// or the caller's cutoff left it unread. `retryAt` is when the host can be asked again.
+// Texts are reused for an hour, the least recently used dropped first, so checks
+// of the same posting for several readers share one request.
 export function createDescriptionReader({ origin = DEFAULT_DESCRIPTION_ORIGIN, requestsPerMinute = DEFAULT_DESCRIPTION_REQUESTS_PER_MINUTE,
   fetch, now = Date.now, sleep, timeoutMs = 5000, cacheCharacters = CACHE_CHARACTERS } = {}) {
   const host = createSourceHost({ requestsPerMinute, fetch, now, sleep, timeoutMs, attempts: 2, rateLimitAttempts: 2, retryDelayMs: 500,
@@ -128,7 +132,9 @@ export function createDescriptionReader({ origin = DEFAULT_DESCRIPTION_ORIGIN, r
   }
   function keep(key, text) {
     if (cache.has(key)) drop(key);
-    cache.set(key, { text, at: now() }); held += text.length;
+    const at = now();
+    cache.set(key, { text, at }); held += text.length;
+    for (const [other, entry] of cache) if (at - entry.at >= CACHE_TTL_MS) drop(other);
     for (const oldest of cache.keys()) { if (held <= cacheCharacters) break; drop(oldest); }
   }
   async function load(url, options) {
@@ -153,7 +159,10 @@ export function createDescriptionReader({ origin = DEFAULT_DESCRIPTION_ORIGIN, r
       const text = await load(new URL(path, origin), { until, signal });
       keep(key, text);
       return { text };
-    } catch (error) { return { error: ['missing', 'too_large', 'invalid'].includes(error?.code) ? error.code : 'unavailable' }; }
+    } catch (error) {
+      if (DEFERRED.has(error?.code)) return { error: 'deferred', retryAt: host.readyAt() };
+      return { error: ['missing', 'too_large', 'invalid'].includes(error?.code) ? error.code : 'unavailable' };
+    }
   }
   return { read, stats: () => ({ ...host.stats(), cached: cache.size, cachedCharacters: held }) };
 }

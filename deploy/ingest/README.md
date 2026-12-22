@@ -7,8 +7,8 @@ read_when: Installing or changing the ingest schedule, its limits or its network
 
 | File | Role |
 | --- | --- |
-| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 45 minutes (the run ends itself at its 40-minute deadline), 512 MiB, half a core at `Nice=10`. |
-| `justup-ingest.timer` | Starts the service 5 minutes after boot and then 1 hour after the previous run ended, so runs never overlap. |
+| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 70 minutes (the run ends itself at its [65-minute deadline](../../docs/job-data.md#deadline)), 512 MiB, half a core at `Nice=10`. |
+| `justup-ingest.timer` | Starts the service 5 minutes after boot and then every hour, counted from the start of the previous run. Runs never overlap: one that takes longer than an hour is followed directly by the next. |
 
 The service reads the application from `/srv/justup_preview/current/app`, runs its bundled Node and writes
 `/srv/justup_preview/state/preview.sqlite` in shared-state mode. Optional `JUSTUP_INGEST_*` and
@@ -17,7 +17,7 @@ host provides the slice, the `justup-ingest` user and the `justup-preview-state`
 directory; this repository does not install them.
 
 A run stages the sweep in a temporary SQLite file in the unit's private `/var/tmp`, on the host's root file system
-rather than in the state directory. It needs about 1.1 KB per posting there.
+rather than in the state directory. It needs about 1.7 KB per posting there: 0.6 GB for 367,000 postings and 1 GB for the maximum of 600,000.
 
 It may reach public addresses and the local DNS stub `127.0.0.53` only: other loopback, link-local and private
 ranges are denied, so it cannot reach the API, the runner or other hosts on the private network. System calls are

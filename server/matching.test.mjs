@@ -8,6 +8,8 @@ import { createMatchingService, READ_WINDOW_MS, UNREAD_RETRY_MS } from './matchi
 import { createFakeJevClient, fakeDescriptions, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch, readJevLimits } from './jev.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
+import { createDescriptionReader } from './descriptions.mjs';
+import { createFakeSource, FAKE_SOURCE } from './fixtures/job-source.mjs';
 
 const START = Date.parse('2026-10-31T16:00:00Z');
 const owner = 'owner-1';
@@ -26,7 +28,7 @@ function setup(t, { count = 10, decisions = () => 'accepted', matching = {}, pro
   const authority=id=>id.startsWith('visitor:')?{visitor:{id},access:currentAccess}:{account:{id},access:currentAccess};
   let jobs = Array.from({ length: count }, (_, i) => makeJob(i));
   let calls = 0;
-  const reads = [], descriptions = { read: async (job) => { reads.push(job.id); return read(job); } };
+  const reads = [], descriptions = { read: async (job, options) => { reads.push(job.id); return read(job, options); } };
   const tasksMap = new Map();
   const tasks = {
     enqueue(input) {
@@ -167,6 +169,51 @@ test('while the description host is down the feed moves on slowly, and it recove
   down = false; s.advance(5001);
   s.page({ cursor: paused.continuation.cursor }); await s.run();
   assert.deepEqual(s.page({ cursor: paused.continuation.cursor }).items.map((j) => j.id), s.jobs().slice(6, 18).map((j) => j.id));
+});
+
+// The real description reader against a fake host. Its waits advance the test clock.
+function hosted(t, options = {}) {
+  const source = createFakeSource({ bodies: Object.fromEntries(Array.from({ length: 60 }, (_, i) => [makeJob(i).id, `<p>${DESCRIPTION}</p>`])) });
+  let s;
+  const reader = createDescriptionReader({ origin: FAKE_SOURCE.assetOrigin, fetch: source.fetch, now: () => s.time(), sleep: async (ms) => { s.advance(ms); } });
+  s = setup(t, { read: (job, limits) => reader.read(job, limits), ...options });
+  const decided = () => s.db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE decision IS NOT NULL').get().n;
+  return { ...s, source, decided };
+}
+
+test('a host that asks to wait leaves the postings undecided and the scan paused until then', async (t) => {
+  const s = hosted(t, { count: 40 });
+  s.source.fail = (kind, call) => call === 1 ? new Response('', { status: 429, headers: { 'Retry-After': '30' } }) : null;
+  const first = s.page(), started = s.time(), task = await s.run();
+  assert.deepEqual([task.output.pause, task.output.insufficient, s.calls()], ['dependency_unavailable', 0, 0]);
+  assert.ok(s.time() < started + 15_000, 'a check does not wait for the host longer than its limit');
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_match_jobs WHERE decision='insufficient_evidence'").get().n, 0);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts WHERE decision=?').get('insufficient_evidence').n, 0);
+  const { retry_at: retryAt } = s.db.prepare('SELECT retry_at FROM justup_match_scans').get();
+  assert.ok(retryAt >= started + 30_000 && retryAt <= started + 32_000, `resumes after ${retryAt - started} ms`);
+  const asked = s.source.calls.body.length;
+  s.advance(retryAt - 1 - s.time()); s.page({ cursor: first.continuation.cursor }); assert.equal(s.tasks.claim(), null);
+  assert.equal(s.source.calls.body.length, asked);
+  s.advance(1); s.page({ cursor: first.continuation.cursor }); await s.run();
+  assert.ok(s.decided() > 0);
+  assert.deepEqual(s.page({ cursor: first.continuation.cursor }).items.map((j) => j.id), s.jobs().slice(0, 12).map((j) => j.id).slice(0, s.decided()));
+});
+
+test('a cancelled check sends no further description request', async (t) => {
+  const s = hosted(t, { count: 40 }), controller = new AbortController();
+  s.source.fail = () => { controller.abort(); return null; };
+  s.page(); const task = s.tasks.claim();
+  assert.equal((await s.service.runTask(task, { signal: controller.signal })).errorCode, 'task_interrupted');
+  assert.deepEqual([s.source.calls.body.length, s.decided(), s.calls()], [1, 0, 0]);
+});
+
+test('no provider call starts without the time to finish it; the next task makes it', async (t) => {
+  let slow = true, s;
+  s = setup(t, { count: 2, read: () => { if (slow) s.advance(23_000); slow = false; return { text: DESCRIPTION }; }, matching: { workMs: 36_000 } });
+  const first = s.page(), task = await s.run();
+  assert.deepEqual([task.status, task.output.evaluated, task.output.attempts, s.calls()], ['succeeded', 0, 0, 0]);
+  s.page({ cursor: first.continuation.cursor }); await s.run();
+  assert.equal(s.page({ cursor: first.continuation.cursor }).items.length, 2);
 });
 
 test('a check reads descriptions in feed order, only as many as one request holds', async (t) => {
