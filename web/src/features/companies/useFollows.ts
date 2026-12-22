@@ -8,6 +8,8 @@ export interface FollowControl {
   busy: boolean;
   error: string;
   items: ReadonlySet<string>;
+  /** False while the account's follows are unread, when an empty `items` says nothing. */
+  loaded: boolean;
   /** Resolves true only when the server acknowledged the change. */
   change: (companyId: string, followed: boolean) => Promise<boolean>;
   retry: () => void;
@@ -65,6 +67,6 @@ export function useFollows(client: ApiClient, session: Session | null): FollowCo
     } finally { if (valid()) { active.current = null; setBusy(false); } }
   };
   return { available, disabled: !available || busy || !!error || snapshot?.accountId !== owner, busy, error,
-    items: new Set(snapshot?.accountId === owner ? snapshot.items.map(item => item.companyId) : []), change,
+    items: new Set(snapshot?.accountId === owner ? snapshot.items.map(item => item.companyId) : []), loaded: !!owner && snapshot?.accountId === owner, change,
     retry: () => setAttempt(value => value + 1), invalidation };
 }

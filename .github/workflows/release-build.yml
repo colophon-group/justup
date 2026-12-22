@@ -1,0 +1,44 @@
+# Build and verify the release artifact without deployment credentials; nothing is uploaded or deployed.
+name: Release build
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  release-build:
+    name: Build and verify release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Build the release from the exact commit
+        run: node deploy/release/build.mjs "$GITHUB_SHA" "$RUNNER_TEMP/release" > "$RUNNER_TEMP/build.json"
+      - name: Verify the extracted release
+        run: |
+          mkdir "$RUNNER_TEMP/extracted"
+          tar -xzf "$RUNNER_TEMP/release/justup-release.tar.gz" -C "$RUNNER_TEMP/extracted"
+          node deploy/release/release.mjs "$RUNNER_TEMP/extracted"
+          node --input-type=module -e "
+            import { verifyArtifact } from './scripts/frontend-prepare.mjs';
+            console.log((await verifyArtifact(process.env.RUNNER_TEMP + '/extracted/web')).artifactSha256);"
+          { echo '### Release build'; echo '```json'; cat "$RUNNER_TEMP/build.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
