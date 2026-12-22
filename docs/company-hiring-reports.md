@@ -14,7 +14,7 @@ listings", the company's Positions, and "On the record". A `pending` report
 replaces everything between the masthead and Positions with "First report
 incoming.". Each section renders only from fields the report carries; a
 section whose sample is unavailable or holds no listing reads "No recent
-sample", and a missing figure is a dash.
+data", a [withheld breakdown](#leave-out-thin-breakdowns) says why, and a missing figure is a dash.
 
 - Masthead: the company's name, mark, and its `industry` and `description`
   when the company record has them. "Company file / 007" comes from
@@ -111,8 +111,9 @@ run, which observed every eligible sample row (null for an empty sample).
 `scope.kind` is `eligible_public_listing_sample`. Its `firstObservedFrom` and
 `firstObservedThrough` describe the rolling 14-day to 48-hour source discovery
 window. This is the same active, unreserved public eligibility boundary
-used by the guest feed. It is independent of cookies, paid access, follows,
-private requests and saved search criteria. `completeCompanyCoverage:false`
+used by the guest feed. Follows, private requests and saved search criteria do
+not change it, and one report is computed for all readers. Only the
+[thin breakdowns](#leave-out-thin-breakdowns) depend on the reader's access. `completeCompanyCoverage:false`
 always applies: the source crawls the company's career pages, which need not list
 every position the company has. Missing or stale import evidence produces unavailable sample
 sections, not a zero-hiring claim.
@@ -166,6 +167,30 @@ Workplace and experience shares count the listings that state one, and the numbe
 of those that do not stands beside them. Pay disclosure is a share of the whole sample. Pay is shown only as annual ranges per role in their own
 currency, never converted. Unavailable or empty samples show no figure, while
 company identity and independent approved career-page links remain usable.
+
+## Leave out thin breakdowns
+
+Without full access, a breakdown needs at least five listings: over fewer it
+would nearly describe the listings themselves. `SMALLEST_BREAKDOWN` in
+`server/company-reports.mjs` holds the number, and the server applies it to each
+answer; the kept report stays complete.
+
+- In a sample of one to four listings, `hiringRoles`, `experienceMix`,
+  `workplaceMix` and `hiringFootprint` each become
+  `{state:"too_few",sampleSize,minimum}` if they know something about a listing.
+  A section that knows nothing stays as it is: full access shows no more.
+  `reportedSalaries` with a group becomes the same with `reportedSampleSize`, the
+  number of listings with pay.
+- In a larger sample, a `reportedSalaries` group of one to four listings has null
+  `min` and `max`. Currency, period and count remain.
+
+In the place of a breakdown the page says "Fewer than 5 recent listings." and,
+once the session shows that the reader has no full access, "Full access shows
+this breakdown."; the number comes from `minimum`. Public HTML carries the answer
+for a reader without full access. The browser reads the report again when full
+access is known or changes; a report with nothing withheld stays on the page
+meanwhile. The decoder judges each section by itself. It refuses `roleSalaries` beside withheld roles or pay, and
+`skills` beside withheld roles.
 
 ## Read career-page tracking
 

@@ -2,9 +2,9 @@
 import { expect, test } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { company, job, mockApi, session } from './api-fixture.mjs';
+import { access, company, job, mockApi, session } from './api-fixture.mjs';
 import { emptySampleCompanyReport, fullCompanyReport, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport,
-  shortHistoryCompanyReport, staleCompanyReport, staleCoveredCompanyReport, unavailableSampleCompanyReport } from './company-report-fixture.mjs';
+  shortHistoryCompanyReport, staleCompanyReport, staleCoveredCompanyReport, thinCompanyReport, unavailableSampleCompanyReport } from './company-report-fixture.mjs';
 
 const DESKTOP = { width: 1411, height: 900 }, PHONE = { width: 390, height: 844 };
 
@@ -207,6 +207,32 @@ for (const viewport of [DESKTOP, PHONE]) {
         await expect(titles).toHaveText(['Librarian 4']);
       });
     }
+
+    test('withheld breakdowns say why in every language, and full access reads the report again', async ({ page }) => {
+      const errors = await openReport(page, thinCompanyReport('library'));
+      const roles = page.getByRole('region', { name: 'Where the demand is.' }), reason = 'Fewer than 5 recent listings. Full access shows this breakdown.';
+      await expect(roles.locator('.report-empty')).toHaveText(reason);
+      await expect(roles.locator('.report-levels li')).toHaveText(['Fewer than 5 recent listings.']);
+      await expect(page.getByRole('region', { name: 'Where the roles are.' })).toContainText(reason);
+      await expect(page.getByRole('region', { name: 'Where the roles are.' })).not.toContainText(/unknown/i);
+      await expect(page.getByRole('region', { name: 'Worth a closer look.' })).toContainText(reason);
+      await expect(metric(page, 0)).toHaveText('SALARY DISCLOSURE50%2 / 4 listings report pay');
+      for (const index of [1, 2]) await expect(metric(page, index)).toContainText('—Fewer than 5 recent listings.');
+      for (const [locale, text] of [['de', 'Mit vollem Zugang'], ['fr', 'L’accès complet'], ['it', 'L’accesso completo'], ['es', 'El acceso completo']]) {
+        await page.goto(`/${locale}/companies/library`);
+        await expect(page.locator('.report-roles .report-empty')).toContainText(text); expect(await noOverflow(page)).toBe(true);
+      }
+      await capture(page, `report-thin-${width}`);
+      // The page can read the report before it knows its reader.
+      const known = Promise.withResolvers(), reads = [];
+      await mockApi(page, { 'GET /session': async () => { await known.promise; return session({ access: access.plus }); },
+        'GET /companies/library/report': () => { reads.push(1); return reads.length === 1 ? thinCompanyReport('library') : fullCompanyReport('library'); } });
+      await page.goto('/companies/library');
+      // Until then nothing tells a reader who has full access to get it.
+      await expect(roles.locator('.report-empty')).toHaveText('Fewer than 5 recent listings.'); await expect(page.locator('#company-page')).not.toContainText('Full access'); known.resolve();
+      await expect(roles.locator('.report-role-row')).toHaveText(['01Software Engineering3', '02Data & AI2']); await expect(page.locator('#company-page')).not.toContainText('Fewer than');
+      expect(reads).toHaveLength(2); expect(errors).toEqual([]);
+    });
 
     test('a pending report shows the first-report block and no figures', async ({ page }) => {
       const errors = await openReport(page, pendingCompanyReport('library'));
