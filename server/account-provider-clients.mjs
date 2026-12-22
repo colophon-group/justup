@@ -2,6 +2,7 @@
 // delivery, Stripe test isolation or raw-body webhook signature verification.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import site from '../deploy/frontend/site.json' with { type: 'json' };
+import { stripeChargeId } from './stripe-billing-protocol.mjs';
 
 export const STRIPE_API_VERSION='2026-10-28.endive';
 // A full or restricted key of a sandbox. Live keys never match.
@@ -162,7 +163,7 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     async retrievePrice(id,options){requireId(id,'price');return owned(await request(`prices/${id}`,options),'price',id);},
     async retrieveCustomer(id,options){requireId(id,'cus');return owned(await request(`customers/${id}`,options),'customer',id);},
     async retrievePaymentIntent(id,options){requireId(id,'pi');return owned(await request(`payment_intents/${id}`,options),'payment_intent',id);},
-    async retrieveCharge(id,options){requireId(id,'ch');return owned(await request(`charges/${id}`,options),'charge',id);},
+    async retrieveCharge(id,options){if(!stripeChargeId(id))throw failure('invalid_input',400);return owned(await request(`charges/${id}`,options),'charge',id);},
     async retrieveCheckout(id,options){requireId(id,'cs_test');return owned(await request(`checkout/sessions/${id}`,options),'checkout.session',id);},
     async retrievePortalConfiguration(id,options){requireId(id,'bpc');return owned(await request(`billing_portal/configurations/${id}`,options),'billing_portal.configuration',id);},
     async createCustomer(billingReference,options){
@@ -186,6 +187,9 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     /** Lets the paid period run out without another charge, or (`renews`) takes that back. */
     async setRenewal(id,renews,options){requireId(id,'sub');const result=owned(await request(`subscriptions/${id}`,{...optionsFor(options,{cancel_at_period_end:String(!renews)}),method:'POST'}),'subscription',id);
       if(result.cancel_at_period_end!==!renews)throw failure();return result;},
+    /** Lets only cards pay the invoices of a subscription from now on. */
+    async setCardsOnly(id,options){requireId(id,'sub');const result=owned(await request(`subscriptions/${id}`,{...optionsFor(options,{'payment_settings[payment_method_types][0]':'card'}),method:'POST'}),'subscription',id);
+      if(result.payment_settings?.payment_method_types?.join()!=='card')throw failure();return result;},
     /** One customer's subscriptions that can still charge. */
     async listLiveSubscriptions(customerId,options){requireId(customerId,'cus');const value=await listAll(`subscriptions?customer=${customerId}`,CUSTOMER_LIST,options);return {...value,data:value.data.filter(canCharge)};},
     /** One customer's checkout sessions that can still be paid. */

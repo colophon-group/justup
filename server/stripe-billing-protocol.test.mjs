@@ -61,7 +61,8 @@ test('webhook references ignore event time and owner metadata and reject cross-a
   const disputed=(id,charge='ch_Paid')=>stripeEventReference({...value,type:'charge.dispute.created',data:{object:{id,object:'dispute',livemode:false,charge}}},{accountId:'acct_Sandbox'});
   // Stripe sends `du_`. Nothing reads the ID of a dispute, so its form does not matter.
   for(const id of ['du_Dispute','dp_Dispute'])assert.deepEqual(disputed(id),{customerId:null,chargeId:'ch_Paid'});
-  for(const charge of [null,'ch_../Other','pi_Paid'])assert.throws(()=>disputed('du_Dispute',charge),{code:'billing_evidence_invalid'});
+  assert.deepEqual(disputed('du_Dispute','py_Paid'),{customerId:null,chargeId:'py_Paid'});
+  for(const charge of [null,7,'','ch_../Other','pi_Paid',{id:null},`ch_${'x'.repeat(200)}`])assert.deepEqual(disputed('du_Dispute',charge),{customerId:null,chargeId:null});
 });
 
 test('hosted URLs and checkout fields cannot redirect to arbitrary or live sessions',()=>{
