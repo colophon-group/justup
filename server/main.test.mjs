@@ -52,6 +52,22 @@ test('health/version expose fixed identity and explicitly unavailable runner', a
   assert.equal(version.buildIdentity, 'build-a'); assert.equal(version.schemaVersion,SCHEMA_VERSION); assert.equal(version.importGeneration, null);
 });
 
+test('health shows and the log names a failing cleanup and a halted provider while the site stays open', async (t) => {
+  let used = null;
+  const events = [], application = await createApplication({ config: { allowedOrigin: 'https://preview.example', paidProviders: () => used }, authFactory: () => ({ session: () => null, cleanup() {} }),
+    serviceFactories: [() => ({ name: 'searches', cleanup() { throw new Error('private words'); } })], report: (event) => events.push(event), now: () => Date.parse('2026-12-22T12:00:00Z') });
+  await new Promise((r) => application.server.listen(0, '127.0.0.1', r));
+  t.after(async () => { application.server.closeAllConnections(); await application.close(); });
+  const health = async () => { const reply = await fetch(`http://127.0.0.1:${application.server.address().port}/api/v1/health`), text = await reply.text(); assert.doesNotMatch(text, /private words/); return { status: reply.status, ...JSON.parse(text) }; };
+  const before = await health(); assert.equal(before.status, 200); assert.equal(before.ready, true);
+  assert.deepEqual(before.maintenance, { ok: false }); assert.deepEqual(before.spend, { ok: true });
+  assert.deepEqual(events.map(({ event, service }) => [event, service]), [['maintenance_failed', 'searches']]);
+  createSpendLedger({ db: application.store.db, now: () => Date.parse('2026-12-22T11:00:00Z') }).halt('anthropic', 'provider_limit');
+  const after = await health(); assert.equal(after.status, 200); assert.equal(after.ready, true);
+  assert.deepEqual(after.spend, { ok: false });
+  used = ['typesafe']; assert.deepEqual((await health()).spend, { ok: true }, 'the runner does not use this provider'); used = ['typesafe', 'anthropic']; assert.deepEqual((await health()).spend, { ok: false });
+});
+
 test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects unsafe setup', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-shared-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'application.sqlite'), oldMask = process.umask(0o007);

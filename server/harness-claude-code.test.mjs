@@ -105,8 +105,9 @@ test('the environment holds only the allowlisted variables', async (t) => {
   const { adapter, call } = adapterFor(t, { events: success() });
   await adapter.execute(request());
   const { env } = call();
-  // The OS may add its own entries to a child's environment; none come from the runner.
-  const ours = Object.keys(env).filter((key) => !['__CF_USER_TEXT_ENCODING'].includes(key)).sort();
+  // The OS and the block on other machines (scripts/stay-local.mjs) add entries to a child's environment; none come from the runner.
+  assert.equal(env.NODE_OPTIONS, globalThis[Symbol.for('justup.stay-local')]?.option);
+  const ours = Object.keys(env).filter((key) => !['__CF_USER_TEXT_ENCODING', 'NODE_OPTIONS', 'JUSTUP_STAY_LOCAL'].includes(key)).sort();
   assert.deepEqual(ours, ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS', 'CLAUDE_CODE_MAX_RETRIES',
     'CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION', 'CLAUDE_CONFIG_DIR', 'DISABLE_ERROR_REPORTING', 'DISABLE_TELEMETRY', 'DISABLE_UPDATES', 'HOME', 'LANG', 'PATH', 'TMPDIR']);
   assert.equal(env.ANTHROPIC_API_KEY, KEY); assert.equal(env.PATH, '/usr/bin:/bin'); assert.equal(env.HOME, env.CLAUDE_CONFIG_DIR);

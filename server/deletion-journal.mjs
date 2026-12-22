@@ -4,6 +4,7 @@ import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, ls
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { refusal } from './database.mjs';
+import { locked } from './maintenance.mjs';
 import { problem, transaction } from './store.mjs';
 
 // Backups expire at this age, and so does an entry: every backup older than it is gone.
@@ -155,6 +156,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     setImmediate(() => { try { settle(); } catch (error) { setWorking(false, error); /* The next deletion, maintenance or startup settles it. */ } });
   }
 
+  // Passes a held write lock on to the caller: it says nothing about the journal.
   function maintain() {
     try {
       settle();
@@ -166,7 +168,10 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
         end = null;
       });
       setWorking(true);
-    } catch (error) { setWorking(false, error); }
+    } catch (error) {
+      if (locked(error)) throw error;
+      setWorking(false, error);
+    }
   }
 
   transaction(db, () => {

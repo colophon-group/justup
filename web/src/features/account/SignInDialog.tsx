@@ -26,7 +26,8 @@ export interface SignInDialogProps {
   onResume: () => void;
   /** Runs before the code is confirmed, while the visitor still owns their workspace. */
   onBeforeAuthenticate?: ((signal: AbortSignal) => Promise<void>) | undefined;
-  onSessionRefresh: () => Promise<unknown>;
+  /** The server accepted the code sent to this address: closes the dialog and reads the new session. */
+  onSignedIn: (email: string) => Promise<void>;
   onAuthenticationRecovery: (email: string) => Promise<void>;
 }
 
@@ -35,7 +36,7 @@ const STEP_MARK = 'signInCodeStep';
 const stepMarked = () => (history.state as Record<string, unknown> | null)?.[STEP_MARK] === true;
 const markStep = (shown: boolean) => { if (stepMarked() !== shown) history.replaceState({ ...history.state, [STEP_MARK]: shown }, ''); };
 
-export function SignInDialog({ client, session, open, reason, onClose, onResume, onBeforeAuthenticate, onSessionRefresh, onAuthenticationRecovery }: SignInDialogProps) {
+export function SignInDialog({ client, session, open, reason, onClose, onResume, onBeforeAuthenticate, onSignedIn, onAuthenticationRecovery }: SignInDialogProps) {
   const { t, notice, locale } = useInterfaceLocale();
   const suspended = useDialogSuspended();
   const [email, setEmail] = useState('');
@@ -92,8 +93,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
       codeSent = true;
       await client.signIn(code, action.signal);
       if (!action.valid()) return;
-      onClose();
-      await onSessionRefresh();
+      await onSignedIn(codeFor);
     } catch (error) {
       if (codeSent && action.valid() && maybeDone(error)) {
         // The code may have been used although the reply was lost. Read the

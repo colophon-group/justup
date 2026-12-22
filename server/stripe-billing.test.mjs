@@ -248,6 +248,15 @@ test('deletion goes on to the subscription a reader started while the session wa
   assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.subscription.status,'canceled');
 });
 
+test('a failing billing cleanup stops neither another account nor its deletion',async t=>{
+  const f=await fixture(t);f.start();await f.work();f.advance(2*86_400_000);
+  f.app.store.db.exec("CREATE TRIGGER keep_url BEFORE UPDATE OF url ON justup_billing_operations BEGIN SELECT raise(ABORT,'synthetic damage'); END");
+  assert.throws(()=>f.api.cleanup(),/synthetic damage/);
+  const other=f.app.auth.signIn({email:'unrelated@example.test'});
+  assert.equal(f.api.handleBilling(f.ctx(undefined,'/account/billing','GET',other)).status,200);
+  assert.deepEqual(await f.app.auth.deleteAccount(other.token),{deleted:true});
+});
+
 test('account deletion keeps all data until termination, then erases every owned billing and redemption row',async t=>{
   const f=await fixture(t);f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});
@@ -888,9 +897,11 @@ async function renewal(f,failed){f.advance(f.end()-f.now()+60_000);f.renew('draf
 for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['refunded','expired']])test(`a restored paid subscription waits for Stripe and follows it when ${outcome}`,async t=>{
   const f=await subscriber(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');
   f.app.store.db.prepare('VACUUM INTO ?').run(restored);if(outcome==='refunded')Object.assign(f.state.charge,{amount_refunded:100,refunded:true});else f.state.subscription.status=outcome;
-  assert.equal((await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).subscriptionsPaused,1);
+  const prepared=await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});assert.equal(prepared.subscriptionsPaused,1);
   settleRestored(restored);f.config.dbPath=restored;await f.reopen();assert.equal(f.access().kind,'pending');assert.equal(f.access().fullAccess,false);
-  assert.equal(await f.settle(),1);assert.equal(f.access().kind,expected);assert.deepEqual(f.events,[]);
+  assert.equal(await f.settle(),1);assert.equal(f.access().kind,expected);
+  // The restored database also keeps the paid model providers off, which the log says once each, and nothing else.
+  assert.deepEqual(f.events.map(({event,provider,reason})=>[event,provider,reason]).sort(),prepared.spendHalted.map(provider=>['provider_halted',provider,'restored_database']).sort());
 });
 
 test('an account whose check keeps failing is told to the operator once, and stays paused after a restore',async t=>{
@@ -955,7 +966,7 @@ test('a deletion the backup had begun is finished after the restore, and ends a 
   try{assert.deepEqual(await checkRestoredBilling({db:store.db,client:f.client,now:f.now}),{customersLinked:0,subscriptionsLinked:0,unmatchedSubscriptions:[],unmatchedCustomers:[]});}finally{store.close();}
   f.config.dbPath=restored;await f.reopen();f.state.calls.length=0;for(let minute=0;minute<5;minute++){await f.settle();f.api.cleanup();f.advance(60_000);}
   assert.equal(f.state.subscription.status,'canceled');assert.equal(f.state.calls.filter(call=>call==='subscription-cancel').length,1);
-  assert.deepEqual(f.events,[{event:'payment_during_deletion',accountId:f.owner.account.id,subscriptionId:'sub_Owner'}]);
+  assert.deepEqual(f.events.filter(({event})=>event!=='provider_halted'),[{event:'payment_during_deletion',accountId:f.owner.account.id,subscriptionId:'sub_Owner'}]);
   await f.reopen();assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM auth_accounts').get().n,0);
 });
 

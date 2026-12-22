@@ -20,7 +20,7 @@ const UNIT = /^deploy\/(?:[^/]+\/)+([^/]+\.(?:service|timer|slice|socket|mount))
 const HOST_FILE = /^deploy\/host\/(justup[^/]*)$/u;
 // What runs on the host. The archive holds these modules, everything they reach and nothing else.
 export const ENTRY_POINTS = [
-  'server/main.mjs', 'server/runner.mjs', 'server/ingest.mjs',
+  'server/main.mjs', 'server/runner.mjs', 'server/ingest.mjs', 'deploy/host/alert.mjs',
   // Operator commands on the application database.
   'server/product-records-cli.mjs', 'scripts/company-requests/setup.mjs', 'scripts/hiring-wire/enqueue.mjs', 'scripts/hiring-wire/check-snapshot.mjs',
 ];
