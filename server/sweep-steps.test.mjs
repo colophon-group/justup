@@ -170,6 +170,22 @@ test('an accepted loss whose run ends early is recorded by the repeat with the f
   }
 });
 
+test('what a run closed before it ended early is no loss to the run after the next one either', async (t) => {
+  const start = Date.parse('2026-11-01T12:00:00Z');
+  // The run without the flag completes the accepted one that ended.
+  for (const [size, ...runs] of [[2000, [1620, { ends: 2 }], [1330], [1330], [1330]], [1000, [600, { ends: 2, acceptedDrop: 400 }], [600], [600], [590]]]) {
+    const f = importer(t, Array.from({ length: size }, (_, index) => sourceDocument(`job-${index}`, start - DAY_MS - index * 1000)), start);
+    assert.equal((await f.run()).result, size);
+    for (const [index, [count, options]] of runs.entries()) {
+      f.set(start + (index + 1) * HOUR); f.source.jobs.splice(count);
+      assert.equal((await f.run(options)).result, options ? 'ended_early' : count, `run ${index + 2} of ${size}`);
+    }
+    assert.equal(f.store.latestSweep().drop_accepted, 0);
+    // The day still counts from the postings that are left.
+    f.set(start + 6 * HOUR); f.source.jobs.splice(Math.round(size * 0.4)); assert.equal((await f.run()).result, 'sweep_incomplete');
+  }
+});
+
 test('the number a guard expects counts every posting once, whatever unfinished sweeps did to it', (t) => {
   const store = openStore(); t.after(() => store.close());
   const at = WINDOW_AT, job = (id, age) => ({ ...generatedJobs(1, 1, seededRandom(1))[0], id, firstObserved: iso(at - age) });

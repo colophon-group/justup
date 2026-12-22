@@ -50,7 +50,6 @@ sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=j
 
 That number does not count as lost; a larger loss is refused by the same two rules, so the run does not accept a source that answers with much less by then.
 The flag applies to that run only. Do not add it to the unit. If the run ends before it succeeds, repeat it with the flag.
-If the hourly run came first and completed it, later runs can fail with `sweep_incomplete` again: then run it once more with the flag.
 
 ## When the database is nearly full
 

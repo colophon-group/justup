@@ -133,7 +133,7 @@ const DAY_LOSS_SHARE = 0.25;
 // A sweep is staged in this connection's temporary database: a file SQLite
 // deletes when the connection closes. It takes no lock on the application
 // database, adds nothing to its WAL, and keeps memory independent of the window.
-const DROP_STAGES = ['swept_jobs', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_off', 'sweep_expired', 'sweep_restamped', 'sweep_unused', 'sweep_step']
+const DROP_STAGES = ['swept_jobs', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_off', 'sweep_expired', 'sweep_restamped', 'sweep_unused', 'sweep_closed_before', 'sweep_step']
   .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join('');
 
 export function openStore(path = ':memory:', { sharedState = false } = {}) {
@@ -169,7 +169,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       drop_accepted INTEGER NOT NULL DEFAULT 0 CHECK (drop_accepted IN (0,1)),
       -- 1 for the run that filled an empty store: its postings were there from the start, not new that day.
       baseline INTEGER NOT NULL DEFAULT 0 CHECK (baseline IN (0,1)),
-      -- How many of its postings a later sweep deleted by age before that sweep, or one that ended early, had succeeded.
+      -- How many of its postings no longer count for the loss of a day: a later sweep deleted them by age, or one that ended early found them closed.
       expired INTEGER NOT NULL DEFAULT 0,
       CHECK ((status = 'succeeded') = (generation IS NOT NULL AND error IS NULL))
     ) STRICT;
@@ -387,8 +387,13 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       db.exec(`CREATE TEMP TABLE sweep_unused AS ${UNUSED_SETS}`);
       const dropSets = db.prepare('DELETE FROM justup_value_sets WHERE id IN (SELECT id FROM sweep_unused WHERE rowid>? AND rowid<=?)');
       yield* inSteps(count('sweep_unused'), (from, to) => dropSets.run(from, to));
+      // What sweeps that ended early closed since the last run was no loss to this one, and stays none for the next.
+      db.exec(`CREATE TEMP TABLE sweep_closed_before AS SELECT first_listed_at,count(*) AS n FROM justup_jobs j WHERE closed_observed_at>${last}
+        AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id) GROUP BY 1`);
       const generation = randomUUID();
       step(() => {
+        db.prepare(`UPDATE justup_ingest_runs AS r SET expired=expired+coalesce((SELECT sum(n) FROM sweep_closed_before WHERE first_listed_at<=r.finished_at),0)
+          WHERE r.status='succeeded' AND r.finished_at>=?`).run(last - DAY_MS);
         db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,answer_ms_median,answer_ms_max,drop_accepted,baseline)
           VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
           newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, answerMs?.median ?? null, answerMs?.max ?? null, acceptedDrop && dropNeeded ? 1 : 0, baseline ? 1 : 0);

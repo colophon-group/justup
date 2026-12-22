@@ -113,8 +113,8 @@ Each step is a short transaction. It treats its postings completely, [search row
 sees every posting whole, some already as in this run and some still as in the last one. A step takes as many records as
 fit in about 100 ms, at most 5,000, and the run pauses after it for as long as it took, at least 100 ms, so that the API and the runner get the write lock.
 
-A run that ends in the middle leaves its finished steps. The next run compares again and writes what is still different; its `new` then does not
-count what the earlier one had already stored. A run that started before another run ended, or that is overtaken by a later one while it
+A run that ends in the middle leaves its finished steps. The next run compares again and writes what is still different; its `new` and `closed` then
+count only what was left to write. A run that started before another run ended, or that is overtaken by a later one while it
 writes, stops with `stale_import`. A company report computed during the steps can count postings of both runs; it is replaced after the next successful run.
 
 A posting that did not change is not written, so observation times are not stored per posting: the run record holds
