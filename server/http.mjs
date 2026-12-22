@@ -121,6 +121,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const visitorHint = seed => digest(`visitor-owner:${seed}`);
   const csrf = (token, guestToken) => digest(token ? `session:${token}` : `guest:${guestToken}`);
   const cookie = (name, value, expiresAt) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${insecure ? '' : '; Secure'}; Max-Age=${Math.max(0, Math.floor((expiresAt - now()) / 1000))}`;
+  // Makes this browser known for the account: `cookies` for the reply. An account that is being deleted leaves no trace.
+  function rememberBrowser(account) {
+    const known = billing?.deletionConfirmed(account.id) ? null : personCheck?.known.issue(account.email) ?? null;
+    return { token: known?.token, cookies: known ? [cookie(knownCookie, known.token, known.expiresAt)] : [] };
+  }
   const limit = createRateLimiter({ ceilings: config.rateLimits, keyOf: digest, now });
   function capabilities(locale) {
     const result = { search: false, aiMatching: false, companyRequests: false, hiringWire: false };
@@ -254,11 +259,10 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const result = auth.signIn(proof, { consume: proof.consume, beforeCreate: () => limit(network, 'signup'), previousToken: sessionToken, afterAuthenticated });
         const signedIn=auth.session(result.token);
         if(result.created)try{productRecords?.observe({ownerId:signedIn.account.id,event:'account_registered',key:'registration',viewer:signedIn,locale:interfaceLocale,outcome:'accepted'});}catch{}
-        // An account that is being deleted leaves no trace in the browser, also after another sign-in.
-        const known = billing?.deletionConfirmed(signedIn.account.id) ? null : personCheck?.known.issue(signedIn.account.email) ?? null;
-        res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known ? [cookie(knownCookie, known.token, known.expiresAt)] : [],
+        const known = rememberBrowser(signedIn.account);
+        res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known.cookies,
           ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
-        return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known?.token,check:browser.check}),visitorHandoff});
+        return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known.token,check:browser.check}),visitorHandoff});
       }
       // Signing out and deleting the account stay possible while processing is closed.
       if(viewer&&mutation&&method!=='DELETE'&&!['/session/logout','/account/deletion-code'].includes(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}

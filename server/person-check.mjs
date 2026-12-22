@@ -19,8 +19,8 @@ function read(header) {
 
 // `config.personCheck` stands in for the Worker where there is none, in the local run and in tests: {siteKey,answer}, where
 // `answer(token, hostname)` gives what the Worker would pass on. The deployed API has an ingress secret and never uses it.
-export function createPersonCheck({ config = {}, now = Date.now, report = () => {} }) {
-  const known = createKnownBrowsers({ key: config.signInCodeKey, now }), standIn = config.trustedIngressSecret === undefined ? config.personCheck : undefined;
+export function createPersonCheck({ config = {}, now = Date.now, report = () => {}, browserSecret = () => null }) {
+  const known = createKnownBrowsers({ key: config.signInCodeKey, now, secretOf: browserSecret }), standIn = config.trustedIngressSecret === undefined ? config.personCheck : undefined;
   const hostname = new URL(config.allowedOrigin ?? 'https://preview.justup.work').hostname;
   const reported = new Map(), spent = new Map();
   let fault = null;

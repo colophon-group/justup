@@ -37,7 +37,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const visitorAvailability=()=>available()&&Object.values(policyScopes(config)).some(p=>p.reviewed);
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
   services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
-  services.push(createPersonCheck({config,now,report}));
+  services.push(createPersonCheck({config,now,report,browserSecret:email=>auth.browserSecret(email)}));
   const terms=createTermsAcceptance({db:store.db,config,now});
   const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,terms,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
