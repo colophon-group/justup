@@ -100,17 +100,19 @@ Entry times never run backwards. The API writes `deletion_journal_clock_behind` 
 
 ### Operate backups
 
+The [host files](../deploy/host/README.md#backups) take, check, sign and expire the backups of the deployed site.
+
 - Delete each backup, on and off the host, seven days after it was taken.
 - Copy the journal off the host more often than the backups, and always right after taking a backup: a journal copy older than the newest deletion in a backup cannot prepare that backup. A restore after losing the host repeats only the deletions in the latest copy.
 
 Restore in this order:
 
-1. Stop the API, the queue runner and the hourly job ingest with its timer. No deletion may follow the journal copy, and nothing may write while the file is replaced.
-2. After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH`. It must be a regular file with one link, owned by the API user, with mode `0600`. On the same host, keep the journal that is there. Without a journal that covers it, a backup cannot be restored.
+1. Stop the API, the queue runner, the hourly job ingest and the backup, the last two with their timers. No deletion may follow the journal copy, and nothing may write while the file is replaced.
+2. After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH`. It must be a regular file with one link, owned by the API user, with mode `0600`, or `0640` in shared storage. On the same host, keep the journal that is there. Without a journal that covers it, a backup cannot be restored.
 3. Copy the backup to a separate file and prepare it as the API user with the command below. Read `journalLastEntryAt` in its output: deletions after that time are not in the journal copy. The command cannot see how many there were; after losing the host they come back.
 4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
 5. Compare the database with Stripe: `node server/restored-billing.mjs --check`, with the environment and configuration of the queue runner, which holds the Stripe key. The API does not start before this has completed. Keep the output, and handle what it lists as described below.
-6. Start the API, the queue runner and the ingest timer.
+6. Start the API, the queue runner and the timers of the ingest and the backup.
 7. Look up each account named in a `billing_check_unresolved` line in Stripe. `check_failures` in `justup_billing_accounts` counts the failures since its last successful check. Its paid access stays paused until a check succeeds.
 
 The comparison changes one thing at Stripe: it expires every open checkout, so that nobody can pay for a checkout this database does not know. It never charges, cancels or refunds. It then links a customer, and its one live subscription, to the account that holds the same `justup_reference`, and the check that the API queues after its start settles paid access. It prints `{restoredBilling:"checked",customersLinked,subscriptionsLinked,unmatchedSubscriptions:[{subscription,customer}],unmatchedCustomers}` with Stripe IDs only:
@@ -137,7 +139,7 @@ Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUS
 
 ### Prepare a restored database
 
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:11,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` says whether the services share the file through its group, as they share the live one. With `true` the file must lie in a directory with mode 2770, as `state/` has on the host; in any other, such as `/private`, the command refuses it. The command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:11,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
 
 ## Maintenance
 
