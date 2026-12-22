@@ -10,6 +10,8 @@ on:
       - reopened
       - synchronize
       - ready_for_review
+      # Cancels the run of a pull request that became a draft.
+      - converted_to_draft
   push:
     branches:
       - main
@@ -17,9 +19,15 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run. Each run on main has a group of its own.
+concurrency:
+  group: release-build-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   release-build:
     name: Build and verify release
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
