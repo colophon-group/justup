@@ -152,7 +152,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
   const db = new DatabaseSync(path);
   try {
     if (path !== ':memory:') applyStorageMode(path, mode);
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
+    // secure_delete overwrites deleted rows with zeros; truncateLog removes their older copies from the log.
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
     if (path !== ':memory:') for (const file of sidecars) applyStorageMode(file, mode, true);
     assertCurrentSchema(db, { allowEmpty: true });
   } catch (error) {
@@ -357,5 +358,14 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,found,error)
       VALUES ('failed',?,?,?,?)`).run(startedAt, finishedAt, found, error));
   }
-  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, close: () => db.close() };
+  // Writes the write-ahead log into the database file and empties it, so that no older copy of a deleted row stays
+  // there. It waits for no other process: false means that a reader or writer was in the way, or the log could not be cut.
+  function truncateLog() {
+    const { timeout } = db.prepare('PRAGMA busy_timeout').get();
+    try {
+      db.exec('PRAGMA busy_timeout = 0');
+      return db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy === 0;
+    } catch { return false; } finally { db.exec(`PRAGMA busy_timeout = ${timeout}`); }
+  }
+  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, truncateLog, close: () => db.close() };
 }
