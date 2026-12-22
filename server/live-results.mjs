@@ -14,9 +14,11 @@ const REFRESH_MS = 60_000;
 export function createLiveResultsService({ db, feed, intent, now = Date.now, config = {} } = {}) {
   if (!db || typeof intent?.snapshot !== 'function' || typeof intent.snapshotKey !== 'function' || typeof feed?.generation !== 'function') throw new TypeError('Canonical search snapshots are required.');
   const options = { pollMs: 1000, heartbeatMs: 15_000, lifetimeMs: 300_000, drainMs: 5000,
-    maxConnections: 128, maxAiConnections: 16, maxVisitorConnections: 96, maxVisitorConnectionsPerNetwork: 16, maxConnectionsPerOwner: 2, maxEventBytes: 1_048_576, ...config.liveResults };
+    maxConnections: 128, maxAiConnections: 16, maxVisitorConnections: 96, maxVisitorConnectionsPerNetwork: 16,
+    maxVisitorAiConnections: 8, maxVisitorAiConnectionsPerNetwork: 4, maxConnectionsPerOwner: 2, maxEventBytes: 1_048_576, ...config.liveResults };
   const bounds = { pollMs: [10, 5000], heartbeatMs: [20, 30_000], lifetimeMs: [100, 600_000],
-    drainMs: [20, 10_000], maxConnections: [1, 1024], maxAiConnections: [1, 32], maxVisitorConnections: [1, 1024], maxVisitorConnectionsPerNetwork: [1, 1024], maxConnectionsPerOwner: [1, 2], maxEventBytes: [1024, 1_048_576] };
+    drainMs: [20, 10_000], maxConnections: [1, 1024], maxAiConnections: [1, 32], maxVisitorConnections: [1, 1024], maxVisitorConnectionsPerNetwork: [1, 1024],
+    maxVisitorAiConnections: [1, 32], maxVisitorAiConnectionsPerNetwork: [1, 32], maxConnectionsPerOwner: [1, 2], maxEventBytes: [1024, 1_048_576] };
   for (const [name, [min, max]] of Object.entries(bounds)) if (!Number.isSafeInteger(options[name]) || options[name] < min || options[name] > max) throw new TypeError('Invalid live result bounds.');
   const connections = new Set(), identities = new Map(), cache = new Map();
   let timer = null, polling = false, closed = false;
@@ -130,11 +132,14 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
     if (accepted.revision !== revision) throw problem('revision_conflict',409);
     // A snapshot of an AI search reads the whole window, so few of them run at once. Signed-out readers
     // leave places for accounts, and no owner and no network of signed-out readers takes all of theirs.
-    const visitor = Boolean(viewer.visitor), ai = accepted.ai === 1, open = (test) => [...connections].filter(test).length;
-    if (connections.size >= options.maxConnections || ai && open(c => c.ai) >= options.maxAiConnections
-        || visitor && open(c => c.visitor) >= options.maxVisitorConnections
-        || open(c => c.ownerId === ownerId) >= options.maxConnectionsPerOwner
-        || visitor && networkKey !== null && open(c => c.visitor && c.networkKey === networkKey) >= options.maxVisitorConnectionsPerNetwork) throw problem('rate_limit', 429);
+    // Both hold for all places and again for those of AI searches.
+    const visitor = Boolean(viewer.visitor), ai = accepted.ai === 1, others = [...connections];
+    const full = (places, visitorPlaces, networkPlaces, taken) => taken.length >= places
+      || visitor && taken.filter(c => c.visitor).length >= visitorPlaces
+      || visitor && networkKey !== null && taken.filter(c => c.visitor && c.networkKey === networkKey).length >= networkPlaces;
+    if (others.filter(c => c.ownerId === ownerId).length >= options.maxConnectionsPerOwner
+        || full(options.maxConnections, options.maxVisitorConnections, options.maxVisitorConnectionsPerNetwork, others)
+        || ai && full(options.maxAiConnections, options.maxVisitorAiConnections, options.maxVisitorAiConnectionsPerNetwork, others.filter(c => c.ai))) throw problem('rate_limit', 429);
     const connection = { req, res, readAuthority, authorityKey, ownerId, visitor, ai, networkKey, searchId, revision,
       revisionKey: JSON.stringify([[searchId, revision]]), lastEventId, openedAt: now(), lastWrite: now(),
       blocked: false, access: accessKey(viewer), fingerprint: null };

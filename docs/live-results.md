@@ -75,6 +75,8 @@ The settings in `config.liveResults` limit how many streams are open at once:
 | `maxAiConnections` | 16 | Streams of searches with an AI condition, whose snapshots read the whole window |
 | `maxVisitorConnections` | 96 | Streams of signed-out readers |
 | `maxVisitorConnectionsPerNetwork` | 16 | Streams of signed-out readers from one client network |
+| `maxVisitorAiConnections` | 8 | Streams of signed-out readers of searches with an AI condition |
+| `maxVisitorAiConnectionsPerNetwork` | 4 | The same from one client network |
 | `maxConnectionsPerOwner` | 2 | Streams of one account or visitor |
 
 A stream over a limit is refused with 429. The reader then sees the ordinary list with "Check for new positions" and no error. That check replaces the list, so withdrawn positions leave and new ones appear without the New mark, and it tries the stream again. The page also retries by itself without changing the text, eight times within 36 seconds and then once a minute, and turns live when a place is free.
