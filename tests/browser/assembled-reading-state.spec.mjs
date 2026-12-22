@@ -202,6 +202,7 @@ test('a stale same-choice success reconciles another session’s invalidated fol
 
 test('accepted known-company requests refresh shared follows and searches while preserving explicit unfollow', async ({ page }) => {
   await runtime.close(); runtime = await startVisitorRuntime({ knownCompanyRequests: true });
+  runtime.app.feed.ensureCompanySetup('assembled'); // Still being set up, so its priority can be requested.
   await page.goto(runtime.origin); await login(page); await page.locator('#followed-only').check();
   await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
   await expect(page.locator('#search-status')).toContainText('Search saved.');
@@ -210,7 +211,7 @@ test('accepted known-company requests refresh shared follows and searches while 
     await company(page); await page.getByRole('link', { name: 'Request a company +', exact: true }).click();
     await page.locator('#request-query').fill('Assembled Company'); await page.locator('#request-scope').fill(scope);
     await page.locator('#request-form button[type=submit]').click();
-    await page.locator('#accept-company').click(); await expect(page.locator('#request-page')).toContainText('On the record.');
+    await page.locator('#accept-company').click(); await expect(page.locator('#request-page')).toContainText('Assembled Company is in the catalogue.');
     await company(page); await page.locator('[data-company="assembled"] .company-name').click();
   };
   await requestCompany('First known-company scope');
@@ -229,6 +230,7 @@ test('accepted known-company requests refresh shared follows and searches while 
 test('a company monitoring update survives reload and links to positions for that company', async ({page}) => {
   await runtime.close();
   runtime = await startVisitorRuntime({knownCompanyRequests:true});
+  runtime.app.feed.ensureCompanySetup('assembled');
   secondCompany();
   await page.goto(runtime.origin + '/#request');
   await login(page);

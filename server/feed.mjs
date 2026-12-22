@@ -170,14 +170,16 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     return companyPage({...options,privateScope:{ownerId,view,companyIds}});
   }
   const companyJob=id=>db.prepare('SELECT data_json FROM justup_jobs WHERE company_id=? OR company_id IN (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) ORDER BY first_seen_at DESC, id ASC LIMIT 1').get(id,id);
-  // A company being added answers its requesters only (ownerId). Everyone else gets the answer for a company that does not exist.
-  function company(id,{ownerId=null}={}) {
+  function listedCompany(id) {
     id=canonicalId(id);
     const row=companyJob(id);
     if(row)return companyDto(JSON.parse(row.data_json));
     const published=requests.published(id);
-    if(published)return {...published,setup:setup.publicSnapshot(id)};
-    const own=requests.privateTo(ownerId,id);
+    return published&&{...published,setup:setup.publicSnapshot(id)};
+  }
+  // A company being added answers its requesters only (ownerId). Everyone else gets the answer for a company that does not exist.
+  function company(id,{ownerId=null}={}) {
+    const own=listedCompany(id)??requests.privateTo(ownerId,canonicalId(id));
     if(!own)throw problem('not_found',404,'Not found.');
     return own;
   }
@@ -196,5 +198,5 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     return requests.join(candidate);
   }
   const companyPositions = (id, options) => list(options,company(id));
-  return { list, companies, accountCompanies, company, companyPositions, requestCompany,beingAdded,withdrawRequest,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { list, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded,withdrawRequest,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }

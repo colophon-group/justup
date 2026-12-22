@@ -38,7 +38,7 @@ export function CompanyRequestUpdates({client, owner, active, latest, monitoring
   const at = useMonitoringClock(visible.map(item => item.setup), active ? monitoringClock : null);
 
   if (!active || !owner || (!visible.length && !current?.failed)) return null;
-  return <section aria-label={t('Your company requests')}>
+  return <section className="request-updates" aria-label={t('Your company requests')}>
     <h2>{t('Your company requests')}</h2>
     <ul>{visible.map(item => {
       const url = pageHref('company', locale, item.companyId);

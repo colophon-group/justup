@@ -9,6 +9,7 @@ import { AccountButton, AccountControls, DEFAULT_SIGN_IN_REASON } from "../featu
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
+import type { CatalogueView } from "../features/companies/presentation.ts";
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
 import { MembershipPage } from "../features/account/MembershipPage.tsx";
 import { SearchWorkspace } from "../features/search/SearchWorkspace.tsx";
@@ -58,6 +59,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const [companyPrefill, setCompanyPrefill] =
     useState<CompanyRequestPrefill | null>(null);
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
+  const [catalogueView, setCatalogueView] = useState<CatalogueView | null>(null);
+  const trackRequests = useCallback(() => setCatalogueView("requested"), []);
+  const catalogueViewOpened = useCallback(() => setCatalogueView(null), []);
 
   const [dialog, setDialog] = useState<AccountDialog>(null),
     [signInReason, setSignInReason] = useState(DEFAULT_SIGN_IN_REASON);
@@ -358,6 +362,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             session={session}
             onSignIn={openSignIn}
             onCompanyRequest={requestCompany}
+            openView={catalogueView}
+            onViewOpened={catalogueViewOpened}
             active={route.page === "companies" && publicPage?.outcome !== "unavailable"}
             initialCompanies={publicPage?.companies}
             initialCatalogue={publicPage?.catalogue}
@@ -390,6 +396,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             accountEpoch={epoch}
             prefill={companyPrefill}
             onPrefillConsumed={consumePrefill}
+            onTrackRequests={trackRequests}
           /> : null}
           {route.page === "membership" ? <MembershipPage
             key={`membership-${epoch}`}

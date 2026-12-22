@@ -215,6 +215,7 @@ test('the reading-state check verifies real persisted choices after fresh sign-i
   await expect(page.locator('[data-job="language-fr"]')).toBeVisible();
   const [search] = (await read('/api/v1/searches')).json.items;
   const reading = await exerciseReadingState(page, read, search, 'https://example.org/careers/1');
+  runtime.app.feed.ensureCompanySetup('assembled'); // Still being set up, so its priority can be requested.
   await page.goto(runtime.origin + '/#request');
   await page.locator('#request-query').fill('Assembled Company');
   await page.locator('#request-form button[type=submit]').click();

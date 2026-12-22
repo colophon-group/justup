@@ -166,10 +166,12 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     const beingAdded=found.status==='accepted'&&companyId!==null&&feed.beingAdded?.(companyId)===true;
     const setup=beingAdded?{companyId,revision:1,state:'queued',reason:'operator_handoff_pending',nextAction:'await_setup',updatedAt:new Date(found.created_at).toISOString()}
       :found.status==='accepted'&&companyId&&feed.companySetup?feed.companySetup(companyId,found):null;
+    // A candidate the catalogue already has shows its public status, so the reader opens it instead of requesting it.
+    const listed=found.status==='candidate'&&companyId?feed.listedCompany?.(companyId):null;
     return { id: found.id, input: found.input_text, scope: found.scope, status: found.status,
       companyId,setup:setup&&{...setup,priority:found.acceptance_priority},
       ...(found.monitoring_started_at == null ? {} : {monitoringStartedAt:new Date(found.monitoring_started_at).toISOString()}),
-      candidate:candidate?{...candidate,companyId,...(beingAdded?{coverage:{state:'being_added'}}:{})}:null, previewRevision: found.preview_revision,
+      candidate:candidate?{...candidate,companyId,...(beingAdded?{coverage:{state:'being_added'}}:listed?{coverage:listed.coverage,setup:listed.setup}:{})}:null, previewRevision: found.preview_revision,
       clarification: found.clarification, ...(found.status === 'unresolved' && found.reason ? { reason: found.reason } : {}),
       taskId: found.task_id, createdAt: new Date(found.created_at).toISOString() };
   }
@@ -412,6 +414,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         if(!taskAdmitted(task))return {status:'failed',output:null,errorCode:'processing_unavailable'};
         if (!live(task, signal)) return { status: 'failed', output: null, errorCode: 'preview_conflict' };
         const current = row(task.ownerId, found.id);
+        if (resolution.candidate) resolution.candidate.companyId = feed.publishedMatch?.(resolution.candidate) ?? null;
         if (!current || current.task_id !== task.id || current.status !== 'pending') return { status: 'failed', output: null, errorCode: 'preview_conflict' };
         db.prepare('UPDATE justup_company_requests SET status=?,candidate_json=?,preview_revision=preview_revision+1,clarification=?,reason=? WHERE owner_id=? AND id=? AND task_id=? AND status=\'pending\'')
           .run(resolution.status, resolution.candidate ? JSON.stringify(resolution.candidate) : null, resolution.clarification, reason, task.ownerId, found.id, task.id);

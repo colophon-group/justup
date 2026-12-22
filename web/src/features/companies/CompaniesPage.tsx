@@ -23,8 +23,11 @@ export interface CompaniesPageProps {
   initialCatalogue?: PublicBootstrap['catalogue'];
   onSignIn?: ((reason?: string) => void) | undefined;
   onCompanyRequest?: ((prefill: CompanyRequestPrefill) => void) | undefined;
+  /** A view another page asks for; taken once. */
+  openView?: CatalogueView | null;
+  onViewOpened?: (() => void) | undefined;
 }
-export function CompaniesPage({ client, active, connected = true, session = null, initialCompanies, initialCatalogue, follows, monitoringClock = null, onSignIn, onCompanyRequest }: CompaniesPageProps) {
+export function CompaniesPage({ client, active, connected = true, session = null, initialCompanies, initialCatalogue, follows, monitoringClock = null, onSignIn, onCompanyRequest, openView = null, onViewOpened }: CompaniesPageProps) {
   const { locale, t, notice } = useInterfaceLocale();
   const owner = session?.user?.id ?? null;
   // The server follows a company when it accepts a priority request for it.
@@ -35,6 +38,10 @@ export function CompaniesPage({ client, active, connected = true, session = null
     : ['all', ...(follows?.available ? ['followed' as const] : []), ...(requests.available ? ['requested' as const] : [])];
   const [chosenView, setView] = useState<CatalogueView>('all');
   const view = views.includes(chosenView) ? chosenView : 'all';
+  useEffect(() => {
+    if (!openView) return;
+    setView(openView); onViewOpened?.();
+  }, [openView, onViewOpened]);
   const [query, setQuery] = useState(initialCatalogue?.query ?? '');
   const [search, setSearch] = useState({ query: initialCatalogue?.query ?? '', revision: 0 });
   const [items, setItems] = useState<Company[]>(initialCompanies ?? []);

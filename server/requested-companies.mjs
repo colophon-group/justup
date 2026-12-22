@@ -38,16 +38,18 @@ export function createRequestedCompanies({db}) {
   const unpublished=id=>entry(id)?.published_at===null;
   const allPublished=()=>db.prepare('SELECT data_json FROM justup_requested_companies WHERE published_at IS NOT NULL ORDER BY id').all().map(row=>JSON.parse(row.data_json));
   // Requests for one company share an entry, whoever made them: the same official domain, and the same name or website address.
+  const matching=candidate=>db.prepare('SELECT * FROM justup_requested_companies WHERE domain=? ORDER BY published_at IS NULL,id').all(hostOf(candidate.domain)).find(row=>{
+    const company=JSON.parse(row.data_json);
+    return fold(company.name)===fold(candidate.name)||addressOf(company.websiteUrl)===addressOf(candidate.websiteUrl);
+  });
+  // The catalogue entry a researched candidate stands for. A match that is still private is not mentioned.
+  function publishedMatch(candidate) {const known=matching(candidate);return known&&known.published_at!==null?known.id:null;}
   function join(candidate) {
-    const domain=hostOf(candidate.domain);
-    const known=db.prepare('SELECT * FROM justup_requested_companies WHERE domain=? ORDER BY published_at IS NULL,id').all(domain).find(row=>{
-      const company=JSON.parse(row.data_json);
-      return fold(company.name)===fold(candidate.name)||addressOf(company.websiteUrl)===addressOf(candidate.websiteUrl);
-    });
+    const known=matching(candidate);
     if(known)return known.id;
     const id=randomUUID(),company={id,name:candidate.name,slug:null,logoUrl:null,websiteUrl:candidate.websiteUrl,
       coverage:{state:'requested'},history:null,evidence:candidate.evidenceUrls.map(url=>({source:'company_request',url}))};
-    db.prepare('INSERT INTO justup_requested_companies VALUES(?,?,?,NULL)').run(id,domain,JSON.stringify(company));
+    db.prepare('INSERT INTO justup_requested_companies VALUES(?,?,?,NULL)').run(id,hostOf(candidate.domain),JSON.stringify(company));
     return id;
   }
   // An unpublished company as one requester confirmed it. Nothing in it comes from another request.
@@ -66,5 +68,5 @@ export function createRequestedCompanies({db}) {
     db.prepare('DELETE FROM justup_company_monitoring WHERE company_id=?').run(id);
     db.prepare('DELETE FROM justup_requested_companies WHERE id=?').run(id);
   }
-  return {published,unpublished,allPublished,join,privateTo,dropUnrequested};
+  return {published,unpublished,allPublished,publishedMatch,join,privateTo,dropUnrequested};
 }

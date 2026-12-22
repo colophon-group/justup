@@ -99,5 +99,10 @@ export function useCompanyRequest(client: ApiClient, active: boolean, accountEpo
     catch (failure) { if (operation.valid() && !isAbortError(failure)) setError(errorText(failure)); }
     finally { if (operation.valid()) setBusy(false); }
   }
-  return { request, error, busy, resolveLookup, refresh, accept, reject, reset };
+  /** Leaves a company the catalogue already has: nothing was requested, so its lookup is not kept. */
+  function discard() {
+    if (request) void client.deleteCompanyRequest(request.id).catch(() => { /* An unconfirmed lookup is shown nowhere. */ });
+    reset();
+  }
+  return { request, error, busy, resolveLookup, refresh, accept, reject, discard, reset };
 }

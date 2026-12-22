@@ -42,14 +42,18 @@ async function fixture(t) {
     return {status:response.status,body:await response.json()};
   };
   const route=(owner,method,path,body,extra={})=>companies.route({method,path,url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:authority(owner),interfaceLocale:'en',...extra});
-  /** Requests a company, researches it as `company` and confirms it, as `owner`. */
-  async function request(owner,company=candidate(),scope=null) {
+  /** Looks a company up as `owner`; research answers `company`. */
+  async function lookup(owner,company=candidate(),scope=null) {
     researched=company;
     const created=(await route(owner,'POST','/company-requests',{input:`${company.name} ${owner}`,requestKey:randomUUID(),...(scope?{scope}:{})})).body.request;
     const task=tasks.claim({workerId:'fixture',kinds:['company_resolution']}),outcome=await companies.runTask(task);
     assert.equal(outcome.status,'succeeded');
-    const preview=(await route(owner,'GET','/company-requests')).body.items.find(item=>item.id===created.id);
-    return (await route(owner,'POST',`/company-requests/${created.id}/accept`,{candidateId:preview.candidate.id,previewRevision:preview.previewRevision},{idempotencyKey:randomUUID()})).body.request;
+    return (await route(owner,'GET','/company-requests')).body.items.find(item=>item.id===created.id);
+  }
+  /** Looks a company up and confirms it. */
+  async function request(owner,company,scope) {
+    const preview=await lookup(owner,company,scope);
+    return (await route(owner,'POST',`/company-requests/${preview.id}/accept`,{candidateId:preview.candidate.id,previewRevision:preview.previewRevision},{idempotencyKey:randomUUID()})).body.request;
   }
   const progress=createCompanyProgress({db,now,canonicalCompanyId:feed.canonicalCompanyId,accessForAccount:id=>authority(id)?.access??null});
   /** What `setup.mjs apply-monitoring` does with a reviewed receipt. */
@@ -63,7 +67,7 @@ async function fixture(t) {
   }
   const tables=()=>db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row=>row.name);
   const stored=()=>JSON.stringify(tables().map(name=>[name,db.prepare(`SELECT * FROM "${name}"`).all()]));
-  return {db,feed,tasks,reading,companies,intent,progress,get,route,request,recordMonitoring,stored,advance:ms=>{clock+=ms;}};
+  return {db,feed,tasks,reading,companies,intent,progress,get,route,lookup,request,recordMonitoring,stored,advance:ms=>{clock+=ms;}};
 }
 const withoutRequestId=({status,body})=>({status,body:JSON.stringify(body).replace(/"requestId":"[^"]*"/u,'')});
 const companyFilter=(f,name)=>compileIntent({title:'Search',configuration:{schemaVersion:1,
@@ -179,4 +183,16 @@ test('a store from before requested companies were private keeps public only wha
   for(let i=0;i<2;i++)initializeRequestedCompanies(f.db);
   assert.deepEqual(f.feed.publishedRequests().map(company=>company.id),[companyId]);
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_requested_companies').get().n,2);
+});
+
+test('looking up a company the catalogue has shows it as listed, and one being added for someone else as new',async t=>{
+  const f=await fixture(t);
+  const listed=(await f.route('bob','POST','/company-requests',{input:'Listed Company',requestKey:'listed'})).body.request;
+  assert.equal(listed.companyId,'listed');assert.equal(listed.candidate.coverage.state,'imported_snapshot');assert.equal(listed.candidate.setup.state,'queued');
+  const {companyId}=await f.request('alice');
+  const fresh=await f.lookup('bob');
+  assert.equal(fresh.companyId,null);assert.equal(fresh.candidate.setup,undefined);assert.equal(fresh.candidate.coverage.state,'requested');
+  f.recordMonitoring(companyId);
+  const known=await f.lookup('bob',candidate('Quillmoss'),'after publication');
+  assert.equal(known.status,'candidate');assert.equal(known.companyId,companyId);assert.equal(known.candidate.setup.state,'monitoring');
 });
