@@ -77,9 +77,10 @@ async function readProviderBody(req) {
 export function createHandler({ auth, feed, tasks, db, services = [], config = {}, policyConfig=config, now = Date.now, logger = () => {} }) {
   const ingressNetwork = createTrustedIngress(config);
   validatePolicyConfig(policyConfig);
-  const origin = new URL(config.allowedOrigin ?? 'https://preview.justup.work');
+  const origin = URL.parse(config.allowedOrigin ?? '');
+  if (!origin) throw new TypeError('Set one allowed HTTPS browser origin.');
   const insecure = config.allowInsecureLocalhost === true && origin.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname);
-  if (origin.origin !== (config.allowedOrigin ?? 'https://preview.justup.work') || (!insecure && origin.protocol !== 'https:')) throw new TypeError('Set one allowed HTTPS browser origin.');
+  if (origin.origin !== config.allowedOrigin || (!insecure && origin.protocol !== 'https:')) throw new TypeError('Set one allowed HTTPS browser origin.');
   const cookieName = insecure ? 'justup_session' : '__Host-justup_session';
   const visitorCookie = insecure ? 'justup_visitor' : '__Host-justup_visitor';
   const visitorService=services.find(service=>typeof service.visitorRoute==='function');

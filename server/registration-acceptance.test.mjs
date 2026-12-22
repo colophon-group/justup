@@ -12,7 +12,7 @@ import { POLICY_LOCALES, policyScopes } from './policies.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
 
-const ORIGIN = 'https://preview.justup.work';
+const ORIGIN = 'https://site.example.test';
 const VERSION = '2026-11-01.1';
 const START = Date.parse('2026-11-01T19:00:00Z');
 const acceptance = (locale = 'en') => ({ usageVersion: VERSION, locale, adultAndCapable: true });

@@ -5,8 +5,8 @@ import { describeHealth, readHealth } from './health.mjs';
 
 const now = Date.parse('2026-01-01T12:00:00Z');
 const accepted = finishedAt => ({ status: 'succeeded', finishedAt, error: null }), verifiedAt = '2026-01-01T11:18:00.000Z', recent = accepted(verifiedAt);
-const check = async (body, status = 200) => describeHealth(await readHealth('https://preview.justup.work', async url => {
-  assert.equal(url, 'https://preview.justup.work/api/v1/health');
+const check = async (body, status = 200) => describeHealth(await readHealth('https://site.example.test', async url => {
+  assert.equal(url, 'https://site.example.test/api/v1/health');
   return Response.json(body, { status });
 }), now);
 

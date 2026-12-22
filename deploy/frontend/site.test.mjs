@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { digest } from '../../scripts/frontend-prepare.mjs';
 import { describeNotices } from '../../server/policy-proof.mjs';
 import { describeRelease, verifyRelease } from '../release/release.mjs';
-import { SITE, checkSite, deploySite, missingRecords, previousVersion, rollbackSite, smokeSite } from './site.mjs';
+import { SITE, checkSite, deploySite, mailRecords, missingRecords, previousVersion, rollbackSite, smokeSite } from './site.mjs';
 
 const secret = Buffer.alloc(32, 7).toString('base64url');
 const env = { PATH: process.env.PATH, HOME: '/operator', CLOUDFLARE_API_TOKEN: 'synthetic-token', CLOUDFLARE_ACCOUNT_ID: 'synthetic-account',
@@ -17,10 +17,11 @@ const env = { PATH: process.env.PATH, HOME: '/operator', CLOUDFLARE_API_TOKEN: '
 const commit = letter => letter.repeat(40);
 const id = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 
+const publicHost = new URL(SITE.publicOrigin).hostname, apiHost = new URL(SITE.apiOrigin).hostname, mail = mailRecords(SITE);
 function dns(changes = {}) {
-  const records = { a: { 'preview-origin.justup.work': ['192.0.2.1'] }, mx: { 'send.notify.justup.work': [{ exchange: 'feedback.example', priority: 10 }] },
-    txt: { 'send.notify.justup.work': [['v=spf1 include:amazonses.com ~all']], 'resend._domainkey.notify.justup.work': [['p=', 'A'.repeat(200)]],
-      '_dmarc.justup.work': [['v=DMARC1; p=quarantine; adkim=s; aspf=r']] }, ...changes };
+  const records = { a: { [apiHost]: ['192.0.2.1'] }, mx: { [mail.bounceDomain]: [{ exchange: 'feedback.example', priority: 10 }] },
+    txt: { [mail.bounceDomain]: [['v=spf1 include:amazonses.com ~all']], [mail.dkim]: [['p=', 'A'.repeat(200)]],
+      [mail.dmarc]: [['v=DMARC1; p=quarantine; adkim=s; aspf=r']] }, ...changes };
   const read = kind => async name => records[kind][name] ?? Promise.reject(Object.assign(new Error('absent'), { code: 'ENOTFOUND' }));
   return { resolve4: read('a'), resolveMx: read('mx'), resolveTxt: read('txt') };
 }
@@ -81,16 +82,16 @@ function worker() {
 test('a deployment uploads code, hostname and ingress secret as one version', async t => {
   const { root, buildId } = await release(t), { calls, run } = recorder();
   const options = { env, run, resolver: dns(), request: cloudflare() };
-  assert.deepEqual(await deploySite(root, buildId, options), { worker: 'justup-preview', publicOrigin: 'https://preview.justup.work', sourceSha: commit('a') });
+  assert.deepEqual(await deploySite(root, buildId, options), { worker: SITE.worker, publicOrigin: SITE.publicOrigin, sourceSha: commit('a') });
   assert.equal(calls.length, 2);
   const [install, upload] = calls;
   assert.deepEqual(install.args, ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']);
   assert.equal(upload.args[0], 'deploy');
   assert.equal(upload.args[upload.args.indexOf('--message') + 1], `Justup ${commit('a')}`);
-  assert.equal(upload.config.name, 'justup-preview');
-  assert.deepEqual(upload.config.routes, [{ pattern: 'preview.justup.work', custom_domain: true }]);
-  assert.equal(upload.config.vars.API_ORIGIN, 'https://preview-origin.justup.work');
-  assert.equal(upload.config.vars.DEPLOYMENT_MODE, 'preview');
+  assert.equal(upload.config.name, SITE.worker);
+  assert.deepEqual(upload.config.routes, [{ pattern: publicHost, custom_domain: true }]);
+  assert.equal(upload.config.vars.API_ORIGIN, SITE.apiOrigin);
+  assert.deepEqual([upload.config.vars.DEPLOYMENT_MODE, upload.config.vars.INDEXING], [SITE.deploymentMode, SITE.indexing ? 'allowed' : undefined]);
   assert.deepEqual(upload.secrets, { API_INGRESS_SECRET: secret });
   assert.equal(upload.mode, 0o600);
   assert.equal(install.options.env.CLOUDFLARE_API_TOKEN, undefined);
@@ -118,30 +119,30 @@ test('a changed release or another build ID is refused', async t => {
 test('nothing runs when a DNS record is missing, and the message names it', async t => {
   const { root, buildId } = await release(t), { calls, run } = recorder();
   await assert.rejects(deploySite(root, buildId, { env, run, resolver: dns({ a: {} }), request: cloudflare() }),
-    /preview-origin\.justup\.work: no address\. Add it as the public hostname of the tunnel/u);
+    error => error.message.includes(`${apiHost}: no address. Add it as the public hostname of the tunnel`));
   assert.deepEqual(calls, []);
   assert.deepEqual((await missingRecords(SITE, dns({ mx: {}, txt: {} }))).map(line => line.split(':')[0]),
-    ['send.notify.justup.work', 'send.notify.justup.work', 'resend._domainkey.notify.justup.work', '_dmarc.justup.work']);
-  assert.match((await missingRecords(SITE, dns({ txt: { '_dmarc.justup.work': [['v=DMARC1; p=none']] } }))).at(-1), /no DMARC record/u);
+    [mail.bounceDomain, mail.bounceDomain, mail.dkim, mail.dmarc]);
+  assert.match((await missingRecords(SITE, dns({ txt: { [mail.dmarc]: [['v=DMARC1; p=none']] } }))).at(-1), /no DMARC record/u);
   const broken = { ...dns(), resolve4: async () => { throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }); } };
   await assert.rejects(missingRecords(SITE, broken), { code: 'ECONNREFUSED' });
 });
 
 test('a hostname that something else serves is refused', async t => {
-  const { root, buildId } = await release(t), { calls, run } = recorder(), hostname = 'preview.justup.work';
-  const taken = dns({ a: { 'preview-origin.justup.work': ['192.0.2.1'], [hostname]: ['192.0.2.2'] } });
+  const { root, buildId } = await release(t), { calls, run } = recorder(), hostname = publicHost;
+  const taken = dns({ a: { [apiHost]: ['192.0.2.1'], [hostname]: ['192.0.2.2'] } });
   const attempt = (resolver, request) => deploySite(root, buildId, { env, run, resolver, request });
   await assert.rejects(attempt(taken, cloudflare({ hostname, service: 'another-worker' })), /belongs to the Worker another-worker/u);
   await assert.rejects(attempt(taken, cloudflare()), /already has a DNS record/u);
   await assert.rejects(attempt(taken, async () => new Response('', { status: 403 })), /Cloudflare answered 403/u);
   assert.deepEqual(calls, []);
-  const owned = cloudflare({ hostname, service: 'justup-preview' });
+  const owned = cloudflare({ hostname, service: SITE.worker });
   await attempt(taken, async url => new URL(url).hostname === hostname ? new Response(notice(new URL(url).pathname.slice(1))) : owned());
   assert.equal(calls.length, 2);
 });
 
 test('other notices are not put under an open sign-in', async t => {
-  const { root, buildId } = await release(t), { calls, run } = recorder(), owned = cloudflare({ hostname: 'preview.justup.work', service: 'justup-preview' });
+  const { root, buildId } = await release(t), { calls, run } = recorder(), owned = cloudflare({ hostname: publicHost, service: SITE.worker });
   let text, api;
   const request = async url => {
     const { hostname, pathname } = new URL(url);
@@ -175,11 +176,14 @@ test('credentials and the ingress secret are checked before anything runs', asyn
 
 test('names of other products are refused', async () => {
   const { calls, run } = recorder();
-  for (const change of [{ publicOrigin: 'https://jseek.co' }, { apiOrigin: 'https://justup.work.example.test' }, { worker: 'murmur' }, { mail: { ...SITE.mail, dmarc: '_dmarc.colophon-group.org' } }]) {
-    assert.throws(() => checkSite({ ...SITE, ...change }), /Not a /u);
-    await assert.rejects(rollbackSite(undefined, { site: { ...SITE, ...change }, env, run }), /Not a /u);
+  for (const change of [{ publicOrigin: 'https://jseek.co' }, { apiOrigin: `https://${SITE.zone}.example.test` }, { worker: 'murmur' }, { mailSender: 'accounts@colophon-group.org' }, { mailSender: 'Justup' }]) {
+    assert.throws(() => checkSite({ ...SITE, ...change }), /[Nn]ot a /u);
+    await assert.rejects(rollbackSite(undefined, { site: { ...SITE, ...change }, env, run }), /[Nn]ot a /u);
   }
   assert.deepEqual(calls, []);
+  assert.throws(() => checkSite({ ...SITE, indexing: 'yes' }), /indexing is true or false/u);
+  const { indexing: _, ...unset } = SITE; assert.equal(checkSite(unset), unset, 'Without the switch search engines stay out');
+  assert.ok(checkSite({ ...SITE, publicOrigin: `https://${SITE.zone}` }), 'The site may live at the zone itself');
 });
 
 test('a rollback names its version, and a repeated one changes nothing', async () => {
@@ -188,9 +192,9 @@ test('a rollback names its version, and a repeated one changes nothing', async (
   const before = site.deployments.length;
   await assert.rejects(back(), { message: `Name the version to return to. Before the active one served ${commit('b')}: rollback ${id(2)}` });
   assert.equal(site.deployments.length, before);
-  assert.deepEqual(await back(id(2)), { worker: 'justup-preview', version: id(2), changed: true });
-  assert.deepEqual(calls.at(-1).args.slice(0, 5), ['rollback', id(2), '--name', 'justup-preview', '--yes']);
-  assert.deepEqual(await back(id(2)), { worker: 'justup-preview', version: id(2), changed: false });
+  assert.deepEqual(await back(id(2)), { worker: SITE.worker, version: id(2), changed: true });
+  assert.deepEqual(calls.at(-1).args.slice(0, 5), ['rollback', id(2), '--name', SITE.worker, '--yes']);
+  assert.deepEqual(await back(id(2)), { worker: SITE.worker, version: id(2), changed: false });
   assert.deepEqual([site.active, site.deployments.length], [id(2), before + 1]);
   site.serve(id(2), id(4));
   assert.equal((await back(id(2))).changed, true, 'Two versions shared the traffic');
@@ -248,5 +252,5 @@ test('the smoke test runs only the deployed checks, records nothing and starts n
   assert.equal(config.testMatch, '**/deployed.spec.mjs');
   assert.deepEqual(config.testIgnore, []);
   assert.equal(config.webServer, undefined);
-  assert.deepEqual([config.use.baseURL, config.use.trace, config.use.screenshot, config.use.video], ['https://preview.justup.work', 'off', 'off', 'off']);
+  assert.deepEqual([config.use.baseURL, config.use.trace, config.use.screenshot, config.use.video], [SITE.publicOrigin, 'off', 'off', 'off']);
 });

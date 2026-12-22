@@ -45,8 +45,8 @@ effect with the next `deploy`. It does not depend on whether search and sign-in 
 
 ## Site
 
-`site.json` names the site: its Worker, its two hostnames and its mail records. `site.mjs` is the operator's
-command for it. It changes only that Worker and its public hostname, and refuses names outside `justup.work`.
+`site.json` describes the site; [Address](#address) says what each entry does. `site.mjs` is the operator's command for
+it. It changes only that Worker and its public hostname, and refuses names outside the site's own `zone`.
 
 ```sh
 node deploy/frontend/site.mjs check
@@ -83,7 +83,23 @@ unless the host is rolled back to the same secret; after a leaked secret, deploy
 
 `deploy` and `rollback` read `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the environment; `deploy`
 also reads `JUSTUP_TRUSTED_INGRESS_SECRET`, the value the API has. The token needs DNS and Workers Routes edit on
-`justup.work` and Workers Scripts edit on the account. Wrangler is pinned with its packages in `wrangler/`.
+the site's zone and Workers Scripts edit on the account. Wrangler is pinned with its packages in `wrangler/`.
+
+## Address
+
+No other file of the repository names an address of the site; `address.test.mjs` fails when one does, and builds the web
+files for a second, invented address to see that nothing of the first is left.
+
+| `site.json` | Used for |
+| --- | --- |
+| `zone` | The Cloudflare zone. Every name below is in it, and the DMARC record belongs to it. |
+| `publicOrigin` | The Worker's hostname, canonical and language links, and what every command and check asks. [`JUSTUP_ORIGIN`](../host/settings.md) of the host must be the same: from it come the origin check, the addresses of the notices, and Stripe's return addresses. |
+| `apiOrigin` | The API's hostname, where the tunnel ends. |
+| `mailSender` | The sender of sign-in mail, which the notices name too. The SPF, MX and DKIM names follow from its domain. |
+
+Cookies belong to the exact hostname, and the content security policy and `robots.txt` name none. A new address is a commit
+with a new `site.json`, its [release](../release/README.md) and a host configuration for it. A new `mailSender` changes the
+text of the notices, so they need a new approval.
 
 ## Smoke test
 
@@ -91,7 +107,7 @@ After a deployment, run the file comparison and the browser checks:
 
 ```sh
 node deploy/frontend/site.mjs smoke <extracted-release> <build-id> <open|closed>
-JUSTUP_SMOKE_URL=https://preview.justup.work JUSTUP_SMOKE_COMMIT=<commit> npm run test:browser
+JUSTUP_SMOKE_URL=<publicOrigin> JUSTUP_SMOKE_COMMIT=<commit> npm run test:browser
 ```
 
 The browser checks that the Worker, the API and the runner run that commit, and that one signed-out search shows

@@ -1,13 +1,9 @@
 {
   "worker": "justup-preview",
+  "zone": "justup.work",
   "publicOrigin": "https://preview.justup.work",
   "apiOrigin": "https://preview-origin.justup.work",
+  "mailSender": "accounts@notify.justup.work",
   "deploymentMode": "preview",
-  "indexing": false,
-  "mail": {
-    "domain": "notify.justup.work",
-    "bounceDomain": "send.notify.justup.work",
-    "dkim": "resend._domainkey.notify.justup.work",
-    "dmarc": "_dmarc.justup.work"
-  }
+  "indexing": false
 }

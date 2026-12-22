@@ -5,7 +5,7 @@ const version = v => typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,100}$/.test(v);
 const object = v => v&&typeof v==='object'&&!Array.isArray(v);
 function url(value,config={}) {try{const u=new URL(value);return (u.protocol==='https:'||config.allowInsecureLocalhost===true&&u.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(u.hostname))&&!u.username&&!u.password&&!u.search&&!u.hash?u:null;}catch{return null;}}
 function legacyPolicy(config) {
-  const origin=config.allowedOrigin??'https://preview.justup.work';
+  const origin=config.allowedOrigin;
   return config.privacyUrl===origin+'/privacy.html'&&config.usageUrl===origin+'/usage.html'&&url(config.privacyUrl,config)&&url(config.usageUrl,config)&&version(config.policyVersion)
     ?{privacyUrl:config.privacyUrl,usageUrl:config.usageUrl,version:config.policyVersion,reviewed:true}:null;
 }
@@ -13,7 +13,7 @@ function validateAssetProof(config) {
   const proof=config.policyAssetProof;if(proof===undefined)return;
   const sha=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
   if(!object(proof)||Object.keys(proof).sort().join(',')!=='assetsSha256,locales,origin,sourceCommit'
-    ||proof.origin!==(config.allowedOrigin??'https://preview.justup.work')||!url(proof.origin+'/privacy.html',config)
+    ||proof.origin!==config.allowedOrigin||!url(proof.origin+'/privacy.html',config)
     ||!/^[a-f0-9]{40}$/.test(proof.sourceCommit??'')||proof.sourceCommit!==config.sourceCommit||!sha(proof.assetsSha256)
     ||!object(proof.locales)||!Object.keys(proof.locales).length||Object.entries(proof.locales).some(([locale,entry])=>!POLICY_LOCALES.includes(locale)||!object(entry)
       ||Object.keys(entry).sort().join(',')!=='privacySha256,usageSha256,version'||!version(entry.version)||!sha(entry.privacySha256)||!sha(entry.usageSha256)))throw new TypeError('Invalid policy asset proof.');
@@ -24,7 +24,7 @@ function assetBinding(config,locale,entry) {
   return bound&&bound.version===entry?.version?{origin:proof.origin,sourceCommit:proof.sourceCommit,assetsSha256:proof.assetsSha256,...bound}:null;
 }
 export function validatePolicyConfig(config={}) {
-  const origin=config.allowedOrigin??'https://preview.justup.work';
+  const origin=config.allowedOrigin;
   validateAssetProof(config);
   if(config.policiesReviewed===true&&!config.policyLocales?.en&&(config.policyLocales===undefined||['privacyUrl','usageUrl','policyVersion'].some(key=>config[key]!==undefined))&&!legacyPolicy(config))throw new TypeError('Invalid legacy English policy configuration.');
   for(const [locale,entry] of Object.entries(config.policyLocales??{})) {
@@ -44,7 +44,7 @@ export function policyState(config={},locale='en') {
   const target=local?.reviewed===true?locale:fallback??locale;
   const entry=target===locale?local:config.policyLocales?.[target];
   const reviewed=config.policiesReviewed===true&&entry?.reviewed===true&&assetBinding(config,target,entry)!==null;
-  const suffix=locale==='en'?'':`.${locale}`,origin=config.allowedOrigin??'https://preview.justup.work';
+  const suffix=locale==='en'?'':`.${locale}`,origin=config.allowedOrigin;
   return {privacyUrl:entry?.privacyUrl??`${origin}/privacy${suffix}.html`,usageUrl:entry?.usageUrl??`${origin}/usage${suffix}.html`,version:entry?.version??'product-draft-5',reviewed,
     locale,reviewedLocale:reviewed?target:null,fallback:reviewed&&target!==locale};
 }

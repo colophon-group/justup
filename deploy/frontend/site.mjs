@@ -12,16 +12,22 @@ import { verifyRelease } from '../release/release.mjs';
 import { describeHealth, readHealth } from './health.mjs';
 import { differingNotices, sameNotices, servedNotices, signIn } from './notices.mjs';
 
-const ZONE = 'justup.work';
 const USAGE = 'Usage: node deploy/frontend/site.mjs check | deploy <extracted-release> <build-id> [--host-closed] | smoke <extracted-release> <build-id> <open or closed> | notices <extracted-release> <build-id> | health | rollback [version-id]';
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 export const SITE = JSON.parse(await readFile(new URL('./site.json', import.meta.url), 'utf8'));
 
-// The Cloudflare account also serves other products. Only names in this zone and this Worker are ours.
+// The DNS records sign-in mail needs, from the address it is sent from. Resend uses these two names below the sender's domain.
+export function mailRecords({ zone, mailSender }) {
+  const domain = /^[a-z0-9.-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/u.exec(mailSender)?.[1];
+  if (!domain) throw new Error('mailSender is not a mail address');
+  return { domain, bounceDomain: `send.${domain}`, dkim: `resend._domainkey.${domain}`, dmarc: `_dmarc.${zone}` };
+}
+
+// The Cloudflare account also serves other products. Only names in the site's own zone and its Worker are ours.
 export function checkSite(site) {
   if (!/^justup-[a-z0-9-]{2,50}$/u.test(site.worker)) throw new Error(`Not a Justup Worker: ${site.worker}`);
-  const names = [new URL(site.publicOrigin).hostname, new URL(site.apiOrigin).hostname, ...Object.values(site.mail)];
-  for (const name of names) if (!name.endsWith(`.${ZONE}`)) throw new Error(`Not a name in ${ZONE}: ${name}`);
+  const names = [new URL(site.publicOrigin).hostname, new URL(site.apiOrigin).hostname, mailRecords(site).domain];
+  for (const name of names) if (name !== site.zone && !name.endsWith(`.${site.zone}`)) throw new Error(`Not a name in ${site.zone}: ${name}`);
   if (![undefined, true, false].includes(site.indexing)) throw new Error('indexing is true or false; without it search engines stay out');
   return site;
 }
@@ -30,7 +36,7 @@ const absent = error => { if (['ENOTFOUND', 'ENODATA'].includes(error.code)) ret
 
 // Returns one line per missing or wrong record, each naming the record.
 export async function missingRecords(site, resolver) {
-  const { domain, bounceDomain, dkim, dmarc } = checkSite(site).mail, missing = [];
+  const { domain, bounceDomain, dkim, dmarc } = mailRecords(checkSite(site)), missing = [];
   const text = async name => (await resolver.resolveTxt(name).catch(absent)).map(parts => parts.join(''));
   const origin = new URL(site.apiOrigin).hostname;
   if (!(await resolver.resolve4(origin).catch(absent)).length) {
