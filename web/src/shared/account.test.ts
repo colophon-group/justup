@@ -8,7 +8,7 @@ test('the plan badge follows the server access kind', () => {
   assert.equal(accountPlan(access('free', true)), 'free-week');
   assert.equal(accountPlan(access('free', true, true)), 'welcome-month');
   assert.equal(accountPlan(access('expired', false, true)), 'free');
-  for (const kind of ['free', 'expired', 'pending', 'ready', 'guest']) assert.equal(accountPlan(access(kind, false)), 'free');
+  for (const kind of ['free', 'expired', 'past_due', 'pending', 'ready', 'guest']) assert.equal(accountPlan(access(kind, false)), 'free');
 });
 
 test('the account name is the readable local part of the address', () => {
