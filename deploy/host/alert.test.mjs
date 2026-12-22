@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CHECKS, readHealth } from '../frontend/health.mjs';
 import { BILLING_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
@@ -21,7 +22,7 @@ async function host(t) {
     free: { [volume]: 4e9, '/': 20e9 },
     units: { 'justup-preview-api.service': healthy(), 'justup-preview-runner.service': healthy(), 'justup-preview-tunnel.service': healthy(),
       'justup-ingest.service': { active: 'inactive', sub: 'dead', restarts: 0 }, 'justup-ingest.timer': { active: 'active', sub: 'waiting', restarts: 0 } },
-    health: { ready: true, paused: false, lastRun: { status: 'succeeded' }, acceptedAt: start, changedAt: start, journalOk: true, maintenanceOk: true, spendOk: true, storageOk: true },
+    health: { ready: true, paused: false, lastRun: { status: 'succeeded' }, acceptedAt: start, changedAt: start, failing: [] },
     async look(minutes = 5) {
       self.now += minutes * MINUTE;
       if (self.fresh) self.health.changedAt = self.now;
@@ -139,11 +140,16 @@ test('a site without an answer is a problem, and leaves the ingest as it was', a
   assert.match((await site.ends())[0].text, /^site is well again/u);
 });
 
-test('what the API reports about itself is told by kind', async t => {
-  const site = await host(t);
-  for (const [field, words] of [['journalOk', /^deletion journal cannot be written/u], ['maintenanceOk', /^maintenance fails.*maintenance_failed/u], ['spendOk', /^model providers are not all in use/u], ['storageOk', /^database has used three quarters.*storage_reserved/u]]) {
-    site.health[field] = false;
-    assert.match((await site.look())[0].text, words);
+test('every part that the API checks itself is told by its name, from the health answer as it is read', async t => {
+  const words = { deletionJournal: /^deletion journal cannot be written/u, maintenance: /^maintenance fails.*maintenance_failed/u, spend: /^model providers are not all in use/u,
+    storage: /^database has used three quarters.*storage_reserved/u, futurePart: /^unnamed part futurePart reports a problem/u };
+  for (const part of [...Object.keys(CHECKS), 'futurePart']) {
+    const site = await host(t), at = new Date(start).toISOString(), well = Object.fromEntries(Object.keys(CHECKS).map(key => [key, { ok: true }])), run = { status: 'succeeded', finishedAt: at, error: null };
+    const read = changed => readHealth('https://site.example.test', async () => Response.json({ ready: true, coverage: { verifiedAt: at, current: true, stale: false }, ingest: { lastRun: run, lastSuccess: run }, ...well, ...changed }));
+    site.health = await read({}); assert.deepEqual(await site.look(), []);
+    site.health = await read({ [part]: { ok: false } }); const [mail, ...more] = await site.look();
+    assert.match(mail.text, words[part]); assert.deepEqual(more, []);
+    site.health = null; const [silent] = await site.look(); assert.doesNotMatch(silent.text, words[part]); assert.doesNotMatch(silent.text, /well again/u);
   }
 });
 

@@ -52,8 +52,9 @@ node deploy/frontend/site.mjs rollback <version-id>
 - `smoke` compares every served file with the release.
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
   [ingest sweep](../../docs/job-data.md) and the age of the listings, counted from the source's last change
-  ([freshness](../../docs/job-data.md#freshness)). A recent sweep with old listings means that the source stands still. It exits with 1 when the last ingest run failed or was refused, the API no
-  longer calls the listings current or has paused them, or the API or runner is not ready.
+  ([freshness](../../docs/job-data.md#freshness)). A recent sweep with old listings means that the source stands still.
+  It exits with 1 when the last ingest run failed or was refused, the API no longer calls the listings current or has
+  paused them, the API or runner is not ready, or a part that the API checks itself reports a problem. It names each part.
 - `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
   one that served before the active release, never one that was itself rolled back. It reads the last ten versions and
   deployments; the Cloudflare dashboard lists older ones. Roll the host back as well when the release changed the API.

@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { sendAlert, validAccount } from '../../server/alert-mail.mjs';
 import { SOURCE_FIELDS } from '../../server/source-contract.mjs';
-import { readHealth, readSignInCodes } from '../frontend/health.mjs';
+import { CHECKS, describePart, readHealth, readSignInCodes, UNNAMED } from '../frontend/health.mjs';
 
 const VOLUME = '/srv/justup_preview';
 const SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
@@ -134,13 +134,11 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   if (activatingSince !== null) found.activation = 'was cut off, and the running release is not proven';
   for (const [name, free] of Object.entries(disks)) if (free === null || free < DISKS[name].least) found[name] = free === null ? 'does not say how much space is free' : 'is almost full';
 
-  const checks = { 'deletion journal': ['journalOk', 'cannot be written, so nobody can delete an account or a search'],
-    maintenance: ['maintenanceOk', 'fails, so expired data or deleted accounts can stay stored; the lines maintenance_failed in the log of the API name the part'],
-    'model providers': ['spendOk', 'are not all in use: one is off until an operator clears it, and the log of the runner or the API names it with the reason'],
-    database: ['storageOk', 'has used three quarters of its allowed size; when it is nearly full, the ingest adds no more postings and fails with storage_reserved'] };
   if (!health) found.site = 'does not answer';
   else if (!health.ready) found.site = 'is not ready';
-  for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (!health[field]) found[name] = summary;
+  for (const { name, failure } of (health?.failing ?? []).map(describePart)) found[name] = failure;
+  // Without an answer a part that failed still counts as failing.
+  if (!health) for (const name of Object.keys(previous.problems)) if (name.startsWith(UNNAMED) || Object.values(CHECKS).some(part => part.name === name)) leave(name);
 
   // Only a sweep accepted after the problem started or came back ends it: neither a run in progress nor a restarted host does.
   // The API judges the age of the listings, which also grows while the source stands still. A run in progress may be about to
