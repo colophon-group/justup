@@ -9,7 +9,7 @@ import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { sameAddress } from '../../shared/account.ts';
 import { CodeField } from './CodeField.tsx';
-import { codesPausedText, codeStatus, NO_STATUS, progress } from './codeStatus.ts';
+import { codesPausedText, codeStatus, maybeDone, NO_STATUS, progress } from './codeStatus.ts';
 import { useCodeStep } from './useCodeStep.ts';
 import { useLatestAction } from './useLatestAction.ts';
 
@@ -95,7 +95,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
       onClose();
       await onSessionRefresh();
     } catch (error) {
-      if (codeSent && action.valid() && error instanceof ApiError && (error.status === 0 || error.status >= 500 || error.code === 'invalid_response')) {
+      if (codeSent && action.valid() && maybeDone(error)) {
         // The code may have been used although the reply was lost. Read the
         // authoritative session: the same code cannot be sent again.
         await onAuthenticationRecovery(codeFor);

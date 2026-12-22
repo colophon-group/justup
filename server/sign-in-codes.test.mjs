@@ -193,7 +193,8 @@ test('one network has an hourly limit and, across its whole /48, a twentieth of 
 });
 
 test('the daily count survives a restart as a keyed hash and is gone after the day', async t => {
-  const s = await setup(t, { mailbox: SMALL_PLAN }), b = s.browser(); await b.session(); assert.equal((await b.request()).status, 202);
+  const s = await setup(t, { mailbox: SMALL_PLAN }), b = s.browser(); await b.session();
+  for (let i = 0; i < 9; i++) assert.equal((await b.request(`reader-${i}@example.test`)).status, 202);
   const restarted = createSignInCodes({ db: s.db, now: s.now, config: SIGN_IN_CONFIG, mailReady: () => true }), limit = Object.assign(() => 1, { check() {} });
   const again = () => restarted.request({ purpose: 'sign_in', email: 'other@example.test', locale: 'en', network: '192.0.2.1', limit });
   assert.throws(again, { code: 'rate_limit', retryAfter: 15 * 3600 });
@@ -225,8 +226,8 @@ test('sign-in mail does not use the task queue', async t => {
 });
 
 // A small plan: 44 mails a day, 4 of them for operator alerts. Of the 40 code mails
-// two are kept for deletion, and one network can request one sign-in code a day.
-const SMALL_PLAN = { maxDaily: 44, maxMonthly: 504, alertReserve: 4 };
+// two are kept for deletion, and one network can request a quarter of the rest, nine.
+const SMALL_PLAN = { maxDaily: 44, maxMonthly: 620, alertReserveDaily: 4, alertReserveMonthly: 124 };
 const used = (s, sends, period = '2026-12-22') => s.db.prepare('INSERT OR REPLACE INTO justup_sign_in_mail_usage VALUES(?,?)').run(period, sends);
 
 test('sign-in codes stop at their part, deletion codes go on, and neither touches the share for operator alerts', async t => {
@@ -252,12 +253,23 @@ test('sign-in codes stop at their part, deletion codes go on, and neither touche
 
 test('one network at its maximum leaves others able to sign in', async t => {
   const s = await setup(t, { mailbox: SMALL_PLAN }), b = s.browser(); await b.session();
-  assert.equal((await b.request('reader-1@example.test')).status, 202); assert.equal((await b.request('reader-2@example.test')).status, 429);
+  for (let i = 0; i < 9; i++) assert.equal((await b.request(`reader-${i}@example.test`)).status, 202, `code ${i + 1}`);
+  assert.equal((await b.request('one-more@example.test')).status, 429);
   assert.equal((await s.browser('198.51.100.9').signIn()).status, 201);
 });
 
+test('the share of one network is useful on every plan size', async t => {
+  // [plan, codes one network gets a day], as described in docs/auth.md.
+  for (const [plan, share] of [[{ maxDaily: 100, maxMonthly: 3000, alertReserveDaily: 10, alertReserveMonthly: 300 }, 10],
+    [{ maxDaily: 50_000, maxMonthly: 50_000, alertReserveDaily: 100, alertReserveMonthly: 1000 }, 232]]) {
+    const s = await setup(t, { mailbox: plan, config: { rateLimits: { code: 1000 } } }), b = s.browser(); await b.session();
+    for (let i = 0; i < share; i++) assert.equal((await b.request(`reader-${i}@example.test`)).status, 202, `code ${i + 1} of ${share}`);
+    assert.equal((await b.request('one-more@example.test')).status, 429);
+  }
+});
+
 test('one day uses at most a tenth of the month, and a used-up month resumes on the first', async t => {
-  const s = await setup(t, { mailbox: { maxDaily: 3000, maxMonthly: 3100, alertReserve: 100 } }), b = s.browser();
+  const s = await setup(t, { mailbox: { maxDaily: 3000, maxMonthly: 3100, alertReserveDaily: 10, alertReserveMonthly: 100 } }), b = s.browser();
   used(s, 284); assert.equal((await b.session()).body.authentication.codesEnabled, true);
   used(s, 285); assert.equal((await b.session()).body.authentication.codesResumeAt, '2026-12-23T00:00:00.000Z');
   used(s, 2850, '2026-12'); assert.equal((await b.session()).body.authentication.codesResumeAt, '2027-01-01T00:00:00.000Z'); assert.equal((await b.request()).retryAfter, 9 * 86_400 + 15 * 3600);
@@ -291,9 +303,9 @@ test('requests are refused while the runner cannot send, and roles must share on
   assert.equal((await b.request()).code, 'dependency_unavailable');
   ready = true; assert.equal((await b.session()).body.authentication.codesEnabled, true);
   s.db.prepare("UPDATE justup_sign_in_delivery SET key_sha256='another key'").run(); assert.equal((await b.request()).status, 503);
-  const valid = { codeKey: 'k'.repeat(32), apiKey: 're_synthetic', maxDaily: 100, maxMonthly: 3000, alertReserve: 10 };
+  const valid = { codeKey: 'k'.repeat(32), apiKey: 're_synthetic', maxDaily: 100, maxMonthly: 3000, alertReserveDaily: 10, alertReserveMonthly: 300 };
   assert.equal(validateSignInMailConfig(valid), valid); assert.equal(validateSignInMailConfig(undefined), undefined);
-  for (const change of [{ codeKey: 'short' }, { apiKey: 'with space' }, { maxDaily: 0 }, { maxDaily: undefined }, { maxMonthly: 3000.5 }, { maxMonthly: 99 }, { alertReserve: 0 }, { alertReserve: undefined }, { alertReserve: 100 }, { alertReserve: 99 }, { maxMonthly: 100, alertReserve: 100 }, { maxDaily: 11 }, { extra: true }]) assert.throws(() => validateSignInMailConfig({ ...valid, ...change }));
+  for (const change of [{ codeKey: 'short' }, { apiKey: 'with space' }, { maxDaily: 0 }, { maxDaily: undefined }, { maxMonthly: 3000.5 }, { maxMonthly: 99 }, { alertReserveDaily: 0 }, { alertReserveDaily: undefined }, { alertReserveDaily: 100 }, { alertReserveDaily: 99 }, { alertReserveMonthly: 0 }, { alertReserveMonthly: 9 }, { alertReserveMonthly: 3000 }, { alertReserveMonthly: 2981 }, { maxDaily: 11 }, { extra: true }]) assert.throws(() => validateSignInMailConfig({ ...valid, ...change }));
   assert.throws(() => createSignInCodes({ db: s.db, config: { signInCodeKey: 'short' } }), /Invalid sign-in code key/);
 });
 
@@ -315,7 +327,7 @@ test('confirmation issues a fresh session, revokes the previous one and clears g
 // The mail loop alone, over queued rows.
 function mailLoop(t, sendCode, { rows = 1, time = instantClock() } = {}) {
   const db = new DatabaseSync(':memory:'), events = []; t.after(() => db.close());
-  const config = { codeKey: SIGN_IN_CONFIG.signInCodeKey, maxDaily: 1010, maxMonthly: 31_010, alertReserve: 10 };
+  const config = { codeKey: SIGN_IN_CONFIG.signInCodeKey, maxDaily: 1010, maxMonthly: 31_310, alertReserveDaily: 10, alertReserveMonthly: 310 };
   const start = () => createSignInMailer({ db, now: () => START, config, client: { sendCode }, logger: event => events.push(event), ...time });
   const mailer = start(), codes = createSignInCodes({ db, now: () => START, config: SIGN_IN_CONFIG, mailReady: () => true }), limit = Object.assign(() => 1, { check() {} });
   for (let i = 0; i < rows; i++) codes.request({ purpose: 'sign_in', email: `reader-${i}@example.test`, locale: 'en', network: 'n', limit });

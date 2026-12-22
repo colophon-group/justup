@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { enterDeletionCode, enterSignInCode, requestDeletionCode, requestSignInCode, signInWithCode } from './sign-in.mjs';
+import { CODE, enterDeletionCode, enterSignInCode, requestDeletionCode, requestSignInCode, signInWithCode } from './sign-in.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { mockApi, search, job, session, company, completed, task, proposal, companyRequest, capture } from './api-fixture.mjs';
@@ -97,6 +97,20 @@ test('a refused sixth request says how long to wait and keeps the code step', as
   await page.locator('#sign-in-code').fill('1234'); await page.locator('#sign-in-resend').click();
   await expect(page.locator('#auth-status')).toHaveText('Too many tries. Try again in 59 min.'); await expect(page.locator('#sign-in-code')).toHaveValue('1234'); await expect(page.locator('#sign-in-code')).toHaveAttribute('aria-invalid', 'false');
   await page.locator('#sign-in-change-email').click(); await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
+});
+
+for (const done of [true, false]) test(`a deletion whose answer is lost ${done ? 'says that the account is gone, not that a session expired' : 'keeps the account and the code when it did not happen'}`, async ({ page }) => {
+  let deleted = false;
+  await mockApi(page, { ...saved, 'GET /session': () => session(deleted ? { user: null, csrfToken: 'guest-csrf' } : {}), 'DELETE /account': () => { deleted = done; return { abort: true }; } });
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();
+  await requestDeletionCode(page); await enterDeletionCode(page);
+  if (done) {
+    await expect(page.locator('#confirmation')).toHaveText('Your account has been deleted.'); await expect(page.locator('#header-sign-in')).toBeVisible();
+    await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#sign-in-dialog')).toBeHidden(); await expect(page.locator('#delete-account-dialog')).toBeHidden();
+  } else {
+    await expect(page.locator('#delete-account-status')).not.toBeEmpty(); await expect(page.locator('#delete-code')).toHaveValue(CODE); await expect(page.locator('#confirmation')).toBeEmpty();
+  }
 });
 
 test('the code step ends with the code, ten minutes after the request, on a page that stays open', async ({ page }) => {

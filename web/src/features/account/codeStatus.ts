@@ -16,3 +16,6 @@ export function codeStatus(error: unknown): ActionStatus {
   if (error instanceof ApiError && error.code === 'rate_limit' && error.retryAfter && error.retryAfter <= 3600) return progress(`Too many tries. Try again in ${Math.ceil(error.retryAfter / 60)} min.`);
   return progress(errorText(error));
 }
+
+/** The server may have acted although no usable answer arrived. Read the session before saying more. */
+export const maybeDone = (error: unknown): boolean => error instanceof ApiError && (error.status === 0 || error.status >= 500 || error.code === 'invalid_response');

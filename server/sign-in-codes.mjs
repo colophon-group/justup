@@ -15,9 +15,13 @@ const MAX_ATTEMPTS = 5, RETRY_DELAYS_MS = [1000, 3000], MAX_THROTTLED = 30;
 // (https://resend.com/docs/api-reference/rate-limit). Half of that is used here.
 const SEND_INTERVAL_MS = 200, WORKERS = 4;
 // One day uses at most a tenth of the month. The last twentieth of the code mails
-// is kept for deletion codes, and one network gets a twentieth of a day's sign-in codes.
+// is kept for deletion codes.
 const DAY_OF_MONTH = 10, SMALL_PART = 20, NEAR = 0.8;
 const smallPart = count => Math.max(1, Math.floor(count / SMALL_PART));
+// The codes one network can request a day: a twentieth of the day's sign-in codes. On a
+// small mail plan ten, so that an office or a family can sign in, but never over a quarter.
+const NETWORK_FLOOR = 10, NETWORK_CEILING = 4;
+const networkPart = codes => Math.max(1, Math.min(Math.floor(codes / NETWORK_CEILING), Math.max(NETWORK_FLOOR, smallPart(codes))));
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const codeHash = (key, mailId, code) => createHmac('sha256', key).update(`sign-in-code:${mailId}:${code}`).digest();
 const validKey = value => typeof value === 'string' && /^[\x21-\x7e]{32,512}$/.test(value);
@@ -99,7 +103,7 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
     const { day } = periods(now()), hash = createHmac('sha256', key).update(`sign-in-network:${day}:${clientSite(network)}`).digest();
     const [{ limit }] = mailLimits(db, now());
     return { check() {
-      if ((db.prepare('SELECT requests FROM justup_sign_in_network_usage WHERE day=? AND network_hash=?').get(day, hash)?.requests ?? 0) >= smallPart(limit))
+      if ((db.prepare('SELECT requests FROM justup_sign_in_network_usage WHERE day=? AND network_hash=?').get(day, hash)?.requests ?? 0) >= networkPart(limit))
         throw Object.assign(problem('rate_limit', 429), { retryAfter: Math.ceil((nextDay(now()) - now()) / 1000) });
     }, count: () => db.prepare('INSERT INTO justup_sign_in_network_usage VALUES(?,?,1) ON CONFLICT DO UPDATE SET requests=requests+1').run(day, hash) };
   }
@@ -162,21 +166,21 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
 }
 
 // The code mails a day and a month that the plan leaves after the alerts.
-function codeMails({ maxDaily, maxMonthly, alertReserve }) {
-  const monthly = maxMonthly - alertReserve;
-  return { daily: Math.min(maxDaily - alertReserve, Math.floor(monthly / DAY_OF_MONTH)), monthly };
+function codeMails({ maxDaily, maxMonthly, alertReserveDaily, alertReserveMonthly }) {
+  const monthly = maxMonthly - alertReserveMonthly;
+  return { daily: Math.min(maxDaily - alertReserveDaily, Math.floor(monthly / DAY_OF_MONTH)), monthly };
 }
 
 // The Resend key is required only when the runner builds its own Resend client.
 // A caller that injects a mail client (the local run) omits it. maxDaily and
-// maxMonthly are what the Resend plan allows; alertReserve is
-// the part of each kept for operator alerts, which code mail never uses.
+// maxMonthly are what the Resend plan allows; alertReserveDaily and alertReserveMonthly
+// are the parts kept for operator alerts, which code mail never uses.
 export function validateSignInMailConfig(value, { clientInjected = false } = {}) {
   if (value === undefined) return value;
   const positive = number => Number.isSafeInteger(number) && number >= 1;
-  if (!exact(value, ['codeKey', 'maxDaily', 'maxMonthly', 'alertReserve', ...(clientInjected ? [] : ['apiKey'])]) || !validKey(value.codeKey)
-      || ![value.maxDaily, value.maxMonthly, value.alertReserve].every(positive)
-      || value.maxDaily > value.maxMonthly || Object.values(codeMails(value)).some(count => count < 2)
+  if (!exact(value, ['codeKey', 'maxDaily', 'maxMonthly', 'alertReserveDaily', 'alertReserveMonthly', ...(clientInjected ? [] : ['apiKey'])]) || !validKey(value.codeKey)
+      || ![value.maxDaily, value.maxMonthly, value.alertReserveDaily, value.alertReserveMonthly].every(positive)
+      || value.maxDaily > value.maxMonthly || value.alertReserveDaily > value.alertReserveMonthly || Object.values(codeMails(value)).some(count => count < 2)
       || !clientInjected && (typeof value.apiKey !== 'string' || !/^[\x21-\x7e]{8,512}$/.test(value.apiKey))) throw new Error('The sign-in mail configuration is unavailable.');
   return value;
 }

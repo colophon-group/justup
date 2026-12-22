@@ -85,7 +85,7 @@ export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, ke
   // The runner gets its model, company research, AI filter and mail clients from openLocalRunner, so its
   // configuration names no provider and carries no provider key.
   const runner = { ...identity, ...freshness, sharedState: false,
-    signInMail: { codeKey: keys.signInCodeKey, maxDaily: 10_000, maxMonthly: 200_000, alertReserve: 1 } };
+    signInMail: { codeKey: keys.signInCodeKey, maxDaily: 10_000, maxMonthly: 200_000, alertReserveDaily: 1, alertReserveMonthly: 1 } };
   return { paths, api, runner };
 }
 

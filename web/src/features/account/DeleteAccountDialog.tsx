@@ -7,7 +7,7 @@ import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { CodeField } from './CodeField.tsx';
-import { codeStatus, NO_STATUS, progress } from './codeStatus.ts';
+import { codeStatus, maybeDone, NO_STATUS, progress } from './codeStatus.ts';
 import { useCodeStep } from './useCodeStep.ts';
 import { useLatestAction } from './useLatestAction.ts';
 
@@ -17,9 +17,10 @@ export interface DeleteAccountDialogProps {
   open: boolean;
   onClose: () => void;
   onDeleted: () => Promise<void>;
+  onSessionRefresh: () => Promise<void>;
 }
 
-export function DeleteAccountDialog({ client, session, open, onClose, onDeleted }: DeleteAccountDialogProps) {
+export function DeleteAccountDialog({ client, session, open, onClose, onDeleted, onSessionRefresh }: DeleteAccountDialogProps) {
   const { t, notice, locale } = useInterfaceLocale();
   const suspended = useDialogSuspended();
   const confirm = useConfirmation();
@@ -31,10 +32,18 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted 
   const step = useCodeStep(session, 'delete_account', () => { setCode(''); setStatus(progress('That code has expired. Send a new one to continue.')); });
   const codeSent = step.address !== null;
   const sendButton = useRef<HTMLButtonElement>(null);
+  // A deletion was sent and its answer lost. The next session read tells whether it worked.
+  const unanswered = useRef(false);
 
   useLayoutEffect(() => { if (suspended) { cancel(); setStatus(NO_STATUS); } }, [suspended, cancel]);
   useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); }, [open, cancel]);
   useLayoutEffect(() => { requestKey.current = crypto.randomUUID(); step.reset(); setCode(''); }, [session?.user?.id]);
+
+  useLayoutEffect(() => {
+    if (!session || !unanswered.current) return;
+    unanswered.current = false;
+    if (!session.user) confirm('Your account has been deleted.');
+  }, [session, confirm]);
 
   // A button loses focus while it is disabled: give it back after a failed request.
   useEffect(() => { if (open && !suspended && !busy && !codeSent && status.text) sendButton.current?.focus(); }, [open, suspended, busy, codeSent, status.text]);
@@ -62,6 +71,11 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted 
       await onDeleted();
     } catch (error) {
       if (!action.valid() || isAbortError(error)) return;
+      if (maybeDone(error)) {
+        // Asking again would end in a refusal that reads as an expired session.
+        unanswered.current = true;
+        await onSessionRefresh();
+      }
       // The code stays entered for a retry unless it is spent: billing may have to stop first.
       if (error instanceof ApiError && error.code === 'code_expired') setCode('');
       setStatus(codeStatus(error));

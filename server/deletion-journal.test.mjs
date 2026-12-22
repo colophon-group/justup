@@ -256,10 +256,10 @@ test('an in-memory application keeps no journal', async t => {
   assert.equal(existsSync('deletion-journal.jsonl'), false);
 });
 
-test('a deletion confirmed by code is recorded and repeated on a restored backup, a refused one is not', async t => {
-  const files = storage(t), f = await start(t, files, { signIn: true }), mailbox = createCodeMailbox({ db: f.db, now: () => AT });
+// An account made by code over HTTP, and the browser that owns it.
+async function reader(t, f) {
+  const mailbox = createCodeMailbox({ db: f.db, now: () => AT }), jar = new Map(); let csrf;
   await new Promise(done => f.app.server.listen(0, '127.0.0.1', done));
-  const jar = new Map(); let csrf;
   const call = async (method, path, body) => {
     const response = await fetch(`http://127.0.0.1:${f.app.server.address().port}/api/v1${path}`, { method, headers: { Origin: ORIGIN, 'Content-Type': 'application/json',
       Cookie: [...jar].map(([name, value]) => `${name}=${value}`).join('; '), ...(csrf ? { 'X-CSRF-Token': csrf } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -268,7 +268,11 @@ test('a deletion confirmed by code is recorded and repeated on a restored backup
   };
   await call('GET', '/session');
   const signedIn = await signInWithCode({ post: (path, body) => call('POST', path, body), mailbox, email: 'leaving@example.test', usageVersion: 'synthetic' });
-  assert.equal(signedIn.status, 201); const id = signedIn.body.user.id, backup = f.backup('restored.sqlite');
+  assert.equal(signedIn.status, 201); return { call, mailbox, id: signedIn.body.user.id };
+}
+
+test('a deletion confirmed by code is recorded and repeated on a restored backup, a refused one is not', async t => {
+  const files = storage(t), f = await start(t, files, { signIn: true }), { call, mailbox, id } = await reader(t, f), backup = f.backup('restored.sqlite');
   assert.equal((await call('POST', '/account/deletion-code', {})).status, 202);
   const code = await mailbox.codeFor(), wrong = String((Number(code) + 1) % 100_000_000).padStart(8, '0');
   assert.equal((await call('DELETE', '/account', { code: wrong })).body.error.code, 'code_invalid'); assert.deepEqual(files.lines(), []);
@@ -277,4 +281,16 @@ test('a deletion confirmed by code is recorded and repeated on a restored backup
   assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now: () => AT })).deletionsRepeated, 1);
   const db = new DatabaseSync(backup, { readOnly: true }); t.after(() => db.close());
   for (const table of ['auth_accounts', 'auth_sessions', 'auth_registration_acceptance', 'justup_sign_in_challenges']) assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n, 0, table);
+});
+
+test('a deletion that a broken journal refuses leaves its code usable', async t => {
+  const files = storage(t), f = await start(t, files, { signIn: true }), { call, mailbox, id } = await reader(t, f);
+  assert.equal((await call('POST', '/account/deletion-code', {})).status, 202); const code = await mailbox.codeFor();
+  const aside = `${files.journalPath}.aside`; fs.renameSync(files.journalPath, aside); mkdirSync(files.journalPath);
+  for (let i = 0; i < 6; i++) { const refused = await call('DELETE', '/account', { code }); assert.equal(refused.status, 503); assert.equal(refused.body.error.code, 'deletion_unavailable'); }
+  assert.equal(stored(f.db, 'auth_accounts', id), true); assert.equal((await call('GET', '/session')).body.authentication.pendingCode.purpose, 'delete_account');
+  rmSync(files.journalPath, { recursive: true }); fs.renameSync(aside, files.journalPath);
+  assert.equal((await call('DELETE', '/account', { code })).status, 200);
+  // The journal first notes that the refused deletion did not happen.
+  assert.deepEqual(files.lines(), [{ kept: id }, JSON.parse(accountEntry(id))]);
 });

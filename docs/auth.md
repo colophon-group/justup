@@ -43,7 +43,7 @@ Addresses are compared after `normalizedEmail`: ASCII syntax check and lower cas
 | --- | --- | --- |
 | Codes per address and network | 5 an hour | `429` |
 | Networks with that allowance per address | 20 an hour | A further network gets one code an hour, then `429` |
-| Codes per network, all addresses | 30 an hour for an IPv4 address or IPv6 /64; a twentieth of a day's sign-in codes for an IPv4 address or IPv6 /48 | `429` |
+| Codes per network, all addresses | 30 an hour for an IPv4 address or IPv6 /64; a [share of the day's codes](#configure-mail) for an IPv4 address or IPv6 /48 | `429` |
 | Code entries per address and network | 15 an hour | `429` |
 | New accounts per network | 10 an hour | `429` |
 | All sign-in codes | see the mail settings below | `codesEnabled` is false until the next UTC day or month |
@@ -59,18 +59,25 @@ The daily count of a network is stored in `justup_sign_in_network_usage` under a
 
 ## Configure mail
 
-The runner configuration takes `signInMail:{apiKey,codeKey,maxDaily,maxMonthly,alertReserve}`; all are required.
+The runner configuration takes `signInMail:{apiKey,codeKey,maxDaily,maxMonthly,alertReserveDaily,alertReserveMonthly}`; all are required.
 
 | Setting | Meaning |
 | --- | --- |
 | `maxDaily`, `maxMonthly` | The mails a day and a month that the [Resend plan](https://resend.com/docs/knowledge-base/account-quotas-and-limits) allows. Received mails count towards it too. |
-| `alertReserve` | How many of the day's mails, and of the month's, are kept for operator alerts. Sign-in and deletion codes stop at each limit minus this share. |
+| `alertReserveDaily`, `alertReserveMonthly` | How many of the day's mails, and of the month's, are kept for operator alerts. Sign-in and deletion codes stop at each limit minus its reserve. |
 
-Each is a positive whole number, `maxDaily` does not exceed `maxMonthly`, and `alertReserve` is smaller than each limit. At least two code mails a day must be left. The rest follows from these settings:
+Each is a positive whole number, no daily number exceeds its monthly one, and each reserve is smaller than its limit. For a plan without a daily limit, set `maxDaily` to the monthly one. At least two code mails a day must be left. The rest follows from these settings:
 
-- Code mails are the limits without the alert share. One day uses at most a tenth of the month's.
+- Code mails are the limits without the reserves. One day uses at most a tenth of the month's.
 - The last twentieth of the code mails is only for deletion codes, so an account can be deleted when sign-in codes have stopped.
-- One network can request a twentieth of a day's sign-in codes.
+- One network can request a twentieth of a day's sign-in codes, but at least ten, and never more than a quarter. Deletion codes count towards it.
+
+What this gives for two plan sizes:
+
+| Plan | Reserve, day and month | Code mails a day | Sign-in codes a day | One network a day |
+| --- | --- | --- | --- | --- |
+| 100 a day, 3,000 a month | 10 and 300 | 90 | 86 | 10 |
+| 50,000 a month, no daily limit | 100 and 1,000 | 4,900 | 4,655 | 232 |
 
 The runner stores the result at its start and the API reads it from there. When the sign-in codes are used up, nobody can request one until the next UTC day or month. If Resend reports a used-up quota, which mail outside this service can cause, all code requests close until the next UTC day and are then tried again; restarting the runner tries at once. `apiKey` is the Resend sending key; the API never holds it. `codeKey` is a random printable ASCII secret of 32 to 512 bytes. The API reads the same value from `JUSTUP_SIGN_IN_CODE_KEY`. The runner stores the key's SHA-256; if the API's key differs, `codesEnabled` stays false.
 
