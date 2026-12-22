@@ -519,6 +519,10 @@ export class ApiClient {
   openBillingPortal(requestKey: string, signal?: AbortSignal) {
     return this.request("/account/billing/manage", decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
   }
+  /** Asks the server to compare its record of the subscription with Stripe's; then re-read the session. */
+  reconcileBilling(requestKey: string, signal?: AbortSignal) {
+    return this.request("/account/billing/reconcile", decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
+  }
   getBillingOperation(operationId: string, signal?: AbortSignal) {
     return this.request(`/account/billing/operations/${id(operationId)}`, decodeBillingOperation, { signal });
   }

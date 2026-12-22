@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  stripeOffer,stripeEventReference,stripeHostedUrl,stripeCheckoutFields,stripePortalFields,
+  stripeOffer,stripeEventReference,stripeHostedUrl,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,
   stripeSettledPeriod,stripeEntitlementSnapshot,stripeTerminationReady,
 } from './stripe-billing-protocol.mjs';
 
@@ -64,18 +64,20 @@ test('webhook references ignore event time and owner metadata and reject cross-a
 
 test('hosted URLs and checkout fields cannot redirect to arbitrary or live sessions',()=>{
   const checkout='https://checkout.stripe.com/c/pay/cs_test_Owned#synthetic';
-  assert.equal(stripeHostedUrl('checkout',checkout),checkout);
+  for(const url of [checkout,checkout.replace('/c/','/g/')])assert.equal(stripeHostedUrl('checkout',url),url);
   for(const url of ['https://checkout.stripe.com.evil.example/c/pay/cs_test_Owned','https://checkout.stripe.com/c/pay/cs_live_Owned',
     'https://user@checkout.stripe.com/c/pay/cs_test_Owned','https://checkout.stripe.com/c/pay/cs_test_Owned?redirect=elsewhere',
     'http://checkout.stripe.com/c/pay/cs_test_Owned','https://billing.stripe.com/p/session?secret=live_abc'])assert.throws(()=>stripeHostedUrl('checkout',url));
   for(const url of ['https://billing.stripe.com/p/session/test_Synthetic','https://billing.stripe.com/p/session?secret=test_Synthetic'])assert.equal(stripeHostedUrl('portal',url),url);
   assert.throws(()=>stripeHostedUrl('portal','https://billing.stripe.com/p/session?secret=test_A&secret=test_B'));
-  const args={plan:'weekly',prices,customerId:binding.customerId,billingReference:binding.billingReference,returnTo:'https://preview.example/',expiresAt:SECOND+1800,now:AT};
+  const args={plan:'weekly',prices,customerId:binding.customerId,billingReference:binding.billingReference,returnTo:stripeReturnUrl('https://preview.example','en'),expiresAt:SECOND+1800,now:AT};
   const fields=stripeCheckoutFields(args);
   assert.equal(fields['line_items[0][price]'],prices.weekly);assert.equal(fields.mode,'subscription');
+  assert.equal(args.returnTo,'https://preview.example/?billing=return#membership');assert.equal(stripeReturnUrl('https://preview.example','de'),'https://preview.example/de/?billing=return#membership');
+  for(const locale of ['../account','xx',undefined])assert.throws(()=>stripeReturnUrl('https://preview.example',locale));
   assert.equal(fields.success_url,args.returnTo);assert.equal(fields.cancel_url,args.returnTo);
   assert.equal(fields['subscription_data[metadata][justup_reference]'],binding.billingReference);
-  assert.equal(fields['managed_payments[enabled]'],'false');
+  assert.equal(fields['managed_payments[enabled]'],'false');assert.equal(fields['allowed_payment_method_types[0]'],'card');assert.equal(fields['adaptive_pricing[enabled]'],'false');
   for(const change of [{returnTo:'https://preview.example/?token=private'},{returnTo:'https://preview.example/account'},
     {expiresAt:SECOND+1799},{expiresAt:SECOND+3600},{plan:'annual'},{customerId:'cus_../Other'}])assert.throws(()=>stripeCheckoutFields({...args,...change}));
   assert.deepEqual(stripePortalFields({customerId:binding.customerId,configurationId:'bpc_Approved',returnTo:args.returnTo}),
@@ -133,13 +135,11 @@ test('cancelled and past-due states retain only freshly verified settled periods
 test('billing termination requires current closure proof, complete owned lists and no ambiguous operation',()=>{
   const f=fixture(),proof={closureRevision:3,unresolvedOperations:0,verifiedAt:AT,
     customer:{id:binding.customerId,object:'customer',livemode:false,metadata:{justup_reference:binding.billingReference}},
-    checkouts:list([{id:'cs_test_Owned',object:'checkout.session',livemode:false,customer:binding.customerId,status:'expired'}]),
-    subscriptions:list([{...f.subscription,status:'canceled'}])};
+    openCheckouts:list([]),liveSubscriptions:list([])};
   assert.equal(stripeTerminationReady({closingRevision:3,proof,binding,now:AT}),true);
   for(const mutate of [p=>p.closureRevision=2,p=>p.unresolvedOperations=1,p=>p.verifiedAt=AT-30_001,
-    p=>p.checkouts.has_more=true,p=>p.subscriptions.has_more=true,p=>p.checkouts.data[0].status='open',
-    p=>p.subscriptions.data[0].status='active',p=>p.customer.metadata.justup_reference='wrong',
-    p=>p.subscriptions.data[0].customer='cus_Other',p=>p.checkouts.data[0].livemode=true]){
+    p=>p.openCheckouts.has_more=true,p=>p.liveSubscriptions.has_more=true,p=>p.openCheckouts.data=[{id:'cs_test_Owned'}],
+    p=>p.liveSubscriptions.data=[{id:'sub_Owner'}],p=>p.customer.metadata.justup_reference='wrong',p=>delete p.openCheckouts,p=>p.customer.livemode=true]){
     const changed=structuredClone(proof);mutate(changed);assert.equal(stripeTerminationReady({closingRevision:3,proof:changed,binding,now:AT}),false);
   }
 });

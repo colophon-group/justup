@@ -41,3 +41,12 @@ test('the run deadline ends a run before systemd stops it, and the service is co
     assert.deepEqual(service.get(name), [value], name);
   }
 });
+
+test('unit and guide name one configuration file, and the ingest does not start without it', () => {
+  const path = '/srv/justup_preview/current/config/ingest.env', guide = readFileSync(new URL('README.md', import.meta.url), 'utf8');
+  // A dash before the path would let systemd ignore a missing file.
+  assert.deepEqual(read('justup-ingest.service').get('EnvironmentFile'), [path]);
+  const named = guide.match(/[^\s`=]*ingest\.env/gu);
+  assert.ok(named.length > 0);
+  assert.deepEqual([...new Set(named)], [path]);
+});
