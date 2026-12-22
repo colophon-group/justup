@@ -1,6 +1,7 @@
 import { safePublicCompanyURL, safePublicCompanyDomain } from './publicCompanyUrls.ts';
-import { INTERFACE_LOCALES, parseInterfaceLocale, type InterfaceLocale } from "../i18n/locales.ts";
+import { parseInterfaceLocale } from "../i18n/locales.ts";
 import { isKnownCountryCode } from '../../../server/geonames-country-codes.mjs';
+import { isWireHeadlines } from '../../../server/hiring-wire-phrase.mjs';
 // Validate public response shapes at the network boundary; ignore unrequested private fields.
 import type {
   BillingOperation,
@@ -84,8 +85,10 @@ function list<T>(
   return Array.isArray(value) ? value.map(decode) : fail(label);
 }
 // An unknown reason from a newer server reads as no reason: the page then shows the general text.
+const REQUEST_REASONS: readonly CompanyRequestReason[] = ["research_limit_day", "research_limit_month", "research_unavailable", "official_website_needed", "websites_conflict"];
 function requestReason(value: unknown): { reason?: CompanyRequestReason } {
-  return value === "research_limit_day" || value === "research_limit_month" || value === "research_unavailable" ? { reason: value } : {};
+  const reason = REQUEST_REASONS.find(known => known === value);
+  return reason ? { reason } : {};
 }
 function optionalText(
   object: Record<string, unknown>,
@@ -117,19 +120,6 @@ function date(value: unknown): string {
     : fail("timestamp");
 }
 
-// An editorial phrase is written per language and carries no figures: every number shown is computed.
-function wireHeadlines(value: unknown): Record<InterfaceLocale, string> {
-  const headlines = record(value, "news headlines");
-  const keys = Object.keys(headlines);
-  if (keys.length !== INTERFACE_LOCALES.length || !INTERFACE_LOCALES.every(locale => Object.hasOwn(headlines, locale)))
-    fail("news headlines");
-  const phrase = (locale: InterfaceLocale) => {
-    const result = text(headlines[locale], "news headline");
-    return result.trim() === result && result.length >= 1 && result.length <= 80
-      && !/[\p{Cc}\p{Cf}\p{N}<>]/u.test(result) ? result : fail("news headline");
-  };
-  return { en: phrase("en"), de: phrase("de"), fr: phrase("fr"), it: phrase("it"), es: phrase("es") };
-}
 // A public edition carries comparable weekly facts, never inferred history or free-form links.
 export function decodeHiringWire(value: unknown): HiringWire {
   const envelope = record(value, "company news");
@@ -169,7 +159,7 @@ export function decodeHiringWire(value: unknown): HiringWire {
   if (Date.parse(end) - Date.parse(start) !== week || Date.parse(start) - Date.parse(previousStart) !== week
     || new Date(end).getUTCDay() !== 1 || Date.parse(end) % 86_400_000 !== 0
     || snapshotAt !== end || Date.parse(publishedAt) < Date.parse(end)
-    || Date.parse(expiresAt) - Date.parse(end) !== week || Date.parse(publishedAt) >= Date.parse(expiresAt)
+    || Date.parse(expiresAt) - Date.parse(end) !== 2 * week || Date.parse(publishedAt) >= Date.parse(expiresAt)
     || edition.id !== end.slice(0, 10) || edition.title !== "Hiring Wire") fail("news comparison period");
   if (!Array.isArray(edition.items) || edition.items.length < 1 || edition.items.length > 6) fail("company news items");
   const seen = new Set<string>();
@@ -184,16 +174,13 @@ export function decodeHiringWire(value: unknown): HiringWire {
     const percentageChange = previous === 0 ? null : Math.round(change / previous * 1000) / 10;
     if (current + previous === 0 || activity.change !== change || activity.percentageChange !== percentageChange
       || item.scope !== "Comparable career pages") fail("listing comparison");
-    let daily: number[] | undefined;
-    if (activity.daily !== undefined) {
-      daily = Array.isArray(activity.daily) && activity.daily.length === 7
-        ? activity.daily.map(value => count(value, "daily listing activity")) : fail("daily listing activity");
-      if (daily.reduce((sum, value) => sum + value, 0) !== current) fail("daily listing activity");
-    }
+    const daily = Array.isArray(activity.daily) && activity.daily.length === 7
+      ? activity.daily.map(value => count(value, "daily listing activity")) : fail("daily listing activity");
+    if (daily.reduce((sum, value) => sum + value, 0) !== current) fail("daily listing activity");
     return {
       company: { id, name: bounded(company.name, "news company name", 200), url: homepage(company.url) },
-      ...(item.headlines === undefined ? {} : { headlines: wireHeadlines(item.headlines) }),
-      activity: { current, previous, change, percentageChange, ...(daily ? { daily } : {}) },
+      headlines: isWireHeadlines(item.headlines) ? { ...item.headlines } : fail("news headlines"),
+      activity: { current, previous, change, percentageChange, daily },
       scope: "Comparable career pages",
     } satisfies HiringWireItem;
   }, "company news items");
@@ -346,9 +333,9 @@ function decodeSkills(value: unknown, roles: CompanyReport["hiringRoles"]): Comp
   });
   return { state: "available", sampleSize, items };
 }
-// A sweep holds at most 200,000 jobs (MAX_SWEEP_JOBS in server/store.mjs),
+// A sweep holds at most 600,000 jobs (MAX_SWEEP_JOBS in server/store.mjs),
 // independently of the historical source-check contract's 2,000 scopes.
-const COMPANY_SAMPLE_LIMIT = 200_000;
+const COMPANY_SAMPLE_LIMIT = 600_000;
 function sampleCount(value: unknown, label: string): number {
   const result = count(value, label);
   return result <= COMPANY_SAMPLE_LIMIT ? result : fail(label);

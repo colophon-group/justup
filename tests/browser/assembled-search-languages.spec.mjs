@@ -203,6 +203,7 @@ test('lost real option acknowledgement reads committed canonical revision withou
 
 test('the reading-state check verifies real persisted choices after fresh sign-in', async ({ page }) => {
   multilingual();
+  runtime.app.feed.ensureCompanySetup('assembled'); runtime.grantPlus(); // Still being set up, so a Plus reader can request its priority.
   await page.goto(runtime.origin);
   await login(page);
   const read = async path => {

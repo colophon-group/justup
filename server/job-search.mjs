@@ -2,7 +2,7 @@
 // filter configuration reads them. Read when changing a primary filter, the
 // values a posting matches, or search speed.
 import { sourceCompanyIds } from './company-identities.mjs';
-import { evidenceKey } from './jev.mjs';
+import { fingerprint, listingEligible } from './jev.mjs';
 import { languageRanges } from './language-tags.mjs';
 
 /** Titles and title terms compare in this form. */
@@ -32,7 +32,7 @@ export function initializeJobSearch(db) {
       seq INTEGER NOT NULL, -- the row of the title in justup_job_titles
       company_id TEXT NOT NULL, -- the source company
       ${columns((kind) => `${kind}_set INTEGER NOT NULL`)}, title_fold TEXT NOT NULL,
-      evidence_key BLOB, -- what the AI filter would judge, null when it cannot
+      evidence_key BLOB, -- the posting's fingerprint, null when the AI filter cannot judge it
       PRIMARY KEY (first_seen_at DESC, id)
     ) STRICT, WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS justup_job_feed_unjudged ON justup_job_feed(first_seen_at DESC, id) WHERE evidence_key IS NULL;
@@ -50,7 +50,7 @@ export function initializeJobSearch(db) {
 }
 
 /** Remove what `stageSearchChanges` staged. */
-export const dropSearchStages = (db) => db.exec(['search_rows', 'search_sets', 'search_members', 'search_evidence', 'search_gone', 'search_unused']
+export const dropSearchStages = (db) => db.exec(['search_rows', 'search_sets', 'search_members', 'search_gone', 'search_unused']
   .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join(''));
 
 /**
@@ -62,11 +62,9 @@ export function stageSearchChanges(db) {
   db.exec(`
     CREATE TEMP TABLE search_rows (position INTEGER PRIMARY KEY, id TEXT NOT NULL, first_seen_at INTEGER NOT NULL, company_id TEXT NOT NULL,
       ${columns((kind) => `${kind}_json TEXT NOT NULL`)}, title_fold TEXT NOT NULL, evidence_key BLOB) STRICT;
-    CREATE TEMP TABLE search_evidence (first_seen_at INTEGER NOT NULL, id TEXT NOT NULL, evidence_key BLOB, PRIMARY KEY (first_seen_at, id)) STRICT, WITHOUT ROWID;
     CREATE TEMP TABLE search_sets (kind TEXT NOT NULL, values_json TEXT NOT NULL, PRIMARY KEY (kind, values_json)) STRICT, WITHOUT ROWID;
     CREATE TEMP TABLE search_members (kind TEXT NOT NULL, values_json TEXT NOT NULL, value TEXT NOT NULL, observed INTEGER NOT NULL) STRICT;`);
   const addRow = db.prepare(`INSERT INTO search_rows(id,first_seen_at,company_id,${columns((kind) => `${kind}_json`)},title_fold,evidence_key) VALUES(?,?,?,${columns(() => '?')},?,?)`);
-  const addEvidence = db.prepare('INSERT INTO search_evidence VALUES(?,?,?)');
   const addSet = db.prepare('INSERT INTO search_sets VALUES(?,?) ON CONFLICT DO NOTHING');
   const addMember = db.prepare('INSERT INTO search_members VALUES(?,?,?,?)');
   function setOf({ kind, carried, wider }, job) {
@@ -78,17 +76,10 @@ export function stageSearchChanges(db) {
     }
     return json;
   }
-  for (const row of db.prepare(`SELECT s.id,s.first_seen_at,s.company_id,s.data_json,
-        j.id IS NULL OR j.listed=0 OR json_remove(j.data_json,'$.evidence')<>s.data_json AS listing_changed,
-        coalesce(d.evidence_json,json_extract(j.data_json,'$.evidence')) AS evidence_json,
-        iif(d.id IS NULL,j.evidence_hash,d.evidence_hash) AS evidence_hash, iif(d.id IS NULL,j.body_text,d.body_text) AS body_text
-      FROM sweep_changes c JOIN swept_jobs s ON s.id=c.id LEFT JOIN justup_jobs j ON j.id=s.id LEFT JOIN swept_descriptions d ON d.id=s.id
+  for (const row of db.prepare(`SELECT s.id,s.first_seen_at,s.company_id,s.data_json FROM sweep_changes c JOIN swept_jobs s ON s.id=c.id
       ORDER BY s.position`).iterate()) {
     const job = JSON.parse(row.data_json);
-    const evidence = evidenceKey({ ...job, bodyText: row.body_text, evidenceHash: row.evidence_hash, evidence: JSON.parse(row.evidence_json ?? 'null') });
-    // A posting whose description alone changed keeps its row and title.
-    if (row.listing_changed) addRow.run(row.id, row.first_seen_at, row.company_id, ...KINDS.map((kind) => setOf(kind, job)), fold(job.title), evidence);
-    else addEvidence.run(row.first_seen_at, row.id, evidence);
+    addRow.run(row.id, row.first_seen_at, row.company_id, ...KINDS.map((kind) => setOf(kind, job)), fold(job.title), listingEligible(job) ? fingerprint(job) : null);
   }
   db.exec(`CREATE TEMP TABLE search_gone AS SELECT f.* FROM (SELECT id FROM search_rows UNION ALL SELECT id FROM sweep_withdrawn) c
     CROSS JOIN justup_jobs j ON j.id=c.id CROSS JOIN justup_job_feed f ON f.first_seen_at=j.first_seen_at AND f.id=j.id`);
@@ -108,8 +99,6 @@ export function stageSearchChanges(db) {
       SELECT r.first_seen_at,r.id,CAST(? AS INTEGER)+r.position,r.company_id,
         ${columns((kind) => `(SELECT id FROM justup_value_sets WHERE kind='${kind}' AND values_json=r.${kind}_json)`)},r.title_fold,r.evidence_key FROM search_rows r`).run(last);
     db.prepare('INSERT INTO justup_job_titles(rowid,title) SELECT CAST(? AS INTEGER)+position,title_fold FROM search_rows').run(last);
-    db.exec(`UPDATE justup_job_feed AS f SET evidence_key=(SELECT e.evidence_key FROM search_evidence e WHERE e.first_seen_at=f.first_seen_at AND e.id=f.id)
-      WHERE (first_seen_at,id) IN (SELECT first_seen_at,id FROM search_evidence)`);
     db.exec('DELETE FROM justup_value_sets WHERE id IN (SELECT id FROM search_unused)');
   };
 }

@@ -42,8 +42,8 @@ Run it again to start over; stop `npm run local` first. The store holds invented
 
 - 600 postings first seen over the last 14 days, in nine countries, with salaries in CHF, EUR, GBP, SEK
   and USD. Posting links point to `example.test` hosts.
-- 36 companies: 30 imported, 6 requested by the `plus` account, with setup pending, in progress, blocked
-  and monitoring.
+- 36 companies: 30 imported, and 6 requested by the `plus` account. Two of the six are monitored and in the
+  catalogue; only `plus` sees the other four, as "Being added".
 - One published Hiring Wire edition, and two weeks of report history per imported company in the API's
   company reports. The report page shows no history section. Career-page links point to `example.com`
   hosts.

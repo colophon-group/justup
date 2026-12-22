@@ -36,3 +36,6 @@ export function createFakeJevClient({ ledger, decide, onRequest, now } = {}) {
   return createJevClient({ ledger, apiKey: 'fake-jev-development-key', fetch: fakeJevFetch({ decide, onRequest }), now,
     sleep: async () => {}, classifierVersion: FAKE_CLASSIFIER_VERSION });
 }
+
+// Stands in for server/descriptions.mjs: every posting has `text`, or what `text(job)` returns.
+export const fakeDescriptions = (text) => ({ read: async (job) => ({ text: typeof text === 'function' ? text(job) : text }) });

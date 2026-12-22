@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore, DAY_MS } from './store.mjs';
 import { createFeed, SWEEP_TTL_MS, SOURCE_TTL_MS } from './feed.mjs';
+import { listRequestedCompany } from './company-test-fixtures.mjs';
 const AT = Date.parse('2026-10-31T12:00:00Z'), iso = (v) => new Date(v).toISOString();
 const viewer = { account: { id: 'account-a' }, access: { fullAccess: true } };
 function setup(t, options = {}) {
@@ -148,15 +149,31 @@ test('health reports the last run and the last success separately', (t) => {
 });
 test('company catalogue exposes imported identity without inventing monitoring or website', (t) => {
   const { feed, add } = setup(t); add([['hidden', 1]]);
-  const co = feed.company('company'); assert.equal(co.websiteUrl, null); assert.equal(co.coverage.state, 'imported_snapshot');
+  const co = feed.company('company'); assert.equal(co.websiteUrl, null); assert.deepEqual(co.coverage, { state: 'imported_snapshot', verifiedAt: iso(AT) });
   assert.equal(co.history, null); assert.equal(co.evidence[0].url, 'https://jseek.co/en/company/example'); assert.ok(!JSON.stringify(co).includes('/hidden'));
   assert.equal(feed.companies({ q: 'EXAM' }).items.length, 1);
   assert.throws(() => feed.company('absent'), { status: 404 });
 });
 
+test('a company states no update time when a successful sweep read a stalled source, however long ago the sweep was', (t) => {
+  const { feed, add, advance } = setup(t), stated = () => [feed.company('company'), feed.companies().items[0]].map((co) => co.coverage.verifiedAt);
+  add([['old-source', 3]], AT, { sourceAt: AT - SOURCE_TTL_MS });
+  assert.equal(feed.ingestStatus().lastSuccess.finishedAt, iso(AT)); assert.deepEqual(stated(), [null, null]);
+  add([['old-source', 3]], AT, { sourceAt: AT - SOURCE_TTL_MS + 1 });
+  assert.deepEqual(stated(), [iso(AT), iso(AT)]);
+  // The time stays true as it ages, so the sweep's own age never removes it.
+  advance(DAY_MS); assert.deepEqual(stated(), [iso(AT), iso(AT)]);
+});
+
+test('a company whose newest posting left the source window states no update time', (t) => {
+  const { s, feed, add } = setup(t), stated = () => [feed.company('company'), feed.companies().items[0]].map((co) => co.coverage.verifiedAt);
+  add([['oldest', 14]]); assert.deepEqual(stated(), [iso(AT), iso(AT)]);
+  s.db.exec('UPDATE justup_companies SET newest_posting_at=newest_posting_at-1'); assert.deepEqual(stated(), [null, null]);
+});
+
 test('public catalogue pages cover all identities in stable name and canonical ID order', t => {
-  const { feed } = setup(t);
-  for (let i = 54; i >= 0; i--) feed.publishCompany({ name: `Company ${String(i).padStart(2, '0')}`, domain: `company-${i}.example`, websiteUrl: `https://company-${i}.example/`, evidenceUrls: [] });
+  const { s, feed } = setup(t);
+  for (let i = 54; i >= 0; i--) listRequestedCompany({db:s.db,feed}, { name: `Company ${String(i).padStart(2, '0')}`, domain: `company-${i}.example`, websiteUrl: `https://company-${i}.example/`, evidenceUrls: [] });
   const first = feed.companies();
   assert.equal(first.items.length, 20);
   assert.equal(first.items[0].name, 'Company 00');
@@ -172,15 +189,15 @@ test('public catalogue pages cover all identities in stable name and canonical I
 });
 
 test('catalogue cursors reject tampering, private feed scope, filter changes and every generation change', t => {
-  const { feed, add, advance } = setup(t);
+  const { s, feed, add, advance } = setup(t);
   add([['a', 3], ['b', 4]]);
-  feed.publishCompany({ name: 'Zed', domain: 'zed.example', websiteUrl: 'https://zed.example/', evidenceUrls: [] });
+  listRequestedCompany({db:s.db,feed}, { name: 'Zed', domain: 'zed.example', websiteUrl: 'https://zed.example/', evidenceUrls: [] });
   const cursor = feed.companies({ limit: 1 }).nextCursor;
   assert.throws(() => feed.companies({ cursor: cursor + 'x' }), { code: 'invalid_cursor', status: 400 });
   assert.throws(() => feed.companies({ cursor: feed.list({ viewer, limit: 1 }).continuation.cursor }), { code: 'invalid_cursor' });
   assert.throws(() => feed.list({ cursor }), { code: 'invalid_cursor' });
   assert.throws(() => feed.companies({ q: 'Zed', cursor }), { code: 'stale_cursor', status: 409 });
-  feed.publishCompany({ name: 'Alpha', domain: 'alpha.example', websiteUrl: 'https://alpha.example/', evidenceUrls: [] });
+  listRequestedCompany({db:s.db,feed}, { name: 'Alpha', domain: 'alpha.example', websiteUrl: 'https://alpha.example/', evidenceUrls: [] });
   assert.throws(() => feed.companies({ cursor }), { code: 'stale_cursor' });
   const next = feed.companies({ limit: 1 }).nextCursor;
   add([['a', 3], ['b', 4]]);
@@ -206,9 +223,9 @@ test('private latest cohort shares source gates and excludes the exact visible c
 });
 
 test('company positions preserve access, continuation scope and stale feed behavior', t => {
-  const {feed,add,advance} = setup(t);
+  const {s,feed,add,advance} = setup(t);
   add([['new',1],['old',3],['older',4]]);
-  const other = feed.publishCompany({name:'Other',domain:'other.example.org',websiteUrl:'https://other.example.org/',evidenceUrls:[]});
+  const other = listRequestedCompany({db:s.db,feed}, {name:'Other',domain:'other.example.org',websiteUrl:'https://other.example.org/',evidenceUrls:[]});
   const first = feed.companyPositions('company',{limit:1});
   assert.deepEqual(first.items.map(job=>job.id), ['old']);
   assert.equal(first.continuation.state, 'open');

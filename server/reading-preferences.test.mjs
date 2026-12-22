@@ -6,19 +6,22 @@ import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createHash } from 'node:crypto';
 import { openStore,DAY_MS } from './store.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createIntentService,intentModelInput,primaryFilter } from './intent.mjs';
 import { createMatchingService } from './matching.mjs';
+import { fakeDescriptions } from './jev-fake.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createCompanyService } from './companies.mjs';
+import { publishRequest } from './company-test-fixtures.mjs';
+import { requestedCompanyId } from './requested-companies.mjs';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
 import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions } from './reading-preferences.mjs';
 import { MAX_POSTING_LANGUAGES } from './language-tags.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
+const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),iso=n=>new Date(n).toISOString();
 const FIELDS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
@@ -28,8 +31,7 @@ function modelOutput({filters={},ai=false}={}) {
 }
 function snapshot(rows) {
   return {schemaVersion:1,snapshotAt:iso(AT),verifiedAt:iso(AT),observations:[],jobs:rows.map(([id,companyId,locales],i)=>{
-    const bodyText=`Role ${id}. `+'We offer a documented four day working week with regular office hours and a predictable schedule. '.repeat(4),sha=createHash('sha256').update(bodyText).digest('hex');
-    return {id,companyId,companyName:companyId==='alpha'?'Alpha':'Beta',companySlug:companyId,title:'Engineer',sourceUrl:`https://example.org/jobs/${id}`,active:true,reserved:false,hasContent:true,firstObserved:iso(AT-3*DAY_MS-i*60_000),lastObserved:iso(AT),locales,locations:[],employmentTypes:[],seniority:null,salary:null,bodyText,evidence:{source:'jobseek_public',metadataFetchedAt:iso(AT),bodyFetchedAt:iso(AT),bodyUrl:`https://example.org/jobs/${id}`,bodySha256:sha,textSha256:sha,bodyBytes:Buffer.byteLength(bodyText),normalizationVersion:1,truncated:false}};
+    return {id,companyId,companyName:companyId==='alpha'?'Alpha':'Beta',companySlug:companyId,title:'Engineer',sourceUrl:`https://example.org/jobs/${id}`,active:true,reserved:false,hasContent:true,firstObserved:iso(AT-3*DAY_MS-i*60_000),lastObserved:iso(AT),locales,locations:[],employmentTypes:[],seniority:null,salary:null,evidence:{source:'jobseek_public',metadataFetchedAt:iso(AT)}};
   })};
 }
 function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]],model,provider,path=':memory:'}={}) {
@@ -37,7 +39,7 @@ function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-un
   const db=store.db,feed=createFeed({db,now:()=>AT}),tasks=createTasks({db,now:()=>AT}),owners=new Set(['alice','bob']);
   const ownerAuthority=id=>owners.has(id)?{account:{id},access:{fullAccess:true,kind:'account'}}:null;
   const reading=createReadingPreferencesService({db,feed,ownerAuthority,now:()=>AT});
-  const matching=createMatchingService({db,feed,tasks,ownerAuthority,readingPreferences:reading,now:()=>AT,provider:provider??{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))})}});
+  const matching=createMatchingService({db,feed,tasks,ownerAuthority,readingPreferences:reading,now:()=>AT,descriptions:DESCRIPTIONS,provider:provider??{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))})}});
   let interpretations=0;
   const intent=createIntentService({db,feed,tasks,ownerAuthority,readingPreferences:reading,matching,now:()=>AT,client:createFakeModelClient({db,answers:{search_intent:input=>{interpretations++;return model?model(input):modelOutput();}}}),recordDeletion:()=>{}});
   const companies=createCompanyService({db,feed,tasks,readingPreferences:reading,now:()=>AT,model:{resolveCompany:async()=>({data:{status:'candidate',candidate:{name:'New Company',domain:'newcompany.com',websiteUrl:'https://newcompany.com/',evidenceUrls:['https://newcompany.com/about']},clarification:null},evidenceVerified:true})}});
@@ -218,7 +220,7 @@ test('follow and option changes fence late interpretation, matching pages and cl
   const f=fixture(t,{model:()=>holdInterpret?new Promise(r=>{finishInterpret=r;}):modelOutput({ai:true}),provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:()=>new Promise(r=>{finishClassify=r;})}});
   f.follow('alpha',true,0);const search=await f.create({followedOnly:true,postingLanguages:['en']});
   await f.route('GET',`/searches/${search.id}/results?revision=1`);
-  const running=f.run('ai_match');await Promise.resolve();assert(finishClassify);
+  const running=f.run('ai_match');await new Promise(setImmediate);assert(finishClassify);
   const changed=f.follow('alpha',false,1);assert.deepEqual(changed.invalidatedSearchIds,[search.id]);
   finishClassify({decisions:[{id:'a-en',decision:'accepted'}]});await running;
   // The answer was paid for and stays with its condition; the changed search decides whether to show it.
@@ -235,13 +237,13 @@ test('follow and option changes fence late interpretation, matching pages and cl
   await assert.rejects(()=>paging,{status:409});
 });
 
-test('exact-preview acceptance publishes canonical company and follows once while explicit unfollow survives retries and other requests',async t=>{
+test('exact-preview acceptance creates one canonical company and follows once while explicit unfollow survives retries and other requests',async t=>{
   const f=fixture(t);
   const created=await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company',requestKey:'new-company'}));await f.run('company_resolution');
   const request=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0],path=`/company-requests/${request.id}/accept`,body={candidateId:request.candidate.id,previewRevision:request.previewRevision};
   await assert.rejects(()=>f.companies.route({...f.ctx('POST',path,body,'bob'),idempotencyKey:'accept'}),{status:404});
-  const accepted=(await f.companies.route({...f.ctx('POST',path,body),idempotencyKey:'accept'})).body.request,id=accepted.companyId;
-  assert(id);assert.equal(accepted.candidate.companyId,id);assert.equal(f.feed.company(id).coverage.state,'requested');assert.equal(f.reading.follows('alice').items[0].companyId,id);
+  const accepted=(await f.companies.route({...f.ctx('POST',path,body),idempotencyKey:'accept'})).body.request,id=publishRequest(f.db,accepted.companyId);
+  assert.notEqual(accepted.companyId,id);assert.equal(accepted.candidate.companyId,accepted.companyId);assert.equal(f.feed.company(id).coverage.state,'requested');assert.equal(f.reading.follows('alice').items[0].companyId,id);
   assert.equal(JSON.stringify(f.feed.company(id)).includes('alice'),false);assert(f.feed.companies({q:'New Company'}).items.some(c=>c.id===id));
   assert(f.intent.compilerCapabilities().values.companies.some(c=>c.id===id));
   f.follow(id,false,1);
@@ -253,6 +255,25 @@ test('exact-preview acceptance publishes canonical company and follows once whil
   const imported=await f.companies.route(f.ctx('POST','/company-requests',{input:'Alpha',requestKey:'imported'}));
   await f.companies.route({...f.ctx('POST',`/company-requests/${imported.body.request.id}/accept`,{candidateId:imported.body.request.candidate.id,previewRevision:1}),idempotencyKey:'accept-alpha'});
   assert(f.reading.follows('alice').items.some(c=>c.companyId==='alpha'));
+});
+
+test('followed-only and live results take nothing from a company that is still being added',async t=>{
+  // An imported company has the same name and official host, and a listing.
+  const f=fixture(t,{rows:[['a-en','alpha',['en']]]}),rows=snapshot([['a-en','alpha',['en']],['new-role','source-uuid',['en']]]);
+  Object.assign(rows.jobs[1],{companyName:'New Company',companySlug:'new-company'});rows.companyIdentities=[{companyId:'source-uuid',officialDomain:'newcompany.com'}];f.store.importSnapshot(rows);
+  const {request}=(await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company Ltd',requestKey:'private'}))).body;await f.run('company_resolution');
+  const {candidate,previewRevision}=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0];
+  const {companyId}=(await f.companies.route({...f.ctx('POST',`/company-requests/${request.id}/accept`,{candidateId:candidate.id,previewRevision}),idempotencyKey:'private'})).body.request;
+  assert.deepEqual(f.reading.follows('alice').items.map(item=>item.companyId),[companyId]);
+  const search=await f.create({followedOnly:true,postingLanguages:[]}),revision=()=>f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision;
+  const both=async()=>[(await f.route('GET',`/searches/${search.id}/results?revision=${revision()}`)).body,
+    (await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:revision(),viewer:f.ctx('GET','/searches').viewer})).searches[0]];
+  const ids=answers=>answers.map(answer=>answer.items.map(item=>item.id));
+  const before=await both();
+  assert.deepEqual(ids(before),[[],[]]);assert.doesNotMatch(JSON.stringify(before),/New Company|newcompany/u);
+  assert.equal(JSON.stringify(before).includes(requestedCompanyId(f.db,companyId)),false);
+  f.follow('alpha',true,f.reading.follows('alice').revision);
+  assert.deepEqual(ids(await both()),[['a-en'],['a-en']]);
 });
 
 test('real account deletion, rollback, reopen and restored-session invalidation include reading state without affecting another owner',async t=>{
@@ -280,7 +301,7 @@ test('real account deletion, rollback, reopen and restored-session invalidation 
 test('official host metadata does not silently expand a requested-company follow or search to a source UUID',async t=>{
   const f=fixture(t),created=await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company',requestKey:'request-before-import'}));await f.run('company_resolution');
   const candidate=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0],acceptBody={candidateId:candidate.candidate.id,previewRevision:1},acceptPath=`/company-requests/${candidate.id}/accept`;
-  const accepted=(await f.companies.route({...f.ctx('POST',acceptPath,acceptBody),idempotencyKey:'accept-before-import'})).body.request,publicId=accepted.companyId;
+  const accepted=(await f.companies.route({...f.ctx('POST',acceptPath,acceptBody),idempotencyKey:'accept-before-import'})).body.request,publicId=publishRequest(f.db,accepted.companyId);
   const search=await f.create({followedOnly:true,postingLanguages:['en']});assert.deepEqual((await f.route('GET',`/searches/${search.id}/results?revision=1`)).body.items,[]);
   const imported=snapshot([['new-role','source-uuid',['en']]]);imported.jobs[0].companyName='New Company';imported.jobs[0].companySlug='new-company';imported.companyIdentities=[{companyId:'source-uuid',officialDomain:'newcompany.com'}];f.store.importSnapshot(imported);
   assert.equal(f.feed.company(publicId).id,publicId);assert.equal(f.feed.company('source-uuid').id,'source-uuid');assert.equal(f.feed.company(publicId).websiteUrl,'https://newcompany.com/');
@@ -289,7 +310,8 @@ test('official host metadata does not silently expand a requested-company follow
   const followed=f.follow('source-uuid',true,1);assert.equal(followed.items.length,2);
   const result=(await f.route('GET',`/searches/${search.id}/results?revision=2`)).body;assert.deepEqual(result.items.map(j=>[j.id,j.company.id]),[['new-role','source-uuid']]);
   assert.equal(f.db.prepare('SELECT company_id FROM justup_jobs WHERE id=?').get('new-role').company_id,'source-uuid');assert.equal(JSON.parse(f.db.prepare('SELECT data_json FROM justup_jobs WHERE id=?').get('new-role').data_json).companyId,'source-uuid');
-  assert(f.intent.compilerCapabilities().values.companies.some(c=>c.id===publicId));assert(f.intent.compilerCapabilities().values.companies.some(c=>c.id==='source-uuid'));
+  // Both are called New Company: the name stays with the imported one, so a filter on it is unambiguous.
+  assert.deepEqual(f.intent.compilerCapabilities().values.companies.filter(c=>[publicId,'source-uuid'].includes(c.id)).map(c=>c.id),['source-uuid']);
   const unfollow=f.follow('source-uuid',false,2);assert.deepEqual(unfollow.items.map(item=>item.companyId),[publicId]);
   await f.companies.route({...f.ctx('POST',acceptPath,acceptBody),idempotencyKey:'accept-before-import'});assert.deepEqual(f.reading.follows('alice').items.map(item=>item.companyId),[publicId]);
   const wrong=structuredClone(imported);wrong.companyIdentities[0].officialDomain='different-company.com';assert.throws(()=>f.store.importSnapshot(wrong),{status:409});assert.equal(f.feed.company('source-uuid').id,'source-uuid');
@@ -435,7 +457,7 @@ test('French-only policy approval admits preference, follow and automatic accept
   assert.equal((await call('/follows')).body.revision,1);assert.equal(app.feed.companies().items.length,1);
   language='fr';
   const accepted=await call(acceptPath,'POST',acceptBody,{'Idempotency-Key':'french-accept'});assert.equal(accepted.status,200,JSON.stringify(accepted.body));
-  const id=accepted.body.request.companyId;assert(id);assert.equal(app.feed.company(id).name,'New Company');
+  const id=accepted.body.request.companyId;assert(id);assert.equal(app.feed.company(id,{ownerId:owner}).name,'New Company');
   assert.deepEqual(new Set((await call('/follows')).body.items.map(item=>item.companyId)),new Set(['alpha',id]));
   assert.equal((await call(acceptPath,'POST',acceptBody,{'Idempotency-Key':'french-accept'})).status,200);
   assert.equal((await call('/follows')).body.revision,2);assert.equal(identity.processingAvailable('en'),false);

@@ -15,6 +15,14 @@ export const READ_WINDOW_MS = 10_000;
 // A read this soon after the last recorded one is not recorded again.
 const READ_MARK_MS = 5000;
 const SQLITE_BUSY = 5;
+/** How long a posting whose description could not be read stays unchecked. */
+export const UNREAD_RETRY_MS = 3_600_000;
+// A check reads this many descriptions at once, for at most this long.
+const DESCRIPTION_READS = 6, DESCRIPTION_READ_MS = 15_000;
+// A paused search is tried again after this long at the earliest.
+const PAUSE_MS = 5000;
+// One full attempt of the provider client. A call that could not finish would be paid for nothing.
+const CLASSIFY_MS = 15_000;
 // The runner's reasons for stopping a task that has only lost its lease.
 const LEASE_LOST = ['revision_conflict', 'task_interrupted'];
 const err = (code, status = 400) => Object.assign(new Error('Matching request could not finish.'), { code, status });
@@ -23,11 +31,12 @@ const validVersion = (v) => typeof v === 'string' && v.length > 0 && v.length <=
 const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].includes(t.status);
 
 // provider: the JEV client ({available, classify, classifierVersion, readiness}); the worker role
-// needs it, the API role never has one. runnerClassifier (API role): returns the
+// needs it, the API role never has one. descriptions: reads a posting's description
+// (server/descriptions.mjs), needed with a provider. runnerClassifier (API role): returns the
 // classifier version the same-build runner publishes in its heartbeat while it
 // can execute AI matching, otherwise null. ledger: the shared spend ledger, whose
 // owner rows go with the owner's other matching data. batchSize: postings per request, below 24 only in tests.
-export function createMatchingService({ db, feed, tasks, config = {}, now = Date.now, provider = null, ledger = null,
+export function createMatchingService({ db, feed, tasks, config = {}, now = Date.now, provider = null, descriptions = null, ledger = null,
   batchSize = 24, runnerClassifier, readOnlyProvider = false, ownerAuthority, taskAdmission, readingPreferences } = {}) {
   if (!db || !feed?.coverage || !feed?.publicJob || !tasks?.enqueue || !tasks?.get || !tasks?.complete) throw new TypeError('Matching dependencies are required.');
   if (typeof readOnlyProvider !== 'boolean' || (runnerClassifier != null && typeof runnerClassifier !== 'function')) throw new TypeError('Invalid matching role configuration.');
@@ -35,7 +44,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   // version and executes only work of it, so fake verdicts never reach a live
   // search. The API takes the version its runner publishes and keeps the last
   // one seen while the runner is away, so a missed heartbeat hides no verdict.
-  if (provider && !validVersion(provider.classifierVersion)) throw new TypeError('Invalid matching role configuration.');
+  if (provider && (!validVersion(provider.classifierVersion) || !readOnlyProvider && typeof descriptions?.read !== 'function')) throw new TypeError('Invalid matching role configuration.');
   let lastRunnerVersion = CLASSIFIER_VERSION;
   function runnerVersion() {
     let value = null;
@@ -102,8 +111,8 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     return { name: limited ? 'visible:limited' : 'visible:full', lower: at - SOURCE_WINDOW_MS, upper: at - (limited ? 2 * DAY_MS : 0) };
   }
   function posting({ id }) {
-    const { company_id, data_json, body_text, evidence_hash } = db.prepare('SELECT company_id,data_json,body_text,evidence_hash FROM justup_jobs WHERE id=?').get(id);
-    return { ...JSON.parse(data_json), companyId: feed.canonicalCompanyId?.(company_id) ?? company_id, bodyText: body_text, evidenceHash: evidence_hash };
+    const { company_id, data_json } = db.prepare('SELECT company_id,data_json FROM justup_jobs WHERE id=?').get(id);
+    return { ...JSON.parse(data_json), companyId: feed.canonicalCompanyId?.(company_id) ?? company_id };
   }
   // The one rule for what a reader is shown: every accepted posting below
   // `after`, whatever is undecided above or between them, and never an undecided
@@ -236,6 +245,30 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     });
   }
 
+  // Reads the descriptions of the first candidates, in feed order, until they
+  // fill one provider request. Returns the plan for it, the candidates that cannot
+  // be checked, with the time each stays so, and `retryAt`: when to go on if the
+  // host is down or did not let us ask. Candidates not asked for stay undecided.
+  async function describe(candidates, condition, signal, alive) {
+    const until = now() + DESCRIPTION_READ_MS, ready = [], unchecked = [];
+    let plan = null, retryAt = null, next = 0;
+    while (next < candidates.length && ready.length < batchSize && retryAt == null && now() < until && alive()) {
+      const group = candidates.slice(next, next + Math.min(DESCRIPTION_READS, batchSize - ready.length));
+      next += group.length;
+      const read = await Promise.all(group.map((row) => descriptions.read(row.job, { until, signal })));
+      read.forEach(({ text, error, retryAt: hostReadyAt }, index) => {
+        if (error === 'deferred') retryAt = Math.max(retryAt ?? 0, hostReadyAt);
+        else if (error) unchecked.push({ ...group[index], keepMs: ['unavailable', 'missing'].includes(error) ? UNREAD_RETRY_MS : RETENTION_MS });
+        else ready.push({ ...group[index].job, bodyText: text });
+      });
+      // Nothing came back: the host is likely down, so do not mark the whole list unchecked at once.
+      if (read.every(({ error }) => error === 'unavailable')) retryAt = now() + PAUSE_MS;
+      plan = planJevBatch(condition, ready, { maxCandidates: batchSize });
+      if (plan.selected.length + plan.skipped.length < ready.length) break;
+    }
+    for (const id of plan?.skipped ?? []) unchecked.push(candidates.find((row) => row.id === id));
+    return { plan, unchecked, retryAt };
+  }
   // One provider request within what is left of `workMs`. A lost lease does not
   // cancel it: it is paid for, and its verdicts are kept.
   async function classify(request, remainingMs, signal) {
@@ -265,7 +298,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const admitted = () => { const viewer = authority(ownerId, presentationLocale); return viewer && (!viewer.processingPolicy || viewer.processingPolicy.key === policyKey) ? viewer : null; };
     if (!ownWork() || !taskLive(task)) return failed('revision_conflict');
     const started = now(), usage = { inputTokens: 0, outputTokens: 0, costNanodollars: 0, attempts: 0, ambiguousAttempts: 0 };
-    let pause = null, batches = 0, evaluated = 0, insufficient = 0;
+    let pause = null, resumeAt = 0, batches = 0, evaluated = 0, insufficient = 0;
     while (!batches && !signal?.aborted && now() - started < workMs && taskLive(task)) {
       const work = ownWork(), search = acceptedSearch(ownerId, searchId), viewer = admitted();
       if (!viewer || !work || search?.revision !== work.revision || !watched(work)) break;
@@ -274,13 +307,17 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
         const reason = readOnlyProvider ? null : provider?.readiness?.().reason;
         pause = ['budget_exhausted', 'budget_halted'].includes(reason) ? reason : 'dependency_unavailable'; break;
       }
-      const candidates = new Map(reading(() => nextChecks(search, work, viewer, batchSize).map((row) => [row.id, { ...row, job: posting(row) }])));
-      if (!candidates.size) break;
-      const verdict = (id, decision) => ({ ...candidates.get(id), decision });
-      const plan = planJevBatch(search.condition, [...candidates.values()].map((row) => row.job), { maxCandidates: batchSize });
-      // Evidence too large for a request is decided without one.
-      if (plan.skipped.length) insufficient += save(search, plan.skipped.map((id) => verdict(id, 'insufficient_evidence')));
-      if (!plan.selected.length) { if (plan.skipped.length) continue; pause = 'invalid_evidence'; break; }
+      const candidates = reading(() => nextChecks(search, work, viewer, batchSize).map((row) => ({ ...row, job: posting(row) })));
+      if (!candidates.length) break;
+      const { plan, unchecked, retryAt } = await describe(candidates, search.condition, signal, () => !signal?.aborted && taskLive(task));
+      if (unchecked.length && admitted()) insufficient += save(search, unchecked.map((row) => ({ ...row, decision: 'insufficient_evidence' })));
+      if (signal?.aborted || !taskLive(task) || !admitted()) break;
+      if (!plan?.selected.length) {
+        if (retryAt == null) continue;
+        pause = 'dependency_unavailable'; resumeAt = retryAt; break;
+      }
+      // The texts are kept in memory, so the next task can use them at once.
+      if (workMs - (now() - started) < Math.min(CLASSIFY_MS, workMs / 2)) break;
       const subject = viewer.visitor ? { scope: 'visitor', id: ownerId } : { scope: 'account', id: ownerId };
       let result;
       try {
@@ -292,7 +329,9 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       batches++; evaluated += result.decisions.length;
       for (const key of ['inputTokens', 'outputTokens']) usage[key] += result.usage?.[key] ?? 0;
       for (const key of ['costNanodollars', 'attempts', 'ambiguousAttempts']) usage[key] += result[key] ?? 0;
-      if (admitted()) save(search, result.decisions.map((d) => verdict(d.id, d.decision)));
+      if (admitted()) save(search, result.decisions.map(({ id, decision }) => ({ ...candidates.find((row) => row.id === id), decision })));
+      // The rest of the list waits as long as the host does.
+      if (retryAt != null && retryAt - now() > PAUSE_MS) { pause = 'dependency_unavailable'; resumeAt = retryAt; }
     }
     const output = { schemaVersion: 2, classifierVersion: currentVersion(), batches, evaluated, insufficient,
       ...usage, latencyMs: Math.max(0, now() - started), pause };
@@ -301,7 +340,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       if (signal?.aborted || !taskLive(task)) return failed('task_interrupted');
       const status = pause ? 'warning' : 'succeeded', at = now();
       if (ownWork()) db.prepare('UPDATE justup_match_work SET pause_code=?,retry_at=?,updated_at=? WHERE owner_id=? AND search_id=? AND cohort=?')
-        .run(pause, pause ? at + (pause === 'budget_exhausted' ? 60_000 : 5000) : null, at, ownerId, searchId, cohort);
+        .run(pause, pause ? Math.max(resumeAt, at + (pause === 'budget_exhausted' ? 60_000 : PAUSE_MS)) : null, at, ownerId, searchId, cohort);
       if (!tasks.complete(task.id, task.leaseToken, { status, output })) throw err('revision_conflict', 409);
       return { status, output, committed: true };
     });

@@ -91,9 +91,6 @@ export function syntheticSnapshot(at) {
         : { min: round(yearly * 0.9, 1000), max: round(yearly * 1.15, 1000), currency: place.currency, period: 'year' };
     }
     const countryLevel = rng.next() < 0.6;
-    const body = `${company.name} is hiring a ${title} in ${place.city}, ${place.country} (${workplace}). This is a synthetic posting `
-      + 'created for the local Justup run. You will work with a small team, own a clear area of responsibility and help us '
-      + `improve how we serve our customers. Requirements: ${level > 1 ? 'several years' : 'some'} of relevant experience and good communication.`;
     const id = `local-posting-${String(index + 1).padStart(4, '0')}`;
     return {
       id, companyId: company.id, companyName: company.name, companySlug: company.slug, title,
@@ -103,9 +100,8 @@ export function syntheticSnapshot(at) {
         : { id: null, name: `${place.city}, ${place.country}`, workplace, geoType: 'city' }],
       employmentTypes: [employment], seniority: { id: seniorityId, name: seniorityName },
       occupation: rng.next() < 0.85 && role.occupation ? { id: role.occupation[0], name: role.occupation[1] } : null,
-      salary, experience: { min: Math.round(2 * level), max: level >= 1.3 ? 99 : Math.round(2 * level) + 3 }, bodyText: body,
-      evidence: { source: 'jobseek_public', metadataFetchedAt: iso(snapshotAt), bodyFetchedAt: iso(snapshotAt), bodyUrl: null, bodySha256: null,
-        textSha256: sha256(body), bodyBytes: Buffer.byteLength(body), normalizationVersion: 1, truncated: false },
+      salary, experience: { min: Math.round(2 * level), max: level >= 1.3 ? 99 : Math.round(2 * level) + 3 },
+      evidence: { source: 'jobseek_public', metadataFetchedAt: iso(snapshotAt) },
     };
   });
   return { companies, snapshot: { schemaVersion: 1, snapshotAt: iso(snapshotAt), verifiedAt: iso(at), found: jobs.length, observations: [], jobs } };
@@ -199,17 +195,18 @@ async function requestCompanies(account, runner, dbPath) {
     await drain(runner);
     const { items } = await account.request('/company-requests');
     const preview = items.find(item => item.id === created.request.id);
-    const { request } = await account.request(`/company-requests/${preview.id}/accept`, { method: 'POST', headers: { 'Idempotency-Key': randomUUID() },
+    await account.request(`/company-requests/${preview.id}/accept`, { method: 'POST', headers: { 'Idempotency-Key': randomUUID() },
       body: { candidateId: preview.candidate.id, previewRevision: preview.previewRevision } });
-    const revision = setup(['pending', '--limit', '50']).items.find(item => item.companyId === request.companyId).revision;
-    if (target === 'in_progress') setup(['update', '--company', request.companyId, '--revision', String(revision), '--state', 'in_progress', '--reason', 'source_validation_pending']);
-    if (target === 'blocked') setup(['update', '--company', request.companyId, '--revision', String(revision), '--state', 'blocked', '--reason', 'source_evidence_unavailable']);
+    // The account has its own handle for the company; the operator queue has the company's ID.
+    const { companyId, revision } = setup(['pending', '--limit', '50']).items.find(item => item.name === name);
+    if (target === 'in_progress') setup(['update', '--company', companyId, '--revision', String(revision), '--state', 'in_progress', '--reason', 'source_validation_pending']);
+    if (target === 'blocked') setup(['update', '--company', companyId, '--revision', String(revision), '--state', 'blocked', '--reason', 'source_evidence_unavailable']);
     if (target === 'monitoring') {
       const at = Date.now() - 60_000, boardId = randomUUID(), revisionId = randomUUID();
-      const receipt = Buffer.from(`${JSON.stringify({ schemaVersion: 1, sourceVersion: 'jobseek-monitoring-v1', companyId: request.companyId, boardId, revision: revisionId,
+      const receipt = Buffer.from(`${JSON.stringify({ schemaVersion: 1, sourceVersion: 'jobseek-monitoring-v1', companyId, boardId, revision: revisionId,
         observedAt: iso(at), state: 'current', reason: null, verifiedAt: iso(at), expiresAt: iso(at + DAY_MS) })}\n`);
-      const approval = { schemaVersion: 1, companyId: request.companyId, expectedRevision: revision, sourceCompanyId: request.companyId,
-        receipts: [{ boardId, revision: revisionId, sha256: sha256(receipt), receiptBase64: receipt.toString('base64') }], requests: [{ id: request.id, scope: null }] };
+      const approval = { schemaVersion: 1, companyId, expectedRevision: revision, sourceCompanyId: companyId,
+        receipts: [{ boardId, revision: revisionId, sha256: sha256(receipt), receiptBase64: receipt.toString('base64') }], requests: [{ id: preview.id, scope: null }] };
       companySetupCommand({ env: { JUSTUP_DB_PATH: dbPath }, args: ['apply-monitoring'], stdin: () => Buffer.from(JSON.stringify(approval)) });
     }
   }

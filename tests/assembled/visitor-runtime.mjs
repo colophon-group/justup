@@ -61,7 +61,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     execFileSync('tar', ['-x', '-C', source], { input: execFileSync('git', ['archive', API_COMMIT], { maxBuffer: 64 * 1024 * 1024 }), env: { ...process.env, LC_ALL: 'C' } });
   }
   const load = name => import(pathToFileURL(join(source, 'server', name)).href);
-  const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs'), { createFakeModelClient } = await load('model-fake.mjs'), { localInterpretation } = await load('local-providers.mjs');
+  const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs'), { fakeDescriptions } = await load('jev-fake.mjs'), { createFakeModelClient } = await load('model-fake.mjs'), { localInterpretation } = await load('local-providers.mjs');
   const origin = `https://127.0.0.1:${process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204}`;
   const status = join(dir, 'runner-status.json');
   let available = true, matchingAvailable = typeof classify === 'function', modelCalls = 0, busy = false, loss = null;
@@ -89,6 +89,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     throw new Error('API source must include the reviewed visitor, reading-preferences and product-record composition before current-source assembly can pass.');
   const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
   const matching = createMatchingService({ db, feed: app.feed, tasks: app.tasks, now, ...ownership, readingPreferences: reading, records,
+    descriptions: fakeDescriptions('Synthetic documented four day working week with full compensation. '.repeat(5)),
     provider: { classifierVersion, available: () => matchingAvailable, classify: input => invokeModel(classify, input) } });
   const worker = createIntentService({ db, feed: app.feed, tasks: app.tasks, now, ...ownership, matching, readingPreferences: reading, records,
     client: createFakeModelClient({ db, answers: { search_intent: input => { modelCalls++; modelInputs.push(input);
@@ -183,6 +184,11 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     setAvailable(value) { available = value; heartbeat(); },
     loseNext(method, path, when = () => true) { loss = { method, path, when }; },
     holdNext(method, path, when = () => true) { let reached, release, complete; const arrived = new Promise(resolve => { reached = resolve; }); const wait = new Promise(resolve => { release = resolve; }); const finished = new Promise(resolve => { complete = resolve; }); holds.push({ method, path, when, reached, wait, release, complete }); return { arrived, release, finished }; },
+    /** Gives an account a running paid period, as reconciled billing records it. */
+    grantPlus(username = 'assembled-reader') {
+      db.prepare(`INSERT INTO access_subscriptions(subscription_hash,account_id,state_version,status,plan,paid_through_at,reconcile_pending)
+        SELECT ?,id,1,'active','monthly',?,0 FROM auth_accounts WHERE username=?`).run(`assembled-${username}`, now() + 30 * 86400000, username);
+    },
     count: table => db.prepare(`SELECT count(*) n FROM ${table}`).get().n,
     workspaces: () => db.prepare('SELECT state_json,revision FROM justup_workspaces').all().map(row => ({ revision: row.revision, ...JSON.parse(row.state_json) })),
     close,

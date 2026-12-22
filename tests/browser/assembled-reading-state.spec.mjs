@@ -25,11 +25,11 @@ function secondCompany() {
   // A sweep is complete: it carries the runtime's seeded listing again next to the new company.
   const seeded = JSON.parse(runtime.app.store.db.prepare("SELECT data_json FROM justup_jobs WHERE id='assembled-engineer'").get().data_json);
   runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs: [{
-    ...seeded, active: true, reserved: false, hasContent: true, bodyText: null, lastObserved: new Date(at).toISOString(),
-    evidence: { ...seeded.evidence, metadataFetchedAt: new Date(at).toISOString() } }, {
+    ...seeded, active: true, reserved: false, hasContent: true, lastObserved: new Date(at).toISOString(),
+    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString() } }, {
     id: 'other-engineer', companyId: 'other', companyName: 'Other Company', companySlug: 'other', title: 'Engineer elsewhere', sourceUrl: 'https://example.org/careers/other', active: true, reserved: false, hasContent: true,
-    firstObserved: new Date(at - 4 * 86400000).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText: null,
-    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString(), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false },
+    firstObserved: new Date(at - 4 * 86400000).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null,
+    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString() },
   }] });
 }
 test('follows filter real saved results; unfollow refreshes revisions without changing raw draft; source viewing survives a new session', async ({ page, browser }) => {
@@ -202,6 +202,7 @@ test('a stale same-choice success reconciles another session’s invalidated fol
 
 test('accepted known-company requests refresh shared follows and searches while preserving explicit unfollow', async ({ page }) => {
   await runtime.close(); runtime = await startVisitorRuntime({ knownCompanyRequests: true });
+  runtime.app.feed.ensureCompanySetup('assembled'); runtime.grantPlus(); // Still being set up, so a Plus reader can request its priority.
   await page.goto(runtime.origin); await login(page); await page.locator('#followed-only').check();
   await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
   await expect(page.locator('#search-status')).toContainText('Search saved.');
@@ -210,7 +211,7 @@ test('accepted known-company requests refresh shared follows and searches while 
     await company(page); await page.getByRole('link', { name: 'Request a company +', exact: true }).click();
     await page.locator('#request-query').fill('Assembled Company'); await page.locator('#request-scope').fill(scope);
     await page.locator('#request-form button[type=submit]').click();
-    await page.locator('#accept-company').click(); await expect(page.locator('#request-page')).toContainText('On the record.');
+    await page.locator('#accept-company').click(); await expect(page.locator('#request-page')).toContainText('Assembled Company is in the catalogue.');
     await company(page); await page.locator('[data-company="assembled"] .company-name').click();
   };
   await requestCompany('First known-company scope');
@@ -219,7 +220,6 @@ test('accepted known-company requests refresh shared follows and searches while 
   await page.locator('[data-job="assembled-engineer"] .job-company').click();
   await page.locator('#company-page').getByRole('button', { name: 'Unfollow Assembled Company', exact: true }).click();
   await expect(page.locator('#company-page').getByRole('button', { name: 'Follow Assembled Company', exact: true })).toBeEnabled();
-  await page.reload(); // Start a separate request; the accepted request itself remains durable.
   await requestCompany('Second scope after explicit unfollow');
   await expect(page.locator('#company-page').getByRole('button', { name: 'Follow Assembled Company', exact: true })).toBeEnabled();
   await positions(page); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#query')).toHaveValue(raw);
@@ -229,6 +229,7 @@ test('accepted known-company requests refresh shared follows and searches while 
 test('a company monitoring update survives reload and links to positions for that company', async ({page}) => {
   await runtime.close();
   runtime = await startVisitorRuntime({knownCompanyRequests:true});
+  runtime.app.feed.ensureCompanySetup('assembled'); runtime.grantPlus(); // Still being set up, so a Plus reader can request its priority.
   secondCompany();
   await page.goto(runtime.origin + '/#request');
   await login(page);

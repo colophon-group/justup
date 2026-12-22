@@ -6,7 +6,9 @@ import { createFeed } from './feed.mjs';
 import { createIntentService, primaryFilter } from './intent.mjs';
 import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch, readJevLimits } from './jev.mjs';
-import { createMatchingService, READ_WINDOW_MS } from './matching.mjs';
+import { createMatchingService, READ_WINDOW_MS, UNREAD_RETRY_MS } from './matching.mjs';
+import { createDescriptionReader } from './descriptions.mjs';
+import { createFakeSource, FAKE_SOURCE } from './fixtures/job-source.mjs';
 import { MAX_VERDICTS } from './match-verdicts.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { DAY_MS, openStore } from './store.mjs';
@@ -18,15 +20,14 @@ const TEXT = 'The job offers a documented four day working week, with regular of
 // Postings a minute apart, the newest three days old.
 const posting = (i, extra = {}) => ({ id: `job-${String(i).padStart(4, '0')}`, title: `Engineer ${i}`, companyId: 'example', companyName: 'Example', companySlug: 'example',
   sourceUrl: `https://jobs.example/${i}`, active: true, reserved: false, hasContent: true, firstObserved: new Date(START - 3 * DAY_MS - i * MINUTE).toISOString(),
-  locales: ['en'], locations: [], employmentTypes: [], seniority: null, occupation: null, salary: null, bodyText: `Posting ${i}. ${TEXT}`,
-  evidence: { source: 'jobseek_public', bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false }, ...extra });
+  locales: ['en'], locations: [], employmentTypes: [], seniority: null, occupation: null, salary: null, evidence: { source: 'jobseek_public' }, ...extra });
 const id = (i) => posting(i).id, ids = (page) => page.items.map((job) => job.id);
 const RECENT = { firstObserved: new Date(START - DAY_MS).toISOString() };
 const postings = (count) => Array.from({ length: count }, (_, i) => posting(i));
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
-// `decide` answers by posting title. `hold` keeps a request open until released.
-function setup(t, { jobs = postings(10), decide = () => 'accepted', matching = {}, provider: supplied, limits = readJevLimits({}) } = {}) {
+// `decide` answers by posting title, `read` with the description of a posting. `hold` keeps a request open until released.
+function setup(t, { jobs = postings(10), decide = () => 'accepted', matching = {}, read = () => ({ text: TEXT }), provider: supplied, limits = readJevLimits({}) } = {}) {
   const store = openStore(), { db } = store; t.after(() => store.close());
   let time = START, version = 1;
   const now = () => time, checked = [], viewers = new Map(), hold = { until: null };
@@ -44,8 +45,9 @@ function setup(t, { jobs = postings(10), decide = () => 'accepted', matching = {
     if (hold.until) { const { promise } = hold.until; await promise; }
     return result;
   } };
+  const reads = [], descriptions = { read: async (job, options) => { reads.push(job.id); return read(job, options); } };
   const { batchSize, ...settings } = matching;
-  const service = createMatchingService({ db, feed, tasks, provider, ledger, config: { matching: settings }, batchSize, ownerAuthority, now });
+  const service = createMatchingService({ db, feed, tasks, provider, descriptions, ledger, config: { matching: settings }, batchSize, ownerAuthority, now });
   function sweep(next) { jobs = next; sweepWindow(store, jobs.map((job) => ({ ...job, lastObserved: new Date(time).toISOString() })), time); }
   // Store a new revision of a search, as the intent service does.
   function save({ owner = 'one', search = 'search-1', filters = {}, condition = CONDITION } = {}) {
@@ -86,15 +88,16 @@ function setup(t, { jobs = postings(10), decide = () => 'accepted', matching = {
   const total = (table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
   const queued = () => total('justup_tasks', "status='pending'");
   signIn('one'); sweep(jobs); save();
-  return { store, db, feed, tasks, ledger, service, provider, fake, checked, viewers, signIn, sweep, save, request, page, pages, exhaust, hidden, claim, run, walk, total, queued, hold, now, ownerAuthority,
+  return { store, db, feed, tasks, ledger, service, provider, descriptions, reads, fake, checked, viewers, signIn, sweep, save, request, page, pages, exhaust, hidden, claim, run, walk, total, queued, hold, now, ownerAuthority,
     jobs: () => jobs, verdicts: () => total('justup_match_verdicts'), advance: (ms) => { time += ms; } };
 }
 
 test('a full walk equals the filter definition followed by the verdicts, for random filters, access and verdicts', async (t) => {
-  const random = seededRandom(31), jobs = generatedJobs(260, 8, random).map((job, i) => ({ ...job, title: `${job.title} ${i}`, bodyText: random() < 0.9 ? `Posting ${i}. ${TEXT}` : 'Too short.' }))
+  const random = seededRandom(31), jobs = generatedJobs(260, 8, random).map((job, i) => ({ ...job, title: `${job.title} ${i}` }))
     .filter((job) => Date.parse(job.firstObserved) > START - 14 * DAY_MS);
   const decision = (title) => ['accepted', 'accepted', 'rejected', 'insufficient_evidence'][Number(/\d+$/u.exec(title)[0]) % 4];
-  const s = setup(t, { jobs, decide: decision });
+  const short = new Set(jobs.filter(() => random() < 0.1).map((job) => job.id));
+  const s = setup(t, { jobs, decide: decision, read: (job) => ({ text: short.has(job.id) ? 'Too short.' : TEXT }) });
   s.signIn('limited', false);
   const values = { companyInclude: ['company-0', 'company-1', 'company-2'], companyExclude: ['company-0', 'company-3'], titleAny: ['engineer', 'ux', 'cook'], locations: ['Germany', 'Remote'],
     workplaces: ['remote', 'onsite'], employmentTypes: ['full_time'], postingLanguages: ['en', 'de'], seniority: ['senior', 'lead'] };
@@ -102,7 +105,7 @@ test('a full walk equals the filter definition followed by the verdicts, for ran
   for (let round = 0; round < 40; round++) {
     const filters = Object.fromEntries(Object.entries(values).filter(() => random() < 0.2).map(([key, list]) => [key, list.filter(() => random() < 0.7)])), owner = round % 2 ? 'one' : 'limited';
     s.save({ owner, search: `search-${owner}`, filters });
-    const accepted = windowJobs(s.db, s.viewers.get('one'), START).filter(primaryFilter({ filters })).filter((job) => job.evidence.aiEligible && decision(job.title) === 'accepted');
+    const accepted = windowJobs(s.db, s.viewers.get('one'), START).filter(primaryFilter({ filters })).filter((job) => !short.has(job.id) && decision(job.title) === 'accepted');
     const expected = accepted.filter((job) => owner === 'one' || job.first <= START - 2 * DAY_MS).map((job) => job.id);
     assert.deepEqual(await s.walk({ owner, search: `search-${owner}`, limit: 1 + round % 9 }), expected, JSON.stringify(filters));
     assert.deepEqual(s.page({ owner, search: `search-${owner}`, snapshot: true, limit: 96 }).reconciliation, { complete: true, retainedItemIds: expected });
@@ -117,7 +120,7 @@ test('a full walk equals the filter definition followed by the verdicts, for ran
 test('a search that only the AI filter answers works at the size of the whole window', async (t) => {
   const s = setup(t, { jobs: postings(1), decide: (title) => title.endsWith('7') ? 'accepted' : 'rejected' });
   s.db.exec(`CREATE TEMP TABLE numbers AS WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<367091) SELECT i FROM n;
-    INSERT INTO justup_jobs SELECT printf('wide-%06d',n.i),j.company_id,j.first_seen_at-n.i*2000,1,0,1,NULL,'hash',json_set(j.data_json,'$.id',printf('wide-%06d',n.i),'$.title','Engineer '||n.i),j.body_text FROM numbers n,justup_jobs j;
+    INSERT INTO justup_jobs SELECT printf('wide-%06d',n.i),j.company_id,j.first_seen_at-n.i*2000,1,0,1,NULL,json_set(j.data_json,'$.id',printf('wide-%06d',n.i),'$.title','Engineer '||n.i) FROM numbers n,justup_jobs j;
     INSERT INTO justup_job_feed SELECT f.first_seen_at-n.i*2000,printf('wide-%06d',n.i),1+n.i,f.company_id,f.location_set,f.language_set,f.workplace_set,f.employment_set,f.seniority_set,'engineer '||n.i,x'00' FROM numbers n,justup_job_feed f`);
   const first = s.page(); assert.equal(first.continuation.state, 'pending');
   await s.run();
@@ -136,7 +139,7 @@ test('pages show known matches in feed order, never an undecided one, and end on
   const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 } });
   const empty = s.page(); assert.deepEqual([empty.items, empty.continuation, empty.ai], [[], { position: null, state: 'pending', retryAfterMs: 1000 }, { status: 'matching', newerUnchecked: false }]);
   await s.run();
-  const head = s.page(); assert.deepEqual(ids(head), [0, 1, 2, 3, 4].map(id)); assert.equal(head.continuation.state, 'pending'); assert.ok(!JSON.stringify(head).includes('bodyText'));
+  const head = s.page(); assert.deepEqual(ids(head), [0, 1, 2, 3, 4].map(id)); assert.equal(head.continuation.state, 'pending'); assert.ok(!JSON.stringify(head).includes('evidence'));
   assert.equal(head.ai.newerUnchecked, false, 'only older postings are undecided');
   const waiting = s.page({ position: head.continuation.position }); assert.deepEqual(waiting.items, []); assert.deepEqual(waiting.continuation.position, head.continuation.position);
   const full = s.page({ limit: 4 }); assert.equal(full.continuation.state, 'open'); assert.deepEqual(full.ai, { status: 'matching', newerUnchecked: false });
@@ -224,18 +227,18 @@ test('a withdrawn posting goes with the sweep and comes back with its verdict', 
   s.advance(MINUTE); s.sweep(postings(10)); assert.equal(ids(s.page())[0], id(0)); assert.equal(s.queued(), 0); assert.equal(s.checked.length, calls);
 });
 
-test('changed text is undecided until checked again, and a title that leaves the filters disappears at once', async (t) => {
+test('a renamed posting is undecided until checked again, and a title that leaves the filters disappears at once', async (t) => {
   const s = setup(t); s.save({ filters: { titleAny: ['engineer'] } }); await s.walk(); const calls = s.checked.length;
-  s.advance(MINUTE); s.sweep(postings(10).map((job, i) => i === 2 ? { ...job, bodyText: `${job.bodyText} Changed.` } : i === 1 ? { ...job, title: 'Designer 1' } : job));
+  s.advance(MINUTE); s.sweep(postings(10).map((job, i) => i === 2 ? { ...job, title: 'Engineer 2 (new)' } : i === 1 ? { ...job, title: 'Designer 1' } : job));
   const page = s.page(); assert.deepEqual(ids(page), [0, 3, 4, 5, 6, 7, 8, 9].map(id)); assert.equal(page.continuation.state, 'pending');
   await s.run(); assert.deepEqual(s.checked.slice(calls), [[id(2)]]);
   assert.deepEqual(ids(s.page()), [0, 2, 3, 4, 5, 6, 7, 8, 9].map(id));
 });
 
-test('a verdict is kept for the evidence that was sent, not for text that arrived during the call', async (t) => {
+test('a verdict is kept for the posting that was sent, not for one renamed during the call', async (t) => {
   const s = setup(t, { jobs: postings(2) }); s.page(); s.hold.until = deferred();
   const running = s.run(); await new Promise(setImmediate);
-  s.advance(1000); s.sweep(postings(2).map((job, i) => i ? job : { ...job, bodyText: `${job.bodyText} Changed.` })); s.hold.until.resolve(); s.hold.until = null; await running;
+  s.advance(1000); s.sweep(postings(2).map((job, i) => i ? job : { ...job, title: 'Engineer 0 (new)' })); s.hold.until.resolve(); s.hold.until = null; await running;
   assert.deepEqual(ids(s.page()), [id(1)]); await s.run(); assert.deepEqual(s.checked[1], [id(0)]);
 });
 
@@ -344,7 +347,7 @@ test('an open idle tab gets new postings checked after a sweep, and a closed one
 });
 
 // Room for exactly one reservation of a five-posting batch.
-const oneBatch = () => planJevBatch(CONDITION, postings(5).map((job) => ({ ...job, evidenceHash: 'hash', evidence: { aiEligible: true, truncated: false } }))).reservation.inputTokens * JEV_INPUT_NANODOLLARS_PER_TOKEN + 1000;
+const oneBatch = () => planJevBatch(CONDITION, postings(5).map((job) => ({ ...job, bodyText: TEXT }))).reservation.inputTokens * JEV_INPUT_NANODOLLARS_PER_TOKEN + 1000;
 
 test('a used-up daily limit pauses that reader each minute, keeps decided rows and leaves others going', async (t) => {
   const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 }, limits: { ...readJevLimits({}), accountDailyNanodollars: oneBatch() } });
@@ -379,13 +382,57 @@ test('a provider failure or malformed answer pauses with every undecided row lef
   s.page(); await s.run(); assert.equal(s.page().items.length, 2);
 });
 
-test('missing, short and oversized descriptions are never accepted and leave a notice at the end', async (t) => {
-  const s = setup(t, { jobs: [posting(0, { bodyText: null }), posting(1, { bodyText: 'Too short.' }), posting(2, { bodyText: 'x'.repeat(20_000) }), posting(3)] });
-  assert.deepEqual(await s.walk(), [id(3)]); assert.deepEqual(s.checked, [[id(3)]]); assert.deepEqual(s.page().ai, { status: 'insufficient_evidence', newerUnchecked: false });
-  // An oversized posting alone is decided without a request.
-  const alone = setup(t, { jobs: [posting(2, { bodyText: 'x'.repeat(20_000) })] }); assert.deepEqual(await alone.walk(), []); assert.deepEqual(alone.checked, []);
-  assert.deepEqual(alone.page().ai, { status: 'insufficient_evidence', newerUnchecked: false });
+test('a posting that cannot be judged is never accepted and leaves a notice at the end', async (t) => {
+  const answers = { [id(0)]: { error: 'missing' }, [id(1)]: { error: 'too_large' }, [id(2)]: { text: 'x'.repeat(20_000) }, [id(3)]: { text: 'Too short.' }, [id(4)]: { error: 'unavailable' }, [id(5)]: { error: 'invalid' } };
+  const jobs = postings(9), s = setup(t, { jobs, read: (job) => answers[job.id] ?? { text: TEXT } });
+  // A posting that no request can hold has no key.
+  s.db.prepare('UPDATE justup_job_feed SET evidence_key=NULL WHERE id=?').run(id(8));
+  assert.deepEqual(await s.walk(), [6, 7].map(id)); assert.deepEqual(s.checked, [[6, 7].map(id)]); assert.deepEqual(s.page().ai, { status: 'insufficient_evidence', newerUnchecked: false });
+  assert.equal(s.reads.includes(id(8)), false);
+  // Another search with the condition reads nothing again; after an hour and a sweep only what may have changed is read.
+  s.save({ search: 'search-2' }); s.page({ search: 'search-2' }); assert.equal(s.queued(), 0);
+  s.advance(UNREAD_RETRY_MS); s.sweep(jobs); answers[id(0)] = answers[id(4)] = { text: TEXT }; const before = s.reads.length;
+  assert.deepEqual(await s.walk(), [0, 4, 6, 7].map(id)); assert.deepEqual(s.reads.slice(before), [id(0), id(4)]);
   const rejected = setup(t, { decide: () => 'rejected' }); assert.deepEqual(await rejected.walk(), []); assert.deepEqual(rejected.page().ai, { status: 'complete', newerUnchecked: false });
+});
+
+test('while the description host is down the feed moves on slowly, and it recovers without a new search', async (t) => {
+  let down = true; const s = setup(t, { jobs: postings(20), read: () => down ? { error: 'unavailable' } : { text: TEXT } });
+  s.page(); const task = await s.run(); assert.deepEqual([task.output.pause, task.output.insufficient, s.checked.length], ['dependency_unavailable', 6, 0]);
+  const paused = s.page(); assert.deepEqual([paused.continuation.state, paused.ai, paused.items], ['paused', { status: 'dependency_unavailable', newerUnchecked: false }, []]);
+  down = false; s.advance(5001); s.page(); await s.run(); assert.deepEqual(s.pages(), s.checked[0]); assert.equal(s.checked[0][0], id(6));
+});
+
+// The real description reader against a fake host. Its waits advance the test clock.
+function hosted(t, options = {}) {
+  const source = createFakeSource({ bodies: Object.fromEntries(postings(60).map((job) => [job.id, `<p>${TEXT}</p>`])) }); let s;
+  const reader = createDescriptionReader({ origin: FAKE_SOURCE.assetOrigin, fetch: source.fetch, now: () => s.now(), sleep: async (ms) => { s.advance(ms); } });
+  s = setup(t, { jobs: postings(40), read: (job, limits) => reader.read(job, limits), ...options });
+  return { ...s, source };
+}
+test('a host that asks to wait leaves the postings undecided and the search paused until then', async (t) => {
+  const s = hosted(t); s.source.fail = (kind, call) => call === 1 ? new Response('', { status: 429, headers: { 'Retry-After': '30' } }) : null;
+  s.page(); const started = s.now(), task = await s.run();
+  // Five requests were already on their way behind the refused one; nothing else is asked for or marked.
+  assert.deepEqual([task.output.pause, task.output.insufficient, s.verdicts(), s.source.calls.body.length], ['dependency_unavailable', 0, 5, 6]);
+  assert.ok(s.now() < started + 15_000, 'a check does not wait for the host longer than its limit');
+  const page = s.page(); assert.deepEqual(ids(page), [1, 2, 3, 4, 5].map(id)); assert.deepEqual([page.continuation.state, page.ai.newerUnchecked], ['paused', true]);
+  const retryAt = s.db.prepare('SELECT retry_at FROM justup_match_work').get().retry_at; assert.ok(retryAt >= started + 30_000 && retryAt <= started + 32_000);
+  s.advance(retryAt - 1 - s.now()); s.page(); assert.equal(s.queued(), 0); s.advance(1); s.page(); await s.run(); assert.equal(ids(s.page())[0], id(0));
+});
+test('a cancelled check sends no further description request', async (t) => {
+  const s = hosted(t), runner = new AbortController(); s.source.fail = () => { runner.abort(); return null; };
+  s.page(); assert.equal((await s.run({ signal: runner.signal })).errorCode, 'task_interrupted'); assert.deepEqual([s.source.calls.body.length, s.verdicts(), s.checked.length], [1, 0, 0]);
+});
+test('no provider call starts without the time to finish it; the next task makes it', async (t) => {
+  let slow = true, s; s = setup(t, { jobs: postings(2), read: () => { if (slow) s.advance(23_000); slow = false; return { text: TEXT }; }, matching: { workMs: 36_000 } });
+  s.page(); const task = await s.run(); assert.deepEqual([task.status, task.output.evaluated, s.checked.length], ['succeeded', 0, 0]);
+  s.page(); await s.run(); assert.equal(s.page().items.length, 2);
+});
+test('a check reads descriptions in feed order, only as many as one request holds', async (t) => {
+  const s = setup(t, { jobs: postings(60), read: () => ({ text: 'A documented four day week. '.repeat(170) }) }); s.page(); await s.run();
+  assert.ok(s.checked[0].length >= 4 && s.checked[0].length < 12, `${s.checked[0].length} long postings fit one request`);
+  assert.deepEqual(s.reads, postings(s.reads.length).map((job) => job.id)); assert.ok(s.reads.length <= s.checked[0].length + 6);
 });
 
 test('stale listings and an absent provider pause; they never look like an end', (t) => {
@@ -398,7 +445,7 @@ test('stale listings and an absent provider pause; they never look like an end',
 
 test('the API queues by the runner\'s heartbeat and never executes; work runs under one classifier version', async (t) => {
   let published = FAKE_CLASSIFIER_VERSION, executed = 0;
-  const s = setup(t), deps = { db: s.db, feed: s.feed, tasks: s.tasks, ownerAuthority: s.ownerAuthority, now: s.now };
+  const s = setup(t), deps = { db: s.db, feed: s.feed, tasks: s.tasks, descriptions: s.descriptions, ownerAuthority: s.ownerAuthority, now: s.now };
   const api = createMatchingService({ ...deps, readOnlyProvider: true, runnerClassifier: () => published, ledger: createSpendLedger({ db: s.db, now: s.now }),
     provider: { classifierVersion: CLASSIFIER_VERSION, available: () => true, classify: async () => { executed++; return { decisions: [] }; } } });
   assert.deepEqual([api.available(), api.readiness().executionAvailable, api.readiness().role], [true, false, 'queue']);
@@ -412,7 +459,7 @@ test('the API queues by the runner\'s heartbeat and never executes; work runs un
   assert.equal((await s.run()).output.pause, 'dependency_unavailable'); assert.equal(s.checked.length, calls);
   for (const broken of [{ readOnlyProvider: true, runnerClassifier: () => { throw new Error('heartbeat unavailable'); } }, { provider: { classifierVersion: CLASSIFIER_VERSION, available: () => false }, runnerClassifier: () => CLASSIFIER_VERSION }])
     assert.equal(createMatchingService({ ...deps, ...broken }).available(), false);
-  assert.throws(() => createMatchingService({ ...deps, provider: { ...s.provider, classifierVersion: '' } }), /Invalid matching role configuration/);
+  for (const broken of [{ provider: { ...s.provider, classifierVersion: '' } }, { provider: s.provider, descriptions: null }]) assert.throws(() => createMatchingService({ ...deps, ...broken }), /Invalid matching role configuration/);
 });
 
 test('a read is refused without a session, for another owner, revision or limit', (t) => {
@@ -441,7 +488,7 @@ test('verdicts, links and work end seven days after their last use, and the olde
 
 test('every read walks the narrow table in order and takes only the postings of its page, whatever the statistics say', async (t) => {
   const s = setup(t, { jobs: postings(60), matching: { batchSize: 5 } }); await s.walk(); misleadStatistics(s.db);
-  const recorded = recordReads(s.db), service = createMatchingService({ db: recorded.db, feed: s.feed, tasks: s.tasks, provider: s.provider, ownerAuthority: s.ownerAuthority, now: s.now });
+  const recorded = recordReads(s.db), service = createMatchingService({ db: recorded.db, feed: s.feed, tasks: s.tasks, provider: s.provider, descriptions: s.descriptions, ownerAuthority: s.ownerAuthority, now: s.now });
   s.advance(1000); s.sweep([posting(900, RECENT), ...postings(60)]); s.signIn('one', false); recorded.reads();
   service.page(s.request({ position: { first: START - 3 * DAY_MS, id: id(0) } })); service.hiddenCount(s.request()); service.page(s.request({ snapshot: true, limit: 96 }));
   const reads = recorded.reads(), feed = reads.filter(({ sql }) => /\bf\.first_seen_at\b/u.test(sql)); assert.ok(feed.length > 6);
