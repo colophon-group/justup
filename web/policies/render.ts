@@ -20,13 +20,18 @@ export function policySearchPath(locale: PolicyLocale): string {
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
 }
-function paragraph(value: string): string {
+const dateLocale: Record<PolicyLocale, string> = { en: "en-GB", de: "de", fr: "fr", it: "it", es: "es" };
+export function effectiveDate(locale: PolicyLocale, date: string = FACTS.effectiveDate): string {
+  const written = new Date(`${date}T00:00:00Z`).toLocaleDateString(dateLocale[locale], { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  return locale === "fr" ? written.replace(/^1 /, "1er ") : written;
+}
+function paragraph(value: string, locale: PolicyLocale): string {
   // Copy is plain text. Only known shared facts may be interpolated; only the common email is linked.
   return value.split(/(\{\{[^}]+\}\})/).map(part => {
     if (!part.startsWith("{{")) return escapeHtml(part);
     const key = part.slice(2, -2);
     if (!Object.hasOwn(FACTS, key)) throw new Error(`Unknown policy fact: ${key}`);
-    const fact = String(FACTS[key as keyof typeof FACTS]);
+    const fact = key === "effectiveDate" ? effectiveDate(locale) : String(FACTS[key as keyof typeof FACTS]);
     return key === "email" ? `<a href="mailto:${escapeHtml(CONTACT)}">${escapeHtml(fact)}</a>` : escapeHtml(fact);
   }).join("");
 }
@@ -36,7 +41,7 @@ export function renderPolicy(kind: PolicyKind, locale: PolicyLocale): string {
   const other = kind === "privacy" ? "usage" : "privacy";
   const sections = SECTIONS[kind].map(([id, heading, paragraphs], index) => `      <section class="policy-section" aria-labelledby="${id}">
         <h2 id="${id}"><span class="section-number" aria-hidden="true">${String(index + 1).padStart(2, "0")}</span>${text(heading)}</h2>
-${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key])}</p>`).join("\n")}
+${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key], locale)}</p>`).join("\n")}
       </section>`).join("\n");
   const languages = POLICY_LOCALES.map(language => `<a href="${policyPath(kind, language)}" lang="${language}" hreflang="${language}"${language === locale ? ' aria-current="page"' : ""}>${LOCALE_NAMES[language]}</a>`).join("");
   const contents = SECTIONS[kind].map(([id, heading], index) => `<li><a href="#${id}"><span class="section-number" aria-hidden="true">${String(index + 1).padStart(2, "0")}</span><span>${text(heading)}</span></a></li>`).join("\n");
@@ -74,7 +79,7 @@ ${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key])}</
       <aside class="policy-status" aria-labelledby="review-status">
         <h2 id="review-status">${text("status.title")}</h2>
         <p>${text("status.body")}</p>
-        <p>${text("status.version")}: <strong>${POLICY_VERSION}</strong>. ${text("status.date")}</p>
+        <p>${text("status.version")}: <strong>${POLICY_VERSION}</strong>. ${paragraph(copy["status.date"], locale)}</p>
       </aside>
 ${sections}
         </article>

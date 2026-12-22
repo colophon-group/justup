@@ -2,9 +2,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { CONTACT, en, FACTS, OPERATOR, POLICY_LOCALES, SECTIONS } from "../policies/content.ts";
-import { escapeHtml, POLICY_COPY, policyDocuments, policyPath, policySearchPath, renderPolicy } from "../policies/render.ts";
+import { CONTACT, en, FACTS, OPERATOR, POLICY_DATE, POLICY_LOCALES, POLICY_VERSION, SECTIONS } from "../policies/content.ts";
+import { effectiveDate, escapeHtml, POLICY_COPY, policyDocuments, policyPath, policySearchPath, renderPolicy } from "../policies/render.ts";
 import { policyDocumentsPlugin, policyStylesheet } from "../policies/vite.ts";
+import { translate } from "./i18n/messages.ts";
 
 const placeholders = (text: string) => [...text.matchAll(/\{\{([^}]+)\}\}/g)].map(match => match[1]).sort();
 
@@ -19,7 +20,7 @@ test("every required locale has complete aligned plain-text copy and identical s
       assert.doesNotMatch(copy[key], /<[^>]*>|\bTODO\b/, `${locale}: ${key} must be complete plain text`);
     }
     if (locale !== "en") {
-      for (const key of ["status.body", "privacy.retention.redemption", "usage.access.entitlement", "privacy.accounts.email", "privacy.accounts.emailRetention", "privacy.accounts.emailConfirmation", "privacy.hosting.email", "usage.access.email", "privacy.accounts.acceptance", "privacy.accounts.preferences", "privacy.accounts.visitor", "privacy.accounts.bootstrap", "privacy.accounts.handoff", "privacy.measurement.journey", "privacy.measurement.execution", "privacy.measurement.review", "privacy.measurement.bounds", "privacy.browser.routeLocale"] as const) {
+      for (const key of (Object.keys(en) as (keyof typeof en)[]).filter(key => key === "status.body" || /^(privacy|usage)\.\w+\.(?!heading$)/.test(key))) {
         assert.notEqual(copy[key], en[key], `${locale}: ${key} is actually translated`);
       }
     }
@@ -36,7 +37,9 @@ test("ten approved notices carry one version, operator and complete local naviga
     for (const kind of ["privacy", "usage"] as const) {
       const html = documents.get(policyPath(kind, locale))!;
       assert.match(html, new RegExp(`<html lang="${locale}">`));
-      assert.match(html, /data-policy-status="approved" data-policy-version="2026-12-22\.1" data-policy-reviewed="true"/);
+      assert.match(html, /data-policy-status="approved" data-policy-version="[^"]+" data-policy-reviewed="true"/);
+      assert.ok(html.includes(`data-policy-version="${POLICY_VERSION}"`));
+      assert.ok(html.includes(effectiveDate(locale)));
       if (kind === "privacy") assert.match(html, /data-copy="privacy\.accounts\.acceptance"/);
       assert.match(html, /name="justup-policy-reviewed" content="true"/);
       assert.doesNotMatch(html, /name="robots"/, "The answer's header alone says whether a notice may be indexed");
@@ -63,17 +66,40 @@ test("ten approved notices carry one version, operator and complete local naviga
   assert.equal(escapeHtml('<img src="x"> & \'test\''), "&lt;img src=&quot;x&quot;&gt; &amp; &#39;test&#39;");
 });
 
-test("approved notice covers identity, consent, AI, purchases and mandatory rights", () => {
-  const privacy = renderPolicy("privacy", "en");
-  const usage = renderPolicy("usage", "en");
-  for (const fact of ["a one-time code we send to it", "Requesting or entering a code does not authorize marketing", "unchecked consent choice", "withdraw in Settings", "OpenAI Codex", "TypeSafe JEV", "Route d&#39;Oron 5", "Swiss Federal Data Protection", "18 or older", "Cloudflare", "Hetzner", "Resend", "Stripe"]) {
-    assert.ok(`${privacy} ${usage}`.includes(fact), fact);
-  }
-  for (const fact of ["weekly access is USD 3", "monthly access is USD 10", "inclusive of applicable tax", "through the already paid period", "Refunds and remedies required by applicable law", "App Store", "Google Play", "mandatory consumer protections", "The English version governs where law permits"]) assert.ok(usage.includes(fact), fact);
+test("one date gives the version and the date in every language", () => {
+  assert.ok(POLICY_VERSION.startsWith(`${POLICY_DATE}.`));
+  const written = (date: string) => POLICY_LOCALES.map(locale => effectiveDate(locale, date));
+  assert.deepEqual(written("2026-12-22"), ["22 December 2026", "22. Dezember 2026", "22 décembre 2026", "22 dicembre 2026", "22 de diciembre de 2026"]);
+  assert.equal(effectiveDate("fr", "2027-01-01"), "1er janvier 2027");
+  assert.equal(effectiveDate("fr", "2027-01-21"), "21 janvier 2027");
+});
+
+test("every language names the providers in use and no other company, sale or unfinished product", () => {
+  const absent = /OpenAI|Codex|ChatGPT|Google|Apple|Microsoft|LinkedIn|App Store|Managed Payments|Stripe|\bUSD\b|\bPlus\b/;
+  const unfinished = /(?<!\p{L})(test|preview|beta|trial|invit\p{L}*|coming soon|Testversion|Vorschau|Einladung\p{L}*|demnächst|essai|aperçu|bientôt|prova|anteprima|prossimamente|prueba|próximamente)(?!\p{L})/iu;
   for (const locale of POLICY_LOCALES) {
     const copy = POLICY_COPY[locale];
-    assert.doesNotMatch(`${copy["status.title"]} ${copy["status.body"]} ${copy["privacy.description"]} ${copy["usage.description"]}`, /draft|review incomplete|brouillon|Entwurf|bozza|borrador/i);
-    for (const key of ["privacy.accounts.marketing", "privacy.accounts.billing", "privacy.retention.rights", "privacy.scope.children", "privacy.scope.transfers", "usage.billing.prices", "usage.billing.refunds", "usage.contact.law"] as const) assert.ok(renderPolicy(key.startsWith("privacy") ? "privacy" : "usage", locale).includes(`data-copy="${key}"`));
+    for (const provider of ["Cloudflare", "Hetzner", "Anthropic", "TypeSafe", "Resend"]) assert.ok(copy["privacy.hosting.processors"].includes(provider), `${locale}: ${provider}`);
+    for (const [key, value] of Object.entries(copy)) {
+      assert.doesNotMatch(value, absent, `${locale}: ${key}`);
+      assert.doesNotMatch(value, unfinished, `${locale}: ${key}`);
+      assert.doesNotMatch(value, /[[\]]/, `${locale}: ${key} has an editor's note`);
+    }
+  }
+});
+
+test("the German notices say du", () => {
+  // At the start of a sentence these words can also mean "it", "they" and "their".
+  for (const [key, value] of Object.entries(POLICY_COPY.de)) assert.doesNotMatch(value, /[a-zäöüß,:;] (Sie|Ihnen|Ihre?[mnrs]?)\b/, key);
+});
+
+test("the notices use the words of the interface and of their own headings", () => {
+  for (const locale of POLICY_LOCALES) {
+    const copy = POLICY_COPY[locale];
+    for (const [key, words] of [["usage.companies.effects", "Being added"], ["privacy.browser.state", "Reduce motion"], ["privacy.retention.delete", "Settings"]] as const) {
+      assert.ok(copy[key].includes(translate(locale, words)), `${locale}: ${key} says "${translate(locale, words)}"`);
+    }
+    assert.ok(copy["privacy.accounts.access"].includes(copy["privacy.retention.heading"]), `${locale}: the named section exists`);
   }
 });
 

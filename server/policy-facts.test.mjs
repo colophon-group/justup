@@ -1,0 +1,23 @@
+// The periods the notices state (web/policies/content.ts) are the ones the server applies.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { FACTS } from '../web/policies/content.ts';
+import { POLICY_COPY } from '../web/policies/render.ts';
+import { DELETION_RETENTION_MS } from './deletion-journal.mjs';
+import { CASE_RETENTION_MS } from './evaluation-records.mjs';
+import { INTENT_CACHE_TTL_MS } from './intent.mjs';
+import { RECORD_RETENTION_MS } from './product-records.mjs';
+import { CODE_TTL_MS } from './sign-in-codes.mjs';
+import { DAY_MS, POSTING_RETENTION_DAYS, SOURCE_WINDOW_MS } from './store.mjs';
+
+test('the periods in the notices are the ones the server applies', () => {
+  assert.equal(FACTS.verificationMinutes * 60_000, CODE_TTL_MS);
+  assert.equal(FACTS.freshDays * DAY_MS, SOURCE_WINDOW_MS);
+  assert.equal(FACTS.postingRetentionDays, POSTING_RETENTION_DAYS);
+  assert.equal(FACTS.recordRetentionDays * DAY_MS, RECORD_RETENTION_MS);
+  assert.equal(FACTS.caseRetentionDays * DAY_MS, CASE_RETENTION_MS);
+  assert.equal(FACTS.backupAgeDays * DAY_MS, DELETION_RETENTION_MS);
+  // A number leaves the list after one period, and the last copy that holds it after another.
+  assert.equal(FACTS.deletionNumberDays * DAY_MS, 2 * DELETION_RETENTION_MS);
+  for (const [locale, copy] of Object.entries(POLICY_COPY)) assert.ok(copy['privacy.models.interpret'].includes(` ${INTENT_CACHE_TTL_MS / 60_000} `), locale);
+});
