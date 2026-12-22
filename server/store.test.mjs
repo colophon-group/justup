@@ -173,7 +173,7 @@ test('postings are kept from UTC midnight 16 days ago and companies stay', (t) =
 });
 test('a posting keeps the time it was first listed through changes, a closure, a return and a restore; the first import is the baseline', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'justup-first-listed-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
-  let s = openStore(join(directory, 'live.sqlite')); t.after(() => s.close());
+  let s = openStore(databaseFile(join(directory, 'live.sqlite'))); t.after(() => s.close());
   const sweep = (at, jobs, observations = []) => s.importSnapshot(snapshot(jobs.map((job) => ({ ...job, lastObserved: iso(at), evidence: { ...job.evidence, metadataFetchedAt: iso(at) } })),
     { snapshotAt: iso(at), verifiedAt: iso(at + 1000), observations }));
   const listed = () => Object.fromEntries(s.db.prepare('SELECT id,first_listed_at AS at FROM justup_jobs ORDER BY id').all().map((row) => [row.id, row.at]));

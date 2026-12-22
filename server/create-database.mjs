@@ -3,7 +3,7 @@
 import { linkSync, mkdirSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
-import { LIVE_MARK, isThere, refusal, setMark, deletionJournalPath } from './database.mjs';
+import { LIVE_MARK, SIDE_FILES, isThere, refusal, setMark, deletionJournalPath } from './database.mjs';
 import { noteNewDeletionJournal, placeNewDeletionJournal, syncDirectory } from './deletion-journal.mjs';
 import { openStore } from './store.mjs';
 
@@ -15,7 +15,7 @@ export function createDatabase(path, { sharedState = false, deletionJournalPath:
   if (!sharedState) mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
   // The journal is looked for first: another creation places the database right after it.
   const journalLeft = isThere(journalPath);
-  if ([target, `${target}-wal`, `${target}-shm`].some(isThere)) throw refusal('database_exists');
+  if (['', ...SIDE_FILES].some(end => isThere(target + end))) throw refusal('database_exists');
   if (journalLeft) throw refusal('database_journal_left');
   let journalPlaced = false, placed = false;
   try {
@@ -30,7 +30,7 @@ export function createDatabase(path, { sharedState = false, deletionJournalPath:
   } catch (error) { throw error.code === 'EEXIST' ? refusal('database_exists') : error; }
   finally {
     if (journalPlaced && !placed) rmSync(journalPath, { force: true });
-    for (const end of ['', '-wal', '-shm']) rmSync(temporary + end, { force: true });
+    for (const end of ['', ...SIDE_FILES]) rmSync(temporary + end, { force: true });
   }
   for (const directory of new Set([dirname(target), dirname(journalPath)])) syncDirectory(directory);
 }

@@ -23,6 +23,7 @@ import tempfile
 import threading
 import time
 import tracemalloc
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 import urllib.parse
@@ -95,6 +96,7 @@ class DeployTest(unittest.TestCase):
         self.probe = lambda command, targets: {name: "EPERM" for name in targets}
         self.prepared, self.creates = database("prepared"), True
         self.mails, self.mail_failure, self.on_mail = [], None, lambda command: None
+        self.members = {}
         self.device, self.loops, self.cut_off_at = "/dev/loop3", "/dev/loop3\n", None
         self.compared, self.stripe, self.customers, self.violations = True, "none", "none", []
         # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
@@ -108,6 +110,7 @@ class DeployTest(unittest.TestCase):
                          chown=lambda *args: None, mounted=lambda path: self.mounted or (self.root / "var/lib/justup-preview.disk").exists(), clock=self.clock, health_seconds=0, **options)
         host.group = lambda name: os.getgid()
         host.account = lambda name: (os.getuid(), os.getgid())
+        host.members = lambda group: self.members.get(group, set())
         return host
 
     def clock(self):
@@ -342,6 +345,18 @@ class DeployTest(unittest.TestCase):
         self.assertFalse([command for command in self.commands if command[0] in ("fallocate", "resize2fs")])
         self.assertEqual(image.stat().st_size, 19 * 1024**3)
 
+    def test_an_installation_enables_nothing_that_a_restart_of_the_host_would_start_too_early(self):
+        enabled = lambda: {unit for command in self.commands if command[:2] == ("systemctl", "enable") for unit in command[2:]}
+        self.install()
+        self.assertEqual(enabled(), {tool.MOUNT, tool.ALERT[0]}, "a restarted host would start services that have no release")
+        self.deploy(0)
+        self.accepted = {"status": "succeeded"}
+        tool.handle(self.host, ["start-ingest"], "", None)
+        # An operator stops Justup, as the guide says, and installs again.
+        self.commands.clear()
+        self.install()
+        self.assertEqual(enabled(), {tool.MOUNT, tool.ALERT[0]}, "a restarted host would start what an operator has stopped")
+
     def test_a_repeated_installation_leaves_stopped_services_stopped(self):
         self.install()
         self.deploy(0)
@@ -459,6 +474,34 @@ class DeployTest(unittest.TestCase):
         self.deploy(1)
         self.back()
         self.assertEqual([command for command in started() if command[1] == "start"], [("systemctl", "start", tool.ALERT[0], tool.INGEST[0])] * 2)
+
+    def test_a_member_that_justup_did_not_make_is_refused_by_name_and_left(self):
+        with mock.patch.object(tool.grp, "getgrnam") as group, mock.patch.object(tool.pwd, "getpwall") as users:
+            group.side_effect = KeyError
+            self.assertEqual(tool.Host.members("justup-backup"), set())
+            group.side_effect = lambda name: SimpleNamespace(gr_gid=900, gr_mem=["added"])
+            users.return_value = [SimpleNamespace(pw_name=name, pw_gid=gid) for name, gid in (("first", 900), ("other", 901))]
+            self.assertEqual(tool.Host.members("justup-backup"), {"added", "first"})
+        # What the installer itself puts there.
+        lines = [line.split() for line in (HERE / "justup.sysusers.conf").read_text().splitlines()]
+        made = {group: {line[1] for line in lines if line[0] == "u" and line[1] == group or line[0] == "m" and line[2] == group} for group in tool.MEMBERS}
+        self.assertEqual(made, tool.MEMBERS)
+        self.assertEqual({line[2] for line in lines if line[0] == "m"} - set(tool.MEMBERS), set())
+        for group in tool.MEMBERS:
+            self.members = {**made, group: made[group] | {"murmur"}}
+            self.commands.clear()
+            with self.subTest(group), self.assertRaisesRegex(tool.Refused, f"murmur is in {group}[.]"):
+                self.install()
+            self.assertEqual(([path for path in self.root.rglob("*") if path.is_file() and "release-" not in str(path)], self.commands), ([], []))
+        self.members = made
+        self.install()
+        self.deploy(0)
+        self.members = {**made, "justup-preview-state": made["justup-preview-state"] | {"murmur"}}
+        for request in (lambda: self.deploy(1), lambda: tool.handle(self.host, ["check-network"], "", None)):
+            with self.assertRaisesRegex(tool.Refused, "murmur is in justup-preview-state"):
+                request()
+        self.members = made
+        self.deploy(1)
 
     def test_install_refuses_an_earlier_installation_and_leaves_it(self):
         old = self.root / "etc/systemd/system/justup-preview-model.service"

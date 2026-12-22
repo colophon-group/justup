@@ -6,6 +6,7 @@ import { closeSync, constants, existsSync, lstatSync, openSync, readSync } from 
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { locked } from './maintenance.mjs';
 import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
 
 // SQLite's application_id of a live database: the letters "JUST".
@@ -18,6 +19,10 @@ const CAUSES = ['database_missing', 'database_empty', 'database_unreadable', 'da
 export const refusal = code => Object.assign(new Error(`The application database was refused: ${code}.`), { code });
 
 export const isThere = path => { try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } };
+
+// What SQLite keeps beside a database file: the write-ahead log, its index, and the journal that undoes a cut-off write.
+export const SIDE_FILES = ['-wal', '-shm', '-journal'];
+const hasSideFile = path => SIDE_FILES.some(end => isThere(path + end));
 
 // Beside the database unless `path` names another place. In shared storage it has to: every service that may write the
 // database's directory could replace a journal in it.
@@ -50,17 +55,20 @@ function readHeader(path) {
 // Throws a refusal unless the file is a database of this release in the given state, and returns its mark.
 // Reads the header only, so the file, its -wal and its -shm stay as they are. The states:
 // - live: what every program works with.
-// - copy: any database that is not half prepared, for the commands that work on a backup.
+// - copy: a database to prepare, with the live mark or without. It stands alone.
+// - any: a live database or a copy, for a program that works with either: the backup, the check before a restore, and the
+//   commands that start a deletion journal or add a proven deletion to it.
 // - preparing: a copy that prepareRestoredDatabase has begun with.
 export function checkDatabase(path, { state = 'live' } = {}) {
-  const { schema, mark, usesLog } = readHeader(path), isLive = mark === LIVE_MARK, hasLog = isThere(`${path}-wal`);
+  const { schema, mark, usesLog } = readHeader(path), isLive = mark === LIVE_MARK;
   if (schema !== SCHEMA_VERSION) throw refusal('database_other_release');
   if (state === 'live' ? !isLive : state === 'preparing' && mark !== PREPARING_MARK) throw refusal('database_not_live');
-  if (state === 'copy' && mark === PREPARING_MARK) throw refusal('database_half_prepared');
-  // SQLite writes a log that lies beside a file into it, also one that another database left. A copy has none of its own,
-  // and neither has a new or a prepared database before its first opening, which changes the header before it makes the log.
-  // The log may be the last way to the other database's newest rows, so nothing here moves or deletes it.
-  if (isLive ? hasLog && !usesLog && !readHeader(path).usesLog : hasLog || isThere(`${path}-shm`)) throw refusal('database_has_old_wal');
+  if (['copy', 'any'].includes(state) && mark === PREPARING_MARK) throw refusal('database_half_prepared');
+  // SQLite writes a log or a journal that lies beside a file into it, also one that another database left. A copy has none of
+  // its own. A new or a prepared database has no log before its first opening, which changes the header before it makes one;
+  // a -journal can be its own, from a write that was cut off, and SQLite needs it then.
+  // These files may be the last way to the other database's newest rows, so nothing here moves or deletes them.
+  if (isLive && state !== 'copy' ? isThere(`${path}-wal`) && !usesLog && !readHeader(path).usesLog : hasSideFile(path)) throw refusal('database_has_old_wal');
   return mark;
 }
 function open(location, options = {}) {
@@ -80,6 +88,15 @@ export function connectDatabase(path, { state = 'live', readOnly = false } = {})
     if (db.prepare('PRAGMA application_id').get().application_id !== mark) throw refusal('database_not_live');
     return db;
   } catch (error) { db.close(); throw error; }
+}
+
+// Every service calls it, and several can be the first at once. SQLite does not wait for the others here by itself.
+export function startLog(db) {
+  for (const until = performance.now() + 5000; ;) {
+    try { db.exec('PRAGMA journal_mode = WAL'); return; }
+    catch (error) { if (!locked(error) || performance.now() >= until) throw error; }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
 }
 
 // Writes the write-ahead log into the database file and empties it, so that no older copy of a deleted row stays

@@ -83,8 +83,6 @@ WAS_OPEN = ".was-open"
 RESTORING = ".restoring"
 # The set and the journal of the last restore that has ended, and when.
 RESTORED = ".restored"
-# What SQLite leaves beside a database that was not closed. Beside another one it would be written into that.
-LOGS_OF_DATABASE = tuple(f"{DATABASE}{end}" for end in ("-wal", "-shm", "-journal"))
 # Why a file is not the live database of a release: the words and their order are those of server/database.mjs.
 LIVE_MARK = 0x4A555354
 DATABASE_REFUSALS = {
@@ -137,6 +135,8 @@ COMPANY, REQUEST = r"[A-Za-z0-9][A-Za-z0-9-]{0,127}", r"[a-f0-9]{8}(?:-[a-f0-9]{
 APPROVAL_LIMIT = 128 * 1024
 # The files of a backup, whose format is in backup-set.mjs, with the largest size of each.
 DATABASE, JOURNAL = "preview.sqlite", "deletion-journal.jsonl"
+# What SQLite leaves beside a database that was not closed. Beside another one it would be written into that.
+LOGS_OF_DATABASE = tuple(f"{DATABASE}{end}" for end in ("-wal", "-shm", "-journal"))
 SET_FILES = {"manifest.json": 64 * 1024, "manifest.sig": 1024, f"{DATABASE}.gz": 2304 * 1024**2, JOURNAL: 64 * 1024**2}
 RESTORE_SECONDS = 30 * 60
 # Services with temporary files on the volume, and the users that own them.
@@ -193,6 +193,9 @@ OWN_ADDRESSES = "justup-own-addresses.conf"
 REACH = ("RestrictAddressFamilies", "IPAddressAllow", "IPAddressDeny", "SystemCallFilter", "SystemCallErrorNumber", "SystemCallArchitectures", "InaccessiblePaths")
 # Targets a Justup unit may name besides Justup units.
 TARGETS = frozenset(("network-online.target", "multi-user.target", "timers.target"))
+# The groups that can open the database, the deletion journal or the backups, with every user that may be in them, as
+# justup.sysusers.conf says. Whatever else holds the data has the mode of one owner.
+MEMBERS = {"justup-preview-state": {"justup-preview-api", "justup-preview-runner", "justup-ingest", "justup-backup"}, "justup-backup": {"justup-backup"}}
 # Signs every backup, so that a restore can tell a copy of this host from another one.
 SIGNING_KEY = "/etc/justup/backup-signing.pem"
 INSTALLED = {
@@ -552,10 +555,27 @@ class Host:
         shipped = {path.name: path.read_bytes() for path in (slot / "units").iterdir()}
         if set(shipped) != UNITS:
             raise Refused("The release does not carry exactly the Justup units")
+        self.check_members()
         for name, content in shipped.items():
             check_unit(name, content.decode())
         if different := self.differences(slot):
             raise Refused(f"{', '.join(different)} differs from the release; root must run justup-deploy install first")
+
+    def check_members(self) -> None:
+        """Nobody else may read what readers left with Justup. Who such a user is and whether they still need it only a person can tell."""
+        extra = [f"{user} is in {group}" for group, expected in MEMBERS.items() for user in sorted(self.members(group) - expected)]
+        if extra:
+            raise Refused(f"Somebody else can open the database, the deletion journal or the backups: {', '.join(extra)}. "
+                          "Find out what the user is for before anybody removes it")
+
+    @staticmethod
+    def members(group: str) -> set:
+        """Whoever has the group as an additional or as the first one. Before the first installation there is no such group."""
+        try:
+            entry = grp.getgrnam(group)
+        except KeyError:
+            return set()
+        return {*entry.gr_mem, *(user.pw_name for user in pwd.getpwall() if user.pw_gid == entry.gr_gid)}
 
     def differences(self, slot: Path) -> list:
         """The units and host files that are installed in another version than this release ships, or by one of the two only."""
@@ -601,6 +621,7 @@ class Host:
         """Try from inside the limits of the API and the tunnel what they must not reach. The kernel may not enforce them.
         It connects only to the API and to ports that it opens itself. Of the system bus it looks only whether it is visible."""
         self.running_release()
+        self.check_members()
         api = urllib.parse.urlsplit(self.api)
         own, results, wrong = self.own_addresses(), {}, []
         with contextlib.ExitStack() as opened:
@@ -1609,6 +1630,7 @@ class Host:
                           and not (path.name.removesuffix(".d") in PUBLIC_UNITS and path.is_dir() and {file.name for file in path.iterdir()} <= {OWN_ADDRESSES}))
         if leftover:
             raise Refused(f"Remove the earlier Justup installation first: {', '.join(leftover)}")
+        self.check_members()
         self.check_image(volume_gib * GIB)
         addresses = self.address_files()
         self._run("visudo", "-cf", "-", stdin=contents["host/justup-deploy.sudoers"].decode())
@@ -1629,6 +1651,8 @@ class Host:
             raise Refused(f"{VOLUME} is not mounted")
         self.fill_image(volume_gib * GIB)
         self.prepare_volume()
+        # Not the services and the other timers: a restart of the host would start them without a release, or after an operator
+        # stopped Justup.
         self.systemctl("enable", MOUNT, ALERT[0])
         return {"installed": sorted(target for target, _ in wanted.values()), "backupPublicKey": self.signing_key()}
 

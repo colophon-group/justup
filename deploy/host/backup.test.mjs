@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,9 @@ import { deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from 
 import { createDatabase } from '../../server/create-database.mjs';
 import { checkDatabase } from '../../server/database.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
-import { openStore, transaction } from '../../server/store.mjs';
+import { finish, openStore, transaction } from '../../server/store.mjs';
+import { generatedJobs, searchState, seededRandom, WINDOW_AT } from '../../server/fixtures/window-store.mjs';
+import { recordDeletion } from './operator.mjs';
 import { KEPT_SETS, backUp, backupSettings, bytesForNewSet, createList, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
 import { DATABASE, JOURNAL, PACKED, checkSet, packDatabase, readManifest, reading, unpackDatabase, writeManifest } from './backup-set.mjs';
 
@@ -24,8 +26,8 @@ const hex = key => key.export({ format: 'der', type: 'spki' }).subarray(-32).toS
 const { publicKey, privateKey } = generateKeyPairSync('ed25519'), other = generateKeyPairSync('ed25519');
 const HOST = hex(publicKey);
 
-// A running application's database and journal, a bucket that keeps a copy of each packed directory and refuses to
-// overwrite one, and a clock.
+// A running application's database and journal, a bucket that keeps a copy of each packed directory, refuses to
+// overwrite one and lists those of the last five days, and a clock.
 function host(t) {
   const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-backup-test-'))), state = join(volume, 'state'), journals = join(volume, 'journal'), backups = join(volume, 'backups');
   for (const directory of [state, journals, backups]) mkdirSync(directory);
@@ -40,7 +42,7 @@ function host(t) {
       if (!self.settings) backupSettings({});
       return { seal: async (directory, names, output) => writeFileSync(output, JSON.stringify(Object.fromEntries(names.map(name => [name, readFileSync(join(directory, name)).toString('base64')])))),
         put: async (key, file) => { if (self.offline) throw new Error('offline'); assert.ok(!self.bucket.has(key), key); self.bucket.set(key, JSON.parse(readFileSync(file, 'utf8'))); self.stored.set(key, { bytes: statSync(file).size, at: self.now }); },
-        list: async () => { if (self.unlisted) throw new Error('refused'); return [...self.leftover, ...[...self.stored].map(([key, object]) => ({ key, ...object }))]; } };
+        list: async () => { if (self.unlisted) throw new Error('refused'); return [...self.leftover, ...[...self.stored].map(([key, object]) => ({ key, ...object })).filter(({ at }) => self.now - at < 5 * DAY)]; } };
     } }),
     sets: () => readdirSync(backups).filter(name => name.endsWith('Z')).sort(),
     // What the owner has after opening an object.
@@ -79,7 +81,7 @@ test('the first run of a day takes a set and every run sends the journal, each u
 test('a run that is killed while it copies the database has already sent the journal', async t => {
   const site = host(t), child = spawn(process.execPath, ['--input-type=module', '-e', `
     import { copyFileSync, mkdirSync } from 'node:fs';
-    import { generateKeyPairSync } from 'node:crypto';
+    import { generateKeyPairSync, randomUUID } from 'node:crypto';
     import { join } from 'node:path';
     import { backUp } from ${JSON.stringify(new URL('./backup.mjs', import.meta.url).href)};
     const volume = process.argv[1], bucket = join(volume, 'bucket');
@@ -106,6 +108,35 @@ test('a backup while the ingest writes holds the database as it was before', asy
   copy.close();
 });
 
+test('a backup between two steps of an import is restored whole, and the next import completes it', async t => {
+  const site = host(t), before = generatedJobs(900, 40, seededRandom(5)), at = WINDOW_AT + HOUR;
+  const after = [...before.slice(40).map((job, index) => index % 5 ? job : { ...job, title: `${job.title} II` }), { ...before[50], id: 'only-later', title: 'Lighthouse keeper' }];
+  const sweep = (store, jobs, time) => {
+    const one = store.beginSweep(time), observedAt = new Date(time).toISOString();
+    one.stage(jobs.map(job => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: observedAt } })));
+    one.close(one.absentOpen('', 10_000).map(id => ({ id, active: false, reserved: false, observedAt })));
+    return one.write({ verifiedAt: time, found: jobs.length, companyIdentities: [] });
+  };
+  finish(sweep(site.store, before, WINDOW_AT));
+  const { generation } = site.store.latestSweep(), steps = sweep(site.store, after, at);
+  for (let step = 0; step < 2; step++) assert.ok(!steps.next().done);
+  assert.equal(site.store.latestSweep().generation, generation, 'the import has not ended');
+  site.now = at;
+  const { set } = await site.run(), directory = join(site.backups, set), restored = join(site.volume, 'restored.sqlite');
+  await opens(directory); copyFileSync(join(directory, DATABASE), restored);
+  await prepareRestoredDatabase({ dbPath: restored, journalPath: site.journalPath, now: () => at });
+  const store = openStore(restored);
+  try {
+    assert.deepEqual(store.db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check), ['ok']);
+    // Finds the title of every listed posting in the title index.
+    assert.deepEqual(searchState(store.db), searchState(site.store.db));
+    finish(sweep(store, after, at + HOUR)); finish(steps);
+    assert.deepEqual(searchState(store.db), searchState(site.store.db));
+    assert.equal(searchState(store.db).feed.filter(row => row.title_fold === 'lighthouse keeper').length, 1);
+    assert.deepEqual(store.db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check), ['ok']);
+  } finally { store.close(); }
+});
+
 test('an identity that is no UUID never becomes part of an address', async t => {
   const site = host(t);
   site.store.db.exec("UPDATE justup_deletion_journal SET journal_id='../other'");
@@ -119,7 +150,7 @@ test('a set can be restored with a later journal, and is refused with one older 
   site.remove('account-gone');
   await site.run();
   const set = join(site.backups, site.sets()[0]), restored = join(site.volume, 'restored.sqlite');
-  assert.deepEqual(readdirSync(set).sort(), [JOURNAL, 'manifest.json', 'manifest.sig', PACKED, 'sent'].sort(), 'The volume holds the database compressed');
+  assert.deepEqual(readdirSync(set).sort(), [JOURNAL, 'checked', 'manifest.json', 'manifest.sig', PACKED, 'sent'].sort(), 'The volume holds the database compressed');
   await opens(set);
   copyFileSync(join(set, DATABASE), restored);
   site.now += HOUR; site.remove('account-later');
@@ -230,7 +261,7 @@ test('the journal is still copied when the database cannot be', async t => {
 test('a copy is never live, and only the live database is copied', async t => {
   const site = host(t), database = join(site.state, DATABASE), copy = join(site.volume, 'copy');
   const { set } = await site.run(), taken = join(site.backups, set);
-  assert.deepEqual(readdirSync(taken).sort(), [JOURNAL, 'manifest.json', 'manifest.sig', PACKED, 'sent'].sort());
+  assert.deepEqual(readdirSync(taken).sort(), [JOURNAL, 'checked', 'manifest.json', 'manifest.sig', PACKED, 'sent'].sort());
   await opens(taken);
   assert.throws(() => checkDatabase(join(taken, DATABASE)), { code: 'database_not_live' });
   checkDatabase(database);
@@ -450,6 +481,32 @@ test('a database that cannot be opened is not kept as a set', async t => {
   for (const suffix of ['-wal', '-shm']) rmSync(join(site.state, DATABASE + suffix), { force: true });
   await assert.rejects(site.run(), { codes: ['database_unreadable'] });
   assert.deepEqual(readdirSync(site.backups), []);
+});
+
+test('a backup and a proven deletion work with the live database while its log holds the newest rows', async t => {
+  const site = host(t), dbPath = join(site.state, DATABASE), id = randomUUID();
+  site.store.db.exec('CREATE TABLE auth_accounts(id TEXT PRIMARY KEY) STRICT');
+  site.store.db.prepare('INSERT INTO auth_accounts VALUES(?)').run(id);
+  assert.ok(statSync(`${dbPath}-wal`).size > 0);
+  const { set } = await site.run(), directory = join(site.backups, set);
+  await opens(directory);
+  assert.equal(reading(join(directory, DATABASE), db => db.prepare('SELECT id FROM auth_accounts').get().id), id);
+  assert.deepEqual(recordDeletion({ dbPath, journalPath: site.journalPath, id }), { event: 'record_deletion', deletionsToRepeat: 1 });
+  assert.ok(statSync(`${dbPath}-wal`).size > 0, 'Neither writes the log into the database');
+});
+
+test('a restored database of shared storage stays open to its group', async t => {
+  const site = host(t), shared = join(site.volume, 'shared'), restored = join(shared, 'restored.sqlite');
+  mkdirSync(shared); chmodSync(shared, 0o2770);
+  const { set } = await site.run(); await unpackDatabase(join(site.backups, set));
+  for (const [sharedState, mode] of [['true', 0o660], ['false', 0o600]]) {
+    copyFileSync(join(site.backups, set, DATABASE), restored); chmodSync(restored, 0o660);
+    const env = { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', JUSTUP_DB_PATH: join(site.state, DATABASE), JUSTUP_DELETION_JOURNAL_PATH: site.journalPath, JUSTUP_SHARED_STATE: sharedState };
+    const done = spawnSync(process.execPath, [fileURLToPath(new URL('../../server/main.mjs', import.meta.url)), '--prepare-restored-db', restored], { env, encoding: 'utf8' });
+    assert.equal(done.status, 0, done.stderr);
+    assert.equal(statSync(restored).mode & 0o777, mode);
+    rmSync(restored);
+  }
 });
 
 test('the backup user can read the journal of shared storage through its group', t => {

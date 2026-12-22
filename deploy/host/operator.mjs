@@ -23,7 +23,7 @@ export function clearHalt({ dbPath, provider, reason }) {
 
 // On a stopped site, for the preparation that follows. The database is only read.
 export function recordDeletion({ dbPath, journalPath, id }) {
-  const db = connectDatabase(dbPath, { state: 'copy', readOnly: true });
+  const db = connectDatabase(dbPath, { state: 'any', readOnly: true });
   try { return { event: 'record_deletion', ...recordProvenDeletion({ db, path: journalPath, id }) }; } finally { db.close(); }
 }
 

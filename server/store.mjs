@@ -9,7 +9,7 @@ import { dropSearchStages, dropStepRows, initializeJobSearch, mergeTitles, stage
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
 import { SCHEMA_VERSION } from './schema.mjs';
-import { checkDatabase, connectDatabase, newDatabase, truncateLog } from './database.mjs';
+import { checkDatabase, connectDatabase, newDatabase, startLog, truncateLog } from './database.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
 export const SOURCE_WINDOW_MS = 14 * DAY_MS;
@@ -153,7 +153,8 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
   const db = existing ? connectDatabase(path, { state }) : newDatabase(path);
   try {
     if (file) applyStorageMode(path, mode);
-    db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = ${MAX_PAGES}; PRAGMA journal_size_limit = 67108864;`);
+    startLog(db);
+    db.exec(`PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = ${MAX_PAGES}; PRAGMA journal_size_limit = 67108864;`);
     if (file) for (const name of sidecars) applyStorageMode(name, mode, true);
   } catch (error) {
     db.close();

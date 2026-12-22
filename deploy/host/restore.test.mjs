@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -22,7 +22,7 @@ const hex = key => key.export({ format: 'der', type: 'spki' }).subarray(-32).toS
 // A volume whose application runs only inside `running`, as on the host during a restore.
 function host(t) {
   const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-restore-test-'))), state = join(volume, 'state'), journals = join(volume, 'journal'), backups = join(volume, 'backups');
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519'), work = join(volume, 'work');
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519'), work = join(volume, 'work'), sent = [];
   for (const directory of [state, journals, backups]) mkdirSync(directory);
   t.after(() => rmSync(volume, { recursive: true, force: true }));
   const self = {
@@ -33,7 +33,7 @@ function host(t) {
       const store = openStore(path), journal = openDeletionJournal({ db: store.db, path: self.journalPath, now: () => now });
       try { return act({ db: store.db, remove: id => transaction(store.db, () => journal.record('account', id)) }); } finally { store.close(); }
     },
-    backUp: now => backUp({ volume, clock: () => now, free: () => 2 ** 40, signer: () => privateKey, connect: () => ({ seal: async (directory, names, output) => writeFileSync(output, ''), put: async () => {} }) }),
+    backUp: now => backUp({ volume, clock: () => now, free: () => 2 ** 40, signer: () => privateKey, connect: () => ({ seal: async (directory, names, output) => writeFileSync(output, ''), put: async (key, file) => { sent.push({ key, bytes: statSync(file).size, at: now }); }, list: async () => sent.filter(({ at }) => now - at < 5 * DAY) }) }),
     // As justup-deploy does: copies, the program, and the files it left in place of the live ones.
     async restore(now, { name = SET, from = self } = {}) {
       rmSync(work, { recursive: true, force: true }); mkdirSync(work);

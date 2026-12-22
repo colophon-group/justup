@@ -17,7 +17,7 @@ const refuse = code => { throw Object.assign(new Error('The backup is refused.')
 
 export function sync(path) { const descriptor = openSync(path, 'r'); try { fsyncSync(descriptor); } finally { closeSync(descriptor); } }
 // Refuses a file of another release, and one that has the log of another database beside it.
-export function reading(path, work) { const db = connectDatabase(path, { state: 'copy', readOnly: true }); try { return work(db); } finally { db.close(); } }
+export function reading(path, work) { const db = connectDatabase(path, { state: 'any', readOnly: true }); try { return work(db); } finally { db.close(); } }
 
 function sha256(path) {
   if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return null;

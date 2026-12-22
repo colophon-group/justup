@@ -59,7 +59,7 @@ Do not restart, create or delete anything first:
 | `database_unreadable` | is a link, no regular file, no SQLite database, or not the API's | It may be whole, so restore nothing yet. Look with `ls -l`: it belongs to `justup-preview-api:justup-preview-state` with mode 660. Then look whether the volume is mounted |
 | `database_other_release` | has the schema of another release | [Deploy](#deploy) a release with that schema |
 | `database_not_live` | is a backup, or its restore was not finished | [Restore](#restore) a backup; a file put here by hand is never used |
-| `database_has_old_wal` | lies beside the `-wal` or `-shm` file of another database | Move those two files aside and keep them. When a command that [prepares a backup by hand](#when-the-journal-is-lost-everywhere) says it, copy the backup again too. A `-journal` that a lost database left belongs aside with them |
+| `database_has_old_wal` | lies beside the `-wal`, `-shm` or `-journal` file of another database | Move those files aside and keep them. When a command that [prepares a backup by hand](#when-the-journal-is-lost-everywhere) says it, copy the backup again too. A `-journal` that a lost database left belongs aside with them |
 
 ## Logs
 
@@ -642,6 +642,10 @@ before anything is written, when
 
 - units of another Justup installation are there: [remove it](#remove-an-earlier-installation) first
 - something else is mounted at `/srv/justup_preview`, or the image is larger than the size asked for, smaller than 8 GiB or empty
+- a user that Justup did not make is in `justup-preview-state` or `justup-backup`, whose members can open the database, the
+  deletion journal or its copies. The refusal names both. Find out what the user is for. Remove only one that belongs to
+  Justup alone; anything another service shares or nobody can explain stays, and the owner is asked. A deployment and
+  `check-network` refuse for the same reason
 - less than 5 GB of the root disk would stay free, or less than 8 GB with a volume above 8 GiB.
 
 Look at the host first, as root:
