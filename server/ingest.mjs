@@ -3,7 +3,7 @@
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
-import { openStore, largeShare, SOURCE_WINDOW_MS, MAX_SWEEP_JOBS } from './store.mjs';
+import { openStore, largeShare, EMPLOYMENT_TYPES, SOURCE_WINDOW_MS, MAX_SWEEP_JOBS } from './store.mjs';
 import { validateCompanyIdentities } from './company-identities.mjs';
 import { MAX_POSTING_TAGS } from './language-tags.mjs';
 import { runtimeEnv, booleanEnv, integerEnv, httpsOrigin } from './config.mjs';
@@ -32,7 +32,6 @@ const LOOKUP_BATCH = 100;
 const COMPANY_BATCH = 250;
 const JSON_LIMIT = 8 * 1024 * 1024;
 const KEY_MAX_AGE_MS = 5 * 60_000;
-const EMPLOYMENT = new Set(['full_time', 'part_time', 'contract', 'temporary', 'volunteer', 'full_or_part']);
 // The source's own locale string addresses a description asset; stored posting languages are canonical tags.
 const LOCALE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/u;
 const IDENTIFIER = /^[A-Za-z0-9_-]{1,128}$/u;
@@ -136,7 +135,7 @@ export function normalizeDocument(input, fetchedAt, windowStart, windowEnd) {
     if (name || id) locations.push({ id, name, workplace, geoType: text(arrays.location_geo_types[position], 40) || null });
   }
   const employmentRaw = typeof raw.employment_type === 'string' ? [raw.employment_type] : Array.isArray(raw.employment_type) ? raw.employment_type : [];
-  const employmentTypes = [...new Set(employmentRaw.filter((value) => EMPLOYMENT.has(value)))];
+  const employmentTypes = [...new Set(employmentRaw.filter((value) => EMPLOYMENT_TYPES.has(value)))];
   const seniorityId = text(raw.seniority_id, 100), seniorityName = text(raw.seniority_name, 100);
   const occupationName = text(raw.occupation_name, 200);
   const occupation = Number.isInteger(raw.occupation_id) && raw.occupation_id > 0 && raw.occupation_id <= 2147483647 && occupationName
