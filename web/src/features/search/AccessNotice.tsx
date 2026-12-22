@@ -1,11 +1,25 @@
 // The access notice between the column labels and the feed: the gate over the newest matches without full
 // access, the free-period notice during a free week or welcome month, and nothing with Plus.
+import { useEffect, useState } from "react";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { accessDate } from "../account/accessState.ts";
 import { pageHref } from "../../app/useRoute.ts";
 import type { HiddenMatches } from "../../api/types.ts";
 import { ghostRows, type FeedAccess } from "./access.ts";
 
+// The server does not say whether checks still run behind a lower bound. They count as stopped once it has rested this long.
+const QUIET_MS = 10_000;
+/** Speaks the start of the count and its result, once each. A lower bound that still rises and a count that has not begun only change on screen, and an empty `text` says nothing. */
+function HiddenCountAnnouncement({ status, asking, checking, text }: { status: HiddenMatches["status"]; asking: boolean; checking: boolean; text: string }) {
+  const open = status === "lower_bound" || status === "pending" && !asking, [spoken, setSpoken] = useState(open ? "" : text);
+  useEffect(() => {
+    if (!open) { setSpoken(text); return; }
+    if (checking) return;
+    const timer = setTimeout(() => setSpoken(text), QUIET_MS);
+    return () => clearTimeout(timer);
+  }, [open, checking, text]);
+  return <span id="hidden-matches-announcement" className="sr-only" role="status">{spoken}</span>;
+}
 interface Props {
   access: FeedAccess;
   hidden: HiddenMatches;
@@ -13,9 +27,11 @@ interface Props {
   current: boolean;
   /** Whether the page keeps asking for a count that is still pending. */
   asking: boolean;
+  /** Whether requirement checks of the shown search are pending. */
+  checking: boolean;
   onSignIn: () => void;
 }
-export function AccessNotice({ access, hidden, current, asking, onSignIn }: Props) {
+export function AccessNotice({ access, hidden, current, asking, checking, onSignIn }: Props) {
   const { t, locale } = useInterfaceLocale();
   if (access.kind === "full") return null;
   if (access.kind === "free-period") {
@@ -40,13 +56,14 @@ export function AccessNotice({ access, hidden, current, asking, onSignIn }: Prop
     <div className="access-notice access-prompt">
       <div className="access-copy">
         <span className="eyebrow">{t("Latest matches")}</span>
-        <div role="status"><h2 id="hidden-matches-title">{heading}</h2></div>
+        <h2 id="hidden-matches-title">{heading}</h2>
         <p>{access.kind === "visitor" ? t("Sign in for a free week of full access. Older matches are available below.")
           : access.ended === "free_period" ? t("Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.")
           : access.ended === "payment_due" ? t("Your last payment failed. Update your payment method to get full access back.")
           : access.ended === "paid" ? `${t("Paid access has ended.")} ${t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}`
           : t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}</p>
-        {countStatus ? <p id="hidden-matches-status" className="small-print" role="status">{countStatus}</p> : null}
+        {countStatus ? <p id="hidden-matches-status" className="small-print">{countStatus}</p> : null}
+        <HiddenCountAnnouncement status={hidden.status} asking={asking} checking={checking} text={countStatus ?? (count > 0 ? heading : "")} />
       </div>
       <div className="access-actions">
         {access.kind === "visitor" ? <>
@@ -56,7 +73,7 @@ export function AccessNotice({ access, hidden, current, asking, onSignIn }: Prop
       </div>
     </div>
   );
-  // One tree for every count, so focus and the live heading stay put when the count arrives or changes.
+  // One tree for every count, so focus and the heading stay put when the count arrives or changes.
   const layers = ghostRows(count);
   return (
     <section id="access-notice" className={layers ? "access-gate" : undefined} aria-labelledby="hidden-matches-title">

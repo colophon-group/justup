@@ -25,6 +25,7 @@ import {
 import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
 import { decodeShownRows, liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sameReader } from './sessionOwner.ts';
+import { release, type ReleaseWatch } from '../shared/release.ts';
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -50,7 +51,8 @@ export function isAbortError(error: unknown): boolean {
 }
 function retryText(seconds: number | undefined): string {
   if (!seconds) return "";
-  return seconds > 3600 ? ` Try again after ${Math.ceil(seconds / 3600)} hours.` : ` Try again after ${seconds} seconds.`;
+  if (seconds > 3600) return ` Try again after ${Math.ceil(seconds / 3600)} hours.`;
+  return ` Try again after ${seconds} ${seconds === 1 ? "second" : "seconds"}.`;
 }
 export function errorText(error: unknown): string {
   if (error instanceof ApiError)
@@ -80,7 +82,9 @@ interface ClientOptions {
   onGuestTokenRenewed?: (renewed: Pick<Session, "csrfToken" | "visitor">) => void;
   /** The session read for a new token names another account or visitor than this page, or no visitor any more. */
   onReaderChanged?: (next: Session) => void;
+  release?: Pick<ReleaseWatch, 'answered' | 'read' | 'unreadable'>;
 }
+const RELEASE_HEADER = 'X-Justup-Release';
 const ignored = (value: unknown): void => {
   if (value !== undefined) record(value, "acknowledgement");
 };
@@ -103,6 +107,7 @@ export class ApiClient {
   private readonly onAuthenticationChanged: (() => void) | undefined;
   private readonly onGuestTokenRenewed: ClientOptions["onGuestTokenRenewed"];
   private readonly onReaderChanged: ClientOptions["onReaderChanged"];
+  private readonly release: Pick<ReleaseWatch, 'answered' | 'read' | 'unreadable'>;
   constructor(options: ClientOptions = {}) {
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.onSessionExpired = options.onSessionExpired;
@@ -111,6 +116,7 @@ export class ApiClient {
     this.onAuthenticationChanged = options.onAuthenticationChanged;
     this.onGuestTokenRenewed = options.onGuestTokenRenewed;
     this.onReaderChanged = options.onReaderChanged;
+    this.release = options.release ?? release;
   }
   // Request-only route presentation; never persists a preference or changes a query.
   setExplicitRequestLocale(locale: InterfaceLocale | null): void {
@@ -151,7 +157,7 @@ export class ApiClient {
   }
   async request<T>(
     path: string,
-    decode: (value: unknown) => T,
+    decode: (value: unknown, status: number) => T,
     options: Options = {},
   ): Promise<T> {
     const token = this.csrfToken, guest = this.session !== null && !this.session.user;
@@ -162,10 +168,18 @@ export class ApiClient {
       // the token before it reads the request, so nothing was done and one repeat is safe.
       if (!guest || (options.method ?? "GET") === "GET" || !(error instanceof ApiError && error.status === 403 && error.code === "forbidden")) throw error;
     }
-    // Requests refused together share one read; a second one would replace the first one's cookie.
-    if (this.csrfToken === token) await (this.renewal ??= this.renewGuestToken().finally(() => { this.renewal = null; }));
+    if (this.csrfToken === token) await this.renewGuest();
     if (options.signal?.aborted || this.session === null || this.session.user) throw new DOMException("Request cancelled", "AbortError");
     return this.send(path, decode, options);
+  }
+  /** Finds out which visitor a signed-out reader became with their first save. */
+  async learnVisitor(): Promise<void> {
+    if (this.suspended || !this.session || this.session.user || this.session.visitor) return;
+    await this.renewGuest();
+  }
+  // Requests refused together share one read; a second one would replace the first one's cookie.
+  private renewGuest(): Promise<void> {
+    return this.renewal ??= this.renewGuestToken().finally(() => { this.renewal = null; });
   }
   private async renewGuestToken(): Promise<void> {
     const version = this.sessionVersion, next = await this.getSession(), current = this.session;
@@ -182,7 +196,7 @@ export class ApiClient {
   }
   private async send<T>(
     path: string,
-    decode: (value: unknown) => T,
+    decode: (value: unknown, status: number) => T,
     options: Options,
   ): Promise<T> {
     if (!path.startsWith("/") || path.startsWith("//"))
@@ -250,6 +264,8 @@ export class ApiClient {
       if (options.signal?.aborted || stale())
         throw new DOMException("Request cancelled", "AbortError");
       timedOut();
+      const commit = response.headers.get(RELEASE_HEADER), request = `${method} ${path.split('?')[0]}`;
+      this.release.answered();
       let value: unknown;
       try {
         value = response.status === 204 ? undefined : await Promise.race([response.json(), cancellation]);
@@ -257,6 +273,7 @@ export class ApiClient {
         if (options.signal?.aborted || stale())
           throw new DOMException("Request cancelled", "AbortError");
         timedOut();
+        this.release.unreadable(commit, request);
         throw new ApiError(
           response.status,
           "invalid_response",
@@ -288,6 +305,8 @@ export class ApiClient {
           retryHeader && /^\d+$/.test(retryHeader)
             ? Number(retryHeader)
             : undefined;
+        // Another release may ask for this request in another form.
+        if (response.status === 400 && code === "invalid_input") this.release.unreadable(commit, request);
         const error = new ApiError(
           response.status,
           code,
@@ -312,7 +331,8 @@ export class ApiClient {
         }
         throw error;
       }
-      return decode(value);
+      try { const decoded = decode(value, response.status); this.release.read(request); return decoded; }
+      catch (error) { this.release.unreadable(commit, request); throw error; }
     } finally {
       this.privateRequests.delete(controller);
       controller.signal.removeEventListener('abort', cancel);
@@ -330,16 +350,21 @@ export class ApiClient {
     signal.addEventListener('abort', abort, { once: true });
     const headersDeadline = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const response = await this.fetcher(liveResultsPath(scope, searchId, revision, locale), {
+      const path = liveResultsPath(scope, searchId, revision, locale), request = `GET ${path.split('?')[0]}`;
+      const response = await this.fetcher(path, {
         credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'text/event-stream', ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}) }, signal: controller.signal,
       });
       clearTimeout(headersDeadline);
+      const commit = response.headers.get(RELEASE_HEADER);
+      this.release.answered();
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
         throw new ApiError(response.status, 'live_unavailable', 'Live results are unavailable. Check again to reconnect.');
       }
       await readLiveResults(response, controller.signal, frame => {
-        if (!controller.signal.aborted && !this.suspended && version === this.sessionVersion) receive(frame);
+        if (controller.signal.aborted || this.suspended || version !== this.sessionVersion) return;
+        try { receive(frame); this.release.read(request); }
+        catch (error) { this.release.unreadable(commit, request); throw error; }
       });
     } finally { clearTimeout(headersDeadline); signal.removeEventListener('abort', abort); this.privateRequests.delete(controller); }
   }
@@ -535,10 +560,11 @@ export class ApiClient {
   requestSignInCode(body: { email: string; acceptance: RegistrationAcceptance }, signal?: AbortSignal) {
     return this.request("/auth/code", ignored, { method: "POST", body, signal });
   }
-  /** Signs in with the code last requested by this browser, creating the account on first use. */
-  async signIn(code: string, signal?: AbortSignal) {
-    await this.request("/auth/session", ignored, { method: "POST", body: { code }, signal });
+  /** Signs in with the code last requested by this browser, creating the account on first use. Resolves with whether it was created now. */
+  async signIn(code: string, signal?: AbortSignal): Promise<boolean> {
+    const created = await this.request("/auth/session", (value, status) => { ignored(value); return status === 201; }, { method: "POST", body: { code }, signal });
     this.onAuthenticationChanged?.();
+    return created;
   }
   /** Starts the free week for an account whose session says it can (`access.canActivateFreePeriod`). */
   activateFreePeriod(signal?: AbortSignal) {

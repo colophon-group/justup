@@ -43,7 +43,7 @@ Files under `/assets/` are named by their content, and browsers keep them for a 
 | Company catalogue, source reports and identity requests | `src/features/companies/` |
 | Hiring footprint globe controls, projection and local geography | `src/features/companies/CompanyGlobe.tsx`, `globe.ts` and [geography provenance](src/features/companies/geography.md) |
 | Interface copy in English, German, French, Italian and Spanish | `src/i18n/messages.ts`; see [interface copy](#interface-copy) |
-| Dialog, confirmation message, company mark and measured viewport reveal behavior | `src/shared/` |
+| Dialog, confirmation message, company mark, measured viewport reveal behavior and [release check](#open-pages-and-releases) | `src/shared/` |
 | Coral, cream and ink tokens and component styling | `src/styles/` |
 | Public documents readable without JavaScript | `src/public/` shared App rendering; `policies/` generated notices and their `policies.css` |
 
@@ -59,7 +59,7 @@ When visitor search is enabled, signed-out searches use the separate cookie-boun
 
 Before sending the sign-in code, the application saves the latest visitor draft. After a successful account handoff it reloads the server's merged workspace, without reinterpreting the query. A lost reply triggers a session read rather than sending the code again. Recovered drafts require an explicit use or discard action. Clicking an employer posting marks it viewed while preserving native link navigation; opening the company report does not. Hidden-match counts retain the server's exact, lower-bound, pending or unavailable status.
 
-A control that goes away when it is pressed names the neighbour that takes the focus (`useFocusAfterRemoval`), so keyboard and screen reader users stay where they were. Reconnect and the posting languages' Try again stay in place with `aria-disabled` while they work. After sign-in the control that opened it takes the focus, or the account button if that control is gone.
+A control that goes away when it is pressed names the neighbour that takes the focus (`useFocusAfterRemoval`), so keyboard and screen reader users stay where they were. Reconnect and the posting languages' Try again stay in place with `aria-disabled` while they work. After sign-in the control that opened it takes the focus, or the account button if that control is gone. Going back to the results, or with the browser's Back to the catalogue, returns to the scroll position and the control that was focused there (`useRoute.ts`); any other page change gives the focus to the page. A closed dialog returns the focus to the control that opened it, also after a session check has closed and reopened it (`Dialog.tsx`).
 
 After an acknowledged search deletion, the writer prunes that search from its saved baselines and reads the canonical workspace revision. Visitor access renews first because deleting the last private search can retire its owner. If renewal fails, newer typing stays visible and private writes remain blocked; Retry saving resumes that renewal. When a deletion ends without an answer, the next search list decides: a search it lacks was deleted and is dropped before anything is saved. Text written since the deletion stays for the conflict review instead. Retry saving and pressing delete again read that list first, after renewing visitor access, and a `404` counts as deleted. Results of the selected search are not requested or streamed until the deletion is settled. A session check that is the first to find the visitor retired, also one after a failed check, keeps the text and reads the workspace again, unless the visitor's deadline has passed, another tab signalled an account change or the browser restored the page from history since the last successful check, or the new session has an account or a visitor. The first visitor request refused in this state starts such a check, and a second one before the workspace could be read ends the session. A request whose lapsed token could not be renewed because the visitor is gone starts a check too. Concurrent edits still require explicit conflict review. Lost-create recovery keeps only its original request's unchanged draft out of background saves, while preserving newer text and active selection.
 
@@ -68,6 +68,20 @@ Sign-in has two steps in one dialog: the email address, then the code sent to it
 The result refresh action reads the accepted search revision without submitting the current text for interpretation. Unsent edits remain in the search bar. A same-owner session reconciliation resumes only the selected search’s already-recorded task through GET polling after workspace reconciliation; it does not resubmit or reinterpret the query. Search warnings can offer an editable company-request lead. Opening it sends no request; only form submission starts discovery. Unverified imported results are cleared and paused with the source reason and a manual retry, rather than reported as a completed empty search.
 
 Company requests use stable request keys and server task identities. A network interruption or polling timeout can resume the same pending work. Text typed on the request form stays in the page's memory with the account it was typed under. After an expired session it returns when the same account signs in; text typed signed out goes to the account that signs in, here or in another tab. A sign-out, another account and a new visitor end it. Clarification and exact candidate confirmation remain explicit; a recorded identity never claims that career-page collection has started.
+
+## Open pages and releases
+
+`src/shared/release.ts` decides when an open page offers to reload, and `src/shared/ReleaseNotice.tsx` shows the offer. The page knows its commit from `justup-source` in its document, and the API names its own in `X-Justup-Release`. The offer appears when a request or file fails and the site serves another commit at `/__release/version`. A request fails when an answer of another commit cannot be read, or that commit refuses the request as `invalid_input`; a file fails when it is loaded on first use and missing. A failure ends when the same request is read or the same file loads. Different commits alone show nothing. A local page has no commit and never offers a reload.
+
+The site is asked at most once a minute, by a failure or by the next answer while one stands, so an offer can come up to a minute after the site changed, and later on a page that asks for nothing.
+
+| Situation | What an open page shows |
+|---|---|
+| The API is deployed first | The ordinary error. A reload would return the same page, so none is offered until the site follows. |
+| The site is deployed first | A missing file brings the offer. |
+| Both are rolled back | The same as a deployment: the older commit is another commit. |
+
+The notice stays in view at the top of the page, except on screens up to 500 px high, and at the foot of an open dialog; scrolling stops short of it. The page never reloads by itself. "Reload" first saves the drafts and the marks of opened positions, for at most five seconds. If the stored copy still lacks a text, or a company lead has no answer yet, the notice shows the text in a read-only field, which also works while the page behind it cannot be used. It only mentions choices and marks that are not saved, and text that may belong to another reader. The marks of a signed-out reader without a draft or search have nowhere to be stored and do not hold the reload. A second press reloads. Once everything is saved, the first offer returns.
 
 ## Interface copy
 

@@ -17,6 +17,22 @@ test('accepted server searches show actual source links and warnings without a g
   expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
 });
 
+test('Enter before the session is known searches once it is, unless the text is edited; it never calls search unavailable', async ({ page }) => {
+  let answer;
+  const calls = await mockApi(page, { 'GET /session': () => new Promise(resolve => { answer = resolve; }), 'POST /searches': { search: search() }, 'GET /searches/search-1/results': completed([job(1)]) });
+  const query = page.locator('#query'), status = page.locator('#search-status'), searches = () => calls.filter(call => call.key === 'POST /searches').length;
+  const press = async () => { await page.goto('about:blank'); answer = undefined; await page.goto('/'); await expect.poll(() => typeof answer).toBe('function');
+    await query.fill('Remote library jobs'); await query.press('Enter'); await query.press('Enter');
+    await expect(status).toHaveText('Waiting for the connection. Your text is kept.'); };
+  await press(); await query.fill('Remote library'); await expect(status).toHaveText('');
+  answer(session()); await expect(page.locator('#account-open .account-initials')).toBeVisible(); await expect(query).toHaveValue('Remote library');
+  await press(); expect(searches()).toBe(0); answer(session());
+  await expect(page.locator('[data-job]')).toHaveCount(1); await expect(status).not.toContainText('unavailable'); expect(searches()).toBe(1);
+  await press(); await page.getByRole('navigation').getByRole('link', { name: 'Companies', exact: true }).first().click(); await expect(page.locator('#companies-page')).toBeVisible();
+  answer(session()); await expect(page.locator('#account-open .account-initials')).toBeVisible(); expect(searches()).toBe(1);
+  await page.goBack(); await expect.poll(searches).toBe(2);
+});
+
 test('202 task success accepts one revision; failed edits preserve accepted rows and the unsent query', async ({ page }) => {
   const calls = await mockApi(page, { 'POST /searches': { httpStatus: 202, body: { search: { ...search(0), status: 'pending' }, task: task('task-1') } }, 'GET /tasks/task-1': task('task-1', 'succeeded', { search: search() }), 'PATCH /searches/search-1': { status: 422, body: { error: { code: 'unsupported_requirement', message: 'This requirement cannot be checked.' } } }, 'GET /searches/search-1/results': completed() });
   await page.goto('/'); await submit(page); await expect(page.locator('[data-job]')).toHaveCount(1);
@@ -108,6 +124,7 @@ for (const done of [true, false]) test(`a deletion whose answer is lost ${done ?
   if (done) {
     await expect(page.locator('#confirmation')).toHaveText('Your account has been deleted.'); await expect(page.locator('#header-sign-in')).toBeVisible();
     await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#sign-in-dialog')).toBeHidden(); await expect(page.locator('#delete-account-dialog')).toBeHidden();
+    await expect(page.locator('#service-notice')).toBeHidden();
   } else {
     await expect(page.locator('#delete-account-status')).not.toBeEmpty(); await expect(page.locator('#delete-code')).toHaveValue(CODE); await expect(page.locator('#confirmation')).toBeEmpty();
   }
@@ -287,11 +304,48 @@ test('configured authentication availability is enforced independently of review
   await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'dependency_unavailable', pendingCode: null, codesResumeAt: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
 });
 
+for (const [language, prefix, search, signIn] of [['en', '', 'Search is unavailable right now. Try again later.', 'Sign-in is unavailable right now. Try again later.'],
+  ['de', '/de', 'Die Suche ist gerade nicht möglich. Versuche es später erneut.', 'Die Anmeldung ist gerade nicht möglich. Versuche es später erneut.'],
+  ['fr', '/fr', 'La recherche est momentanément indisponible. Réessayez plus tard.', 'La connexion est momentanément indisponible. Réessayez plus tard.'],
+  ['it', '/it', 'La ricerca non è disponibile al momento. Riprova più tardi.', 'L’accesso non è disponibile al momento. Riprova più tardi.'],
+  ['es', '/es', 'No se puede buscar ahora. Vuelve a intentarlo más tarde.', 'No se puede iniciar sesión ahora. Vuelve a intentarlo más tarde.']]) test(`while search and sign-in are closed the page says so before the reader writes (${language})`, async ({ page }) => {
+  await mockApi(page, { 'GET /session': session({ user: null, visitor: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', pendingCode: null, codesResumeAt: null },
+    capabilities: { search: false, visitorSearch: false, companyRequests: false } }) });
+  await page.goto(`${prefix}/`); await expect(page.locator('#search-status')).toHaveText(search);
+  await page.evaluate(() => { location.hash = '#request'; });
+  await expect(page.locator('#request-closed')).toHaveText(signIn);
+  for (const field of ['#request-query', '#request-scope']) await expect(page.locator(field)).toHaveJSProperty('readOnly', true);
+  await expect(page.locator('#request-form button')).toBeDisabled();
+});
+
+test('a lead typed before sign-in closes stays readable and can be sent once sign-in is open again', async ({ page }) => {
+  let open = true; const { authentication } = session();
+  const calls = await mockApi(page, { 'GET /session': () => session({ user: null, authentication: { ...authentication, loginEnabled: open, codesEnabled: open, reason: open ? null : 'policy_unavailable' } }) });
+  // The reader comes back to the tab, and the page reads the session again.
+  const comeBack = () => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  const query = page.locator('#request-query'), scope = page.locator('#request-scope'), send = page.getByRole('button', { name: 'Find company' });
+  await page.goto('/#request'); await query.fill('A local museum'); await scope.fill('Its archive');
+  await expect(page.locator('#request-closed')).toBeHidden(); await expect(send).toBeEnabled();
+  open = false; await comeBack(); await expect(page.locator('#request-closed')).toHaveText('Sign-in is unavailable right now. Try again later.');
+  for (const [field, text] of [[query, 'A local museum'], [scope, 'Its archive']]) { await expect(field).toHaveValue(text); await expect(field).toHaveJSProperty('readOnly', true); }
+  await expect(send).toBeDisabled();
+  open = true; await comeBack(); await expect(page.locator('#request-closed')).toBeHidden(); await expect(query).toHaveJSProperty('readOnly', false);
+  await expect(query).toHaveValue('A local museum'); await expect(scope).toHaveValue('Its archive');
+  // Sending asks a signed-out reader to sign in first, and the lead waits.
+  await send.click(); await expect(page.locator('#sign-in-dialog')).toBeVisible(); await expect(page.locator('#sign-in-form')).toBeVisible();
+  await expect(query).toHaveValue('A local museum'); expect(calls.some(call => call.key === 'POST /company-requests')).toBe(false);
+});
+
+test('while search is unavailable a reader with accepted searches is told that they remain', async ({ page }) => {
+  const base = session(); await mockApi(page, { 'GET /session': { ...base, capabilities: { ...base.capabilities, search: false } }, 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed() });
+  await page.goto('/'); await expect(page.locator('#search-status')).toHaveText('Search interpretation is unavailable right now. Your accepted searches remain available.');
+});
+
 test('guest company submission prompts sign-in without a model POST or clearing either draft', async ({ page }) => {
   const calls = await mockApi(page, { 'GET /session': session({ user: null, capabilities: { search: false, companyRequests: true } }) });
   await page.goto('/'); await expect(page.locator('#job-search button[type=submit]')).toBeDisabled(); await page.locator('#query').fill('Part-time museum jobs');
   await page.getByRole('link', { name: 'Companies', exact: true }).click(); await page.getByRole('link', { name: 'Request a company +' }).click();
-  await page.locator('#request-query').fill('A local museum'); await page.getByRole('button', { name: 'Find company' }).click();
+  await expect(page.locator('#request-closed')).toBeHidden(); await page.locator('#request-query').fill('A local museum'); await page.getByRole('button', { name: 'Find company' }).click();
   await expect(page.locator('#sign-in-dialog')).toBeVisible(); await expect(page.locator('#request-query')).toHaveValue('A local museum'); await expect(page.locator('#query')).toHaveValue('Part-time museum jobs');
   expect(calls.some(call => call.key === 'POST /company-requests')).toBe(false); await expect(page.locator('#service-notice')).toBeHidden(); await expect(page.locator('#search-status')).not.toContainText('expired');
 });

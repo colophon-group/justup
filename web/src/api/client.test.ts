@@ -25,6 +25,19 @@ const session = () =>
       usageUrl: null,
     },
   });
+test("an unreadable answer and a request refused as invalid are reported with the commit that sent them, other refusals are not", async () => {
+  const commit = "b".repeat(40), headers = { "X-Justup-Release": commit }, reports: string[] = [];
+  const release = { answered: () => {}, read: (request: string) => { reports.push(`read ${request}`); }, unreadable: (value: string | null, request: string) => { reports.push(`${value} ${request}`); } };
+  const refusal = (code: string, status: number) => new Response(JSON.stringify({ error: { code } }), { status, headers });
+  const answers = [new Response("{}", { headers }), new Response("<html>", { headers }), refusal("invalid_input", 400), refusal("not_found", 404), refusal("email_invalid", 400)];
+  const client = new ApiClient({ release, fetch: (async () => answers.shift()!) as typeof fetch });
+  for (let i = 0; i < 5; i++) await assert.rejects(client.getSession());
+  assert.deepEqual(reports, Array(3).fill(`${commit} GET /session`));
+  const stream = new ApiClient({ release, fetch: (async () => new Response("event: snapshot\nid: x\ndata: {}\n\n", { headers: { ...headers, "Content-Type": "text/event-stream" } })) as typeof fetch });
+  reports.length = 0;
+  await assert.rejects(stream.streamResults("account", "s", 1, "en", null, new AbortController().signal, () => { throw new Error("unknown event"); }));
+  assert.equal(reports.length, 1); assert.match(reports[0]!, new RegExp(`^${commit} GET /[^?]+$`));
+});
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -89,6 +102,14 @@ test('a code request carries the address and acceptance; confirming carries the 
     assert.deepEqual(calls.at(-1), { url: '/api/v1/auth/code', body });
     await client.signIn('12345678');
     assert.deepEqual(calls.at(-1), { url: '/api/v1/auth/session', body: { code: '12345678' } });
+  }
+});
+
+test('a sign-in tells whether the server created the account', async () => {
+  for (const status of [200, 201]) {
+    const client = new ApiClient({ fetch: async () => json({}, status) });
+    client.setSession(session());
+    assert.equal(await client.signIn('12345678'), status === 201);
   }
 });
 
@@ -343,6 +364,8 @@ test('company identity reads reject mismatched successful responses before publi
 test("an error states a wait of up to an hour in seconds and a longer one in hours, rounded up", () => {
   const wait = (retryAfter?: number) => errorText(new ApiError(429, "search_limit", "Limit reached.", undefined, retryAfter));
   assert.equal(wait(), "Limit reached.");
+  assert.equal(wait(1), "Limit reached. Try again after 1 second.");
+  assert.equal(wait(2), "Limit reached. Try again after 2 seconds.");
   assert.equal(wait(3600), "Limit reached. Try again after 3600 seconds.");
   assert.equal(wait(3601), "Limit reached. Try again after 2 hours.");
   assert.equal(wait(86_400), "Limit reached. Try again after 24 hours.");
@@ -399,6 +422,14 @@ test("a renewal never sends the request for another reader, for an account or fo
 test("a visitor workspace that started after the last session read keeps the reader", async () => {
   const server = lapsed(() => ({ visitor: { id: "visitor-1", expiresAt: "2026-12-22T12:00:00.000Z" } })), client = new ApiClient({ fetch: server.fetcher });
   client.setSession(session()); assert.deepEqual(await post(client, "/visitor/searches"), { ok: true });
+});
+test("the visitor of a first save is read once, and nobody else is asked for", async () => {
+  const visitor = { id: "visitor-1", expiresAt: "2026-12-22T12:00:00.000Z" }, server = lapsed(() => ({ visitor })), found: unknown[] = [];
+  const client = new ApiClient({ fetch: server.fetcher, onGuestTokenRenewed: renewed => found.push(renewed) });
+  await client.learnVisitor(); assert.equal(server.reads(), 0);
+  client.setSession(session()); await Promise.all([client.learnVisitor(), client.learnVisitor()]); await client.learnVisitor();
+  assert.equal(server.reads(), 1); assert.deepEqual(found, [{ csrfToken: "renewed-1", visitor }]);
+  client.setSession({ ...session(), user: { id: "reader", email: "reader@example.test" } }); await client.learnVisitor(); assert.equal(server.reads(), 1);
 });
 test("a visitor found by a renewal is the reader a later renewal compares with", async () => {
   let id = "visitor-1", valid = "renewed-1", reads = 0, changed = 0;

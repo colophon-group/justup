@@ -48,8 +48,8 @@ async function readerApi(page, { followed = ['northline'], ...overrides } = {}) 
 const row = (page, id) => page.locator(`#company-list [data-company="${id}"]`);
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 /** Rows are revealed as the list tail comes into view, so a narrow page scrolls to reveal them all. */
-async function revealAll(page, count) {
-  await expect.poll(async () => { await page.locator('#company-tail').scrollIntoViewIfNeeded(); return page.locator('#company-list [data-company]').count(); }).toBe(count);
+async function revealAll(page, count, timeout = 5_000) {
+  await expect.poll(async () => { await page.locator('#company-tail').scrollIntoViewIfNeeded(); return page.locator('#company-list [data-company]').count(); }, { timeout }).toBe(count);
 }
 
 for (const width of [1411, 390]) {
@@ -121,7 +121,7 @@ for (const width of [1411, 390]) {
       await readerApi(page);
       await page.goto('/fr/companies');
       await revealAll(page, 3);
-      await expect(page.locator('.intro-grid')).toContainText('Toutes les entreprises suivies. En toute transparence.');
+      await expect(page.locator('.intro-grid')).toContainText('Toutes les entreprises que nous suivons. En toute transparence.');
       await expect(page.locator('.coverage-stats')).toHaveText('1Suivi actif');
       await expect(page.locator('#company-count')).toHaveText('3 entreprises');
       await expect(page.getByRole('group', { name: 'Filtres des entreprises' }).getByRole('button')).toHaveText(['Toutes les entreprises', 'Suivies', 'Demandées (1)']);
@@ -305,6 +305,14 @@ test('Follow pressed signed out is carried out once after the sign-in, for that 
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect.poll(reads).toBe(before + 1); await expect(followButton(page, 'library', 'Follow Test Library')).not.toHaveAttribute('aria-disabled', 'true');
   expect(changes()).toHaveLength(2);
+});
+
+for (const asked of [false, true]) test(`a sign-in that created an account says so${asked ? ' before what it did' : ''}`, async ({ page }) => {
+  let current = session({ user: null, serverTime: now, capabilities });
+  await visitorApi(page, { 'GET /session': () => current, 'POST /auth/session': () => { current = { ...reader(), csrfToken: 'account-csrf' }; return { status: 201, body: {} }; } });
+  if (asked) await followButton(page, 'library', 'Follow Test Library').click(); else await page.locator('#header-sign-in').click();
+  await signInWithCode(page);
+  await expect(confirmation(page)).toHaveText(`This address had no account, so we created a new one. ${asked ? 'You’re signed in. You’re following Test Library.' : plainSignIn}`);
 });
 
 test('a company the account already follows stays followed', async ({ page }) => {
@@ -499,6 +507,71 @@ const lookUp = async page => {
 const listedCandidate = setup => ({ request: companyRequest({ companyId: 'library',
   candidate: { id: 'preview', name: 'Test Library', coverage: { state: 'requested' }, setup } }) });
 
+test('the headline of the request page stays in one line on a narrow phone in every language', async ({ page }) => {
+  await readerApi(page);
+  for (const width of [360, 375]) for (const path of ['/#request', '/de/#request', '/fr/#request', '/it/#request', '/es/#request']) {
+    await page.setViewportSize({ width, height: 800 }); await page.goto('about:blank'); await page.goto(path);
+    const heading = page.locator('#request-page h1'); await expect(heading).toBeVisible();
+    const lines = await heading.evaluate(element => { const range = document.createRange(); range.selectNodeContents(element); return new Set([...range.getClientRects()].map(rect => rect.top)).size; });
+    expect(lines, `${path} at ${width}`).toBe(1); expect(await fits(page), `${path} at ${width}`).toBe(true);
+  }
+});
+
+test('Follow and Prioritize do nothing until the session is known, then act for the signed-in reader', async ({ page }) => {
+  let answer;
+  const calls = await readerApi(page, { 'GET /session': () => new Promise(resolve => { answer = resolve; }),
+    'GET /companies/meridian': { id: 'meridian', name: 'Meridian', coverage: { state: 'being_added' } }, 'GET /companies/meridian/report': noReport });
+  const signIn = page.locator('#sign-in-dialog');
+  for (const [path, open] of [['/companies', () => row(page, 'meridian').getByRole('button')], ['/companies/library', () => page.locator('#company-page').getByRole('button', { name: 'Follow Test Library', exact: true })],
+    ['/companies/meridian', () => page.locator('.report-header-actions, .report-pending').getByRole('button')]]) {
+    await page.goto('about:blank'); answer = undefined; await page.goto(path);
+    await expect.poll(() => typeof answer).toBe('function');
+    if (path === '/companies') await revealAll(page, 1);
+    const buttons = open(); await expect(buttons.last()).toBeVisible();
+    if (path === '/companies/meridian') await expect(buttons).toHaveText(['+ Follow', 'Request priority ↑', 'Request higher priority ↑']);
+    for (const button of await buttons.all()) {
+      await expect(button).toHaveAttribute('aria-disabled', 'true'); await expect(button).toHaveAttribute('aria-busy', 'true');
+      await button.click({ force: true });
+    }
+    await expect(signIn).toBeHidden();
+    answer(reader());
+    await expect(buttons.last()).not.toHaveAttribute('aria-disabled', 'true'); await expect(signIn).toBeHidden();
+    expect(calls.some(call => call.key.startsWith('PATCH /follows') || call.key.endsWith('/priority'))).toBe(false);
+  }
+});
+
+test('a lead sent before the session arrives is looked up once, or asks a guest to sign in; editing or leaving takes it back', async ({ page }) => {
+  let answer;
+  const calls = await readerApi(page, { 'GET /session': () => new Promise(resolve => { answer = resolve; }), 'POST /company-requests': { request: companyRequest() } });
+  const lookups = () => calls.filter(call => call.key === 'POST /company-requests').length;
+  const status = page.locator('#request-status'), button = page.getByRole('button', { name: 'Find company' });
+  const signIn = page.locator('#sign-in-dialog'), signedIn = page.locator('#account-open .account-initials');
+  const press = async () => { await page.goto('about:blank'); answer = undefined; await page.goto('/#request'); await expect.poll(() => typeof answer).toBe('function');
+    await page.locator('#request-query').fill('Library'); await button.click();
+    await expect(status).toHaveText('Waiting for the connection. Your text is kept.'); await expect(button).toHaveAttribute('aria-busy', 'true'); };
+
+  await press(); await button.click();
+  expect(lookups()).toBe(0); await expect(signIn).toBeHidden();
+  answer(reader());
+  await expect(page.getByRole('heading', { name: 'Test Library' })).toBeFocused();
+  expect(lookups()).toBe(1); await expect(signIn).toBeHidden();
+
+  await press(); await page.locator('#request-query').fill('Library, London');
+  await expect(status).toHaveText(''); await expect(button).not.toHaveAttribute('aria-busy');
+  answer(reader()); await expect(signedIn).toBeVisible();
+  await expect(page.locator('#request-query')).toHaveValue('Library, London');
+
+  await press(); await page.getByRole('link', { name: 'Companies', exact: true }).click();
+  answer(reader()); await expect(signedIn).toBeVisible();
+  await page.goBack(); await expect(page.locator('#request-query')).toHaveValue('Library');
+  expect(lookups()).toBe(1);
+
+  await press(); answer(session({ user: null }));
+  await expect(page.locator('#sign-in-reason')).toHaveText('Sign in to request a company. Your lead stays here.');
+  await expect(page.locator('#request-query')).toHaveValue('Library');
+  expect(lookups()).toBe(1);
+});
+
 test('the outcome of a search or filter is announced once', async ({ page }) => {
   await readerApi(page, { 'GET /companies': call => {
     const query = call.url.searchParams.get('q') || '', cursor = call.url.searchParams.get('cursor');
@@ -543,7 +616,7 @@ for (const fullAccess of [true, false]) {
     if (fullAccess) {
       await expect(page.locator('#request-content')).toContainText('Plus priority · Your request gets priority.');
       // The company may have jobs already, so nothing is said about when they will appear.
-      await expect(page.locator('#request-content')).not.toContainText(/Next, we’ll start|Jobs will appear/u);
+      await expect(page.locator('#request-content')).not.toContainText(/We review requests|Jobs will appear/u);
     }
     else await expect(page).toHaveURL(/#membership$/u);
     expect(calls.some(call => call.key.endsWith('/accept'))).toBe(fullAccess);
@@ -567,8 +640,9 @@ test('a confirmed request ends on the list, keeps its three steps in columns on 
   await expect(page.getByRole('heading', { name: 'Test Library' })).toBeFocused();
   await page.getByRole('button', { name: 'Yes, that’s the one ↗' }).click();
   await expect(page.locator('.success-stamp')).toHaveText('On the list.');
-  await expect(page.getByRole('heading', { name: 'Meridian is in the catalogue.' })).toBeFocused();
-  await expect(page.locator('#request-status')).toHaveText('Meridian is in the catalogue.');
+  await expect(page.getByRole('heading', { name: 'Meridian is being added.' })).toBeFocused();
+  await expect(page.locator('#request-status')).toHaveText('Meridian is being added.');
+  await expect(page.locator('#request-content')).toContainText('We review requests one by one. For now, only people who requested this company can see it.');
   await expect(page.locator('#request-content')).toContainText('Jobs will appear once we start checking the company’s career page.');
   await expect(page.locator('#request-content .status')).toHaveText('Being added');
   await expect(page.locator('#request-content .status-note')).toHaveText('Standard request');
@@ -776,4 +850,35 @@ test('closing the question after a failed deletion reads the requests and follow
   await expect(dialog).toHaveCount(0);
   await expect.poll(() => [count('GET /company-requests') > requests, count('GET /follows') > follows]).toEqual([true, true]);
   await open.click(); await expect(dialog).toBeVisible(); await expect(dialog.getByRole('status')).toBeEmpty();
+});
+
+test('returning to the browser tab keeps the followed companies that were loaded and the place among them', async ({ page }) => {
+  const many = Array.from({ length: 16 }, (_, index) => ({ ...northline, id: `company-${index}`, name: `Company ${String(index).padStart(2, '0')}` }));
+  const calls = await readerApi(page, { followed: many.map(item => item.id),
+    'GET /account/companies': call => ({ accountId: 'reader', view: 'followed', ...call.url.searchParams.get('cursor') ? { items: many.slice(8), nextCursor: null } : { items: many.slice(0, 8), nextCursor: 'next' } }) });
+  await page.goto('/companies'); await page.getByRole('button', { name: 'Followed', exact: true }).click(); await revealAll(page, 16, 20_000);
+  const link = row(page, 'company-13').getByRole('link').first(); await link.focus();
+  const place = await page.evaluate(() => scrollY), count = key => calls.filter(call => call.key === key).length;
+  const follows = count('GET /follows'), pages = count('GET /account/companies');
+  await page.evaluate(() => {
+    window.fewest = 16; new MutationObserver(() => { window.fewest = Math.min(window.fewest, document.querySelectorAll('#company-list [data-company]').length); }).observe(document.querySelector('#companies-page'), { childList: true, subtree: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(() => count('GET /follows')).toBeGreaterThan(follows); await expect(page.locator('#session-private-surfaces')).not.toHaveAttribute('inert', '');
+  await expect(row(page, 'company-13').getByRole('button').first()).toBeEnabled(); await expect(link).toBeFocused();
+  expect(await page.evaluate(() => [window.fewest, scrollY])).toEqual([16, place]); expect(count('GET /account/companies')).toBe(pages);
+});
+
+test('another account never sees the follows that were kept for the previous one', async ({ page }) => {
+  const other = { id: 'other', email: 'other@example.test' }; let account = 'reader', release; const held = new Promise(resolve => { release = resolve; });
+  const snapshot = (accountId, companyId) => ({ accountId, revision: 1, items: [{ companyId, followedAt: now }], invalidatedSearchIds: [] });
+  await readerApi(page, { 'GET /session': () => account === 'reader' ? reader() : reader({ user: other, csrfToken: 'other-csrf' }),
+    'GET /follows': async () => { if (account === 'reader') return snapshot('reader', 'northline'); await held; return snapshot('other', 'library'); } });
+  await page.goto('/companies'); await revealAll(page, 3);
+  const pressed = id => row(page, id).locator('button[aria-pressed]');
+  await expect(pressed('northline')).toHaveAttribute('aria-pressed', 'true');
+  account = 'other'; await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await expect(page.locator('#account-open .account-initials')).toHaveText('OT'); await revealAll(page, 3);
+  await expect(pressed('northline')).toHaveAttribute('aria-pressed', 'false');
+  release(); await expect(pressed('library')).toHaveAttribute('aria-pressed', 'true'); await expect(pressed('northline')).toHaveAttribute('aria-pressed', 'false');
 });

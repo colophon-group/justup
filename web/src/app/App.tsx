@@ -3,7 +3,7 @@ import { useRequestedCompanies } from "../features/companies/useRequestedCompani
 import { policyDocument } from "../i18n/policies.ts";
 import { useAccountLocale } from "../i18n/useAccountLocale.ts";
 import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiClient, errorText, isAbortError } from "../api/client.ts";
 import type { CompanyRequestPrefill, Session } from "../api/types.ts";
 import { AccountButton, AccountControls } from "../features/account/AccountControls.tsx";
@@ -15,20 +15,24 @@ import { canPrioritize, catalogueStatus, type CatalogueView } from "../features/
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
 import { UnsentLead } from "../features/companies/unsentLead.ts";
 import { MembershipPage } from "../features/account/MembershipPage.tsx";
-import { SearchWorkspace, type WorkspaceBridge } from "../features/search/SearchWorkspace.tsx";
+import { SearchWorkspace, type EndedSearches, type WorkspaceBridge } from "../features/search/SearchWorkspace.tsx";
 import { useRoute, pageHref, navigate } from "./useRoute.ts";
 import { applyPublicMetadata, publicMetadata, type PublicDocumentState } from '../public/metadata.ts';
 import type { PublicBootstrap } from "../public/bootstrap.ts";
 import wordmarkUrl from "./justup-wordmark.svg?inline";
 import { editionDate, editionDay } from "./topbar.ts";
+import { useEditionTime } from "./useEditionTime.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
+import { hasUnsavedChoices, PageEntriesContext, ReleaseNotice, type PageEntries } from '../shared/ReleaseNotice.tsx';
 import { DialogSuspension } from '../shared/Dialog.tsx';
+import { sameAddress } from '../shared/account.ts';
 import { useSignedIn, type SignInAction } from './useSignedIn.ts';
 import { focusWhenLost, shown, useFocusAfterRemoval } from '../shared/useFocusAfterRemoval.ts';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
 import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, retiredVisitor, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
 
+const SIGNED_OUT_ELSEWHERE = "You’re no longer signed in on this device.";
 export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap | undefined }) {
   const { t, locale, explicitRequestLocale, notice: localizeNotice } = useInterfaceLocale();
   const [interactive, setInteractive] = useState(!initialPublicPage);
@@ -39,6 +43,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const guestTokenRenewed = useRef<(renewed: Pick<Session, 'csrfToken' | 'visitor'>) => void>(() => {});
   const readerChanged = useRef<(next: Session) => void>(() => {});
   const ownAuthentication = useRef(false);
+  const provedAddress = useRef<{ email: string; created: boolean } | null>(null);
   const signalBus = useRef<ReturnType<typeof openSessionSignals> | null>(null);
   const [client] = useState(
     () => new ApiClient({ onSessionExpired: () => expiryHandler.current(), onVisitorExpired: () => visitorExpiryHandler.current(), onAuthenticationChanged: () => authenticationChanged.current(),
@@ -48,6 +53,12 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     client.setExplicitRequestLocale(explicitRequestLocale);
   }, [client, explicitRequestLocale]);
   const workspaceBridge = useRef<WorkspaceBridge | null>(null);
+  // One set of opened positions for the search results and the company page; the saved workspace fills and stores it.
+  const [viewed, setViewed] = useState<ReadonlySet<string>>(() => new Set());
+  const [unsentViewed] = useState(() => new Set<string>());
+  /** For another reader. After a sign-in made here the marks stay, and those not stored yet go to the account. */
+  const forgetViewed = useCallback(() => { unsentViewed.clear(); setViewed(new Set()); }, [unsentViewed]);
+  const markViewed = useCallback((jobId: string) => workspaceBridge.current?.markViewed(jobId), []);
   const persistenceReady = useCallback((bridge: WorkspaceBridge | null) => { workspaceBridge.current = bridge; }, []);
   const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { await workspaceBridge.current?.flush(signal); }, []);
   const [session, setSession] = useState<Session | null>(null),
@@ -76,11 +87,27 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   // The account may have changed since the last confirmed session (another tab, a sign-in here, a refused result stream, a restored page); only a successful read settles it.
   const ownerInDoubt = useRef(false);
   const networkReturned = useRef(false);
+  // This page removed a reader's content, and no session has been read since.
+  const readerRemoved = useRef(false);
+  // Until somebody signs in: the page may have found out while nobody looked at it.
+  const signedOutElsewhere = useRef(false);
   // The session the server refused. The next successful read asks the reader to sign in again.
   const refusedSession = useRef<Session | null>(null);
   const [companyPrefill, setCompanyPrefill] =
     useState<CompanyRequestPrefill | null>(null);
   const [unsentLead] = useState(() => new UnsentLead());
+  // Behind the hidden barrier the texts may belong to someone else.
+  const pageEntries = useMemo<PageEntries>(() => ({
+    save: async () => {
+      // A flush sends a few marks. Go on while they get fewer.
+      let left: number;
+      do { left = unsentViewed.size; await workspaceBridge.current?.flush(); } while (unsentViewed.size && unsentViewed.size < left);
+    },
+    unsaved: () => {
+      const lead = unsentLead.unsaved(sessionRef.current?.user?.id ?? null), texts = [...workspaceBridge.current?.unsavedTexts() ?? [], ...lead.texts], hidden = barrier === 'hidden';
+      return { texts: hidden ? [] : texts, more: lead.more || hidden && texts.length > 0 || workspaceBridge.current?.marksUnsent() === true || hasUnsavedChoices() };
+    },
+  }), [barrier, unsentLead, unsentViewed]);
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
   const [catalogueView, setCatalogueView] = useState<CatalogueView | null>(null);
   const trackRequests = useCallback(() => setCatalogueView("requested"), []);
@@ -96,14 +123,14 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const sessionRef = useRef<Session | null>(null),
     sessionRequest = useRef<AbortController | null>(null),
     requestGeneration = useRef(0);
-  const route = useRoute(initialPublicPage?.route);
+  const { route, returnFocus } = useRoute(initialPublicPage?.route);
   const requestCompany = useCallback((prefill: CompanyRequestPrefill) => { setCompanyPrefill(prefill); navigate(pageHref("request", locale)); }, [locale]);
   const publicPage = initialPublicPage?.route.locale === route.locale && initialPublicPage.route.page === route.page && (route.page !== "company" || (initialPublicPage.route.page === "company" && initialPublicPage.route.id === route.id)) ? initialPublicPage : undefined;
   const [companyDocument, setCompanyDocument] = useState<{ id: string; state: PublicDocumentState } | null>(null);
   const companyDocumentChanged = useCallback((id: string, state: PublicDocumentState) => setCompanyDocument({ id, state }), []);
   // Public HTML does not know a company that is still being added for the reader; signed in, the page asks again.
   const notFound = route.page === "invalid" || publicPage?.outcome === "not-found" && !(route.page === "company" && session?.user);
-  const [editionTime] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
+  const editionTime = useEditionTime(initialPublicPage?.renderedAt);
   const editionZone = interactive ? undefined : 'UTC';
   const topLink = useRef<HTMLAnchorElement>(null),
     mainRef = useRef<HTMLElement>(null),
@@ -120,19 +147,24 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     setSignInReason(reason);
     setDialog("sign-in");
   }, []);
-  const clearPrivate = useCallback(() => {
+  // What the next search workspace starts with after the visitor's searches ended here: the text typed on this page, and what to say.
+  const [ended, setEnded] = useState<EndedSearches | null>(null);
+  const clearPrivate = useCallback((ended: EndedSearches | null = null) => {
+    setEnded(ended);
     heldFocus.current = null;
     ownershipUncertain.current = false;
     ownerInDoubt.current = false;
     refusedSession.current = null;
+    readerRemoved.current = true;
     setBarrier('open');
     client.setSession(null);
     sessionRef.current = null;
     setSession(null);
     setCompanyPrefill(null);
+    forgetViewed();
     setEpoch((value) => value + 1);
     setDialog(null);
-  }, [client]);
+  }, [client, forgetViewed]);
   expiryHandler.current = () => {
     const refused = sessionRef.current;
     clearPrivate();
@@ -148,15 +180,16 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   visitorExpiryHandler.current = () => {
     // One check per deletion: if the server refuses again after it, the session is over.
     if (mayHaveRetiredVisitor() && workspaceBridge.current?.visitorRefused()) { void refreshSession(); return; }
+    const text = ownerInDoubt.current ? "" : workspaceBridge.current?.typedText() ?? "";
     requestGeneration.current++;
     sessionRequest.current?.abort();
     unsentLead.clear();
-    clearPrivate();
+    clearPrivate({ text, status: "" });
     setConnecting(false);
-    setNotice("Your visitor search session expired. Reconnect to start a new search.");
+    setNotice("Your searches without an account no longer exist. Reconnect to start a new search.");
   };
   /** Resolves with the session it confirmed, or null when the read failed or a newer one replaced it. */
-  const refreshSession = useCallback(async (expectedReclamation = false, recoveryEmail?: string): Promise<Session | null> => {
+  const refreshSession = useCallback(async (expectedReclamation = false, recoveryEmail?: string, ownDeletion = false): Promise<Session | null> => {
     const generation = ++requestGeneration.current;
     sessionRequest.current?.abort();
     const previous = sessionRef.current;
@@ -207,16 +240,30 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       // and CSRF seed. Preserve that local editor only for this owned renewal.
       // A check that runs by itself, or after one that failed, can be the first to see it after a deletion here.
       const reclaimedVisitor = (keepVisitorEditor || mayHaveRetiredVisitor()) && retiredVisitor(previous, next);
-      const accountExpired = !next.user && Boolean(refused?.user || accountSessionExpired(previous, next));
+      const accountExpired = accountSessionExpired(refused ?? previous, next);
+      // Signed out on another device or tab, or the account is gone. The server does not know which.
+      const accountEnded = !accountExpired && !next.user && !localAuthentication && !ownDeletion && Boolean((refused ?? previous)?.user);
+      // Another tab can have started new searches by the time this page finds out.
+      const visitorEnded = !ownerInDoubt.current && !reclaimedVisitor && !next.user && previous?.visitor != null
+        && (next.visitor === null || expiredSessionSnapshot(previous, sessionStartedRef.current));
       const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryEmail, previous);
+      // The text on a page without a session was typed by whoever used it last. That may not be who this session belongs to.
+      const strangerArrived = !previous && !localAuthentication && !recoveredAuthentication
+        && (ownerInDoubt.current || readerRemoved.current && next.user !== null && sessionOwner(refused) !== sessionOwner(next));
+      // Also after a read that failed right behind the code: the address stays proved until a session answers.
+      const visitorSignedIn = previous && !previous.user && next.user && provedAddress.current !== null && sameAddress(next.user.email, provedAddress.current.email);
+      // A mark still to be sent never outlives the text of its reader.
+      if (strangerArrived || previous && !keepsReader && !reclaimedVisitor && !visitorSignedIn) forgetViewed();
       if (previous && !previous.user && next.user && (localAuthentication || recoveredAuthentication)) {
         heldFocus.current = null;
         // Search handoff must reload the merged server workspace, while a
         // company lead prepared by this visitor remains in its own editor.
+        setEnded(null);
         setSearchGeneration((value) => value + 1);
         setDialog(null);
-      } else if (previous && !keepsReader && !reclaimedVisitor) {
+      } else if (strangerArrived || previous && !keepsReader && !reclaimedVisitor) {
         heldFocus.current = null;
+        setEnded(visitorEnded ? { text: workspaceBridge.current?.typedText() ?? "", status: "Your searches without an account no longer exist." } : null);
         setEpoch((value) => value + 1);
         setCompanyPrefill(null);
         // Signed out elsewhere, or another visitor. An expired account finds its lead again after signing in.
@@ -225,7 +272,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       }
       justSignedIn.current = !!next.user && (localAuthentication || recoveredAuthentication);
       if (accountExpired) openSignIn("Your session expired. Sign in again.");
+      else if (accountEnded && refused) openSignIn(SIGNED_OUT_ELSEWHERE);
       refusedSession.current = null;
+      readerRemoved.current = false;
       sessionRef.current = next;
       client.setSession(next, keepsReader);
       setSession(next);
@@ -235,7 +284,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       setSessionCheckFailed(false);
       ownershipUncertain.current = false;
       ownerInDoubt.current = false;
-      setNotice("");
+      signedOutElsewhere.current = !next.user && (signedOutElsewhere.current || accountEnded && !refused);
+      setNotice(signedOutElsewhere.current ? SIGNED_OUT_ELSEWHERE : "");
       // For a reader who is still the same, the client resumes the workspace itself.
       if (reclaimedVisitor && !expectedReclamation && !keepsReader) workspaceBridge.current?.visitorRetired();
       if (recoveredAuthentication) signalBus.current?.notify();
@@ -251,10 +301,15 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
-  }, [client, mayHaveRetiredVisitor, openSignIn, unsentLead]);
+  }, [client, forgetViewed, mayHaveRetiredVisitor, openSignIn, unsentLead]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
-  // The next session read compares against these. Nothing on screen depends on them, so the page is not rendered again.
-  guestTokenRenewed.current = renewed => { if (sessionRef.current) sessionRef.current = { ...sessionRef.current, ...renewed }; };
+  // The next session read compares against these. On screen only a visitor's name counts: their searches end at its deadline.
+  guestTokenRenewed.current = renewed => {
+    const known = sessionRef.current;
+    if (!known) return;
+    sessionRef.current = { ...known, ...renewed };
+    if (!known.visitor && renewed.visitor) setSession(sessionRef.current);
+  };
   readerChanged.current = next => {
     // A visitor retired by a deletion here is not another reader. The check that follows decides again.
     if (!(mayHaveRetiredVisitor() && retiredVisitor(sessionRef.current, next))) ownerInDoubt.current = true;
@@ -323,6 +378,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       || next.visitor !== null && !sameReader(previous, next))
       throw new Error("Reconnect the saved workspace before continuing.");
   }, [refreshSession]);
+  /** After a deletion here whose answer was lost. */
+  const deletionCheck = useCallback(() => refreshSession(false, undefined, true), [refreshSession]);
   const signedOut = useCallback(async () => {
     unsentLead.clear();
     clearPrivate();
@@ -365,9 +422,15 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   useEffect(() => {
     const previous = previousPage.current;
     previousPage.current = route;
+    const left = returnFocus.current;
+    returnFocus.current = null;
     // A lead brought along has taken the focus in its field.
-    if (!(route.page === 'request' && document.activeElement?.closest('#request-page')) && (previous.page !== route.page || (route.page === 'company' && previous.page === 'company' && previous.id !== route.id))) focusMain();
-  }, [route, focusMain]);
+    if (route.page === 'request' && document.activeElement?.closest('#request-page')) return;
+    if (previous.page === route.page && !(route.page === 'company' && previous.page === 'company' && previous.id !== route.id)) return;
+    // Back on the control that was left. Its scroll position is restored apart from this.
+    left?.focus({ preventScroll: true });
+    if (!left || document.activeElement !== left) focusMain();
+  }, [route, returnFocus, focusMain]);
   const interfaceLanguage = useAccountLocale(client, session);
   const follows = useFollows(client, session);
   const place = route.page === 'company' ? `company/${route.id}` : route.page;
@@ -376,16 +439,16 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const requestsView = route.page === 'companies' || reportCompany && canPrioritize(catalogueStatus(reportCompany, locale, null)) ? place : null;
   // The server follows a company when it accepts a priority request for it.
   const requests = useRequestedCompanies(client, session, requestsView, follows.retry);
-  const proveAddress = useSignedIn({ client, session, asked: askedAction, place, follows, requests });
-  const signedIn = useCallback(async (email: string) => {
-    proveAddress(email);
+  useSignedIn({ client, session, asked: askedAction, proved: provedAddress, place, follows, requests });
+  const signedIn = useCallback(async (email: string, created: boolean) => {
+    provedAddress.current = { email, created };
     setDialog(null);
     await refreshSession();
-  }, [proveAddress, refreshSession]);
+  }, [refreshSession]);
   const recoverAuthentication = useCallback(async (email: string) => {
-    proveAddress(email);
+    provedAddress.current = { email, created: false };
     await refreshSession(false, email);
-  }, [proveAddress, refreshSession]);
+  }, [refreshSession]);
   const previousLocale = useRef({ locale, explicitRequestLocale });
   useEffect(() => {
     if (previousLocale.current.locale === locale && previousLocale.current.explicitRequestLocale === explicitRequestLocale) return;
@@ -393,7 +456,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     void refreshSession();
   }, [locale, explicitRequestLocale, refreshSession]);
   return (
-    <DialogSuspension.Provider value={quarantined}>
+    <DialogSuspension.Provider value={quarantined}><PageEntriesContext.Provider value={pageEntries}>
       <a
         className="skip"
         href="#main"
@@ -443,6 +506,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         </div>
         <HiringWire client={client} connected={!!session} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
         <main ref={mainRef} id="main" tabIndex={-1}>
+          <div className="page-notices">
+          <ReleaseNotice id="release-notice" />
           <div
             id="service-notice"
             className="service-notice"
@@ -450,7 +515,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             hidden={!notice}
           >
             <p>{localizeNotice(notice)}</p>
-            {!connecting || reconnecting ? (
+            {notice !== SIGNED_OUT_ELSEWHERE && (!connecting || reconnecting) ? (
               <button
                 id="retry-session"
                 className="button outline"
@@ -465,6 +530,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               >{t("Reconnect")}</button>
             ) : null}
           </div>
+          </div>
           <div id="session-private-surfaces" style={{ visibility: barrier === 'hidden' ? 'hidden' : undefined }} inert={quarantined || undefined} aria-busy={quarantined && connecting}>
           {interactive || route.page === "jobs" ? <SearchWorkspace
             key={`search-${epoch}-${searchGeneration}`}
@@ -477,7 +543,11 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onSignIn={openSignIn}
             dialogOpen={dialog !== null}
             onCompanyRequest={requestCompany}
+            viewed={viewed}
+            onViewedChange={setViewed}
+            unsentViewed={unsentViewed}
             onPersistenceReady={persistenceReady}
+            ended={ended}
             onVisitorRebootstrap={rebootstrapVisitor}
             onLiveInvalidated={reason => { if (reason === 'authority_lost' && !mayHaveRetiredVisitor()) ownerInDoubt.current = true; void refreshSession(); }}
           /> : null}
@@ -501,7 +571,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               key={`${epoch}:${route.id}`}
               follows={follows}
               requests={requests}
+              viewed={viewed}
+              onViewed={session?.capabilities.viewed ? markViewed : undefined}
               signedIn={!!session?.user}
+              sessionKnown={session !== null}
               onSignIn={openSignIn}
               fullAccess={session?.access.fullAccess === true}
               positionsReady={positionsReady}
@@ -560,7 +633,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         dialog={dialog}
         onDialogChange={setDialog}
         onSignIn={openSignIn}
-        onSessionRefresh={refreshSession}
+        onDeletionCheck={deletionCheck}
         onSignedIn={signedIn}
         onAuthenticationRecovery={recoverAuthentication}
         onSignedOut={signedOut}
@@ -585,6 +658,6 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       >
         <span aria-hidden="true">↑</span>
       </button>
-    </DialogSuspension.Provider>
+    </PageEntriesContext.Provider></DialogSuspension.Provider>
   );
 }

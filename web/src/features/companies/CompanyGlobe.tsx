@@ -1,8 +1,10 @@
 // "Where the roles are.": the hiring countries on a fixed-scale globe beside the five with the most listings.
+import { release } from '../../shared/release.ts';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import type { CompanyHiringFootprint } from '../../api/types';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider';
+import { useMissing } from './ReportFigures.tsx';
 import { countryPainter, globePaths, hiringCentre, home, rotate, wheelRotation, type CountryBoundary, type Orientation } from './globe';
 
 /** Countries named beside the globe; the rest of the list stays readable to screen readers. */
@@ -10,7 +12,7 @@ const LISTED_COUNTRIES = 5;
 /** Degrees per arrow key press. */
 const KEY_STEP = 8;
 
-export function CompanyGlobe({ footprint }: { footprint?: CompanyHiringFootprint | undefined }) {
+export function CompanyGlobe({ footprint, limited, paused }: { footprint?: CompanyHiringFootprint | undefined; limited: boolean; paused: boolean }) {
   const { locale, t } = useInterfaceLocale();
   const id = useId();
   const sphere = useRef<HTMLDivElement>(null);
@@ -18,12 +20,12 @@ export function CompanyGlobe({ footprint }: { footprint?: CompanyHiringFootprint
   const moved = useRef(false);
   const drag = useRef<{ id: number; x: number; y: number; touch: boolean; locked: boolean } | null>(null);
   const touchObserver = useRef<{ document: Document; listener: (event: globalThis.PointerEvent) => void } | null>(null);
-  const observed = footprint?.state === 'observed';
+  const observed = footprint?.state === 'observed', missing = useMissing()(paused ? { state: 'unavailable' } : footprint, limited);
   const [boundaries, setBoundaries] = useState<Readonly<Record<string, CountryBoundary>> | null>(null);
   useEffect(() => {
     if (import.meta.env.SSR || boundaries) return;
     let current = true;
-    void import('./country-boundaries').then(({ countryBoundaries }) => {
+    void release.load('country-boundaries', () => import('./country-boundaries')).then(({ countryBoundaries }) => {
       if (current) setBoundaries(countryBoundaries);
     }).catch(() => { /* The coastlines and the country list remain if the map asset cannot load. */ });
     return () => { current = false; };
@@ -130,14 +132,14 @@ export function CompanyGlobe({ footprint }: { footprint?: CompanyHiringFootprint
         </svg>
       </div>
       <div className="report-country-list">
-        {observed ? <ul aria-label={t('Countries listed in the sample')}>
+        {observed ? <ul aria-label={t('Countries in recent listings')}>
           {ranked.map(({ code, count }, index) => <li key={code} className={index < LISTED_COUNTRIES ? undefined : 'sr-only'}>
             <span>{names.of(code) ?? code}</span> <b>{count.toLocaleString(locale)}</b>
           </li>)}
-        </ul> : <span className="eyebrow">{t('UNKNOWN')}</span>}
-        <p id={`${id}-evidence`}>{observed ? t('Country locations identified for {known} of {total} sampled listings.', {
+        </ul> : missing ? null : <span className="eyebrow">{t('UNKNOWN')}</span>}
+        <p id={`${id}-evidence`}>{observed ? t('Country locations identified for {known} of {total} recent listings.', {
           known: footprint.knownSampleSize.toLocaleString(locale), total: footprint.sampleSize.toLocaleString(locale),
-        }) : t('Hiring countries are unknown.')}</p>
+        }) : missing ?? t('Hiring countries are unknown.')}</p>
         <p className="globe-hint">{t('Drag or scroll to rotate.')}</p>
         <p className="sr-only" id={`${id}-instructions`}>{t('Use arrow keys to rotate and Home to reset. On touch screens, drag horizontally to rotate or vertically to scroll the page. Scrolling over the globe also scrolls the page. Browser zoom stays available.')}</p>
         <button type="button" className="text-link globe-reset" onClick={() => update(0, 0, true)}>{t('Reset view')}</button>

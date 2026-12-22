@@ -56,6 +56,7 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .live i { display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--paper); animation: live-pulse 2.8s ease-in-out infinite; }
 .wire-band { height: 49px; }
 .hiring-wire { display: flex; align-items: center; height: 100%; padding-inline: 12px; background: var(--cream); border-bottom: 1px solid var(--ink); }
+.wire-period { flex: none; padding-right: 10px; white-space: nowrap; font-size: 12px; opacity: .85; }
 .wire-viewport { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; overflow: hidden; mask-image: linear-gradient(to right, transparent, #000 8px, #000 calc(100% - 18px), transparent); }
 .wire-track { display: flex; width: max-content; flex: none; animation: wire-ride var(--wire-duration) linear infinite; }
 .wire-group { display: flex; flex-shrink: 0; }
@@ -76,7 +77,8 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 @media (prefers-reduced-motion: reduce) { .wire-viewport { overflow-x: auto; mask-image: none; } .wire-track { transform: none; } .wire-duplicate, .wire-visual-copy { display: none; } }
 @media (max-width: 720px) {
   .wire-band { height: 46px; }
-  .wire-item { font-size: 11px; gap: 8px; }
+  .wire-period, .wire-item { font-size: 11px; }
+  .wire-item { gap: 8px; }
   .wire-items { gap: 22px; padding-right: 22px; }
   .wire-spark { width: 26px; }
   .wire-headline { display: none; }
@@ -85,8 +87,12 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .eyebrow { font-size: 10px; font-weight: 600; line-height: 1.6; letter-spacing: .8px; text-transform: uppercase; }
 .service-notice { padding: 18px; border: 1px solid; margin: 24px 0; background: var(--cream); font-size: 12px; line-height: 1.7; }
 .service-notice p { margin-top: 0; }
-/* Over content that is kept but cannot be used, the notice stays in view with its Reconnect button. */
-.service-notice:has(+ [inert]) { position: sticky; top: 12px; z-index: 6; }
+/* The notices stay in view together: Reconnect over content that is kept but cannot be used, and the offer to reload, which can answer a failure anywhere on the page. */
+.page-notices:has(+ [inert]), .page-notices:has(> .release-notice) { position: sticky; top: 12px; z-index: 6; max-height: calc(100dvh - 24px); overflow: auto; }
+/* On a low screen it would leave too little of the page. */
+@media (max-height: 500px) { .page-notices:has(> .release-notice) { position: static; max-height: none; } }
+dialog > .release-notice { position: sticky; bottom: 0; z-index: 1; margin: 18px 0 0; }
+.release-notice textarea { display: block; width: 100%; resize: vertical; background: var(--cream); border: 1.5px solid; padding: 10px; margin-bottom: 14px; font-size: 16px; }
 .search-workspace { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 42px; margin-bottom: 28px; }
 .search-sidebar { border-right: 1px solid var(--rule); padding-right: 23px; }
 #search-tabs { display: grid; gap: 13px; margin: 12px 0; }
@@ -142,6 +148,7 @@ form label { display: block; font-size: var(--text-control); font-weight: 600; l
 .coverage-proof .coverage-label { text-decoration: underline; text-underline-offset: 4px; }
 .section-heading { display: flex; gap: 24px; align-items: center; justify-content: space-between; border-bottom: 3px solid; padding: 0 0 17px; margin: 9px 0 0; }
 .section-heading h1 { font: 900 47px/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.6px; margin: 0; overflow-wrap: anywhere; }
+.section-heading:not(.feed-heading) h1 { overflow-wrap: break-word; }
 .feed-heading { justify-content: flex-start; }
 .feed-order { margin-left: auto; font-size: 11px; white-space: nowrap; }
 #search-results { border: 2px solid; background: var(--cream); padding: 0 7px 7px; }
@@ -342,7 +349,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .report-crosshair circle { fill: var(--paper); stroke: var(--ink); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .report-gap-label { font: 11px var(--mono); fill: var(--muted); }
 .report-chart-caption { display: flex; justify-content: space-between; gap: 15px; margin-top: 6px; font-size: 10px; line-height: 1.6; opacity: .8; }
-.report-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 31px; padding: 23px 0 24px; border-block: 1px solid var(--ink); }
+.report-metrics { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin-top: 31px; padding: 23px 0 24px; border-block: 1px solid var(--ink); }
 .report-metric { display: flex; flex-direction: column; gap: 9px; padding-left: 26px; border-left: 1px solid var(--rule); }
 .report-metric:first-child { padding-left: 0; border-left: 0; }
 .report-metric > .eyebrow { font-size: 9px; letter-spacing: .6px; }
@@ -497,7 +504,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
   .report-chart .report-axis { font-size: 15px; }
   .report-chart .report-gap-label { font-size: 14px; }
   .report-chart-caption { gap: 12px; margin-top: 2px; font-size: 8px; }
-  .report-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 24px; margin-top: 24px; padding: 22px 0; }
+  .report-metrics { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 24px; margin-top: 24px; padding: 22px 0; }
   .report-metric { gap: 7px; padding-left: 19px; }
   .report-metric:nth-child(3) { padding-left: 0; border-left: 0; }
   .report-metric > .eyebrow { font-size: 8px; }
@@ -800,6 +807,8 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
 #posting-language-dialog { width: min(590px, calc(100vw - 38px)); max-height: calc(100dvh - 32px); padding: 23px 25px; overflow: hidden; }
 #posting-language-dialog[open] { display: flex; flex-direction: column; }
 #posting-language-dialog > * { flex-shrink: 0; }
+/* With the offer to reload the parts can be higher than the screen. */
+#posting-language-dialog:has(> .release-notice) { overflow: auto; }
 #posting-language-dialog h2 { overflow-wrap: anywhere; font: 900 42px/1.05 var(--display); letter-spacing: -.4px; margin: 21px 0 12px; }
 #posting-language-help { font-size: 11px; line-height: 1.7; margin: 0 0 18px; }
 .posting-language-note { font-size: 11px; margin: -8px 0 18px; }

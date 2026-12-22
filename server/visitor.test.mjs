@@ -16,6 +16,7 @@ import { createCompanyService } from './companies.mjs';
 import { createMatchingService } from './matching.mjs';
 import { fakeDescriptions } from './jev-fake.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
+import { SWEEP_TTL_MS } from './feed.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
 import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -56,7 +57,7 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
       intent=createIntentService({...deps,...ownership,matching,onSearchCreated:event=>visitor.searchCreated(event),onSearchDeleted:event=>visitor.searchDeleted(event),client:availableWhen(()=>modelAvailable,createFakeModelClient({db:deps.db,answers:{search_intent:args=>{modelCalls++;return model?model(args):interpretation({residual});}}}))});
       visitor=createVisitorService({...deps,identity,intent,matching});companies=createCompanyService({...deps,...ownership,model:{resolveCompany:async args=>{companyCalls++;return companyModel?companyModel(args):{status:'unresolved',candidate:null,clarification:'Synthetic unresolved company'};}}});return [intent,matching,visitor,companies,...(records?[records]:[])];
     }]});
-  const rows=[['hidden-accepted',1,'Engineer'],['hidden-rejected',1.2,'Engineer'],['hidden-primary-excluded',1.5,'Designer'],['visible-accepted',3,'Engineer'],['visible-rejected',4,'Engineer']];
+  const rows=[['hidden-accepted',.5,'Engineer'],['hidden-rejected',1.2,'Engineer'],['hidden-primary-excluded',1.5,'Designer'],['visible-accepted',3,'Engineer'],['visible-rejected',4,'Engineer']];
   app.store.importSnapshot({schemaVersion:1,snapshotAt:new Date(time).toISOString(),verifiedAt:new Date(time).toISOString(),jobs:rows.map(([id,age,title])=>{
     return {id,companyId:'example',companyName:'Example',companySlug:'example',title,sourceUrl:`https://example.org/careers/${id}`,active:true,reserved:false,hasContent:true,firstObserved:new Date(time-age*DAY).toISOString(),lastObserved:new Date(time).toISOString(),locales:['en'],locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],employmentTypes:['full_time'],seniority:null,salary:null,evidence:{source:'jobseek_public',metadataFetchedAt:new Date(time).toISOString()}};}),observations:[],});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));t.after(()=>{app.server.closeAllConnections();return app.close();});
@@ -769,6 +770,16 @@ test('policy-paused stored workspace reads retain current paid viewed access wit
   s.accounts.get('one').access={...s.accounts.get('one').access,fullAccess:false};
   assert.deepEqual((await c.request('/workspace')).body.viewed,[]);
   assert.equal(s.app.store.db.prepare("SELECT count(*) n FROM justup_viewed WHERE owner_id='one'").get().n,1);
+});
+
+test('viewed marks are returned while listings are out of date, within current access, and none is added',async t=>{
+  const s=await setup(t),c=s.client();await c.session();await c.login('one');const viewed=async()=>(await c.request('/workspace')).body.viewed.map(item=>item.jobId).sort();
+  for(const jobId of ['hidden-accepted','visible-accepted'])assert.equal((await c.request('/viewed',{method:'POST',body:{jobId}})).status,200);
+  s.advance(SWEEP_TTL_MS);
+  assert.deepEqual(await viewed(),['hidden-accepted','visible-accepted']);
+  assert.equal((await c.request('/viewed',{method:'POST',body:{jobId:'visible-rejected'}})).status,404);
+  s.accounts.get('one').access={...s.accounts.get('one').access,fullAccess:false};
+  assert.deepEqual(await viewed(),['visible-accepted']);
 });
 
 test('persisted account session survives a policy-closed restart while query and company processing stop',async t=>{

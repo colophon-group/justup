@@ -1,6 +1,7 @@
 import type { FollowControl } from "../companies/useFollows.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import { errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
@@ -14,13 +15,21 @@ import { PostingLanguages } from "./PostingLanguages.tsx";
 import { SearchWarning } from "./SearchWarning.tsx";
 import { useWorkspace } from "./useWorkspace.ts";
 import { draftKey, hasUnsavedTab } from "./workspace.ts";
-/** What the page around the workspace may ask of it, about saving and about a visitor this workspace may have retired. */
+/** What the page around the workspace may ask of it, about saving, opened positions and about a visitor this workspace may have retired. */
 export interface WorkspaceBridge {
   flush: (signal?: AbortSignal) => Promise<void>;
+  /** Texts on this page that are missing from the stored copy. */
+  unsavedTexts: () => string[];
+  marksUnsent: () => boolean;
+  markViewed: (jobId: string) => void;
   mayRetireVisitor: () => boolean;
   visitorRefused: () => boolean;
   visitorRetired: () => void;
+  /** Text in the search field that no search has yet. */
+  typedText: () => string;
 }
+/** What stays on the page when a visitor's searches end. */
+export interface EndedSearches { text: string; status: string }
 interface Props {
   followInvalidation: FollowControl["invalidation"];
   followsNothing: boolean;
@@ -31,7 +40,12 @@ interface Props {
   onSignIn: (reason?: string) => void;
   dialogOpen: boolean;
   onCompanyRequest: (prefill: CompanyRequestPrefill) => void;
+  viewed: ReadonlySet<string>;
+  onViewedChange: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  unsentViewed: Set<string>;
   onPersistenceReady: (bridge: WorkspaceBridge | null) => void;
+  /** Read once, when the workspace starts. */
+  ended?: EndedSearches | null;
   onVisitorRebootstrap: () => Promise<void>;
   onLiveInvalidated: (reason: LiveUnavailable) => void;
 }
@@ -45,12 +59,16 @@ export function SearchWorkspace({
   onSignIn,
   dialogOpen,
   onCompanyRequest,
+  viewed,
+  onViewedChange,
+  unsentViewed,
   onPersistenceReady,
+  ended = null,
   onVisitorRebootstrap,
   onLiveInvalidated,
 }: Props) {
   const { t, notice, locale } = useInterfaceLocale();
-  const workspace = useWorkspace(client, session, onVisitorRebootstrap);
+  const workspace = useWorkspace(client, session, active, onVisitorRebootstrap, viewed, onViewedChange, unsentViewed, ended);
   const { state, search, query } = workspace;
   const keepFocus = useFocusAfterRemoval();
   const followedOnlyBox = useRef<HTMLInputElement>(null);
@@ -62,9 +80,9 @@ export function SearchWorkspace({
     return () => controller.abort();
   }, [followInvalidation, followRefresh, workspace.refreshFollowedSearches]);
   useLayoutEffect(() => {
-    onPersistenceReady({ flush: workspace.flush, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired });
+    onPersistenceReady({ flush: workspace.flush, unsavedTexts: workspace.unsavedTexts, marksUnsent: workspace.marksUnsent, markViewed: workspace.markViewed, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired, typedText: workspace.typedText });
     return () => onPersistenceReady(null);
-  }, [onPersistenceReady, workspace.flush, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired]);
+  }, [onPersistenceReady, workspace.flush, workspace.unsavedTexts, workspace.marksUnsent, workspace.markViewed, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired, workspace.typedText]);
   const [focused, setFocused] = useState(false),
     [pendingDelete, setPendingDelete] = useState<string | null>(null),
     [pendingDiscard, setPendingDiscard] = useState<string | null>(null),
@@ -288,10 +306,11 @@ export function SearchWorkspace({
             {followError ? <p role="status">{t("Followed searches could not be refreshed.")} <button type="button" className="text-link" onClick={event => { keepFocus(event, () => followedOnlyBox.current ?? inputRef.current); setFollowRefresh(value => value + 1); }}>{t("Try again")}</button></p> : null}
           </div>
           <div id="search-status" className="helper" role="status">
+            {workspace.waiting ? <span className="sr-only">{t("Waiting for the connection. Your text is kept.")}</span> : null}
             {notice(state.status) ||
               (search?.draft?.status === "interrupted" ? t("Your earlier check was interrupted. Submit this text when you want to try again.")
                 : session && (!session.capabilities.search || (!session.user && !session.capabilities.visitorSearch))
-                ? t("Search interpretation is unavailable right now. Your accepted searches remain available.")
+                ? t(state.searches.length ? "Search interpretation is unavailable right now. Your accepted searches remain available." : "Search is unavailable right now. Try again later.")
                 : "")}
             {workspace.accountSuggested ? <button id="visitor-sign-in" className="text-link" onClick={() => onSignIn("Sign in to keep your searches and continue.")}>{t('Sign in to continue')}</button> : null}
             {workspace.proposal ? (
@@ -324,6 +343,10 @@ export function SearchWorkspace({
               </>
             ) : null}
           </div>
+          {session && !session.user && state.searches.length && !workspace.accountSuggested ? <p className="helper" id="visitor-retention">
+            {t("Without an account, all your searches are deleted at the latest 24 hours after the first one.")}{" "}
+            <button type="button" className="text-link" onClick={() => onSignIn("Sign in to keep your searches and continue.")}>{t("Sign in to keep them")}</button>
+          </p> : null}
           <div className="helper" id="workspace-sync-status" role="status">
             {workspace.syncError ? <>{notice(workspace.syncError)}{" "}<button className="text-link" id="retry-workspace" disabled={workspace.loading || !!workspace.conflict} onClick={workspace.retry}>{t('Retry saving')}</button></> : null}
           </div>
@@ -386,7 +409,7 @@ export function SearchWorkspace({
             if (reason === 'search_changed') workspace.invalidateAcceptedSearch(search.id, search.revision);
             onLiveInvalidated(reason);
           }}
-          viewed={workspace.viewed}
+          viewed={viewed}
           onViewed={session?.capabilities.viewed ? workspace.markViewed : undefined}
         />
       ) : null}

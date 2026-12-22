@@ -32,9 +32,11 @@ async function expectSamples(page) {
   await expect(roles.locator('.report-coverage')).toHaveText(['3 labelled · 3 unlabelled', '2 specified · 4 not specified']);
   await expect(roles.locator('.report-levels li')).toHaveText(['2.5–4 years 50%', 'From 5 years 50%']);
   const metrics = page.getByRole('region', { name: 'Listing snapshot' });
-  await expect(metrics.locator('.report-metric').nth(1)).toContainText('83%');
-  await expect(metrics.locator('.report-metric').nth(1)).toContainText('5 / 6 listings report pay');
-  await expect(metrics.locator('.report-metric').nth(2)).toHaveText('REMOTE ROLES100%2 specified · 4 not specified');
+  // The API sends no daily counts, so the figure for the last 14 days is left out.
+  await expect(metrics.locator('.report-metric')).toHaveCount(3);
+  await expect(metrics.locator('.report-metric').nth(0)).toContainText('83%');
+  await expect(metrics.locator('.report-metric').nth(0)).toContainText('5 / 6 listings report pay');
+  await expect(metrics.locator('.report-metric').nth(1)).toHaveText('REMOTE ROLES100%2 specified · 4 not specified');
   const listings = page.getByRole('region', { name: 'Worth a closer look.' });
   await expect(listings.locator('.report-workplace-key li')).toHaveText(['Remote 100%', 'Hybrid 50%', 'On-site 0%']);
   await expect(listings).toContainText('A listing can report more than one workplace mode.');
@@ -65,7 +67,9 @@ test('stale and absent real sample evidence omit numerical sections while retain
   const context = await browser.newContext({ javaScriptEnabled: false, ignoreHTTPSErrors: true }); const page = await context.newPage();
   await page.goto(runtime.origin + '/companies/assembled');
   await expect(page.getByRole('heading', { name: 'Assembled Company', exact: true })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Where the demand is.' })).toContainText('No recent sample');
+  await expect(page.getByRole('region', { name: 'Where the demand is.' })).toContainText('Updates delayed');
+  await expect(page.locator('.report-coverage-warning')).toHaveText('Updates are delayed. Figures return when listings are up to date again.');
+  await expect(page.locator('#company-page')).not.toContainText(/No recent data|Hiring countries are unknown/);
   await expect(page.locator('#company-page')).not.toContainText(/Software Engineering|USD 90,000|listings report pay|Historical hiring data is not available/);
   await context.close();
 });

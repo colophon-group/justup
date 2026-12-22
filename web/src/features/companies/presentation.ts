@@ -5,8 +5,8 @@ import type { AccountCatalogueView, Company, CompanySetup } from '../../api/type
 import {useEffect,useState} from 'react';
 // Company evidence is displayed without inferring locations, history or source ownership.
 export function coverageLabel(state: string | undefined, locale: InterfaceLocale = 'en'): string {
-  if (state === 'imported_snapshot') return translate(locale, 'In the company catalogue');
-  if (state === 'requested') return translate(locale, 'Identity requested · collection not confirmed');
+  // 'requested' is a company that came from a request and has been published.
+  if (state === 'imported_snapshot' || state === 'requested') return translate(locale, 'In the company catalogue');
   if (state === 'monitoring') return translate(locale, 'Monitoring');
   if (state === 'being_added') return translate(locale, 'Being added');
   return translate(locale, 'Coverage not reported');
@@ -27,11 +27,6 @@ export function monitoringLabel(setup: CompanySetup, locale: InterfaceLocale, at
     case 'in_progress': return translate(locale, 'Setting up monitoring');
     case 'blocked': return translate(locale, 'Monitoring evidence unavailable');
   }
-}
-export function companyCoverageLabel(company: Company, locale: InterfaceLocale, at: number | null): string {
-  if (company.coverage?.state === 'requested' && company.setup?.state === 'monitoring'
-      && at !== null && Date.parse(company.setup.expiresAt) > at) return translate(locale, 'In the company catalogue');
-  return coverageLabel(company.coverage?.state, locale);
 }
 /** Requested, not monitored yet: only its requesters see it, and the server says nothing else about it. */
 export const isBeingAdded = (company: Company | null | undefined): boolean => company?.coverage?.state === 'being_added';
@@ -62,7 +57,7 @@ export function catalogueStatus(company: Company, locale: InterfaceLocale, at: n
   }
   switch (company.coverage?.state) {
     case 'monitoring': return status('monitoring', 'Monitoring', 'Company career pages');
-    case 'requested': return status('configuring', 'Identity requested · collection not confirmed', 'Jobs not available yet');
+    case 'requested': return status('configuring', 'In the company catalogue', 'Jobs not available yet');
     case 'imported_snapshot': return { ...status('recorded', 'In the company catalogue', null), note: listingsUpdated(company, locale) };
     default: return status('recorded', 'Coverage not reported', null);
   }

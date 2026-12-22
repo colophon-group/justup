@@ -8,7 +8,7 @@ export interface FollowControl {
   busy: boolean;
   error: string;
   items: ReadonlySet<string>;
-  /** False while the account's follows are unread, when an empty `items` says nothing. */
+  /** False until the account's follows were read once, when an empty `items` says nothing. */
   loaded: boolean;
   /** Resolves true only when the server acknowledged the change. */
   change: (companyId: string, followed: boolean) => Promise<boolean>;
@@ -30,13 +30,17 @@ export function useFollows(client: ApiClient, session: Session | null): FollowCo
   }, [client]);
   useLayoutEffect(() => {
     const sequence = ++generation.current;
-    active.current?.abort(); setSnapshot(null); setError(''); setBusy(false);
+    active.current?.abort(); setError(''); setBusy(false);
+    // The same account's follows stay while they are read again, as after every return to the page.
+    const kept = available && snapshot?.accountId === owner ? snapshot : null;
+    setSnapshot(kept);
     if (!available || !owner) return;
     const controller = new AbortController(); active.current = controller; setBusy(true);
     client.getFollows(controller.signal).then(result => {
       if (controller.signal.aborted || sequence !== generation.current || currentOwner.current !== owner) return;
       if (result.accountId !== owner) throw new Error('Unexpected follow owner');
-      setSnapshot(result); invalidate(null);
+      setSnapshot(result);
+      if (result.revision !== kept?.revision) invalidate(null);
     }).catch(failure => {
       if (!controller.signal.aborted && sequence === generation.current && !isAbortError(failure)) setError('Company follows are unavailable. Reload follows to try again.');
     }).finally(() => { if (!controller.signal.aborted && sequence === generation.current) { active.current = null; setBusy(false); } });

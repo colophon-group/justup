@@ -4,6 +4,7 @@ import type { KeyboardEvent, PointerEvent } from 'react';
 import type { CompanyListingActivity } from '../../api/types.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { formattingLocale } from '../../i18n/locales.ts';
+import { translateCount } from '../../i18n/messages.ts';
 import { activityRangeDays, activityRanges, sevenDayComparison, weeklyTotals, type ActivityRange } from './listingActivity.ts';
 import { chartGeometry, chartLayout, chartPoints, pointAt } from './hiringChart.ts';
 import { NO_FIGURE } from './ReportFigures.tsx';
@@ -23,9 +24,9 @@ function useNarrow(): boolean {
   return narrow;
 }
 
-function Change({ stale, last, change }: { stale: boolean; last: number | null; change: number | null }) {
+function Change({ paused, last, change }: { paused: boolean; last: number | null; change: number | null }) {
   const { t, locale } = useInterfaceLocale();
-  if (stale || last === null) return <span className="report-change">{t('Comparison paused')}</span>;
+  if (paused || last === null) return <span className="report-change">{t('Comparison paused')}</span>;
   if (change === null) return <span className="report-change">{t('No previous-week baseline')}</span>;
   // The same form as the report's other shares in every language: a locale number and a closed-up "%".
   const percent = `${Math.abs(change).toLocaleString(locale)}%`;
@@ -35,7 +36,7 @@ function Change({ stale, last, change }: { stale: boolean; last: number | null; 
   </>;
 }
 
-export function HiringOverTime({ activity, stale }: { activity: CompanyListingActivity; stale: boolean }) {
+export function HiringOverTime({ activity, paused }: { activity: CompanyListingActivity; paused: boolean }) {
   const { t, locale } = useInterfaceLocale();
   const id = useId();
   const ranges = activityRanges(activity);
@@ -61,7 +62,7 @@ export function HiringOverTime({ activity, stale }: { activity: CompanyListingAc
     setSelected(next);
     if (spoken) {
       const target = points[next]!;
-      setAnnouncement(`${fullDate.format(new Date(target.day))}: ${target.weekly === null ? t('No coverage') : `${number(target.weekly)} ${t('new / 7 days')}`}`);
+      setAnnouncement(`${fullDate.format(new Date(target.day))}: ${target.weekly === null ? t('No coverage') : `${number(target.weekly)} ${translateCount(locale, target.weekly, 'new / 7 days')}`}`);
     }
   }
   function key(event: KeyboardEvent<SVGSVGElement>) {
@@ -74,6 +75,7 @@ export function HiringOverTime({ activity, stale }: { activity: CompanyListingAc
     const bounds = event.currentTarget.getBoundingClientRect();
     if (bounds.width) show(pointAt((event.clientX - bounds.left) / bounds.width, points.length, layout), false);
   }
+  const figure = paused && selected === null ? null : point.weekly;
   const crosshair = selected !== null && point.weekly !== null;
 
   return <section className="report-market" aria-labelledby={`${id}-title`}>
@@ -81,10 +83,10 @@ export function HiringOverTime({ activity, stale }: { activity: CompanyListingAc
       <div className="report-quote-main">
         <span className="eyebrow">{t('NEW LISTINGS / LAST 7 DAYS')}</span>
         <div className="report-quote-line">
-          <strong>{stale || lastSevenDays === null ? NO_FIGURE : number(lastSevenDays)}</strong>
-          <div className="report-delta"><Change stale={stale} last={lastSevenDays} change={percentageChange} /></div>
+          <strong>{paused || lastSevenDays === null ? NO_FIGURE : number(lastSevenDays)}</strong>
+          <div className="report-delta"><Change paused={paused} last={lastSevenDays} change={percentageChange} /></div>
         </div>
-        <p>{t(stale ? 'Updates delayed' : 'New at the source.')}</p>
+        <p>{t(paused ? 'Updates delayed' : 'New at the source.')}</p>
       </div>
       {ranges.length ? <div className="report-ranges" role="group" aria-label={t('History range')}>
         {ranges.map(name => <button key={name} type="button" aria-pressed={name === range} onClick={() => { setChosen(name); setSelected(null); }}>{name}</button>)}
@@ -95,8 +97,8 @@ export function HiringOverTime({ activity, stale }: { activity: CompanyListingAc
         <h2 id={`${id}-title`}>{t('Hiring over time.')}</h2>
         <div className="report-chart-readout">
           <span>{dayFormat.format(new Date(point.day))}</span>
-          <strong>{point.weekly === null || (stale && selected === null) ? '—' : number(point.weekly)}</strong>
-          <span>{t('new / 7 days')}</span>
+          <strong>{figure === null ? '—' : number(figure)}</strong>
+          <span>{figure === null ? t('new / 7 days') : translateCount(locale, figure, 'new / 7 days')}</span>
         </div>
       </div>
       <div className="report-chart">

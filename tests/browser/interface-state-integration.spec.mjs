@@ -6,8 +6,8 @@ import { wireEdition } from './hiring-wire-fixture.mjs';
 const cases = [
   ['en', '1 saved draft', 'Use this draft', 'Viewed', 'Company updates', 'More roles on the board'],
   ['de', '1 gespeicherter Entwurf', 'Diesen Entwurf verwenden', 'Angesehen', 'Unternehmensmeldungen', 'Mehr neue Stellen'],
-  ['fr', '1 brouillon enregistré', 'Utiliser ce brouillon', 'Consulté', 'Actualités des entreprises', 'Davantage de nouveaux postes'],
-  ['it', '1 bozza salvata', 'Usa questa bozza', 'Visualizzato', 'Aggiornamenti dalle aziende', 'Più nuove posizioni'],
+  ['fr', '1 brouillon enregistré', 'Utiliser ce brouillon', 'Consultée', 'Actualités des entreprises', 'Davantage de nouveaux postes'],
+  ['it', '1 bozza salvata', 'Usa questa bozza', 'Visualizzato', 'Aggiornamenti sulle aziende', 'Più nuove posizioni'],
   ['es', '1 borrador guardado', 'Usar este borrador', 'Visto', 'Noticias de empresas', 'Más puestos nuevos'],
 ];
 for (const [locale, summary, useDraft, viewed, wireLabel, visibleHeadline] of cases) {
