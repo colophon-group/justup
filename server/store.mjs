@@ -3,7 +3,7 @@
 import { lstatSync, chmodSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
 import { compactTitles, dropSearchStages, initializeJobSearch, stageSearchChanges } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
@@ -16,9 +16,9 @@ export const SOURCE_WINDOW_MS = 14 * DAY_MS;
 // can always be counted; the feed itself shows only the source window.
 export const POSTING_RETENTION_DAYS = 16;
 export const RUN_RETENTION_MS = 30 * DAY_MS;
-export const MAX_BODY_BYTES = 512 * 1024;
-export const MAX_SWEEP_JOBS = 200_000;
-export const BODY_ERRORS = Object.freeze(['body_unavailable', 'body_missing', 'body_too_large', 'body_invalid_utf8', 'body_invalid_html', 'body_invalid_source']);
+export const MAX_SWEEP_JOBS = 600_000;
+// 2 GiB of 4 KiB pages. Every connection sets it, so no service grows the file past it.
+const MAX_PAGES = 524_288;
 export function problem(code, status = 400, message = 'Invalid request.') {
   return Object.assign(new Error(message), { code, status });
 }
@@ -69,18 +69,12 @@ function number(value) {
 }
 /** The employment types a job can carry. The browser has a translated label for each. */
 export const EMPLOYMENT_TYPES = new Set(['full_time', 'part_time', 'contract', 'temporary', 'volunteer', 'full_or_part']);
-const EVIDENCE = Object.freeze({ source: 'jobseek_public', normalizationVersion: 1 });
-const UNDESCRIBED = JSON.stringify({ ...EVIDENCE, bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null,
-  bodyBytes: 0, truncated: false, aiEligible: false, bodyError: null });
-function checkedEvidence(evidence) {
-  if (evidence?.source !== EVIDENCE.source || evidence.normalizationVersion !== EVIDENCE.normalizationVersion) throw problem('invalid_import');
-  return evidence;
-}
 // The listing fields of one swept record. Observation times are returned
 // beside the stored JSON, so an unchanged posting has unchanged JSON.
 function normalizedListing(raw, startedAt) {
   if (!raw || raw.active !== true || raw.reserved !== false || raw.hasContent !== true) throw problem('invalid_import');
-  const first = timestamp(raw.firstObserved), observedAt = timestamp(checkedEvidence(raw.evidence).metadataFetchedAt);
+  if (raw.evidence?.source !== 'jobseek_public') throw problem('invalid_import');
+  const first = timestamp(raw.firstObserved), observedAt = timestamp(raw.evidence.metadataFetchedAt);
   if (first > startedAt || first < startedAt - SOURCE_WINDOW_MS || observedAt < startedAt) throw problem('invalid_import');
   if (!Array.isArray(raw.locations) || raw.locations.length > 64) throw problem('invalid_import');
   // Stored tags are canonical, so they match canonical selections exactly.
@@ -89,6 +83,8 @@ function normalizedListing(raw, startedAt) {
     id: string(raw.id, 128), companyId: string(raw.companyId, 128), companyName: string(raw.companyName),
     companySlug: string(raw.companySlug, 200, true), title: string(raw.title, 1000), sourceUrl: url(raw.sourceUrl),
     firstObserved: new Date(first).toISOString(),
+    // The source's own spelling: it addresses the posting's description.
+    descriptionLocale: string(raw.descriptionLocale, 200, true),
     locales, locations: raw.locations.map((l) => ({ id: string(l.id, 200, true), name: string(l.name, 200, true),
       workplace: ['onsite', 'remote', 'hybrid'].includes(l.workplace) ? l.workplace : null,
       geoType: string(l.geoType, 100, true) })), employmentTypes: strings(raw.employmentTypes).filter((t) => EMPLOYMENT_TYPES.has(t)),
@@ -100,26 +96,6 @@ function normalizedListing(raw, startedAt) {
   // A source clock ahead of ours cannot make a record newer than its observation.
   const sourceAt = Math.max(first, raw.lastObserved == null ? 0 : Math.min(timestamp(raw.lastObserved), observedAt));
   return { id: listing.id, companyId: listing.companyId, first, sourceAt, observedAt, json: boundedJson(listing, 16_384) };
-}
-// One description observation, or null when the record carries none.
-function normalizedDescription({ bodyText: rawText = null, evidence }, startedAt) {
-  checkedEvidence(evidence);
-  const text = rawText == null ? null : (string(rawText, MAX_BODY_BYTES), rawText);
-  if (text && Buffer.byteLength(text) > MAX_BODY_BYTES) throw problem('invalid_import');
-  const textHash = text ? createHash('sha256').update(text).digest('hex') : null;
-  if (evidence.textSha256 !== textHash || !Number.isInteger(evidence.bodyBytes)
-      || evidence.bodyBytes < 0 || evidence.bodyBytes > MAX_BODY_BYTES || typeof evidence.truncated !== 'boolean'
-      || (evidence.truncated && text != null)
-      || (evidence.bodyError != null && !BODY_ERRORS.includes(evidence.bodyError))
-      || (evidence.bodySha256 != null && !/^[a-f0-9]{64}$/.test(evidence.bodySha256))) throw problem('invalid_import');
-  const fetchedAt = evidence.bodyFetchedAt == null ? null : timestamp(evidence.bodyFetchedAt);
-  if (fetchedAt != null && fetchedAt < startedAt) throw problem('invalid_import');
-  if (fetchedAt == null && evidence.bodyError == null && text == null) return null;
-  const json = boundedJson({ ...EVIDENCE, bodyFetchedAt: fetchedAt == null ? null : new Date(fetchedAt).toISOString(),
-    bodyUrl: evidence.bodyUrl == null ? null : url(evidence.bodyUrl), bodySha256: evidence.bodySha256 ?? null, textSha256: textHash,
-    bodyBytes: evidence.bodyBytes, truncated: evidence.truncated, aiEligible: Boolean(text && [...text].length >= 200 && fetchedAt != null),
-    bodyError: evidence.bodyError ?? null }, 16_384);
-  return { json, text, textHash, observedAt: fetchedAt ?? startedAt, failed: evidence.bodyError != null };
 }
 function applyStorageMode(path, mode, allowMissing = false) {
   let info;
@@ -137,7 +113,7 @@ export const largeShare = (part, total) => part >= 25 && part > total * 0.2;
 // A sweep is staged in this connection's temporary database: a file SQLite
 // deletes when the connection closes. It takes no lock on the application
 // database, adds nothing to its WAL, and keeps memory independent of the window.
-const DROP_STAGES = ['swept_jobs', 'swept_descriptions', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_withdrawn']
+const DROP_STAGES = ['swept_jobs', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_withdrawn']
   .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join('');
 
 export function openStore(path = ':memory:', { sharedState = false } = {}) {
@@ -152,7 +128,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
   const db = new DatabaseSync(path);
   try {
     if (path !== ':memory:') applyStorageMode(path, mode);
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
+    db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA max_page_count = ${MAX_PAGES}; PRAGMA journal_size_limit = 67108864;`);
     if (path !== ':memory:') for (const file of sidecars) applyStorageMode(file, mode, true);
     assertCurrentSchema(db, { allowEmpty: true });
   } catch (error) {
@@ -165,6 +141,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, newest_source_at INTEGER, found INTEGER,
       seen INTEGER NOT NULL DEFAULT 0, new INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0,
       closed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, error TEXT,
+      -- Companies without a known official host whose lookup failed; the next run asks again.
+      companies_unread INTEGER NOT NULL DEFAULT 0,
       CHECK ((status = 'succeeded') = (generation IS NOT NULL AND error IS NULL))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS justup_ingest_runs_succeeded ON justup_ingest_runs(id) WHERE status = 'succeeded';
@@ -172,8 +150,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       id TEXT PRIMARY KEY, company_id TEXT NOT NULL, first_seen_at INTEGER NOT NULL,
       active INTEGER NOT NULL CHECK (active IN (0,1)), reserved INTEGER NOT NULL CHECK (reserved IN (0,1)),
       -- 1 while the last successful sweep returned the posting; only such a job is shown.
-      listed INTEGER NOT NULL CHECK (listed IN (0,1)), closed_observed_at INTEGER, evidence_hash TEXT,
-      data_json TEXT NOT NULL, body_text TEXT,
+      listed INTEGER NOT NULL CHECK (listed IN (0,1)), closed_observed_at INTEGER,
+      data_json TEXT NOT NULL,
       CHECK (listed = 0 OR (active = 1 AND reserved = 0))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS justup_jobs_order ON justup_jobs(first_seen_at DESC, id);
@@ -196,15 +174,12 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     if (!Number.isSafeInteger(startedAt)) throw problem('invalid_import');
     discard();
     db.exec(`CREATE TEMP TABLE swept_jobs (position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, company_id TEXT NOT NULL,
-        first_seen_at INTEGER NOT NULL, source_at INTEGER NOT NULL, asset_locale TEXT, data_json TEXT NOT NULL) STRICT;
-      CREATE TEMP TABLE swept_descriptions (id TEXT PRIMARY KEY, evidence_hash TEXT, evidence_json TEXT NOT NULL,
-        failed INTEGER NOT NULL, body_text TEXT) STRICT;
+        first_seen_at INTEGER NOT NULL, source_at INTEGER NOT NULL, data_json TEXT NOT NULL) STRICT;
       CREATE TEMP TABLE swept_closures (id TEXT PRIMARY KEY, active INTEGER NOT NULL, reserved INTEGER NOT NULL, observed_at INTEGER NOT NULL) STRICT;`);
     const windowStart = startedAt - SOURCE_WINDOW_MS;
     let staged = 0, observedThrough = startedAt;
-    const addJob = db.prepare(`INSERT INTO swept_jobs(id,company_id,first_seen_at,source_at,asset_locale,data_json)
-      VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`);
-    const addDescription = db.prepare('INSERT INTO swept_descriptions(id,evidence_hash,evidence_json,failed,body_text) VALUES(?,?,?,?,?)');
+    const addJob = db.prepare(`INSERT INTO swept_jobs(id,company_id,first_seen_at,source_at,data_json)
+      VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING`);
     const addClosure = db.prepare('INSERT INTO swept_closures(id,active,reserved,observed_at) VALUES(?,?,?,?)');
     const stagedJob = db.prepare('SELECT 1 FROM swept_jobs WHERE id=?');
     const absent = db.prepare(`SELECT id FROM justup_jobs j WHERE id>? AND active=1 AND reserved=0 AND first_seen_at>=?
@@ -219,7 +194,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         for (const raw of records) {
           let job;
           try { job = normalizedListing(raw, startedAt); } catch { rejected++; continue; }
-          if (!addJob.run(job.id, job.companyId, job.first, job.sourceAt, raw.assetLocale ?? null, job.json).changes) continue;
+          if (!addJob.run(job.id, job.companyId, job.first, job.sourceAt, job.json).changes) continue;
           observedThrough = Math.max(observedThrough, job.observedAt);
           added++;
         }
@@ -227,13 +202,6 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       staged += added;
       if (staged > MAX_SWEEP_JOBS) throw problem('sweep_too_large');
       return { added, rejected };
-    }
-    // Stage one description observation of a staged job.
-    function describe(id, record) {
-      const description = normalizedDescription(record, startedAt);
-      if (!description) return;
-      addDescription.run(id, description.textHash, description.json, description.failed ? 1 : 0, description.text);
-      observedThrough = Math.max(observedThrough, description.observedAt);
     }
     // Stage closures and reservations the source reported for known postings.
     function close(observations) {
@@ -255,36 +223,25 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       count(*) FILTER (WHERE s.id IS NULL AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id)) AS missing,
       count(*) FILTER (WHERE s.first_seen_at<>j.first_seen_at) AS redated
       FROM justup_jobs j LEFT JOIN swept_jobs s ON s.id=j.id WHERE j.listed=1 AND j.first_seen_at>=?`).get(windowStart) });
-    // Every staged company in sweep order, and whether its official host is recorded.
-    const companies = () => db.prepare(`SELECT company_id AS companyId,
-      EXISTS(SELECT 1 FROM justup_company_aliases a WHERE a.source_company_id=s.company_id) AS identified
-      FROM swept_jobs s GROUP BY company_id ORDER BY min(position)`).all().map((row) => ({ companyId: row.companyId, identified: row.identified === 1 }));
-    // Staged jobs that need a description: none was read, or it was missing
-    // when last asked before `missingBefore`.
-    function undescribed({ missingBefore, limit }) {
-      const from = `FROM swept_jobs s LEFT JOIN justup_jobs j ON j.id=s.id WHERE json_extract(j.data_json,'$.evidence.bodyFetchedAt') IS NULL
-        OR (json_extract(j.data_json,'$.evidence.bodyError') IS 'body_missing' AND json_extract(j.data_json,'$.evidence.bodyFetchedAt')<?)`;
-      const before = new Date(missingBefore).toISOString();
-      return { total: db.prepare(`SELECT count(*) AS n ${from}`).get(before).n,
-        jobs: db.prepare(`SELECT s.id,s.asset_locale AS assetLocale ${from} ORDER BY s.position LIMIT ?`).all(before, limit) };
-    }
+    // The IDs of the staged companies without a recorded official host.
+    const unidentifiedCompanies = () => db.prepare(`SELECT DISTINCT company_id AS id FROM swept_jobs s
+      WHERE NOT EXISTS(SELECT 1 FROM justup_company_aliases a WHERE a.source_company_id=s.company_id) ORDER BY company_id`).all().map((row) => row.id);
     // Write only what differs from the stored window. The comparison runs
     // before the transaction, so the write lock is held for the changes alone.
     // A source that answers with a fraction of its postings must not hide the
     // rest, so a large absence is refused unless `acceptDrop` is set.
-    function commit({ verifiedAt, found = null, companyIdentities: identities = [], acceptDrop = false }) {
+    function commit({ verifiedAt, found = null, companyIdentities: identities = [], companiesUnread = 0, acceptDrop = false }) {
       if (!Number.isSafeInteger(verifiedAt) || verifiedAt < observedThrough || verifiedAt > Date.now() + 60_000
-          || (found != null && (!Number.isSafeInteger(found) || found < 0))) throw problem('invalid_import');
+          || (found != null && (!Number.isSafeInteger(found) || found < 0))
+          || !Number.isSafeInteger(companiesUnread) || companiesUnread < 0) throw problem('invalid_import');
       const companyIdentities = validateCompanyIdentities(identities);
       const { listed, missing, redated } = absence(), withdrawn = missing + redated;
       if (!acceptDrop && largeShare(withdrawn, listed)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
       db.exec(`-- Source discovery time is immutable: a record that changes it is withheld.
         CREATE TEMP TABLE sweep_changes AS SELECT s.id AS id, j.id IS NULL AS added,
-            j.id IS NOT NULL AND (j.active=0 OR j.reserved=1 OR json_remove(j.data_json,'$.evidence')<>s.data_json
-              OR (d.id IS NOT NULL AND d.evidence_hash IS NOT j.evidence_hash)) AS updated
-          FROM swept_jobs s LEFT JOIN justup_jobs j ON j.id=s.id LEFT JOIN swept_descriptions d ON d.id=s.id
-          WHERE j.id IS NULL OR (j.first_seen_at=s.first_seen_at AND (j.listed=0 OR d.id IS NOT NULL
-            OR json_remove(j.data_json,'$.evidence')<>s.data_json));
+            j.id IS NOT NULL AND (j.active=0 OR j.reserved=1 OR j.data_json<>s.data_json) AS updated
+          FROM swept_jobs s LEFT JOIN justup_jobs j ON j.id=s.id
+          WHERE j.id IS NULL OR (j.first_seen_at=s.first_seen_at AND (j.listed=0 OR j.data_json<>s.data_json));
         CREATE TEMP TABLE sweep_withdrawn AS SELECT j.id AS id FROM justup_jobs j WHERE j.listed=1
           AND NOT EXISTS(SELECT 1 FROM swept_jobs s WHERE s.id=j.id AND s.first_seen_at=j.first_seen_at);
         -- A company is named as in its newest posting.
@@ -303,15 +260,11 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         if (latestSweep()?.finished_at > startedAt) throw problem('stale_import', 409, 'A newer sweep is already present.');
         const counts = { seen: staged - conflicts, new: changes.added, updated: changes.updated,
           closed: one('SELECT count(*) AS n FROM swept_closures c JOIN justup_jobs j ON j.id=c.id WHERE j.active=1 AND j.reserved=0').n,
-          failed: conflicts + one('SELECT count(*) AS n FROM swept_descriptions WHERE failed=1').n };
-        db.prepare(`INSERT INTO justup_jobs(id,company_id,first_seen_at,active,reserved,listed,closed_observed_at,evidence_hash,data_json,body_text)
-          SELECT s.id,s.company_id,s.first_seen_at,1,0,1,NULL, iif(d.id IS NULL,j.evidence_hash,d.evidence_hash),
-            json_set(s.data_json,'$.evidence',json(coalesce(d.evidence_json,json_extract(j.data_json,'$.evidence'),?))),
-            iif(d.id IS NULL,j.body_text,d.body_text)
-          FROM sweep_changes c JOIN swept_jobs s ON s.id=c.id LEFT JOIN justup_jobs j ON j.id=s.id LEFT JOIN swept_descriptions d ON d.id=s.id
-          WHERE true ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,active=1,reserved=0,listed=1,closed_observed_at=NULL,
-            evidence_hash=excluded.evidence_hash,data_json=excluded.data_json,body_text=excluded.body_text`).run(UNDESCRIBED);
-        db.exec(`UPDATE justup_jobs SET listed=0 WHERE id IN (SELECT id FROM sweep_withdrawn);
+          failed: conflicts };
+        db.exec(`INSERT INTO justup_jobs(id,company_id,first_seen_at,active,reserved,listed,closed_observed_at,data_json)
+          SELECT s.id,s.company_id,s.first_seen_at,1,0,1,NULL,s.data_json FROM sweep_changes c JOIN swept_jobs s ON s.id=c.id
+          WHERE true ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,active=1,reserved=0,listed=1,closed_observed_at=NULL,data_json=excluded.data_json;
+          UPDATE justup_jobs SET listed=0 WHERE id IN (SELECT id FROM sweep_withdrawn);
           UPDATE justup_jobs SET active=c.active,reserved=c.reserved,closed_observed_at=iif(c.active=1,NULL,c.observed_at)
             FROM swept_closures c WHERE justup_jobs.id=c.id AND (justup_jobs.active<>c.active OR justup_jobs.reserved<>c.reserved);
           INSERT INTO justup_companies(id,name,slug,newest_posting_at) SELECT id,name,slug,newest_posting_at FROM swept_companies
@@ -319,16 +272,16 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
             WHERE name<>excluded.name OR slug IS NOT excluded.slug OR newest_posting_at<excluded.newest_posting_at;`);
         writeSearchChanges();
         recordCompanyIdentities(db, companyIdentities, verifiedAt);
-        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed)
-          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
-          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed);
+        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread)
+          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
+          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread);
         db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RUN_RETENTION_MS);
         // A posting older than the window cannot be listed again: its discovery time never changes.
         db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run((Math.floor(startedAt / DAY_MS) - POSTING_RETENTION_DAYS) * DAY_MS);
         return { generation, ...counts, withdrawn };
       });
     }
-    return { stage, describe, close, absentOpen, absence, companies, undescribed, commit, discard };
+    return { stage, close, absentOpen, absence, unidentifiedCompanies, commit, discard };
   }
   // One complete sweep given as a single value. A malformed record rejects it.
   function importSnapshot(snapshot) {
@@ -336,7 +289,6 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     const sweep = beginSweep(timestamp(snapshot.snapshotAt));
     try {
       if (sweep.stage(snapshot.jobs).added !== snapshot.jobs.length) throw problem('invalid_import');
-      for (const job of snapshot.jobs) sweep.describe(job.id, job);
       sweep.close(snapshot.observations ?? []);
       return sweep.commit({ verifiedAt: timestamp(snapshot.verifiedAt), found: snapshot.found, companyIdentities: snapshot.companyIdentities });
     } finally { sweep.discard(); }

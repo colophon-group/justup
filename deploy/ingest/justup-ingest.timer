@@ -1,10 +1,10 @@
-# Hourly sweep; a run that is still going delays the next one.
+# Hourly sweep, counted from the start of a run. A run that takes longer is followed by the next one; they never overlap.
 [Unit]
 Description=Run the Justup job ingest hourly
 
 [Timer]
 OnBootSec=5min
-OnUnitInactiveSec=1h
+OnUnitActiveSec=1h
 AccuracySec=1min
 RandomizedDelaySec=2min
 Persistent=false
