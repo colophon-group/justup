@@ -9,6 +9,7 @@ Only an operator who is root on the host can run:
   justup-deploy install <extracted-release> <build-id>
   justup-deploy install-claude <downloaded-program>
 """
+import base64
 import datetime
 import fcntl
 import grp
@@ -52,6 +53,8 @@ TEMPORARY = {"api": "justup-preview-api", "runner": "justup-preview-runner", "in
 IDLE_SECONDS, UPLOAD_SECONDS = 60, 900
 # Targets a Justup unit may name besides Justup units.
 TARGETS = frozenset(("network-online.target", "multi-user.target", "timers.target"))
+# Signs every backup, so that a restore can tell a copy of this host from another one.
+SIGNING_KEY = "/etc/justup/backup-signing.pem"
 INSTALLED = {
     "host/justup-deploy": ("/usr/local/sbin/justup-deploy", 0o755),
     "host/justup.sysusers.conf": ("/etc/sysusers.d/justup.conf", 0o644),
@@ -200,7 +203,7 @@ class Host:
 
     def path(self, absolute: str) -> Path:
         """Map a path this program may write; every other path belongs to someone else."""
-        own = absolute == VOLUME or absolute.startswith(f"{VOLUME}/") or absolute in {target for target, _ in INSTALLED.values()}
+        own = absolute == VOLUME or absolute.startswith(f"{VOLUME}/") or absolute in {SIGNING_KEY, *(target for target, _ in INSTALLED.values())}
         unit = re.fullmatch(r"/etc/systemd/system/([^/]+)", absolute)
         if not own and not (unit and unit[1] in UNITS) or ".." in absolute.split("/"):
             raise Refused(f"Not a Justup path: {absolute}")
@@ -559,7 +562,16 @@ class Host:
             raise Refused(f"{VOLUME} is not mounted")
         self.prepare_volume()
         self.systemctl("enable", MOUNT, *SERVICES, INGEST[0], ALERT[0], BACKUP[0])
-        return {"installed": sorted(target for target, _ in wanted.values())}
+        return {"installed": sorted(target for target, _ in wanted.values()), "backupPublicKey": self.signing_key()}
+
+    def signing_key(self) -> str:
+        """Create the key that signs backups unless it exists, and return its public half as 64 hexadecimal digits."""
+        path = self.path(SIGNING_KEY)
+        if not path.exists():
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            self.write(path, self._run("openssl", "genpkey", "-algorithm", "ed25519").encode(), 0o600)
+        lines = self._run("openssl", "pkey", "-in", str(path), "-pubout").splitlines()
+        return base64.b64decode("".join(line for line in lines if not line.startswith("-----")))[-32:].hex()
 
     def install_claude(self, program: str) -> dict:
         """Put the pinned Claude Code where the runner configuration names it, replacing an earlier version at once."""
@@ -594,7 +606,7 @@ class Host:
         directories = [(self.volume, 0o755, 0, 0), (self.releases, 0o755, 0, 0), (self.volume / "tmp", 0o755, 0, 0),
                        (self.volume / "claude", 0o755, 0, 0),
                        (self.volume / "state", 0o2770, 0, self.group("justup-preview-state")),
-                       (self.volume / "backups", 0o700, *self.account("justup-preview-api")),
+                       (self.volume / "backups", 0o700, *self.account("justup-backup")),
                        (self.volume / "alert", 0o700, *self.account("justup-alert"))]
         directories += [(self.volume / "tmp" / name, 0o700, *self.account(user)) for name, user in TEMPORARY.items()]
         for path, mode, user, group in directories:

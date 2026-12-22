@@ -69,6 +69,8 @@ class DeployTest(unittest.TestCase):
 
     def run_command(self, *command, stdin=""):
         self.commands.append(command)
+        if command[0] == "openssl":
+            return subprocess.run(command, check=True, capture_output=True, text=True).stdout
         if command[0] == "journalctl":
             return self.old_logs
         # Like the real one: several units are active when any one of them is.
@@ -106,7 +108,14 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((self.root / "usr/local/sbin/justup-deploy").stat().st_mode & 0o7777, 0o755)
         volume = self.root / "srv/justup_preview"
         self.assertEqual((volume / "state").stat().st_mode & 0o777, 0o770)
+        self.assertEqual((volume / "backups").stat().st_mode & 0o777, 0o700)
         self.assertEqual([command[2:] for command in self.commands if command[:2] == ("systemctl", "start")], [(tool.MOUNT,)])
+
+    def test_the_key_that_signs_backups_is_created_once(self):
+        first, again = self.install()["backupPublicKey"], self.install()["backupPublicKey"]
+        self.assertRegex(first, "^[a-f0-9]{64}$")
+        self.assertEqual(again, first)
+        self.assertEqual((self.root / "etc/justup/backup-signing.pem").stat().st_mode & 0o777, 0o600)
 
     def test_install_refuses_an_earlier_installation_and_leaves_it(self):
         old = self.root / "etc/systemd/system/justup-preview-model.service"

@@ -9,13 +9,14 @@ OnFailure=justup-alert.service
 
 [Service]
 Type=oneshot
-# Only the API's user can read the deletion journal.
-User=justup-preview-api
-Group=justup-preview-api
+# Its own user, so that neither the API nor another service can read its keys or reach the backups.
+User=justup-backup
+Group=justup-backup
 SupplementaryGroups=justup-preview-state
 Slice=justup-preview.slice
 WorkingDirectory=/srv/justup_preview/current/app
 EnvironmentFile=/srv/justup_preview/current/config/backup.env
+LoadCredential=signing-key:/etc/justup/backup-signing.pem
 ExecStart=/srv/justup_preview/current/runtime/bin/node deploy/host/backup.mjs
 TimeoutStartSec=40min
 MemoryMax=192M

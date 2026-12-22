@@ -90,13 +90,15 @@ Entry times never run backwards. The API writes `deletion_journal_clock_behind` 
 
 ### Operate backups
 
+The [host files](../deploy/host/README.md#backups) take, check, sign and expire the backups of the deployed site.
+
 - Delete each backup, on and off the host, seven days after it was taken.
 - Copy the journal off the host more often than the backups, and always right after taking a backup: a journal copy older than the newest deletion in a backup cannot prepare that backup. A restore after losing the host repeats only the deletions in the latest copy.
 
 Restore in this order:
 
 1. Stop the API, the queue runner and the hourly job ingest with its timer. No deletion may follow the journal copy, and nothing may write while the file is replaced.
-2. After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH`. It must be a regular file with one link, owned by the API user, with mode `0600`. On the same host, keep the journal that is there. Without a journal that covers it, a backup cannot be restored.
+2. After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH`. It must be a regular file with one link, owned by the API user, with mode `0600`, or `0640` in shared storage. On the same host, keep the journal that is there. Without a journal that covers it, a backup cannot be restored.
 3. Copy the backup to a separate file and prepare it as the API user with the command below. Read `journalLastEntryAt` in its output: deletions after that time are not in the journal copy. The command cannot see how many there were; after losing the host they come back.
 4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
 5. Start the API, the queue runner and the ingest timer.

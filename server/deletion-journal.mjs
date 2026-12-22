@@ -1,6 +1,6 @@
 // Deletions people asked for, kept in a file beside the database so that a
 // restored backup can repeat them. Read when changing deletion, backups or restore.
-import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { problem, transaction } from './store.mjs';
@@ -53,7 +53,8 @@ function syncDirectory(path) { const fd = openSync(path, 'r'); try { fsyncSync(f
 function replace(path, { journal, since, entries }) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
-    const fd = openSync(temporary, 'wx', 0o600);
+    // In shared storage, whose directory hands its group on, the group may read: the backup runs as its own user.
+    const fd = openSync(temporary, 'wx', statSync(dirname(path)).mode & 0o2000 ? 0o640 : 0o600);
     try {
       writeFileSync(fd, [{ journal, since }, ...entries.map(({ at, kind, id }) => ({ at, kind, id }))].map(line => `${JSON.stringify(line)}\n`).join(''));
       fsyncSync(fd);

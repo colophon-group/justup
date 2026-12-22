@@ -1,0 +1,76 @@
+// What a backup consists of and how it is proven: files, and a manifest that the host signs. Read before changing either
+// side of a backup. An operator checks an opened backup with: node deploy/host/backup-set.mjs <directory> <public-key>
+import { createHash, createPublicKey, sign as signBytes, verify } from 'node:crypto';
+import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import { DELETION_RETENTION_MS, deletionsToReplay } from '../../server/deletion-journal.mjs';
+import { assertCurrentSchema } from '../../server/schema.mjs';
+
+export const DATABASE = 'preview.sqlite', JOURNAL = 'deletion-journal.jsonl', MANIFEST = 'manifest.json', SIGNATURE = 'manifest.sig';
+const CLOCK_SKEW_MS = 5 * 60_000, SPKI_ED25519 = Buffer.from('302a300506032b6570032100', 'hex');
+const refuse = code => { throw Object.assign(new Error('The backup is refused.'), { code }); };
+
+export function sync(path) { const descriptor = openSync(path, 'r'); try { fsyncSync(descriptor); } finally { closeSync(descriptor); } }
+export function reading(path, work) { const db = new DatabaseSync(path, { readOnly: true }); try { return work(db); } finally { db.close(); } }
+
+function sha256(path) {
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return null;
+  const hash = createHash('sha256'), chunk = Buffer.alloc(1024 * 1024), descriptor = openSync(path, 'r');
+  try { for (let count; (count = readSync(descriptor, chunk)) > 0;) hash.update(chunk.subarray(0, count)); } finally { closeSync(descriptor); }
+  return hash.digest('hex');
+}
+
+// `copied` maps each file to the time its copy began; `set` is the set's name, or null for a journal on its own.
+export function writeManifest(directory, { set, copied, privateKey }) {
+  const files = Object.fromEntries(Object.entries(copied).map(([name, at]) => [name, { copiedAt: new Date(at).toISOString(), sha256: sha256(join(directory, name)) }]));
+  const bytes = Buffer.from(`${JSON.stringify({ version: 1, set, files })}\n`);
+  for (const [name, content] of [[MANIFEST, bytes], [SIGNATURE, signBytes(null, bytes, privateKey).toString('hex')]]) {
+    writeFileSync(join(directory, name), content, { mode: 0o600 });
+    sync(join(directory, name));
+  }
+}
+
+// `publicKey` is the host's key as `justup-deploy install` prints it. Returns when each file was copied.
+export function readManifest(directory, { publicKey, now }) {
+  if (!/^[a-f0-9]{64}$/u.test(publicKey)) refuse('public_key_invalid');
+  const key = createPublicKey({ key: Buffer.concat([SPKI_ED25519, Buffer.from(publicKey, 'hex')]), format: 'der', type: 'spki' });
+  let bytes, signature;
+  try { bytes = readFileSync(join(directory, MANIFEST)); signature = Buffer.from(readFileSync(join(directory, SIGNATURE), 'utf8'), 'hex'); } catch { refuse('manifest_missing'); }
+  if (!verify(null, bytes, key, signature)) refuse('signature_invalid');
+  const { version, set, files } = JSON.parse(bytes);
+  if (version !== 1) refuse('manifest_version_unknown');
+  for (const name of [DATABASE, JOURNAL]) if (existsSync(join(directory, name)) !== Object.hasOwn(files, name)) refuse('files_differ');
+  const copied = {};
+  for (const [name, file] of Object.entries(files)) {
+    if (sha256(join(directory, name)) !== file.sha256) refuse('files_differ');
+    copied[name] = Date.parse(file.copiedAt);
+    if (copied[name] > now + CLOCK_SKEW_MS || copied[name] <= now - DELETION_RETENTION_MS) refuse('too_old_or_from_the_future');
+  }
+  // A journal copied before the database may lack its last deletions, whether or not the database can tell.
+  if (copied[JOURNAL] < copied[DATABASE]) refuse('journal_older_than_database');
+  return { set, copied };
+}
+
+export function checkDatabase(db) {
+  assertCurrentSchema(db);
+  if (db.prepare('PRAGMA integrity_check(1)').get().integrity_check !== 'ok') throw new Error('The copied database is damaged.');
+}
+// Throws unless the database opens, is undamaged and can be restored with the journal beside it.
+export function checkSet(directory) {
+  reading(join(directory, DATABASE), db => { checkDatabase(db); deletionsToReplay({ db, path: join(directory, JOURNAL) }); });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const [directory, publicKey, ...more] = process.argv.slice(2);
+  try {
+    if (!publicKey || more.length) throw Object.assign(new Error(), { code: 'usage: backup-set.mjs <directory> <public-key>' });
+    const { set, copied } = readManifest(directory, { publicKey, now: Date.now() });
+    if (copied[DATABASE]) reading(join(directory, DATABASE), checkDatabase);
+    console.log(JSON.stringify({ set, copiedAt: Object.fromEntries(Object.entries(copied).map(([name, at]) => [name, new Date(at).toISOString()])) }, null, 2));
+  } catch (error) {
+    console.error(`Refused: ${error.code ?? 'the database does not open or is damaged'}`);
+    process.exitCode = 1;
+  }
+}

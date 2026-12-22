@@ -23,10 +23,8 @@ async function temporary(t) {
 }
 
 test('every service has its own user, a memory limit, the shared slice and the same confinement', () => {
-  // The backup reads the deletion journal, which only the API's user can.
-  const backup = 'justup-backup.service', user = text => /^User=(.+)$/mu.exec(text)[1];
-  assert.equal(user(units.get(backup)), user(units.get('justup-preview-api.service')));
-  assert.equal(new Set(services.map(([, text]) => user(text))).size, services.length - 1);
+  const users = services.map(([, text]) => /^User=(.+)$/mu.exec(text)[1]);
+  assert.equal(new Set(users).size, services.length);
   for (const [name, text] of services) {
     for (const line of ['Slice=justup-preview.slice', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'ProtectSystem=strict', 'ProtectHome=yes', 'PrivateDevices=yes',
       'LogNamespace=justup', 'ProtectProc=invisible', 'RestrictNamespaces=yes', 'RestrictSUIDSGID=yes', 'SystemCallFilter=@system-service', 'LimitCORE=0']) {

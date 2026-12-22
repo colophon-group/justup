@@ -1,130 +1,145 @@
 // Backs up the application database together with its deletion journal, on the volume and encrypted in R2. Read before
-// changing what a backup holds or how long it is kept. systemd starts it every hour as the API's user, which alone can
-// read the journal. Each run copies the journal; the first run of a UTC day also copies the database.
+// changing when a backup is taken or how long it is kept. systemd starts it every hour as its own user. Each run copies the
+// journal; the first run of a UTC day also copies the database. backup-set.mjs has the format.
 import { spawn } from 'node:child_process';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, createPrivateKey } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, constants, copyFileSync, createReadStream, existsSync, fsyncSync, mkdirSync, openAsBlob, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, openAsBlob, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { DELETION_RETENTION_MS, deletionsToReplay } from '../../server/deletion-journal.mjs';
-import { assertCurrentSchema } from '../../server/schema.mjs';
+import { DATABASE, JOURNAL, MANIFEST, SIGNATURE, checkDatabase, checkSet, reading, sync, writeManifest } from './backup-set.mjs';
 
 const VOLUME = '/srv/justup_preview', BUCKET = 'justup-backups';
-export const DATABASE = 'preview.sqlite', JOURNAL = 'deletion-journal.jsonl', KEPT_SETS = 7;
-const HOUR_MS = 3_600_000, SENT = 'sent', RESERVE_BYTES = 256 * 1024 ** 2;
+export const KEPT_SETS = 7;
+const HOUR_MS = 3_600_000, SENT = 'sent', JOURNAL_DIRECTORY = 'journal', RESERVE_BYTES = 256 * 1024 ** 2;
 const SET = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/u;
 export const setName = at => new Date(at).toISOString().replace(/[-:]|\.\d{3}/gu, '');
 const takenAt = name => Date.parse(name.replace(SET, '$1-$2-$3T$4:$5:$6Z'));
 const day = name => name.slice(0, 8);
 const listSets = backups => readdirSync(backups).filter(name => SET.test(name)).sort();
 
-function sync(path) { const descriptor = openSync(path, 'r'); try { fsyncSync(descriptor); } finally { closeSync(descriptor); } }
-function reading(path, work) { const db = new DatabaseSync(path, { readOnly: true }); try { return work(db); } finally { db.close(); } }
-
-function checkDatabase(db) {
-  assertCurrentSchema(db);
-  if (db.prepare('PRAGMA integrity_check(1)').get().integrity_check !== 'ok') throw new Error('The copied database is damaged.');
-}
-// Throws unless the database opens, is undamaged and can be restored with the journal beside it.
-export function checkSet(directory) {
-  reading(join(directory, DATABASE), db => { checkDatabase(db); deletionsToReplay({ db, path: join(directory, JOURNAL) }); });
+// Runs before anything that can fail. A copy leaves before it is seven days old, also when no new one can be made; the next
+// run may be an hour away. What is neither a set nor the journal was left by a run that was killed.
+export function expire({ volume, now }) {
+  const backups = join(volume, 'backups'), recent = at => now - at < DELETION_RETENTION_MS - 2 * HOUR_MS;
+  const sets = listSets(backups).filter(set => recent(takenAt(set))), earlier = sets.filter(set => day(set) !== day(setName(now)));
+  const keep = new Set([...sets.filter(set => !earlier.includes(set)), ...earlier.slice(1 - KEPT_SETS)]);
+  if (recent(statSync(join(backups, JOURNAL_DIRECTORY), { throwIfNoEntry: false })?.mtimeMs ?? 0)) keep.add(JOURNAL_DIRECTORY);
+  for (const name of readdirSync(backups)) if (!keep.has(name)) rmSync(join(backups, name), { recursive: true, force: true });
 }
 
-function copyDatabase({ state, backups, name }) {
-  const incoming = join(backups, '.incoming'), copy = join(incoming, DATABASE);
+// Builds a directory beside its final name, so that only a complete one ever has it.
+function place(backups, name, build) {
+  const incoming = join(backups, '.incoming'), target = join(backups, name);
   rmSync(incoming, { recursive: true, force: true });
   mkdirSync(incoming, { mode: 0o700 });
   try {
-    reading(join(state, DATABASE), db => db.prepare('VACUUM INTO ?').run(copy));
-    reading(copy, checkDatabase);
-    sync(copy);
+    build(incoming);
     sync(incoming);
-    renameSync(incoming, join(backups, name));
+    rmSync(target, { recursive: true, force: true });
+    renameSync(incoming, target);
     sync(backups);
   } finally { rmSync(incoming, { recursive: true, force: true }); }
 }
 
+function copyDatabase({ state, backups, name, clock, privateKey }) {
+  place(backups, name, directory => {
+    const copy = join(directory, DATABASE), at = clock();
+    reading(join(state, DATABASE), db => db.prepare('VACUUM INTO ?').run(copy));
+    reading(copy, checkDatabase);
+    sync(copy);
+    writeManifest(directory, { set: name, copied: { [DATABASE]: at }, privateKey });
+  });
+}
+
 // Checked against the state the database had just before the copy.
-function copyJournal({ state, backups }) {
-  const incoming = join(backups, '.journal');
-  try {
-    reading(join(state, DATABASE), db => {
-      db.exec('BEGIN');
-      db.prepare('SELECT count(*) FROM sqlite_schema').get();
-      writeFileSync(incoming, readFileSync(join(state, JOURNAL), { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK }), { mode: 0o600 });
-      deletionsToReplay({ db, path: incoming });
-    });
-    sync(incoming);
-    renameSync(incoming, join(backups, JOURNAL));
-  } finally { rmSync(incoming, { force: true }); }
+function copyJournal({ state, backups, clock, privateKey }) {
+  place(backups, JOURNAL_DIRECTORY, directory => reading(join(state, DATABASE), db => {
+    const copy = join(directory, JOURNAL);
+    db.exec('BEGIN');
+    db.prepare('SELECT count(*) FROM sqlite_schema').get();
+    const at = clock();
+    writeFileSync(copy, readFileSync(join(state, JOURNAL), { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK }), { mode: 0o600 });
+    deletionsToReplay({ db, path: copy });
+    sync(copy);
+    writeManifest(directory, { set: null, copied: { [JOURNAL]: at }, privateKey });
+  }));
 }
 
-function addJournal(backups, set) {
-  const target = join(set, JOURNAL);
-  copyFileSync(join(backups, JOURNAL), target);
-  try { checkSet(set); sync(target); } catch (error) { rmSync(target, { force: true }); throw error; }
-  // The archive off the host lacks the journal.
-  rmSync(join(set, SENT), { force: true });
+function addJournal({ backups, name, privateKey }) {
+  const set = join(backups, name), journal = join(backups, JOURNAL_DIRECTORY);
+  const copiedAt = (directory, file) => Date.parse(JSON.parse(readFileSync(join(directory, MANIFEST), 'utf8')).files[file].copiedAt);
+  // The new set has no mark that it was sent, so it is sent again with its journal.
+  place(backups, name, directory => {
+    linkSync(join(set, DATABASE), join(directory, DATABASE));
+    copyFileSync(join(journal, JOURNAL), join(directory, JOURNAL));
+    checkSet(directory);
+    sync(join(directory, JOURNAL));
+    writeManifest(directory, { set: name, copied: { [DATABASE]: copiedAt(set, DATABASE), [JOURNAL]: copiedAt(journal, JOURNAL) }, privateKey });
+  });
 }
 
-// Off the host there are two objects for sets, used on alternate days, and one for the journal.
-const setObject = name => `set-${Math.floor(takenAt(name) / (24 * HOUR_MS)) % 2 ? 'odd' : 'even'}.tar.gz.age`;
 const freeBytes = path => { const { bavail, bsize } = statfsSync(path); return bavail * bsize; };
 
-// `seal(directory, names, output)` writes an encrypted archive; `put(key, file)` stores it. A failure carries the step it
-// happened in, because its own message may name data.
-export async function backUp({ volume = VOLUME, now = Date.now(), seal, put, free = freeBytes }) {
-  const state = join(volume, 'state'), backups = join(volume, 'backups'), name = setName(now), sealed = join(backups, '.sealed');
-  const step = async (code, work) => { try { return await work(); } catch (cause) { throw Object.assign(new Error('The backup failed.', { cause }), { code }); } };
-  const needRoom = bytes => step('backup_no_room', () => { if (free(backups) < bytes + RESERVE_BYTES) throw new Error('The volume has too little free space.'); });
-  const send = async (directory, names, key) => {
-    try { await seal(directory, names, sealed); await put(key, sealed); } finally { rmSync(sealed, { force: true }); }
+// `connect()` reads the settings and returns `seal(directory, names, output)`, which writes an encrypted archive,
+// `put(key, file)`, which stores it, and the key that signs. A failure carries the step it happened in, because its own
+// message may name data.
+export async function backUp({ volume = VOLUME, clock = Date.now, connect, free = freeBytes }) {
+  const now = clock(), state = join(volume, 'state'), backups = join(volume, 'backups'), name = setName(now), sealed = join(backups, '.sealed');
+  const step = async (code, work) => { try { return await work(); } catch (cause) { throw Object.assign(new Error('The backup failed.', { cause }), { code: cause.code === 'backup_no_room' ? cause.code : code }); } };
+  await step('backup_expiry_failed', () => expire({ volume, now }));
+  const { seal, put, privateKey } = connect();
+  const needRoom = bytes => { if (free(backups) < bytes + RESERVE_BYTES) throw Object.assign(new Error('The volume has too little free space.'), { code: 'backup_no_room' }); };
+  // Every object has its own name, because the bucket refuses to overwrite one.
+  const send = async (directory, files, folder) => {
+    try {
+      await seal(directory, [...files, MANIFEST, SIGNATURE], sealed);
+      await put(`${folder}/${setName(clock())}.tar.gz.age`, sealed);
+    } finally { rmSync(sealed, { force: true }); }
   };
 
-  const due = !listSets(backups).some(set => day(set) === day(name));
-  await step('backup_expiry_failed', () => {
-    // A set leaves before it is seven days old, also when no new one can be taken. The next run may be an hour away.
-    const sets = listSets(backups), recent = sets.filter(set => now - takenAt(set) < DELETION_RETENTION_MS - 2 * HOUR_MS);
-    const keep = new Set(recent.slice(due ? 1 - KEPT_SETS : -KEPT_SETS));
-    for (const set of sets) if (!keep.has(set)) rmSync(join(backups, set), { recursive: true });
-  });
+  // One failure does not stop the rest; the run reports the first in the end.
+  let failure = null;
+  const attempt = async (code, work) => { try { await step(code, work); return true; } catch (error) { failure ??= error; return false; } };
+  const today = () => listSets(backups).find(set => day(set) === day(name)), due = !today();
   if (due) {
-    const bytes = ['', '-wal'].reduce((sum, suffix) => sum + (statSync(join(state, DATABASE + suffix), { throwIfNoEntry: false })?.size ?? 0), 0);
-    // For the copy and for its encrypted archive.
-    await needRoom(2 * bytes);
-    await step('backup_copy_failed', () => copyDatabase({ state, backups, name }));
+    await attempt('backup_copy_failed', () => {
+      // For the copy and for its encrypted archive.
+      needRoom(2 * ['', '-wal'].reduce((sum, suffix) => sum + (statSync(join(state, DATABASE + suffix), { throwIfNoEntry: false })?.size ?? 0), 0));
+      copyDatabase({ state, backups, name, clock, privateKey });
+    });
   }
 
-  // After the database: an earlier copy could lack a deletion that the copied database knows. Without a good journal the
-  // database copy is still kept and sent; the run fails in the end, and a later run adds the journal.
-  const newest = join(backups, listSets(backups).at(-1));
-  let journalFailure = null;
-  try {
-    await step('journal_copy_failed', () => {
-      copyJournal({ state, backups });
-      if (!existsSync(join(newest, JOURNAL))) addJournal(backups, newest);
-    });
-  } catch (error) { journalFailure = error; }
-  if (!existsSync(join(newest, SENT))) {
-    await needRoom(statSync(join(newest, DATABASE)).size);
-    await step('backup_upload_failed', () => send(newest, [DATABASE, JOURNAL].filter(file => existsSync(join(newest, file))), setObject(newest.slice(-name.length))));
-    writeFileSync(join(newest, SENT), '', { mode: 0o600 });
+  // After the database: an earlier copy could lack a deletion that the copied database knows. A database copy is kept and
+  // sent without a good journal too; a later run adds the journal.
+  const copied = await attempt('journal_copy_failed', () => copyJournal({ state, backups, clock, privateKey })), newest = today();
+  if (newest) {
+    const set = join(backups, newest);
+    if (copied && !existsSync(join(set, JOURNAL))) await attempt('journal_copy_failed', () => addJournal({ backups, name: newest, privateKey }));
+    if (!existsSync(join(set, SENT))) {
+      await attempt('backup_upload_failed', async () => {
+        needRoom(statSync(join(set, DATABASE)).size);
+        await send(set, [DATABASE, JOURNAL].filter(file => existsSync(join(set, file))), 'sets');
+        writeFileSync(join(set, SENT), '', { mode: 0o600 });
+      });
+    }
   }
-  if (journalFailure) throw journalFailure;
-  await step('journal_upload_failed', () => send(backups, [JOURNAL], `${JOURNAL}.tar.gz.age`));
-  return { event: 'backup', status: 'succeeded', set: newest.slice(-name.length), taken: due };
+  if (copied) await attempt('journal_upload_failed', () => send(join(backups, JOURNAL_DIRECTORY), [JOURNAL], 'journals'));
+  if (failure) throw failure;
+  return { event: 'backup', status: 'succeeded', set: newest, taken: due };
 }
 
-// Packs files and encrypts them to the owner's public key. The private key is never on the host.
+// Packs files and encrypts them to the owner's public key, whose private half is never on the host. Neither program gets
+// this one's environment, which holds the key of the bucket.
 export function createSeal({ recipient, age, tar = '/usr/bin/tar' }) {
+  const env = { PATH: '/usr/bin:/bin' };
   const ended = async child => { const [code] = await once(child, 'close'); if (code !== 0) throw new Error('A program ended with an error.'); };
   return async (directory, names, output) => {
     rmSync(output, { force: true });
-    const pack = spawn(tar, ['--format=ustar', '-C', directory, '-czf', '-', ...names], { stdio: ['ignore', 'pipe', 'ignore'] });
-    const encrypt = spawn(age, ['--encrypt', '--recipient', recipient, '--output', output], { stdio: ['pipe', 'ignore', 'ignore'] });
+    const pack = spawn(tar, ['--format=ustar', '-C', directory, '-czf', '-', ...names], { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    const encrypt = spawn(age, ['--encrypt', '--recipient', recipient, '--output', output], { env, stdio: ['pipe', 'ignore', 'ignore'] });
     await Promise.all([pipeline(pack.stdout, encrypt.stdin), ended(pack), ended(encrypt)]);
   };
 }
@@ -152,21 +167,26 @@ export function createPut({ endpoint, accessKeyId, secretAccessKey, request = fe
   };
 }
 
-export function backupSettings(env) {
+// `signingKey` is the text of the host's private key.
+export function backupSettings(env, signingKey) {
   const { JUSTUP_BACKUP_RECIPIENT: recipient, JUSTUP_BACKUP_ENDPOINT: endpoint, JUSTUP_BACKUP_ACCESS_KEY_ID: accessKeyId, JUSTUP_BACKUP_SECRET_ACCESS_KEY: secretAccessKey } = env;
-  if (!/^age1[a-z0-9]{58}$/u.test(recipient ?? '') || !/^https:\/\/[a-f0-9]{32}(?:\.eu)?\.r2\.cloudflarestorage\.com$/u.test(endpoint ?? '') || !accessKeyId || !secretAccessKey) {
-    throw Object.assign(new Error('Set the four JUSTUP_BACKUP settings.'), { code: 'invalid_settings' });
+  let privateKey = null;
+  try { privateKey = createPrivateKey(signingKey()); } catch { /* Reported below, without the reason: it could quote the file. */ }
+  if (!/^age1[a-z0-9]{58}$/u.test(recipient ?? '') || !/^https:\/\/[a-f0-9]{32}(?:\.eu)?\.r2\.cloudflarestorage\.com$/u.test(endpoint ?? '') || !accessKeyId || !secretAccessKey || privateKey?.asymmetricKeyType !== 'ed25519') {
+    throw Object.assign(new Error('Set the four JUSTUP_BACKUP settings and the signing key.'), { code: 'invalid_settings' });
   }
-  return { recipient, endpoint, accessKeyId, secretAccessKey };
+  return { recipient, storage: { endpoint, accessKeyId, secretAccessKey }, privateKey };
 }
 
 // The host starts this through the link to the active release; the program that encrypts is beside the runtime.
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const started = Date.now();
+  const connect = () => {
+    const { recipient, storage, privateKey } = backupSettings(process.env, () => readFileSync(join(process.env.CREDENTIALS_DIRECTORY, 'signing-key')));
+    return { seal: createSeal({ recipient, age: join(dirname(process.execPath), '../../age/bin/age') }), put: createPut(storage), privateKey };
+  };
   try {
-    const { recipient, ...storage } = backupSettings(process.env);
-    const done = await backUp({ seal: createSeal({ recipient, age: join(dirname(process.execPath), '../../age/bin/age') }), put: createPut(storage) });
-    console.log(JSON.stringify({ ...done, durationMs: Date.now() - started }));
+    console.log(JSON.stringify({ ...await backUp({ connect }), durationMs: Date.now() - started }));
   } catch (error) {
     console.error(JSON.stringify({ event: 'backup', status: 'failed', error: error.code ?? 'internal_error', durationMs: Date.now() - started }));
     process.exitCode = 1;
