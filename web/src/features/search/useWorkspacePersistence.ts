@@ -367,10 +367,11 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   }, [save, sendViewed, project, refreshOwnedDeletion]);
   // A sign-in moves the stored workspace into the account. A failed save does not stop it: the edits
   // that are not stored are returned, for the account's workspace to open with. An open conflict stops
-  // it, because only the reader can settle that.
+  // it, because only the reader can settle that. So does a search deletion without an answer: text written
+  // since may belong to a search that is gone, and reading again shows it for review.
   const flushBeforeSignIn = useCallback(async (signal: AbortSignal): Promise<SavedWorkspaceState | null> => {
     try { await flush(signal); }
-    catch (error) { if (signal.aborted || isAbortError(error) || heldConflict.current) throw error; }
+    catch (error) { if (signal.aborted || isAbortError(error) || heldConflict.current || unansweredDeletion.current) throw error; }
     return unsavedEdits(base.current, project());
   }, [flush, project]);
   const retry = () => {

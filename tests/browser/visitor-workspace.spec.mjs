@@ -212,6 +212,26 @@ test('unsaved text meets another unsent draft in the account: the reader chooses
   await page.locator('#keep-local-drafts').click();
   await expect.poll(() => member.read().state.drafts.new).toBe('Draft from the phone');
 });
+test('text written after a search deletion without an answer stops the sign-in until the reader has reviewed it', async ({ page }) => {
+  let deleted = false; const saved = { ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: {} } };
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': () => ({ items: deleted ? [] : [search()] }), 'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
+    'GET /visitor/workspace': () => deleted ? { ...empty(), revision: 2 } : saved,
+    'DELETE /visitor/searches/search-1': () => { deleted = true; return { abort: true }; },
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Remote library jobs');
+  const dialog = page.locator('#delete-search-dialog');
+  await page.locator('.search-tab .tab-remove').click(); await page.locator('#confirm-delete-search').click();
+  await expect(dialog.getByRole('alert')).not.toBeEmpty(); await dialog.getByRole('button', { name: 'Keep search' }).click();
+  await page.locator('#query').fill('Library jobs in Lugano');
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#auth-status')).toContainText('Reconnect the saved workspace before continuing.');
+  expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Close sign in' }).click(); await expect(page.locator('#query')).toHaveValue('Library jobs in Lugano');
+  await page.locator('#retry-workspace').click();
+  await expect(page.locator('#deleted-search-drafts')).toContainText('Library jobs in Lugano');
+});
+
 // Two saved searches, each with a stored draft. Only the first one is edited here.
 const garden = { ...search(1, 'Garden jobs'), id: 'search-2', title: 'Garden desk' };
 const twoDrafts = () => stored({ ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: { 'search-1': 'Library draft', 'search-2': 'Garden draft' } } });
