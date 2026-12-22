@@ -1,6 +1,7 @@
 // The offer to reload an open page of another release, and the reader's text before it.
 import { expect, test } from '@playwright/test';
 import { completed, job, mockApi, search, session } from './api-fixture.mjs';
+import { fullCompanyReport } from './company-report-fixture.mjs';
 const OLD = 'a'.repeat(40), NEW = 'b'.repeat(40), notice = page => page.locator('#release-notice'), reload = page => notice(page).getByRole('button', { name: 'Reload' });
 const sentence = 'Justup was updated while this page was open, so please reload it.', updated = 'Justup was updated while this page was open.';
 const copy = `${updated} The text below may not be saved. Copy it before you reload.`, lost = 'Text or choices that are not saved may be lost when you reload.';
@@ -8,7 +9,7 @@ const kept = scope => scope.getByRole('textbox', { name: 'Your unsaved text' });
 // A page of commit OLD whose results come from commit NEW. `results` and `site` may change while it is open.
 async function open(page, handlers = {}) {
   const state = { results: {}, site: NEW, documents: 0 };
-  await page.route('/', async route => {
+  await page.route(url => ['/', '/companies/library'].includes(url.pathname), async route => {
     const response = await route.fetch(); state.documents++;
     await route.fulfill({ response, body: (await response.text()).replace('</head>', `<meta name="justup-source" content="${OLD}"></head>`) });
   });
@@ -117,6 +118,24 @@ for (const stored of [true, false]) test(`opened positions that could not be sto
   if (stored) { await expect.poll(() => state.documents).toBe(2); expect(kept.size).toBe(7); return; }
   await expect(notice(page)).toContainText(`${updated} ${lost}`); expect(state.documents).toBe(1);
   await reload(page).click(); await expect.poll(() => state.documents).toBe(2);
+});
+for (const drafted of [false, true]) test(`a position opened without a workspace ${drafted ? 'is stored with the first draft before the reload' : 'does not hold the reload'}`, async ({ page, context }) => {
+  let readable = false; const guest = session({ user: null, visitor: null, capabilities: { search: true, visitorSearch: true, viewed: true } });
+  await context.route('https://employer.test/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
+  const { state, calls } = await open(page, { 'GET /session': guest, 'GET /companies/library/report': fullCompanyReport('library'),
+    'GET /companies/library/positions': () => readable ? { items: [{ ...job(1), firstObserved: '2026-10-29T08:00:00.000Z' }], continuation: { state: 'exhausted', cursor: null } } : { headers: { 'X-Justup-Release': NEW }, body: {} } });
+  await page.goto('/companies/library#positions'); await expect(notice(page)).toContainText(sentence);
+  readable = true; await page.locator('#positions').getByRole('button', { name: 'Try again' }).click();
+  const row = page.locator('#positions [data-job="job-1"]'), opened = page.waitForEvent('popup');
+  await row.locator('.posting-link').click(); await (await opened).close(); await page.bringToFront(); await expect(row).toHaveClass(/viewed/);
+  const sent = () => calls.filter(call => ['POST /visitor/viewed', 'PATCH /visitor/workspace'].includes(call.key)).map(call => call.body.jobId ?? call.body.drafts.new);
+  expect(sent()).toEqual([]);
+  if (drafted) {
+    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Positions', exact: true }).click();
+    await page.locator('#query').fill('Nurse in Bern');
+  }
+  await reload(page).click(); await expect.poll(() => state.documents).toBe(2);
+  expect(sent()).toEqual(drafted ? ['Nurse in Bern', 'job-1'] : []);
 });
 test('at phone width the notice covers neither the control in focus nor the end of a dialog', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
