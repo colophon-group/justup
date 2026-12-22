@@ -3,7 +3,8 @@ import { expect, test } from '@playwright/test';
 import { mockApi, session } from './api-fixture.mjs';
 import { answerPersonCheck, PERSON_TOKEN, requestSignInCode } from './sign-in.mjs';
 
-const visitor = (required, locale) => session({ user: null, policies: { ...session().policies, locale, reviewedLocale: locale }, authentication: { ...session().authentication, personCheck: { siteKey: '1x00000000000000000000AA', action: 'sign_in_code', required } } });
+const links = locale => { const suffix = locale === 'en' ? '' : `.${locale}`; return { privacyUrl: `/privacy${suffix}.html`, usageUrl: `/usage${suffix}.html` }; };
+const visitor = (required, locale) => session({ user: null, policies: { ...session().policies, locale, reviewedLocale: locale, ...links(locale) }, authentication: { ...session().authentication, personCheck: { siteKey: '1x00000000000000000000AA', action: 'sign_in_code', required } } });
 const requests = calls => calls.filter(call => call.key === 'POST /auth/code').map(call => call.body.personCheck);
 const refusal = (code, message, httpStatus = 403) => ({ httpStatus, body: { error: { code, message } } });
 const open = async (page, { required = true, outcome = 'pass', locale = 'en', handlers = {} } = {}) => {

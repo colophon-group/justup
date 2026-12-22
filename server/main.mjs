@@ -151,7 +151,7 @@ export function configFromEnv(env = process.env) {
     dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
     allowInsecureLocalhost: booleanEnv(env, 'ALLOW_LOCAL_HTTP'),
     sessionTtlMs: integerEnv(env, 'SESSION_TTL_MS'), signInCodeKey: runtimeEnv(env, 'SIGN_IN_CODE_KEY'),
-    personCheck: personCheckFromEnv(env, { allowTestKeys: booleanEnv(env, 'ALLOW_LOCAL_HTTP') }),
+    personCheck: personCheckFromEnv(env, { allowTestKeys: booleanEnv(env, 'ALLOW_LOCAL_HTTP'), required: booleanEnv(env, 'POLICIES_REVIEWED') }),
     privacyUrl: runtimeEnv(env, 'PRIVACY_URL'), usageUrl: runtimeEnv(env, 'USAGE_URL'), policyVersion: runtimeEnv(env, 'POLICY_VERSION'),
     policiesReviewed: booleanEnv(env, 'POLICIES_REVIEWED'),
     policyLocales: policyJson(runtimeEnv(env,'POLICY_LOCALES')), policyFallbacks: policyJson(runtimeEnv(env,'POLICY_FALLBACKS')),

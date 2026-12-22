@@ -17,9 +17,13 @@ export const isTestKey = value => TEST_KEY.test(value);
 export const TEST_PERSON_CHECK = Object.freeze({ siteKey: '1x00000000000000000000AA', secretKey: '1x0000000000000000000000000000000AA' });
 export const TEST_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
 
-export function personCheckFromEnv(env, { allowTestKeys = false } = {}) {
+// `required` is true while sign-in is open. A closed site may start before its keys exist.
+export function personCheckFromEnv(env, { allowTestKeys = false, required = false } = {}) {
   const siteKey = env.TURNSTILE_SITE_KEY, secretKey = env.TURNSTILE_SECRET_KEY;
-  if (siteKey === undefined && secretKey === undefined) return undefined;
+  if (siteKey === undefined && secretKey === undefined) {
+    if (required) throw new TypeError('Invalid runtime configuration: TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are required while JUSTUP_POLICIES_REVIEWED opens sign-in.');
+    return undefined;
+  }
   for (const [name, value] of Object.entries({ TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET_KEY: secretKey })) {
     if (typeof value !== 'string' || !/^[\x21-\x7e]{20,512}$/.test(value)) throw new TypeError(`Invalid runtime configuration: ${name}.`);
     if (!allowTestKeys && isTestKey(value)) throw new TypeError(`Invalid runtime configuration: ${name} is a test key, which lets everyone through.`);

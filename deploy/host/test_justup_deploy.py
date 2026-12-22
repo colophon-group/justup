@@ -239,7 +239,14 @@ class DeployTest(unittest.TestCase):
         runner = json.loads(CONFIG["runner.json"])
         without = lambda section, key: {**CONFIG, "runner.json": json.dumps({**runner, section: {name: value for name, value in runner[section].items() if name != key}}).encode()}
         edited = lambda **change: {**CONFIG, "runner.json": json.dumps({**runner, **change}).encode()}
+        def edited_api(reviewed, *absent):
+            lines = CONFIG["api.env"].decode().replace("JUSTUP_POLICIES_REVIEWED=true", f"JUSTUP_POLICIES_REVIEWED={reviewed}").splitlines()
+            return {**CONFIG, "api.env": "\n".join(line for line in lines if line.partition("=")[0] not in absent).encode()}
+
         cases = {
+            ": TURNSTILE_SITE_KEY is missing in api.env, TURNSTILE_SECRET_KEY is missing in api.env$": edited_api("true", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"),
+            ": TURNSTILE_SITE_KEY is missing in api.env$": edited_api("false", "TURNSTILE_SITE_KEY"),
+            ": TURNSTILE_SECRET_KEY is missing in api.env$": edited_api("false", "TURNSTILE_SECRET_KEY"),
             ": JUSTUP_CSRF_SECRET is missing in api.env$": replaced("api.env", "JUSTUP_CSRF_SECRET=", "# "),
             "JUSTUP_CSRF_SECRT is not a setting of api.env, JUSTUP_CSRF_SECRET is missing": replaced("api.env", "JUSTUP_CSRF_SECRET=", "JUSTUP_CSRF_SECRT="),
             "TUNNEL_TOKEN is missing in tunnel.env": {**CONFIG, "tunnel.env": b"TUNNEL_TOKEN=\n"},
@@ -259,6 +266,8 @@ class DeployTest(unittest.TestCase):
             self.assertFalse([secret for secret in secrets if secret in str(caught.exception)])
         self.assertEqual(self.slots(), slots)
         self.assertEqual([command for command in self.commands if command[0] == "systemctl"], [])
+        # While sign-in is closed, the keys of its person check may be missing.
+        self.deploy(1, config=edited_api("false", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"))
 
     def test_what_is_off_needs_no_settings(self):
         self.install()

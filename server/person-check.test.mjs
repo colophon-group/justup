@@ -60,10 +60,14 @@ test('without keys the start is reported and an unknown browser is refused', asy
   await s.admit(undefined, s.check.known.issue('reader@example.test').token);
 });
 
-test('the environment gives both keys or none, and test keys only to a local run', () => {
+test('the environment gives both keys, or none while sign-in is closed, and test keys only to a local run', () => {
   const site = 'example-site-key-value', secret = 'example-secret-key-value', read = env => configFromEnv({ JUSTUP_TRUSTED_INGRESS_SECRET: 'A'.repeat(43), ...env }).personCheck;
   assert.equal(read({}), undefined); assert.deepEqual(read({ TURNSTILE_SITE_KEY: site, TURNSTILE_SECRET_KEY: secret }), { siteKey: site, secretKey: secret });
   for (const env of [{ TURNSTILE_SITE_KEY: site }, { TURNSTILE_SECRET_KEY: secret }, { TURNSTILE_SITE_KEY: site, TURNSTILE_SECRET_KEY: '' }]) assert.throws(() => read(env), /TURNSTILE_/);
+  const open = { JUSTUP_POLICIES_REVIEWED: 'true', JUSTUP_POLICY_LOCALES: '{}' };
+  assert.equal(read({ JUSTUP_POLICIES_REVIEWED: 'false' }), undefined); assert.throws(() => read(open), /TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are required/);
+  assert.deepEqual(read({ ...open, TURNSTILE_SITE_KEY: site, TURNSTILE_SECRET_KEY: secret }), { siteKey: site, secretKey: secret });
+  for (const env of [{ TURNSTILE_SITE_KEY: site }, { TURNSTILE_SECRET_KEY: secret }]) assert.throws(() => read({ ...open, ...env }), /TURNSTILE_/);
   const keys = { TURNSTILE_SITE_KEY: TEST_PERSON_CHECK.siteKey, TURNSTILE_SECRET_KEY: TEST_PERSON_CHECK.secretKey };
   assert.throws(() => read(keys), /test key/); assert.throws(() => read({ ...keys, TURNSTILE_SITE_KEY: site }), error => /TURNSTILE_SECRET_KEY is a test key/.test(error.message) && !error.message.includes(keys.TURNSTILE_SECRET_KEY));
   assert.deepEqual(read({ ...keys, JUSTUP_ALLOW_LOCAL_HTTP: 'true' }), TEST_PERSON_CHECK);

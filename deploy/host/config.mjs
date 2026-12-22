@@ -46,16 +46,19 @@ function written({ file, path }, values) {
   const toggle = SETTINGS.find(setting => setting.in.includes(`${RUNNER}:${path.split('.')[0]}.enabled`));
   return !toggle || on(values, toggle.name);
 }
+// Whether a setting that others depend on asks for them: a switch when it is on, any other one when it is given.
+const asks = (values, name) => byName.get(name).type === 'boolean' ? on(values, name) : values.has(name);
 const used = (setting, values) => !setting.when || setting.when.some(name => on(values, name));
 
 // Problems that need no server code: what is missing, malformed or contradictory. Each names its setting, never a value.
 function settingProblems(values) {
   const problems = [];
   for (const setting of SETTINGS) {
-    const { name, type, pattern, when, needs, about, fallback } = setting, value = values.get(name);
+    const { name, type, pattern, when, neededBy = when, needs, about, fallback } = setting, value = values.get(name);
     if (!used(setting, values)) continue;
     if (value === undefined) {
-      if (fallback === undefined) problems.push(`${name} is missing${when ? `, and ${when.filter(other => on(values, other)).join(' and ')} is on` : ''}: ${about}`);
+      const asking = neededBy?.filter(other => asks(values, other));
+      if (fallback === undefined && asking?.length !== 0) problems.push(`${name} is missing${asking ? `, and ${asking.join(' and ')} ${asking.length > 1 ? 'need' : 'needs'} it` : ''}: ${about}`);
       continue;
     }
     // The service manager and justup-deploy read one plain line per setting, without quotes or escapes.
@@ -171,7 +174,8 @@ function report(values) {
   const names = test => SETTINGS.filter(test).map(({ name }) => name);
   const given = setting => values.has(setting.name);
   return { noticesApproved: on(values, 'JUSTUP_POLICIES_REVIEWED'), given: names(setting => given(setting) && used(setting, values)),
-    default: names(setting => !given(setting) && used(setting, values)), notUsed: names(setting => given(setting) && !used(setting, values)) };
+    default: names(setting => !given(setting) && setting.fallback !== undefined && used(setting, values)),
+    missingToOpen: names(setting => !given(setting) && setting.neededBy?.includes('JUSTUP_POLICIES_REVIEWED')), notUsed: names(setting => given(setting) && !used(setting, values)) };
 }
 
 export async function writeConfig(releaseDirectory, output, { env = process.env, commit, qualify = assertJevQualified } = {}) {

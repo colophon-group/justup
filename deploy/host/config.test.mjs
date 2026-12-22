@@ -141,7 +141,18 @@ test('an incomplete set names every missing setting and writes nothing', async (
     assert.deepEqual(await missing(without(FULL, name)), [name]);
     assert.deepEqual(await missing({ ...FULL, [name]: '' }), [name]);
   }
-  assert.deepEqual(await missing({}), SETTINGS.filter(({ fallback, when }) => fallback === undefined && !when).map(({ name }) => name));
+  assert.deepEqual(await missing({}), SETTINGS.filter(({ fallback, when, neededBy }) => fallback === undefined && !when && !neededBy).map(({ name }) => name));
+});
+
+test('the keys of the person check can wait while sign-in is closed, and one alone is refused', async () => {
+  const keys = ['TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY'], closed = { ...FULL, JUSTUP_POLICIES_REVIEWED: 'false' };
+  const { directory, report } = await write(without(closed, ...keys));
+  assert.deepEqual([report.noticesApproved, report.missingToOpen], [false, keys]); for (const key of keys) assert.ok(!report.default.includes(key));
+  assert.deepEqual((await checkConfig(release, directory, options)).missingToOpen, keys);
+  assert.deepEqual((await write(closed)).report.missingToOpen, []);
+  const refusals = async env => (await problemsOf(writeConfig(release, await place(), { env, ...options }))).map(problem => problem.split(':')[0]);
+  assert.deepEqual(await refusals(without(FULL, ...keys)), keys.map(key => `${key} is missing, and JUSTUP_POLICIES_REVIEWED needs it`));
+  for (const [key, other] of [keys, keys.toReversed()]) assert.deepEqual(await refusals(without(closed, key)), [`${key} is missing, and ${other} needs it`]);
 });
 
 test('a contradictory, unknown or malformed setting is refused by name', async () => {

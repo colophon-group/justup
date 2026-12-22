@@ -11,6 +11,7 @@
 // on        What an enabled switch writes into runner.json, instead of true. A disabled one writes nothing.
 // fallback  What applies when it is not given. An entry without one is required.
 // when      The switches that make it required and used, if any of them is true.
+// neededBy  Other settings that make it required: a switch that is true, any other one that is given. It is used in any case.
 // needs     Another switch that must be true for this one to be true.
 // group     Settings of one group depend on each other. config.mjs tries them together.
 // pattern   The form of a valid value.
@@ -46,8 +47,8 @@ export const SETTINGS = [
   { name: 'JUSTUP_MAIL_MAX_MONTHLY', in: ['runner.json:signInMail.maxMonthly'], type: 'integer', group: 'mail limits', example: '3000', about: 'The mails a month that the Resend plan allows.' },
   { name: 'JUSTUP_MAIL_ALERT_RESERVE_DAILY', in: ['runner.json:signInMail.alertReserveDaily'], type: 'integer', group: 'mail limits', example: '10', about: 'How many mails of a day are kept for operator alerts.' },
   { name: 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY', in: ['runner.json:signInMail.alertReserveMonthly'], type: 'integer', group: 'mail limits', example: '300', about: 'How many mails of a month are kept for operator alerts.' },
-  { name: 'TURNSTILE_SITE_KEY', in: ['api.env'], pattern: TURNSTILE_KEY, example: 'example-turnstile-site-key', about: 'The public key of the Turnstile widget that checks that a person asks for a sign-in code ([check](../../docs/auth.md#check-that-a-person-asks)).' },
-  { name: 'TURNSTILE_SECRET_KEY', in: ['api.env'], secret: true, pattern: TURNSTILE_KEY, example: 'example-turnstile-secret-key', about: 'The secret key of the same widget.' },
+  { name: 'TURNSTILE_SITE_KEY', in: ['api.env'], neededBy: ['JUSTUP_POLICIES_REVIEWED', 'TURNSTILE_SECRET_KEY'], pattern: TURNSTILE_KEY, example: 'example-turnstile-site-key', about: 'The public key of the Turnstile widget that checks that a person asks for a sign-in code ([check](../../docs/auth.md#check-that-a-person-asks)).' },
+  { name: 'TURNSTILE_SECRET_KEY', in: ['api.env'], secret: true, neededBy: ['JUSTUP_POLICIES_REVIEWED', 'TURNSTILE_SITE_KEY'], pattern: TURNSTILE_KEY, example: 'example-turnstile-secret-key', about: 'The secret key of the same widget.' },
   // Billing
   { name: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', in: ['api.env', 'runner.json:stripeBilling.enabled'], type: 'boolean', example: 'true', about: 'Whether Stripe test billing is on.' },
   { name: 'JUSTUP_STRIPE_TEST_ACCOUNT_ID', in: ['api.env', 'runner.json:stripeBilling.accountId'], when: STRIPE, pattern: /^acct_[A-Za-z0-9]{1,128}$/u, example: 'acct_example', about: 'The Stripe account (`acct_…`).' },
@@ -110,11 +111,11 @@ export const placesOf = setting => setting.in.map(place => { const [file, path] 
 export const FILES = [...new Set(SETTINGS.flatMap(setting => placesOf(setting).map(({ file }) => file)))];
 
 // What justup-deploy needs to tell whether a configuration names every setting, and only settings, of this release.
-export const shippedSettings = () => ({ runner: RUNNER_BASE, settings: SETTINGS.map(({ name, in: places, type, fallback, when }) =>
-  ({ name, in: places, switch: type === 'boolean', required: fallback === undefined, ...(when ? { when } : {}) })) });
+export const shippedSettings = () => ({ runner: RUNNER_BASE, settings: SETTINGS.map(({ name, in: places, type, fallback, when, neededBy = when }) =>
+  ({ name, in: places, switch: type === 'boolean', required: fallback === undefined, ...(neededBy ? { when: neededBy } : {}) })) });
 
 export function settingsGuide() {
-  const needed = ({ fallback, when }) => fallback !== undefined ? `No: ${fallback}` : when ? `With ${when.map(name => `\`${name}\``).join(' or ')}` : 'Yes';
+  const needed = ({ fallback, when, neededBy = when }) => fallback !== undefined ? `No: ${fallback}` : neededBy ? `With ${neededBy.map(name => `\`${name}\``).join(' or ')}` : 'Yes';
   const rows = SETTINGS.map(setting => `| \`${setting.name}\` | ${FILES.filter(file => placesOf(setting).some(place => place.file === file)).join(', ')} | ${needed(setting)} | ${setting.secret ? 'Secret' : ''} | ${setting.about} |`);
   return `---
 summary: Every setting of a host, the files it goes to, and whether it is required or secret.

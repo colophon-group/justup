@@ -170,8 +170,8 @@ node deploy/host/config.mjs write release <private-directory>/config
    that are not approved in every language. It writes nothing when anything is wrong. Delete the directory if `write`
    is killed: it may be incomplete.
 
-The report names the settings that were given, left at their default, or not used because their switch is off, never a
-value. The directory has mode 0700 and the files 0600; `justup-deploy` stores them as root, and only `runner.json` can
+The report names the settings that were given, left at their default, not used because their switch is off, or still
+missing before sign-in can open (`missingToOpen`), never a value. The directory has mode 0700 and the files 0600; `justup-deploy` stores them as root, and only `runner.json` can
 be read by its service. `check` in place of `write` repeats all of this for existing files, also after a new release:
 
 ```sh
@@ -244,7 +244,9 @@ ssh justup-deploy@<host> rollback
 
 1. Read and approve the notices of the release, and set `JUSTUP_NOTICES_SHA256`.
 2. Write two configurations into two directories. They differ only in `JUSTUP_POLICIES_REVIEWED`: `false` in the
-   closed one, `true` in the open one.
+   closed one, `true` in the open one. The closed one can be written, and the API starts with it, before
+   `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` exist; each start then logs one `person_check_unavailable` line. The
+   open one needs both, and one key alone is always refused.
 3. Deploy the release with the closed configuration, then the [site](../frontend/README.md) of the same release. The
    API answers, and sign-in and search stay closed.
 4. Check on the site that it serves the approved notices in all five languages.
