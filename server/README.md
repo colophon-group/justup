@@ -138,3 +138,5 @@ Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUS
 Durable product tables use `justup_*`, `auth_*`, `access_*` and `hiring_wire_*` names ([schema](../docs/schema.md)). Independent snapshot/search/heartbeat/source/ledger wire formats remain version 1.
 
 `stripe-billing.mjs` owns private test checkout/portal/reconciliation operations and queue-confirmed billing termination before local account deletion. Its account foreign keys use `ON DELETE RESTRICT`, preventing an older/unaware API from erasing owner evidence and orphaning renewal. The adjacent suite covers real SQLite/auth/HTTP/task boundaries with fake providers; `stripe-billing-protocol.mjs` owns pure approved-price, hosted-URL, paid-service and termination-proof projections. No provider IDs or hosted URLs enter generic task output or logs. See [account billing](../docs/account-billing.md).
+
+`plus-catalogue.mjs` defines what Justup sells and the Stripe objects that needs; `stripe-request.mjs` sends bounded requests for one Stripe mode and account. The [catalogue command](../deploy/stripe/README.md) uses both.
