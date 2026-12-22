@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createConfiguredApplication, prepareRestoredDatabase } from './main.mjs';
 import { DELETION_RETENTION_MS, deletionJournalPath, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createApiServices } from './composition.mjs';
+import { createMaintenance } from './maintenance.mjs';
 import { openStore } from './store.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, SIGN_IN_CONFIG, signInWithCode } from './sign-in-test-helper.mjs';
@@ -128,6 +129,19 @@ test('entry times never run backwards and a clock that had jumped forward is rep
   store.transaction(() => journal.record('search', 'later'));
   assert.deepEqual(files.lines(), [{ at: AT + 3_600_000, kind: 'search', id: 'later' }]);
   assert.deepEqual(events, [{ event: 'deletion_journal_clock_behind', aheadMs: 3_600_000 }]);
+});
+
+test('another process holding the write lock does not make the journal unusable', async t => {
+  const files = storage(t), events = [], report = event => events.push(event), store = openStore(files.dbPath); t.after(() => store.close());
+  const runner = new DatabaseSync(files.dbPath); t.after(() => runner.close());
+  const journal = openDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT, report });
+  // The other steps only read, so the journal is the one step that meets the lock.
+  const maintenance = createMaintenance({ db: store.db, journal, report, now: () => AT, services: [], auth: { cleanup() { store.db.prepare('SELECT count(*) FROM sqlite_schema').get(); } } });
+  assert.equal(maintenance.run(), 60_000);
+  runner.exec('BEGIN IMMEDIATE'); assert.equal(maintenance.run(), 5_000, 'tried again soon');
+  assert.equal(journal.ok(), true); assert.equal(maintenance.state().ok, true); assert.equal(maintenance.accountsClean(), true);
+  runner.exec('ROLLBACK'); assert.equal(maintenance.run(), 60_000);
+  rmSync(files.journalPath); maintenance.run(); assert.equal(journal.ok(), false, 'a missing journal is still shown'); assert.deepEqual(events.map(event => event.event), ['deletion_journal_failed']);
 });
 
 // Every journal line whose text matches is cut in half, as on a full disk.
@@ -254,6 +268,41 @@ test('an in-memory application keeps no journal', async t => {
   const f = await start(t, { dbPath: ':memory:' }), owner = await f.register('reader');
   assert.deepEqual(await f.app.auth.deleteAccount(owner.token), { deleted: true });
   assert.equal(existsSync('deletion-journal.jsonl'), false);
+});
+
+// The names of the database files that hold `text`, deleted or not.
+const holding = (files, text) => ['', '-wal'].filter(suffix => readFileSync(files.dbPath + suffix).includes(text)).map(suffix => suffix || 'database');
+const timeoutOf = db => db.prepare('PRAGMA busy_timeout').get().timeout;
+
+test('a minute after a deletion its text is in neither the database file nor the log', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const files = storage(t), f = await start(t, files), { account, token } = await f.register('synthetic-leaver');
+  // A long text also fills pages of its own, which the deletion frees.
+  for (const [id, text] of [['short', 'Synthetic private draft'], ['long', 'Synthetic private essay '.repeat(1000)]]) f.db.prepare('INSERT INTO justup_recovered_drafts VALUES(?,?,?,?)').run(id, account.id, text, AT);
+  t.mock.timers.tick(60_000);
+  for (const text of ['synthetic-leaver', 'Synthetic private draft', 'Synthetic private essay']) assert.deepEqual(holding(files, text), ['database'], text);
+  await f.app.auth.deleteAccount(token);
+  // Deletions that wait for billing are finished in the same maintenance; one that fails does not stop the cut.
+  f.app.services.push({ terminatedAccounts() { throw new Error('synthetic failure'); } }, { terminatedAccounts: () => ['unknown-account'] });
+  t.mock.timers.tick(60_000);
+  for (const text of ['synthetic-leaver', 'Synthetic private draft', 'Synthetic private essay']) assert.deepEqual(holding(files, text), [], text);
+});
+
+test('a reader in the way delays the cut without a wait, and after an hour the operator is told', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = AT; const files = storage(t), events = [], f = await start(t, files, { now: () => clock, report: event => events.push(event) }), { token } = await f.register('synthetic-leaver');
+  const minutes = count => { for (let i = 0; i < count; i++) { clock += 60_000; t.mock.timers.tick(60_000); } };
+  const other = new DatabaseSync(files.dbPath); t.after(() => other.close());
+  other.exec('BEGIN'); other.prepare('SELECT count(*) FROM auth_accounts').get();
+  await f.app.auth.deleteAccount(token);
+  const began = performance.now(); minutes(1); assert.ok(performance.now() - began < 2500, 'half of the five seconds that a write waits');
+  assert.equal(timeoutOf(f.db), 5000); assert.deepEqual(holding(files, 'synthetic-leaver').includes('-wal'), true);
+  minutes(59); assert.deepEqual(events, []);
+  minutes(30); assert.deepEqual(events, [{ event: 'database_log_not_cut', since: new Date(AT + 60_000).toISOString(), reason: 'busy' }]);
+  other.exec('COMMIT'); minutes(2);
+  assert.deepEqual(events.slice(1), [{ event: 'database_log_cut' }]); assert.deepEqual(holding(files, 'synthetic-leaver'), []);
+  // An error, here an open transaction of the same connection, is named and leaves the timeout as it was too.
+  f.db.exec('BEGIN IMMEDIATE'); assert.equal(f.app.store.truncateLog(), 'sqlite_6'); assert.equal(timeoutOf(f.db), 5000); f.db.exec('ROLLBACK');
 });
 
 // An account made by code over HTTP, and the browser that owns it.

@@ -264,7 +264,7 @@ test('a pending company task resumes after polling failure without a duplicate s
 });
 
 test('editing a warned query invalidates its old confirmation action', async ({ page }) => {
-  await mockApi(page, { ...saved, 'PATCH /searches/search-1': { search: search(), task: task('warning-task') }, 'GET /tasks/warning-task': task('warning-task', 'warning', { proposal: proposal({ message: 'Cannot check this.' }) }) });
+  await mockApi(page, { ...saved, 'PATCH /searches/search-1': { search: search(), task: task('warning-task') }, 'GET /tasks/warning-task': task('warning-task', 'warning', { proposal: proposal({ query: 'Warned request', message: 'Cannot check this.' }) }) });
   await page.goto('/');
   await expect(page.locator('[data-job]')).toHaveCount(1);
   await submit(page, 'Warned request');
@@ -399,7 +399,8 @@ test('settings can open deletion confirmation and Escape restores a useful accou
   await mockApi(page); await page.goto('/');
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await expect(page.locator('#settings-dialog')).toBeVisible(); await capture(page, 'desktop-settings');
   await page.getByRole('button', { name: 'Delete account', exact: true }).click();
-  await expect(page.locator('#delete-account-dialog')).toBeVisible(); await expect(page.locator('#settings-dialog')).not.toBeVisible(); await capture(page, 'desktop-delete-confirmation');
+  await expect(page.locator('#delete-account-dialog')).toBeVisible(); await expect(page.locator('#settings-dialog')).not.toBeVisible();
+  await expect(page.locator('#delete-account-dialog .dialog-actions').getByRole('button', { name: 'Keep account' })).toBeFocused(); await capture(page, 'desktop-delete-confirmation');
   await page.keyboard.press('Escape'); await expect(page.locator('#delete-account-dialog')).not.toBeVisible(); await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeFocused();
 });
 

@@ -150,5 +150,6 @@ test('complete customer and live subscription lists follow every page and refuse
   assert.deepEqual((await client.everyLiveSubscription()).map(value=>value.id),['sub_A']);
   assert.deepEqual((await client.everyOpenCheckout()).map(value=>value.id),['cs_test_A','cs_test_B']);
   assert.equal(requests.at(-1),'checkout/sessions?status=open&limit=100&starting_after=cs_test_A');
+  assert.equal((await client.listLiveSubscriptions('cus_A')).data.length,1);
   stuck=true;await assert.rejects(client.everyCustomer(),{code:'provider_unavailable'});
 });

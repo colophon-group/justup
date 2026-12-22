@@ -1,6 +1,8 @@
-// The health rules against synthetic answers; no network.
+// The health rules against synthetic answers and an API started here; no outside network.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createApplication } from '../../server/main.mjs';
+import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { describeHealth, readHealth } from './health.mjs';
 
 const now = Date.parse('2026-01-01T12:00:00Z');
@@ -53,4 +55,16 @@ test('an API without any sweep or readiness names each problem', async () => {
 test('an answer that is not from the API is an error', async () => {
   for (const body of [{ error: {} }, null]) await assert.rejects(check(body, 503), { code: 'not_from_api', message: /not from the Justup API/u });
   await assert.rejects(check({}, 404), /answered with 404/u);
+});
+
+test('the reader understands the answer of the real API, also while maintenance fails and a provider is off', async t => {
+  for (const failing of [false, true]) {
+    const application = await createApplication({ config: { allowedOrigin: 'https://preview.example' }, authFactory: () => ({ session: () => null, cleanup() {} }),
+      serviceFactories: [() => ({ name: 'searches', cleanup() { if (failing) throw new Error('synthetic damage'); } })] });
+    await new Promise(resolve => application.server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => { application.server.closeAllConnections(); await application.close(); });
+    if (failing) createSpendLedger({ db: application.store.db }).halt('anthropic', 'provider_limit');
+    const { ready, paused, acceptedAt, journalOk, maintenanceOk, spendOk } = await readHealth(`http://127.0.0.1:${application.server.address().port}`);
+    assert.deepEqual({ ready, paused, acceptedAt, journalOk, maintenanceOk, spendOk }, { ready: true, paused: true, acceptedAt: null, journalOk: true, maintenanceOk: !failing, spendOk: !failing });
+  }
 });

@@ -3,7 +3,7 @@
 import {lstatSync,readSync,realpathSync} from 'node:fs';
 import {dirname,isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {DatabaseSync} from 'node:sqlite';
+import {connectDatabase} from '../../server/database.mjs';
 import {assertCurrentSchema} from '../../server/schema.mjs';
 import {canonicalCompanyId} from '../../server/company-identities.mjs';
 import {createAccessReader} from '../../server/entitlements.mjs';
@@ -18,8 +18,10 @@ function protectedFile(path,modes,{optional=false,shared=false}={}) {
   return metadata;
 }
 function command(args) {
-  if(args[0]==='pending'&&(args.length===1||args.length===3&&args[1]==='--limit'&&/^[1-9]\d?$/.test(args[2])))return {kind:'pending',limit:args.length===1?20:Number(args[2])};
-  if (args[0]==='apply-monitoring' && args.length===1) return {kind:'apply-monitoring'};
+  if(['pending','published'].includes(args[0])&&(args.length===1||args.length===3&&args[1]==='--limit'&&/^[1-9]\d?$/.test(args[2])))return {kind:args[0],limit:args.length===1?20:Number(args[2])};
+  if (args[0]==='published' && args.length===3 && args[1]==='--company' && validMonitoringCompanyId(args[2])) return {kind:'published',catalogueId:args[2]};
+  if (args[0]==='record-monitoring' && args.length===3 && args.slice(1).every(validMonitoringCompanyId)) return {kind:'record-monitoring',companyId:args[1],sourceCompanyId:args[2]};
+  if (args[0]==='make-private' && args.length===4 && args.slice(1,3).every(validMonitoringCompanyId) && /^[1-9]\d{0,8}$/.test(args[3])) return {kind:'make-private',companyId:args[1],sourceCompanyId:args[2],expectedRevision:Number(args[3])};
   if (args[0]==='monitoring-requests' && args[1]==='--company' && validMonitoringCompanyId(args[2])
       && (args.length===3 || args.length===5 && args[3]==='--after-request'
         && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(args[4]))) {
@@ -40,8 +42,9 @@ function monitoringInput() {
 }
 export function companySetupCommand({env=process.env,args=process.argv.slice(2),now=Date.now,stdin=monitoringInput}={}) {
   const input=command(args),path=env.JUSTUP_DB_PATH;
-  const readOnly = ['pending','monitoring-requests'].includes(input.kind);
-  const approval = input.kind === 'apply-monitoring' ? readMonitoringApproval(stdin(), now()) : null;
+  const readOnly = ['pending','published','monitoring-requests'].includes(input.kind);
+  const approval = input.kind === 'record-monitoring' ? readMonitoringApproval(stdin(), now()) : null;
+  if (approval && (approval.companyId !== input.companyId || approval.sourceCompanyId !== input.sourceCompanyId)) throw Object.assign(new Error('The approval is for another company.'),{code:'approval_mismatch'});
   if(typeof path!=='string'||!isAbsolute(path)||![undefined,'true','false'].includes(env.JUSTUP_SHARED_STATE))unavailable();
   const shared=env.JUSTUP_SHARED_STATE==='true',directory=dirname(path),parent=lstatSync(directory),fileMode=shared?0o660:0o600;
   if(realpathSync(directory)!==directory||!parent.isDirectory()||(parent.mode&0o7777)!==(shared?0o2770:0o700)
@@ -50,17 +53,22 @@ export function companySetupCommand({env=process.env,args=process.argv.slice(2),
   for(const suffix of ['-wal','-shm'])protectedFile(path+suffix,[fileMode],{shared,optional:true});
   const priorUmask=process.umask(shared?0o007:0o077);let db;
   try {
-    db=new DatabaseSync(path,{readOnly});
+    db=connectDatabase(path,{readOnly});
     const opened=protectedFile(path,[fileMode],{shared});if(opened.dev!==original.dev||opened.ino!==original.ino)unavailable();
-    assertCurrentSchema(db);db.exec('PRAGMA busy_timeout=5000');
+    assertCurrentSchema(db);
     db.exec(readOnly?'BEGIN':'BEGIN IMMEDIATE');
     try {
       const progress=createCompanyProgress({db,now,canonicalCompanyId:id=>canonicalCompanyId(db,id),accessForAccount:createAccessReader({db,now})});
       let result;
       switch (input.kind) {
         case 'pending': result=progress.pending({limit:input.limit});break;
+        case 'published': result=progress.published(input);break;
         case 'monitoring-requests': result=progress.monitoringRequests(input.companyId,input.after);break;
-        case 'apply-monitoring': result=progress.applyMonitoring(approval);break;
+        case 'record-monitoring': {
+          const {companyId:catalogueId,...recorded}=progress.applyMonitoring(approval);
+          result={event:'record_monitoring',companyId:input.companyId,catalogueId,...recorded};break;
+        }
+        case 'make-private': result={event:'make_private',sourceCompanyId:input.sourceCompanyId,...progress.makePrivate(input)};break;
         default: result=progress.update(input);
       }
       db.exec('COMMIT');return result;
@@ -69,5 +77,5 @@ export function companySetupCommand({env=process.env,args=process.argv.slice(2),
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   try{process.stdout.write(`${JSON.stringify(companySetupCommand())}\n`);}
-  catch{process.stderr.write('Company setup could not be read or updated.\n');process.exitCode=1;}
+  catch(error){process.stderr.write(`Company setup could not be read or updated: ${/^[a-z_]{1,64}$/u.test(error.code)?error.code:'internal_error'}\n`);process.exitCode=1;}
 }

@@ -1,10 +1,10 @@
 // Requested companies for tests. Never a runtime dependency.
-import {publishRequestedCompany,requestedCompanyId} from './requested-companies.mjs';
+import {publishRequestedCompany,requestedCompanyId,requestedEntry} from './requested-companies.mjs';
 
-/** Publishes the company behind a requester's handle. Returns its catalogue ID. */
+/** Publishes the company behind a requester's handle under its entry's own ID, as if that were the source's. Returns the ID. */
 export function publishRequest(db,handle) {
-  const id=requestedCompanyId(db,handle);
-  publishRequestedCompany(db,id,0);
+  const id=requestedCompanyId(db,handle),{name,websiteUrl}=requestedEntry(db,id);
+  publishRequestedCompany(db,id,{catalogueId:id,name,websiteUrl,publishedAt:0});
   return id;
 }
 
