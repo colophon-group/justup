@@ -20,6 +20,7 @@ import { applyPublicMetadata, publicMetadata, type PublicDocumentState } from '.
 import type { PublicBootstrap } from "../public/bootstrap.ts";
 import wordmarkUrl from "./justup-wordmark.svg?inline";
 import { editionDate, editionDay } from "./topbar.ts";
+import { useEditionTime } from "./useEditionTime.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
@@ -97,7 +98,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const companyDocumentChanged = useCallback((id: string, state: PublicDocumentState) => setCompanyDocument({ id, state }), []);
   // Public HTML does not know a company that is still being added for the reader; signed in, the page asks again.
   const notFound = route.page === "invalid" || publicPage?.outcome === "not-found" && !(route.page === "company" && session?.user);
-  const [editionTime] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
+  const editionTime = useEditionTime(initialPublicPage?.renderedAt);
   const editionZone = interactive ? undefined : 'UTC';
   const topLink = useRef<HTMLAnchorElement>(null),
     mainRef = useRef<HTMLElement>(null);
