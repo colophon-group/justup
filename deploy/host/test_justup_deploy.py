@@ -291,17 +291,17 @@ class DeployTest(unittest.TestCase):
         image = self.root / "var/lib/justup-preview.disk"
         self.install()
         before = image.stat().st_ino
-        self.free = 13 * 1000**3
-        with self.assertRaisesRegex(tool.Refused, "13.0 GB free; a Justup volume of 16 GiB needs 13.6 GB"):
+        self.free = 16 * 1000**3
+        with self.assertRaisesRegex(tool.Refused, "16.0 GB free; a Justup volume of 16 GiB needs 16.6 GB"):
             self.install(0, "16")
         self.assertEqual(image.stat().st_size, 8 * 1024**3)
-        self.free = 14 * 1000**3
+        self.free = 17 * 1000**3
         self.commands.clear()
         self.install(0, "16")
         self.assertEqual((image.stat().st_size, image.stat().st_ino), (16 * 1024**3, before))
         steps = [command for command in self.commands if command[0] in ("fallocate", "mkfs.ext4", "losetup", "resize2fs") or command[:2] in (("systemctl", "start"), ("systemctl", "stop"))]
-        filled = [("losetup", "--noheadings", "--output=NAME", f"--associated={image}"), ("losetup", "--set-capacity=/dev/loop3"), ("resize2fs", "/dev/loop3")]
-        self.assertEqual(steps, [("fallocate", "-l", str(16 * 1024**3), str(image)), ("systemctl", "start", tool.MOUNT), *filled])
+        looked, filled = ("losetup", "--noheadings", "--output=NAME", f"--associated={image}"), [("losetup", "--set-capacity=/dev/loop3"), ("resize2fs", "/dev/loop3")]
+        self.assertEqual(steps, [looked, ("systemctl", "start", tool.MOUNT), looked, ("fallocate", "-l", str(16 * 1024**3), str(image)), *filled])
         # Without the size, or with a smaller one, nothing is written.
         self.commands.clear()
         for size in ((), ("12",)):
@@ -311,7 +311,7 @@ class DeployTest(unittest.TestCase):
         # An enlargement that was cut off after the file had grown is completed by the same command, also without room for more.
         self.free = 0
         self.install(0, "16")
-        self.assertEqual([command for command in self.commands if command[0] in ("fallocate", "losetup", "resize2fs")], filled)
+        self.assertEqual([command for command in self.commands if command[0] in ("fallocate", "losetup", "resize2fs")], [looked, looked, *filled])
         for size in ("7", "08", "16G", "-16", "0", ""):
             with self.subTest(size), self.assertRaisesRegex(tool.Refused, "Usage"):
                 self.install(0, size)
@@ -329,8 +329,34 @@ class DeployTest(unittest.TestCase):
             self.device, self.loops = device, loops
             self.commands.clear()
             with self.subTest(device=device, loops=loops), self.assertRaisesRegex(tool.Refused, "not mounted from"):
-                self.install(0, "19")
-            self.assertFalse([command for command in self.commands if command[0] == "resize2fs" or any(word.startswith("--set-capacity") for word in command)])
+                self.install(0, "20")
+            # It was looked at before anything was written, and the file did not grow.
+            self.assertEqual({command[0] for command in self.commands}, {"findmnt", "losetup"})
+            self.assertEqual(image.stat().st_size, 19 * 1024**3)
+        # The same when it is mounted only by this installation, after the file was found.
+        self.device, self.loops = "/dev/sda1", "/dev/loop3\n"
+        self.host.mounted = lambda path: ("systemctl", "start", tool.MOUNT) in self.commands
+        self.commands.clear()
+        with self.assertRaisesRegex(tool.Refused, "not mounted from"):
+            self.install(0, "20")
+        self.assertFalse([command for command in self.commands if command[0] in ("fallocate", "resize2fs")])
+        self.assertEqual(image.stat().st_size, 19 * 1024**3)
+
+    def test_a_repeated_installation_leaves_stopped_services_stopped(self):
+        self.install()
+        self.deploy(0)
+        for start in (["start-ingest"], ["start-backups", "new-installation"]):
+            self.accepted = {"status": "succeeded"}
+            tool.handle(self.host, start, "", None)
+        self.commands.clear()
+        self.install()
+        changes = [command[1:] for command in self.commands if command[0] == "systemctl" and command[1] in ("enable", "disable", "start", "stop", "restart")]
+        self.assertEqual(changes, [("start", tool.MOUNT), ("enable", tool.MOUNT, tool.ALERT[0])])
+        # The next deployment enables all of them again.
+        self.commands.clear()
+        self.deploy(1)
+        enabled = {unit for command in self.commands if command[:2] == ("systemctl", "enable") for unit in command[2:]}
+        self.assertLessEqual({*tool.SERVICES, tool.INGEST[0], tool.BACKUP[0]}, enabled)
 
     @unittest.skipUnless(os.environ.get("JUSTUP_TEST_NODE"), "only the CI machine mounts volumes")
     def test_a_mounted_volume_grows_for_real_while_a_database_is_written(self):
@@ -361,7 +387,7 @@ class DeployTest(unittest.TestCase):
         host.create_image(tool.GIB)
         mount()
         try:
-            host.fill_image()
+            host.fill_image(tool.GIB)
             self.assertLess(size(), 1)
             sudo("chown", str(os.getuid()), str(host.volume))
             with ThreadPoolExecutor(1) as pool:
@@ -369,8 +395,7 @@ class DeployTest(unittest.TestCase):
                 try:
                     wait_for_writes()
                     before = len(written)
-                    host.create_image(2 * tool.GIB)
-                    host.fill_image()
+                    host.fill_image(2 * tool.GIB)
                     during = len(written) - before
                     wait_for_writes()
                 finally:
@@ -379,11 +404,11 @@ class DeployTest(unittest.TestCase):
             self.assertGreater(during, 0)
             self.assertGreater(size(), 1.8)
             # Cut off after the file grew, and the host started again: the volume mounts with its old size, and the same command completes it.
-            host.create_image(3 * tool.GIB)
+            sudo("fallocate", "-l", str(3 * tool.GIB), str(image))
             sudo("umount", str(host.volume))
             mount()
             self.assertLess(size(), 2)
-            host.fill_image()
+            host.fill_image(3 * tool.GIB)
             self.assertGreater(size(), 2.7)
             with contextlib.closing(sqlite3.connect(database)) as db:
                 self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
@@ -417,7 +442,7 @@ class DeployTest(unittest.TestCase):
         self.commands.clear()
         self.deploy(1)
         self.install(1)
-        self.assertEqual([command[1] for command in started()], ["enable", "start", "enable"])
+        self.assertEqual([command[1] for command in started()], ["enable", "start"])
 
     def test_the_first_ingest_waits_for_root_and_an_activation_starts_no_run(self):
         self.install()

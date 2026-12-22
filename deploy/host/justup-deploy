@@ -48,6 +48,8 @@ import zlib
 
 VOLUME = "/srv/justup_preview"
 ROOT_DISK_FLOOR = 5 * 1000**3
+# A volume above its usual size is never made smaller again, so it leaves room for deployments and for the other services.
+LARGER_VOLUME_FLOOR = 8 * 1000**3
 # A file on the host's own root disk, which srv-justup_preview.mount names, and its size unless `install` is given a larger one.
 GIB = 1024**3
 IMAGE, VOLUME_GIB = "/var/lib/justup-preview.disk", 8
@@ -1517,7 +1519,8 @@ class Host:
             os.close(descriptor)
 
     def install(self, release_directory: str, expected: str, volume_gib: int = VOLUME_GIB) -> dict:
-        """Put the units, users, login rule and this program in place. Starts nothing but the volume, which it enlarges to the size given."""
+        """Put the units, users, login rule and this program in place. Starts nothing but the volume, which it enlarges to the size given.
+        A deployment enables the services, so an installation leaves stopped ones stopped."""
         source = Path(release_directory)
         release = read_manifest((source / "release.json").read_bytes(), expected)
         wanted = {**{f"units/{name}": (f"/etc/systemd/system/{name}", 0o644) for name in UNITS}, **INSTALLED}
@@ -1553,9 +1556,9 @@ class Host:
         self.systemctl("start", MOUNT)
         if not self.mounted(self.volume):
             raise Refused(f"{VOLUME} is not mounted")
-        self.fill_image()
+        self.fill_image(volume_gib * GIB)
         self.prepare_volume()
-        self.systemctl("enable", MOUNT, ALERT[0], *(() if self.restoring() else (*SERVICES, *self.started_timers())))
+        self.systemctl("enable", MOUNT, ALERT[0])
         return {"installed": sorted(target for target, _ in wanted.values()), "backupPublicKey": self.signing_key()}
 
     def check_image(self, wanted: int) -> None:
@@ -1568,18 +1571,19 @@ class Host:
             raise Refused(f"{IMAGE} is larger than {wanted // GIB} GiB and is never made smaller. Give its size after the build ID: {-(-size // GIB)}")
         if there and size < VOLUME_GIB * GIB:
             raise Refused(f"{IMAGE} has less than {VOLUME_GIB} GiB; it belongs to an earlier installation, so an operator decides about it")
-        if not there and self.mounted(self.volume):
-            raise Refused(f"Something else is mounted at {VOLUME}; unmount the earlier installation first")
+        if self.mounted(self.volume):
+            if not there:
+                raise Refused(f"Something else is mounted at {VOLUME}; unmount the earlier installation first")
+            self.image_device()
         missing, free = wanted - size, self.free(self.root)
-        if missing and free < missing + ROOT_DISK_FLOOR:
-            raise Refused(f"The root disk has {free / 1000**3:.1f} GB free; a Justup volume of {wanted // GIB} GiB needs {(missing + ROOT_DISK_FLOOR) / 1000**3:.1f} GB")
+        floor = LARGER_VOLUME_FLOOR if wanted > VOLUME_GIB * GIB else ROOT_DISK_FLOOR
+        if missing and free < missing + floor:
+            raise Refused(f"The root disk has {free / 1000**3:.1f} GB free; a Justup volume of {wanted // GIB} GiB needs {(missing + floor) / 1000**3:.1f} GB")
 
     def create_image(self, wanted: int) -> None:
         """All blocks are taken now, so the volume cannot run out of disk later."""
         image, incoming = self.path(IMAGE), self.path(f"{IMAGE}.new")
         if image.exists():
-            if image.stat().st_size < wanted:
-                self._run("fallocate", "-l", str(wanted), str(image))
             return
         incoming.unlink(missing_ok=True)
         try:
@@ -1590,11 +1594,19 @@ class Host:
         finally:
             incoming.unlink(missing_ok=True)
 
-    def fill_image(self) -> None:
-        """Let the mounted file system use the whole image. Every installation does it, so one that was cut off is completed."""
+    def image_device(self) -> str:
+        """The loop device through which the image is mounted. Anything else that is mounted there is refused."""
         device = self._run("findmnt", "--noheadings", "--output=SOURCE", f"--mountpoint={self.volume}").strip()
         if not device or device not in self._run("losetup", "--noheadings", "--output=NAME", f"--associated={self.path(IMAGE)}").split():
             raise Refused(f"{VOLUME} is not mounted from {IMAGE}")
+        return device
+
+    def fill_image(self, wanted: int) -> None:
+        """Enlarge the mounted image when it is smaller, and let its file system use all of it. Every installation does it, so one
+        that was cut off is completed."""
+        device, image = self.image_device(), self.path(IMAGE)
+        if image.stat().st_size < wanted:
+            self._run("fallocate", "-l", str(wanted), str(image))
         self._run("losetup", f"--set-capacity={device}")
         self._run("resize2fs", device)
 
