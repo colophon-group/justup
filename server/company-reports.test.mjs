@@ -110,19 +110,20 @@ test('experience and workplace summaries count only structured labels on eligibl
   assert.deepEqual(stale.workplaceMix, { state: 'unavailable' });
 });
 
-test('hiring footprint counts direct country IDs only in eligible public company listings', async t => {
-  const country = id => ({ id, name: null, workplace: 'remote', geoType: 'country' });
-  const switzerland = country('2658434'), germany = country('2921044');
+test('hiring footprint counts the country of every place, once per eligible public listing', async t => {
+  const at = id => ({ id, name: null, workplace: 'remote' });
+  const switzerland = at('2658434'), zurich = at('2657896'), geneva = at('2660646'), bavaria = at('2951839');
   const f = fixture(t, [
-    job('multiple', 3, { locations: [switzerland, switzerland, germany] }),
-    job('swiss', 4, { locations: [switzerland] }),
-    job('unmapped', 5, { locales: ['fr'], locations: [country('1'), { ...switzerland, geoType: 'city' }, { id: '2658434', geoType: 'macro' }] }),
-    job('recent', 1, { locations: [country('6252001')] }),
-    job('other-company', 3, { companyId: 'company-2', locations: [country('1861060')] }),
+    job('multiple', 3, { locations: [zurich, geneva, switzerland, bavaria] }),
+    job('swiss', 4, { locations: [zurich, geneva] }),
+    // An unknown ID, no ID, DACH, and Kosovo, which has no code.
+    job('unmapped', 5, { locales: ['fr'], locations: [at('1000000001'), { ...at(null), name: 'Zurich' }, at('5'), at('831053')] }),
+    job('recent', 1, { locations: [at('6252001')] }),
+    job('other-company', 3, { companyId: 'company-2', locations: [at('1861060')] }),
   ]);
   const before = await f.reports.report('company-1');
   assert.deepEqual(before.hiringFootprint, {
-    state: 'observed', source: 'jobseek_direct_country_locations_v1', sampleSize: 3,
+    state: 'observed', source: 'geonames_place_countries_v1', sampleSize: 3,
     knownSampleSize: 2, unknownSampleSize: 1, countries: [{ code: 'CH', count: 2 }, { code: 'DE', count: 1 }],
   });
   assert.equal(before.provenance.sampleObservedFrom, iso(AT));
@@ -133,12 +134,12 @@ test('hiring footprint counts direct country IDs only in eligible public company
     .map(row => ({ ...row, lastObserved: iso(AT + 1), active: true, reserved: false, hasContent: true, evidence: { source: 'jobseek_public', metadataFetchedAt: iso(AT + 1) } }));
   f.load(remaining, { observations: ['multiple', 'swiss'].map(id => ({ id, active: false, observedAt: iso(AT + 1), reserved: false })) });
   assert.deepEqual((await f.reports.report('company-1')).hiringFootprint, {
-    state: 'unknown', source: 'jobseek_direct_country_locations_v1', sampleSize: 1,
+    state: 'unknown', source: 'geonames_place_countries_v1', sampleSize: 1,
     knownSampleSize: 0, unknownSampleSize: 1, countries: [],
   });
   f.setNow(AT + DAY_MS + 1);
   assert.deepEqual((await f.reports.report('company-1')).hiringFootprint, {
-    state: 'unknown', source: 'jobseek_direct_country_locations_v1', sampleSize: 0,
+    state: 'unknown', source: 'geonames_place_countries_v1', sampleSize: 0,
     knownSampleSize: 0, unknownSampleSize: 0, countries: [],
   });
 });
