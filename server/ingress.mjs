@@ -43,6 +43,10 @@ function clientNetwork(value) {
   return [high >> 8, high & 255, low >> 8, low & 255].join('.');
 }
 
+// The /48 around an IPv6 /64, which one customer can hold in full; an IPv4 address
+// stands for itself.
+export const clientSite = network => network.endsWith('::/64') ? `${network.slice(0, -5).split(':').slice(0, 3).join(':')}::/48` : network;
+
 export function createTrustedIngress(config) {
   validateTrustedIngressConfig(config);
   if (config.trustedIngressSecret === undefined) return req => clientNetwork(req.socket.remoteAddress) ?? 'unknown';
