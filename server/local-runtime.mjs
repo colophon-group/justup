@@ -74,10 +74,10 @@ async function localPolicies(origin, commit) {
 export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, keys } = {}) {
   const paths = localPaths(root), commit = sourceCommit(root);
   keys ??= JSON.parse(readFileSync(paths.keysPath, 'utf8'));
-  // A seeded store stays fresh for a day; the seed is re-run after that.
+  // A seeded store stays current for a day; the seed is re-run after that.
   const freshness = { sweepTtlMs: DAY_MS, sourceTtlMs: 7 * DAY_MS };
   const identity = { dbPath: paths.dbPath, runnerStatusPath: paths.runnerStatusPath, sourceCommit: commit, buildIdentity: BUILD_IDENTITY };
-  const api = { ...identity, ...freshness, ...await localPolicies(origin, commit), servicesEnabled: true,
+  const api = { ...identity, ...freshness, currentTtlMs: DAY_MS, ...await localPolicies(origin, commit), servicesEnabled: true,
     privateGenerationPath: paths.privateGenerationPath, backupDir: paths.backupDir, allowedOrigin: origin, allowInsecureLocalhost: true,
     requiresInvitation: false, maxAccounts: null, csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, emailVerificationEnabled: true,
     // Every local browser shares one loopback address; the deployed per-client limits would block a reviewer switching accounts.

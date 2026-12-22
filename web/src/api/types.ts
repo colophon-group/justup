@@ -8,8 +8,14 @@ export interface Coverage {
   state?: string;
   kind?: string;
   description?: string;
+  /** The end of the last successful update of the listings. */
   verifiedAt?: string | null;
+  /** False once the listings are too old to be called live or new. */
+  current?: boolean;
+  /** Results are paused until the next update. */
   stale?: boolean;
+  /** When `current` or `stale` changes unless the listings are updated first. */
+  changesAt?: string | null;
 }
 export interface SessionPolicies {
   reviewed: boolean;
@@ -269,6 +275,8 @@ export type HiddenMatches =
   | { status: "exact" | "lower_bound"; count: number }
   | { status: "pending" | "unavailable"; count: null };
 export interface ResultPage {
+  /** The server's time of the read. */
+  asOf?: string;
   searchId: string;
   revision: number;
   items: Job[];

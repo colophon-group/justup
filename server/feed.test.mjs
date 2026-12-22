@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore, DAY_MS } from './store.mjs';
-import { createFeed, SWEEP_TTL_MS, SOURCE_TTL_MS } from './feed.mjs';
+import { createFeed, CURRENT_TTL_MS, SWEEP_TTL_MS, SOURCE_TTL_MS } from './feed.mjs';
 const AT = Date.parse('2026-10-31T12:00:00Z'), iso = (v) => new Date(v).toISOString();
 const viewer = { account: { id: 'account-a' }, access: { fullAccess: true } };
 function setup(t, options = {}) {
@@ -50,7 +50,7 @@ test('missing evidence pauses the feed while a fresh eligible zero completes', (
   const unavailable = feed.list();
   assert.deepEqual(unavailable.items, []);
   assert.deepEqual(unavailable.continuation, { cursor: null, state: 'paused', retryAfterMs: 5000 });
-  assert.deepEqual(unavailable.coverage, { kind: 'imported_snapshot', verifiedAt: null, stale: true,
+  assert.deepEqual(unavailable.coverage, { kind: 'imported_snapshot', verifiedAt: null, current: false, stale: true, changesAt: null,
     state: 'import_unavailable', description: 'Listings are out of date. Results return with the next update.' });
   assert.equal(unavailable.ai.status, 'not_required');
   add([['too-recent-for-guest', 1]]);
@@ -58,13 +58,14 @@ test('missing evidence pauses the feed while a fresh eligible zero completes', (
   assert.deepEqual(completed.items, []);
   assert.equal(completed.continuation.state, 'exhausted');
   assert.equal(completed.continuation.retryAfterMs, null);
-  assert.deepEqual(completed.coverage, { kind: 'imported_snapshot', verifiedAt: iso(AT), stale: false });
+  assert.deepEqual(completed.coverage, { kind: 'imported_snapshot', verifiedAt: iso(AT), current: true, stale: false, changesAt: iso(AT + CURRENT_TTL_MS) });
 });
 
 test('coverage is limited when a sweep shows fewer postings than the source found', (t) => {
   const { feed, add } = setup(t);
   add([['match', 3]], AT, { found: 2 });
-  assert.deepEqual(feed.list().coverage, { kind: 'imported_snapshot', verifiedAt: iso(AT), stale: false, state: 'limited_coverage' });
+  assert.deepEqual(feed.list().coverage, { kind: 'imported_snapshot', verifiedAt: iso(AT), current: true, stale: false,
+    changesAt: iso(AT + CURRENT_TTL_MS), state: 'limited_coverage' });
   assert.deepEqual(feed.list().items.map((job) => job.id), ['match']);
   add([['match', 3]], AT, { found: null });
   assert.equal(feed.coverage().state, 'limited_coverage', 'an unknown source count is not complete');
@@ -81,12 +82,35 @@ test('a successful sweep of a stalled source is stale; a moving source is fresh'
   advance(1000); add([], AT + 3000);
   assert.equal(feed.coverage().stale, true, 'an empty sweep has no source evidence');
 });
+test('listings are current for 3 hours after a sweep, served with their time until 24 hours, then paused', (t) => {
+  const { feed, add, advance } = setup(t), rows = [['valid', 3]]; add(rows);
+  const state = () => { const { verifiedAt, current, stale, changesAt } = feed.coverage();
+    return [current, stale, verifiedAt, changesAt, feed.list().items.length, feed.list().continuation.state]; };
+  const soon = [true, false, iso(AT), iso(AT + CURRENT_TTL_MS), 1, 'exhausted'], later = [false, false, iso(AT), iso(AT + SWEEP_TTL_MS), 1, 'exhausted'];
+  assert.deepEqual([CURRENT_TTL_MS, SWEEP_TTL_MS], [3 * 3_600_000, 24 * 3_600_000]);
+  advance(CURRENT_TTL_MS - 1); assert.deepEqual(state(), soon);
+  advance(1); assert.deepEqual(state(), later);
+  advance(SWEEP_TTL_MS - CURRENT_TTL_MS - 1); assert.deepEqual(state(), later);
+  advance(1); assert.deepEqual(state(), [false, true, iso(AT), null, 0, 'paused']);
+  add(rows, AT + SWEEP_TTL_MS);
+  assert.deepEqual(state(), [true, false, iso(AT + SWEEP_TTL_MS), iso(AT + SWEEP_TTL_MS + CURRENT_TTL_MS), 1, 'exhausted']);
+});
+test('failed sweeps never reset the age and the source is judged when a sweep finished, not when results are read', (t) => {
+  const { s, feed, add, advance } = setup(t), hour = 3_600_000;
+  add([['valid', 3]], AT, { sourceAt: AT - 2 * hour });
+  for (let h = 1; h <= 24; h++) {
+    advance(hour); s.recordFailedRun({ startedAt: AT + h * hour - 1000, finishedAt: AT + h * hour, error: 'sweep_incomplete' });
+    const { current, stale, verifiedAt } = feed.coverage();
+    assert.deepEqual([h, current, stale, verifiedAt, feed.list().items.length], [h, h < 3, h === 24, iso(AT), h === 24 ? 0 : 1]);
+  }
+  add([['valid', 3]], AT + 24 * hour); assert.equal(feed.coverage().current, true); assert.equal(feed.list().items.length, 1);
+});
 test('thresholds are configuration and stay bounded', (t) => {
   const { feed, add, advance } = setup(t, { sweepTtlMs: 60_000, sourceTtlMs: 120_000 });
   add([['a', 3]]); advance(59_999); assert.equal(feed.coverage().stale, false);
   advance(1); assert.equal(feed.coverage().stale, true);
   const s = openStore(); t.after(() => s.close());
-  for (const options of [{ sweepTtlMs: 0 }, { sweepTtlMs: DAY_MS + 1 }, { sourceTtlMs: 8 * DAY_MS }]) {
+  for (const options of [{ currentTtlMs: 0 }, { currentTtlMs: DAY_MS + 1 }, { sweepTtlMs: 0 }, { sweepTtlMs: DAY_MS + 1 }, { sourceTtlMs: 8 * DAY_MS }]) {
     assert.throws(() => createFeed({ db: s.db, ...options }), TypeError);
   }
 });

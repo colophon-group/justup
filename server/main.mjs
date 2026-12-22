@@ -133,7 +133,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   if (path !== ':memory:' && !config.sharedState) mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
   const store = openStore(path, { sharedState: config.sharedState === true });
   try {
-    const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, sweepTtlMs: config.sweepTtlMs, sourceTtlMs: config.sourceTtlMs });
+    const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, currentTtlMs: config.currentTtlMs, sweepTtlMs: config.sweepTtlMs, sourceTtlMs: config.sourceTtlMs });
     const tasks = createTasks({ db: store.db, now });
     const deletion = createDeletionBarrier({ generationPath: config.privateGenerationPath, backupDir: config.backupDir,
       dbPath: path, db: store.db, sharedState: config.sharedState === true });
@@ -237,7 +237,7 @@ export function configFromEnv(env = process.env) {
     policyLocales: policyJson(runtimeEnv(env,'POLICY_LOCALES')), policyFallbacks: policyJson(runtimeEnv(env,'POLICY_FALLBACKS')),
     policyAssetProof: policyJson(runtimeEnv(env,'POLICY_ASSET_PROOF')),
     sourceCommit: runtimeEnv(env, 'SOURCE_COMMIT'), buildIdentity: runtimeEnv(env, 'BUILD_ID'),
-    sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'), sourceTtlMs: integerEnv(env, 'SOURCE_TTL_MS'),
+    currentTtlMs: integerEnv(env, 'CURRENT_TTL_MS'), sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'), sourceTtlMs: integerEnv(env, 'SOURCE_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
     trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
     emailVerificationEnabled:booleanEnv(env,'EMAIL_VERIFICATION_ENABLED'),

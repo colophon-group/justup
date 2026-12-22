@@ -187,15 +187,24 @@ recently used first. A posting whose title or company changed is read again.
 
 ## Freshness
 
-Results are shown only while both hold:
+The age of the listings counts from the end of the last successful run, the coverage's `verifiedAt`. A failed or
+refused run never resets it. `sweepCoverage` in `server/feed.mjs` is the only place that judges it:
 
-- the last successful run finished less than 3 hours ago (`JUSTUP_SWEEP_TTL_MS`), and
-- the newest `first_seen_at` or `last_seen_at` among the postings of that run is less than 12 hours old
-  (`JUSTUP_SOURCE_TTL_MS`). This catches a source whose synchronisation has stalled while runs still succeed.
+| Age | `current` | `stale` | Reader |
+| --- | --- | --- | --- |
+| under 3 hours (`JUSTUP_CURRENT_TTL_MS`) | true | false | Results as usual |
+| 3 to 24 hours | false | false | Results as usual. The page says when the listings were updated and calls nothing live or new. |
+| from 24 hours (`JUSTUP_SWEEP_TTL_MS`), or no successful run | false | true | The feed, searches and company reports pause with state `import_unavailable`. |
 
-Otherwise the feed and searches pause with coverage `stale:true` and state `import_unavailable`. Coverage
-`verifiedAt` is the end of the last successful run. Fresh coverage has state `limited_coverage` when the run
-stored fewer postings than the source found, or did not record the source count ([API](api.md)).
+`changesAt` is when the next of these states begins unless a run succeeds first. The next successful run makes the
+listings current again; nothing else has to be done.
+
+The source has its own check, made for the moment the run ended: if the newest `first_seen_at` or `last_seen_at` among
+the postings of that run was then 12 hours old or more (`JUSTUP_SOURCE_TTL_MS`), the listings are stale and
+`verifiedAt` is null. This catches a source whose synchronisation has stalled while runs still succeed.
+
+Coverage that is not stale has state `limited_coverage` when the run stored fewer postings than the source found, or
+did not record the source count ([API](api.md)).
 
 A job is eligible while it is listed and was first observed within 14 days. It is listed when it is active,
 unreserved and returned by the last successful run. A job missing from that run loses visibility without a closure date; it returns when a later run

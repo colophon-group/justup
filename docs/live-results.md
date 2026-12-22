@@ -31,7 +31,7 @@ An event has `event: snapshot`, an opaque 43-character `id`, and JSON data:
     "items": [],
     "continuation": {"cursor": null, "state": "pending", "retryAfterMs": 1000},
     "ai": {"status": "matching"},
-    "coverage": {"kind": "imported_snapshot", "verifiedAt": "2026-11-01T12:00:00.000Z", "stale": false},
+    "coverage": {"kind": "imported_snapshot", "verifiedAt": "2026-11-01T12:00:00.000Z", "current": true, "stale": false, "changesAt": "2026-11-01T15:00:00.000Z"},
     "hiddenMatches": {"status": "pending", "count": null},
     "reconciliation": {"complete": true, "retainedItemIds": []}
   }]
@@ -44,7 +44,7 @@ Opening snapshots use `initial`, `resumed` or `recovery`; normal subsequent chan
 
 The prefix is not a replacement for every previously loaded row. `reconciliation.retainedItemIds` is a removal-only enumeration of currently accepted, eligible, exact-evidence identities throughout the canonical search scope, including older accepted rows behind a newer unresolved candidate. It cannot create arrivals. When `complete:true`, remove previously displayed IDs absent from this enumeration. `complete` describes enumeration coverage, independently of whether AI work remains pending. When `complete:false`, absence cannot remove an unknown previously displayed row. Never infer removal from the limited `items` prefix. A deleted or revised active search closes the connection with `search_changed`; reload accepted search state before opening a new revision.
 
-No withheld posting identity, URL, title or body enters either collection. Closed, reserved, expired, access-excluded and changed-evidence rows cannot be retained. Fresh exhausted zero, pending classification and paused import/provider states stay distinct. Missing or stale coverage cannot claim that zero matches is authoritative.
+No withheld posting identity, URL, title or body enters either collection. Closed, reserved, expired, access-excluded and changed-evidence rows cannot be retained. Fresh exhausted zero, pending classification and paused import/provider states stay distinct. Missing or stale coverage cannot claim that zero matches is authoritative. While coverage has `current:false`, the client marks and announces no row as new, removes earlier marks and shows when the listings were updated instead of the connection status.
 
 The browser keeps its ordinary HTTP pagination cursor separate from the snapshot prefix. A resolved scan can have an `open` snapshot when the prefix is capped. Its `ai.status` is `not_required`, `complete` or `insufficient_evidence` once all visible decisions are known. When the retained enumeration is complete and every retained result is already loaded, the browser treats the result list as exhausted and keeps its terminal notice after reconnect. An unresolved scan or a retained result still outside the loaded rows keeps pagination available. A stale cursor restarts canonical pagination without removing existing rows or interpreting the query.
 

@@ -28,7 +28,7 @@ function job(id, first = AT - 3 * DAY, title = 'Engineer') {
     evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(AT).toISOString() } };
 }
 async function setup(t, options = {}) {
-  const { sweepTtlMs, visitorLimits, persistent = false, policyLocales, classifyDecision = () => 'accepted',
+  const { currentTtlMs, sweepTtlMs, visitorLimits, persistent = false, policyLocales, classifyDecision = () => 'accepted',
     policyAssetProof=syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'fixture'}),...transportOptions } = options;
   const directory = persistent ? mkdtempSync(join(tmpdir(), 'justup-live-results-')) : null;
   const storage = directory ? { dbPath: join(directory, 'store.sqlite'), privateGenerationPath: join(directory, 'private-generation'), backupDir: join(directory, 'backups') } : {};
@@ -38,7 +38,7 @@ async function setup(t, options = {}) {
   const app = await createApplication({ now: () => time, config: { allowedOrigin: ORIGIN, policiesReviewed: true,
     privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyVersion: 'fixture',
     dbPath: ':memory:', sourceCommit: 'a'.repeat(40), buildIdentity: 'fixture-build',
-    ...storage, requiresInvitation: false, visitor: visitorLimits, sweepTtlMs, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
+    ...storage, requiresInvitation: false, visitor: visitorLimits, currentTtlMs, sweepTtlMs, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
     serviceFactories: [deps => {
       identity = createVisitorIdentity(deps);
       const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
@@ -255,6 +255,17 @@ test('fresh zero and stale import remain distinct over an open connection', asyn
   const s = await setup(t, { sweepTtlMs: 1000 }); s.importJobs([job('designer', AT - 3 * DAY, 'Designer')]); s.search();
   const stream = await s.connect(); const zero = await stream.next(); assert.deepEqual(ids(zero), []); assert.equal(zero.data.searches[0].continuation.state, 'exhausted');
   s.advance(5001); const outage = await stream.next(); assert.deepEqual(ids(outage), []); assert.equal(outage.data.searches[0].coverage.stale, true); assert.equal(outage.data.searches[0].continuation.state, 'paused');
+});
+
+test('an open stream reports when listings stop being current and when the next sweep makes them current again', async t => {
+  const s = await setup(t, { currentTtlMs: 1000 }); s.importJobs([job('kept')]); s.search();
+  const stream = await s.connect(), coverage = event => event.data.searches[0].coverage;
+  assert.equal(coverage(await stream.next()).current, true);
+  s.advance(5001); const aged = await stream.next();
+  assert.deepEqual(ids(aged), ['kept']); assert.deepEqual([coverage(aged).current, coverage(aged).stale], [false, false]);
+  const evidence = { source: 'jobseek_public', metadataFetchedAt: new Date(AT + 5001).toISOString() };
+  s.importJobs([job('kept'), job('arrived')].map(row => ({ ...row, evidence, lastObserved: evidence.metadataFetchedAt })));
+  const updated = await stream.next(); assert.equal(coverage(updated).current, true); assert(ids(updated).includes('arrived'));
 });
 
 test('an unavailable classifier produces a paused active search without inventing a real zero', async t => {

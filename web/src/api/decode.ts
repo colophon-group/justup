@@ -211,7 +211,9 @@ export function decodeCoverage(value: unknown): Coverage {
     ...(o.verifiedAt === undefined
       ? {}
       : { verifiedAt: o.verifiedAt === null ? null : date(o.verifiedAt) }),
+    ...(o.current == null ? {} : { current: flag(o.current, "coverage status") }),
     ...(o.stale == null ? {} : { stale: flag(o.stale, "coverage status") }),
+    ...(o.changesAt == null ? {} : { changesAt: date(o.changesAt) }),
   };
 }
 // Career links need explicit report approval; syntactically safe legacy URLs are insufficient.
@@ -782,6 +784,7 @@ export function decodeResults(value: unknown): ResultPage {
     fail("continuation state");
   const ai = record(o.ai ?? { status: "unavailable" }, "matching state");
   return {
+    ...(o.asOf == null ? {} : { asOf: date(o.asOf) }),
     ...(o.coverage == null ? {} : { coverage: decodeCoverage(o.coverage) }),
     searchId: text(o.searchId, "result search"),
     revision: count(o.revision, "result revision"),

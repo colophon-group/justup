@@ -261,6 +261,38 @@ test("a newly stale page clears visible jobs and discards unverified page items 
       .url.searchParams.has("cursor"),
   ).toBe(false);
 });
+test("an open page follows the age of the listings and recovers without a reload", async ({ page }) => {
+  const updated = "2026-12-06T08:05:00.000Z", hour = 3_600_000, start = Date.parse(updated);
+  let now = start + 2.9 * hour, sweep = start, failed = false;
+  const results = () => {
+    if (failed) return { status: 503, body: { error: { code: "unavailable", message: "Unavailable." } } };
+    const age = now - sweep, current = age < 3 * hour, stale = age >= 24 * hour, iso = value => new Date(value).toISOString();
+    const coverage = { kind: "imported_snapshot", verifiedAt: iso(sweep), current, stale, changesAt: stale ? null : iso(sweep + (current ? 3 : 24) * hour) };
+    return stale ? { ...unavailable, asOf: iso(now), coverage: { ...unavailable.coverage, ...coverage } }
+      : { ...completed([job(sweep === start ? 1 : 2)]), asOf: iso(now), coverage };
+  };
+  await page.clock.install();
+  await mockApi(page, { "GET /searches": { items: [search()] }, "GET /searches/search-1/results": results });
+  await page.goto("/de/");
+  const time = await page.evaluate(value => new Intl.DateTimeFormat("de", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(value)), updated);
+  const said = translate("de", "Listings updated {time}", { time }), heading = page.locator("#search-results h1"), status = page.locator("#live-status");
+  const pass = async ms => { now += ms; await page.clock.fastForward(ms); };
+  await expect(heading).toHaveText(translate("de", "Just in."));
+  await expect(status).not.toContainText(said);
+  await pass(0.1 * hour + 5000);
+  await expect(status).toContainText(said);
+  await expect(heading).toHaveText(translate("de", "Positions"));
+  await expect(page.locator("[data-job]")).toHaveCount(1);
+  await pass(21 * hour);
+  await expect(page.locator("#feed-status")).toContainText(translate("de", "Listings are out of date. Results return with the next update."));
+  await expect(page.locator("[data-job]")).toHaveCount(0);
+  failed = true; await pass(65_000);
+  await expect(page.locator("#retry-results")).toBeVisible();
+  failed = false; sweep = now; await pass(65_000);
+  await expect(page.locator('[data-job="job-2"]')).toHaveCount(1);
+  await expect(heading).toHaveText(translate("de", "Just in."));
+  await expect(status).not.toContainText(said.slice(0, 20));
+});
 test("prefill replaces only local discovery state and sends no rejection or new request until submit", async ({
   page,
 }) => {

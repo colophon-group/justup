@@ -16,26 +16,32 @@ export function publicJob(job) {
 }
 const HOUR_MS = 3_600_000;
 export const STALE_LISTINGS = 'Listings are out of date. Results return with the next update.';
-export const SWEEP_TTL_MS = 3 * HOUR_MS;
+export const CURRENT_TTL_MS = 3 * HOUR_MS;
+export const SWEEP_TTL_MS = DAY_MS;
 export const SOURCE_TTL_MS = 12 * HOUR_MS;
 // Whether the source itself was still moving when the sweep finished. A sweep of
 // a stalled source succeeds, but its listings are older than the sweep.
 export const sourceWasCurrent = (run, sourceTtlMs = SOURCE_TTL_MS) =>
   run.newest_source_at != null && run.finished_at - run.newest_source_at < sourceTtlMs;
-// Results are current while the last successful sweep is recent and the source
-// itself still moves: a sweep of a stalled source "succeeds" with old data.
-export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS } = {}) {
-  const verifiedAt = run?.finished_at ?? null;
-  const stale = verifiedAt == null || verifiedAt > at || at - verifiedAt >= sweepTtlMs
-    || run.newest_source_at == null || at - run.newest_source_at >= sourceTtlMs;
-  const coverage = { kind: 'imported_snapshot', verifiedAt: verifiedAt == null ? null : new Date(verifiedAt).toISOString(), stale };
+// The age of the listings counts from the end of the last successful sweep; a
+// failed run never resets it. They are `current` at first, then still served
+// with that time, and `stale`, which pauses results, from `sweepTtlMs` or when
+// that sweep read a stalled source. `changesAt` is when the state changes next
+// unless another sweep succeeds.
+export function sweepCoverage(run, at, { currentTtlMs = CURRENT_TTL_MS, sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS } = {}) {
+  const updated = run && sourceWasCurrent(run, sourceTtlMs) ? run.finished_at : null;
+  const iso = (value) => value == null ? null : new Date(value).toISOString();
+  const age = at - updated, stale = updated == null || age < 0 || age >= sweepTtlMs;
+  const current = !stale && age < currentTtlMs;
+  const coverage = { kind: 'imported_snapshot', verifiedAt: iso(updated), current, stale,
+    changesAt: stale ? null : iso(updated + (current ? Math.min(currentTtlMs, sweepTtlMs) : sweepTtlMs)) };
   if (stale) return { ...coverage, state: 'import_unavailable', description: STALE_LISTINGS };
   // Coverage is complete when the sweep shows every posting the source found in the window.
   return run.found != null && run.seen >= run.found ? coverage : { ...coverage, state: 'limited_coverage' };
 }
-export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS, cursorTtlMs = 10 * 60_000 }) {
+export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), currentTtlMs = CURRENT_TTL_MS, sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS, cursorTtlMs = 10 * 60_000 }) {
   const window = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;
-  if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS) || !window(cursorTtlMs, DAY_MS)
+  if (!db || !window(currentTtlMs, DAY_MS) || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS) || !window(cursorTtlMs, DAY_MS)
       || Buffer.byteLength(cursorSecret) < 32) throw new TypeError('Invalid feed configuration.');
   db.exec('CREATE TABLE IF NOT EXISTS justup_requested_companies(id TEXT PRIMARY KEY,domain TEXT NOT NULL UNIQUE,data_json TEXT NOT NULL) STRICT');
   initializeCompanyIdentities(db);
@@ -45,7 +51,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   const latest = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
   const generation = () => latest()?.generation ?? null;
   const access = (viewer) => viewer?.account?.id && viewer.access?.fullAccess === true ? 'account' : 'guest';
-  const coverageAt = (at, run = latest()) => sweepCoverage(run, at, { sweepTtlMs, sourceTtlMs });
+  const coverageAt = (at, run = latest()) => sweepCoverage(run, at, { currentTtlMs, sweepTtlMs, sourceTtlMs });
   const coverage = () => coverageAt(now());
   function ingestStatus() {
     const row = (status) => db.prepare(`SELECT * FROM justup_ingest_runs ${status ? 'WHERE status=?' : ''} ORDER BY id DESC LIMIT 1`).get(...(status ? [status] : [])) ?? null;
@@ -109,12 +115,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       state: more ? 'open' : 'exhausted', retryAfterMs: null,
     }, ai: { status: 'not_required' }, coverage: currentCoverage };
   }
-  // When the imported listings were last brought up to date; null when the last sweep read a stalled source.
-  function listingsUpdatedAt() {
-    const run=latest();
-    return run&&sourceWasCurrent(run,sourceTtlMs)?new Date(run.finished_at).toISOString():null;
-  }
-  function companyDto(source,readSetup=setup.publicSnapshot,verifiedAt=listingsUpdatedAt()) {
+  function companyDto(source,readSetup=setup.publicSnapshot,verifiedAt=coverage().verifiedAt) {
     const id=canonicalId(source.id),requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
     const known=requested?JSON.parse(requested.data_json):null;
     return { id, name:known?.name??source.name, slug: source.slug, logoUrl: null,
@@ -123,7 +124,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
         ? `https://jseek.co/en/company/${source.slug}` : 'https://jseek.co/' }] };
   }
   function catalogue() {
-    const found = new Map(),readSetup=setup.publicReader(),verifiedAt=listingsUpdatedAt();
+    const found = new Map(),readSetup=setup.publicReader(),{verifiedAt}=coverage();
     for (const source of db.prepare('SELECT * FROM justup_companies ORDER BY newest_posting_at DESC, id').all()) {
       const id=canonicalId(source.id);
       if (!found.has(id)) found.set(id,companyDto(source,readSetup,verifiedAt));

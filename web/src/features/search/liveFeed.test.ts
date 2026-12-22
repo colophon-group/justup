@@ -1,7 +1,7 @@
 // Pure canonical-prefix reconciliation; browser journeys own DOM and motion evidence.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { jobOrder, reconcileLive } from './liveFeed.ts';
+import { jobOrder, recheckAfterMs, reconcileLive, withoutNew } from './liveFeed.ts';
 import { decodeLiveSnapshot } from '../../api/liveResults.ts';
 const job = (id: string, firstObserved = '2026-11-01T12:00:00Z') => ({ id, firstObserved, title: id, company: { id: 'c', name: 'Company' }, sourceUrl: 'https://example.test/jobs/' + id, locations: [], employmentTypes: [], salary: null });
 const event = (ids: string[], retained = ids, complete = true, asOf = '2026-11-02T12:00:00Z') => decodeLiveSnapshot({ schemaVersion: 1, scope: 'active_search', searchId: 's', revision: 1, asOf, reason: 'changed', searches: [{ searchId: 's', revision: 1, items: ids.map(id => job(id)), continuation: { state: 'open', cursor: null }, ai: { status: 'not_required' }, reconciliation: { complete, retainedItemIds: retained } }] }, 's', 1);
@@ -51,4 +51,24 @@ test('ordered complete then incomplete frames retain proven removals and accepte
   assert.deepEqual(incomplete.jobs.map(job => job.id), ['a', 'older-accepted']);
   assert.deepEqual(incomplete.arrivals, []);
   assert.ok(incomplete.jobs.every(job => !job.isNew));
+});
+test('nothing is new while the listings are not current, and rows seen meanwhile stay unmarked afterwards', () => {
+  const aged = (snapshot: ReturnType<typeof event>) => ({ ...snapshot, page: { ...snapshot.page, coverage: { current: false } } });
+  const first = reconcileLive([], event(['a']), null);
+  const marked = reconcileLive(first.jobs, event(['a', 'b']), first.baseline);
+  assert.deepEqual(marked.jobs.filter(job => job.isNew).map(job => job.id), ['b']);
+  const later = reconcileLive(marked.jobs, aged(event(['a', 'b', 'c'])), marked.baseline);
+  assert.deepEqual([later.arrivals, later.jobs.map(job => job.isNew)], [[], [false, false, false]]);
+  const updated = reconcileLive(later.jobs, event(['a', 'b', 'c', 'd']), later.baseline);
+  assert.deepEqual(updated.jobs.filter(job => job.isNew).map(job => job.id), ['d']);
+  assert.ok(withoutNew(marked.jobs).every(job => !job.isNew)); assert.equal(withoutNew(first.jobs), first.jobs);
+});
+test('a page asks again when the server says the listings change, and each minute while they are not current', () => {
+  const asOf = '2026-11-02T12:00:00Z', at = (changesAt: string | null, current: boolean) => recheckAfterMs(asOf, { current, ...(changesAt ? { changesAt } : {}) });
+  assert.equal(at('2026-11-02T14:30:00Z', true), 9_000_000);
+  assert.equal(at('2026-11-02T11:59:00Z', true), 0);
+  assert.equal(at('2026-11-02T20:00:00Z', false), 60_000);
+  assert.equal(at('2026-11-02T12:00:10Z', false), 10_000);
+  assert.equal(at(null, false), 60_000);
+  assert.equal(at(null, true), null); assert.equal(recheckAfterMs(asOf, undefined), null);
 });
