@@ -385,9 +385,9 @@ test('what only an operator can settle at Stripe is mailed once, with the Stripe
   assert.deepEqual(await site.look(), []);
 
   // Many at once are one mail; IDs that do not fit follow, and an event without one is only counted.
-  site.events.push(...Array.from({ length: 60 }, (_, index) => paid(`sub_${index}x`)), ...Array.from({ length: 40 }, () => ({ event: 'restored_subscription_unresolved', accountId: 'account-secret', reason: 'billing_evidence_invalid' })));
+  site.events.push(...Array.from({ length: 60 }, (_, index) => paid(`sub_${index}x`)), ...Array.from({ length: 40 }, () => ({ event: 'billing_check_unresolved', accountId: 'account-secret', reason: 'billing_evidence_invalid' })));
   const [first] = await site.look(), [second] = await site.look();
-  assert.match(first.text, /60 since .*: sub_0x, .*sub_49x, 10 more in the next mail\.\n\nStripe: After a restore, .*\n40 since 2026-01-01 00:\d\d UTC\. See the log of the API/u);
+  assert.match(first.text, /60 since .*: sub_0x, .*sub_49x, 10 more in the next mail\.\n\nStripe: The subscription or the deletion .*\n40 since 2026-01-01 00:\d\d UTC\. See the logs of the API and the runner/u);
   assert.match(second.text, /\n10 since .*: sub_50x, .*sub_59x\.\n$/u);
   assert.ok(site.mails.every(({ text }) => !/account-secret|reader@/u.test(text)));
 });
@@ -429,7 +429,7 @@ test('every event that the billing code writes to the log is mailed', async () =
   for (const name of await readdir(server)) if (/stripe|billing/u.test(name) && name.endsWith('.mjs') && !name.includes('.test.')) {
     for (const [, event] of (await readFile(new URL(name, server), 'utf8')).matchAll(/\bevent:\s*['"`]([a-z_]+)/gu)) written.add(event);
   }
-  assert.ok(written.has('restored_subscription_unresolved'));
+  assert.ok(written.has('billing_check_unresolved'));
   assert.deepEqual([...written].filter(event => !Object.hasOwn(BILLING_EVENTS, event)), [], 'Add it to BILLING_EVENTS, or nobody reads it');
 });
 

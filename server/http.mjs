@@ -1,5 +1,6 @@
 // Same-origin application HTTP boundary. All mutation, cookie, policy and private route
 // checks are centralized here before feature service code receives a request.
+import { errorFacts } from './error-facts.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { POLICY_LOCALES,policyState,policyScopes,requestLocale,validatePolicyConfig } from './policies.mjs';
@@ -25,7 +26,8 @@ const SAFE_ERRORS = new Map([
   ['billing_unavailable','Payments are temporarily unavailable. Please try again later.'],
   ['billing_pending','Your last request is still being processed. Please try again in a moment.'],
   ['billing_conflict','Your plan has changed. Reload the page and try again.'],
-  ['billing_termination_pending','Your subscription is being stopped. Try deleting your account again in a moment.'],
+  ['billing_payment_due','Your last payment failed. Update your payment method to get full access back.'],
+  ['billing_termination_pending','Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.'],
   ['billing_termination_unavailable','Your subscription could not be stopped yet. Your account has not been deleted.'],
   ['billing_operator_reconciliation_required','We need to check your subscription first. Your account has not been deleted.'],
   ['billing_evidence_invalid','Your payment could not be confirmed yet. Please try again later.'],
@@ -74,6 +76,12 @@ async function readProviderBody(req) {
   for await(const chunk of req){bytes+=chunk.length;if(bytes>262_144)throw problem('invalid_json');chunks.push(chunk);}
   return Buffer.concat(chunks);
 }
+// The fixed words of the API's paths. Anything else in a path is written as ':id' to the log.
+const PATH_WORDS = new Set(['access', 'activate', 'account', 'billing', 'checkout', 'manage', 'reconcile', 'operations', 'companies', 'priority', 'deletion-code', 'confirm',
+  'auth', 'code', 'stripe', 'webhook', 'positions', 'report', 'company-requests', 'accept', 'follows', 'health', 'version', 'hiring-wire', 'editions', 'jobs',
+  'preferences', 'search-options', 'searches', 'results', 'options', 'session', 'logout', 'tasks', 'viewed', 'visitor', 'workspace', 'events', 'recovered-drafts']);
+const routePattern = (method, path) => `${method} /${path.split('/').slice(1, 7).map((part) => PATH_WORDS.has(part) ? part : ':id').join('/')}`;
+
 export function createHandler({ auth, feed, tasks, db, services = [], config = {}, policyConfig=config, now = Date.now, logger = () => {} }) {
   const ingressNetwork = createTrustedIngress(config);
   validatePolicyConfig(policyConfig);
@@ -122,7 +130,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       policies:policies(locale), authentication: authentication(locale,signInCodes?.pending({token:codeToken,accountId:viewer?.account.id??null})??null) };
   }
   return async function handler(req, res) {
-    const requestId = randomUUID(), started = now(); let category = 'unknown';
+    const requestId = randomUUID(), started = now(); let category = 'unknown', route = null, failure = null;
     res.setHeader('X-Request-ID', requestId);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -139,12 +147,18 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if (!url.pathname.startsWith('/api/v1/')) throw problem('not_found', 404);
       const path = url.pathname.slice('/api/v1'.length), method = req.method;
       if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) throw problem('not_found', 404);
+      route = routePattern(method, path);
       if(path==='/billing/stripe/webhook'){
-        category='mutation';limit(network,category);
-        if(method!=='POST'||[...url.searchParams].length)throw problem('not_found',404);
-        if(req.headers.origin!==undefined||(req.headersDistinct?.['stripe-signature']?.length??1)!==1)throw problem('invalid_provider_signature',400);
-        if(!billing)throw problem('billing_unavailable',503);
-        const result=await billing.handleWebhook({body:await readProviderBody(req),signature:req.headers['stripe-signature']});
+        // Stripe sends for every subscriber from a few addresses, so a signed event is never limited. Anything else
+        // counts against its network.
+        category='mutation';
+        const refuse=error=>{limit(network,category);throw error;};
+        if(method!=='POST'||[...url.searchParams].length)refuse(problem('not_found',404));
+        if(req.headers.origin!==undefined||(req.headersDistinct?.['stripe-signature']?.length??1)!==1)refuse(problem('invalid_provider_signature',400));
+        if(!billing)refuse(problem('billing_unavailable',503));
+        let body;try{body=await readProviderBody(req);}catch(error){refuse(error);}
+        let result;try{result=await billing.handleWebhook({body,signature:req.headers['stripe-signature']});}
+        catch(error){if(error.status<500)refuse(error);throw error;}
         return finish(result.status,result.body);
       }
       const explicitLocale=req.headers['x-justup-locale'];
@@ -157,10 +171,12 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const interfaceLocale=requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:viewer?readingPreferences?.preferences(viewer.account.id).interfaceLocale??null:undefined});
       let guestToken = parsedCookies[csrfCookie] ?? randomBytes(32).toString('base64url');
       const visitorToken=parsedCookies[visitorCookie]??null;
-      const visitorRoute=Boolean(visitorService)&&/^\/visitor\/(?:searches(?:\/[^/]+(?:\/(?:confirm|results|options))?)?|search-options|tasks\/[^/]+|workspace(?:\/recovered-drafts\/[^/]+)?|viewed|session)$/.test(path);
+      const visitorRoute=Boolean(visitorService)&&/^\/visitor\/(?:searches(?:\/[^/]+(?:\/(?:confirm|results(?:\/shown)?|options))?)?|search-options|tasks\/[^/]+|workspace(?:\/recovered-drafts\/[^/]+)?|viewed|session)$/.test(path);
       const authRoute = method === 'POST' && ['/auth/code', '/auth/session'].includes(path);
       const mutation = method !== 'GET';
-      category = authRoute ? 'auth' : mutation ? 'mutation' : path === '/health' || path === '/version' ? 'health' : 'read';
+      // Asking which shown rows still match changes nothing. It is a POST only because its list is too long for an address.
+      const shownRows = method === 'POST' && /^(?:\/visitor)?\/searches\/[^/]+\/results\/shown$/.test(path);
+      category = authRoute ? 'auth' : mutation && !shownRows ? 'mutation' : path === '/health' || path === '/version' ? 'health' : 'read';
       if (category !== 'health') limit(network, category);
       let body;
       if (mutation) {
@@ -286,7 +302,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       }
       if (method === 'GET' && path === '/health') {
         const readiness = typeof config.readiness === 'function' ? config.readiness() : { ready: true, runner: { ready: false, identity: null } };
-        return finish(readiness.ready ? 200 : 503, { ...readiness, deletionJournal: { ok: config.deletionJournalOk?.() !== false }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
+        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), coverage: feed.coverage(), ingest: feed.ingestStatus() });
       }
       if (method === 'GET' && path === '/version') return finish(200, {
         sourceCommit: config.sourceCommit ?? null, schemaVersion: SCHEMA_VERSION, buildIdentity: config.buildIdentity ?? null,
@@ -321,7 +337,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           return principal;
         };
         readAuthority();
-        liveResults.openStream({req,res,readAuthority,searchId,revision,authorityKey:digest(`${anonymous?'visitor':'session'}:${anonymous?visitorToken:token}:${admittedPolicy}`),
+        liveResults.openStream({req,res,readAuthority,searchId,revision,networkKey:digest(clientSite(network)),authorityKey:digest(`${anonymous?'visitor':'session'}:${anonymous?visitorToken:token}:${admittedPolicy}`),
           lastEventId:req.headers['last-event-id']??null});
         return;
       }
@@ -382,15 +398,16 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       throw problem('not_found', 404);
     } catch (error) {
       const known = SAFE_ERRORS.has(error.code), status = known && Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
+      if (status === 500) failure = { route, ...errorFacts(error) };
       if (!res.headersSent) {
         // retryAfter: seconds to wait, null when no wait helps, absent for an outage of unknown length.
         if ((status === 429 || status === 503) && error.retryAfter !== null) res.setHeader('Retry-After', String(Number.isInteger(error.retryAfter) ? Math.min(31 * 86_400, Math.max(1, error.retryAfter)) : 60));
         finish(status, { error: { code: known ? error.code : 'internal_error', message: known ? SAFE_ERRORS.get(error.code) : 'The request could not be completed.', requestId } });
       } else res.destroy();
     } finally {
-      // Only approved metadata reaches diagnostics; exceptions, URLs, bodies,
+      // Only approved metadata reaches diagnostics; error messages, URLs, bodies,
       // tokens, email addresses and IP addresses never reach this sink.
-      try { logger({ requestId, category, status: res.statusCode, durationMs: Math.max(0, now() - started) }); } catch { /* Logging cannot change request behavior. */ }
+      try { logger({ requestId, category, status: res.statusCode, durationMs: Math.max(0, now() - started), ...failure }); } catch { /* Logging cannot change request behavior. */ }
     }
   };
 }

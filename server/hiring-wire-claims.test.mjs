@@ -34,6 +34,18 @@ test('hires, staff, layoffs, growth, records and time relative to the reader are
   for (const locale of WIRE_LOCALES) for (const phrase of rejected[locale]) assert.equal(claimsHold(phrase, locale, UP), false, phrase);
 });
 
+test('a comparison with what was ever or usually so is never claimed', () => {
+  const rejected = {
+    en: ['More new listings than ever', 'Fewer new listings than usual', 'More listings than on average', 'A steady flow, as is typical', 'More listings, as always', 'New listings rise to an all-time high', 'A historic rise in listings'],
+    de: ['Mehr neue Anzeigen denn je', 'Weniger neue Anzeigen als üblich', 'Überdurchschnittlich mehr Anzeigen', 'Mehr Anzeigen als sonst', 'Ungewöhnlich weniger Anzeigen', 'So viele neue Anzeigen wie je', 'Mehr Anzeigen, wie immer', 'Anzeigen steigen auf ein Allzeithoch', 'Historisch mehr Anzeigen'],
+    fr: ['Plus d’offres que jamais', 'Moins d’offres que d’habitude', 'Plus d’offres que la moyenne', 'Plus d’offres qu’à l’accoutumée', 'Plus d’offres, comme toujours', 'Hausse historique des offres'],
+    it: ['Più annunci che mai', 'Meno annunci del solito', 'Più annunci della media', 'Meno annunci che d’abitudine', 'Più annunci, come sempre', 'Aumento storico degli annunci'],
+    es: ['Más ofertas que nunca', 'Menos ofertas de lo habitual', 'Más ofertas que el promedio', 'Más ofertas que de costumbre', 'Más ofertas, como siempre', 'Aumento histórico de ofertas'],
+  };
+  assert.equal(claimsHold('Mehr neue Anzeigen je Tag', 'de', UP), true);
+  for (const locale of WIRE_LOCALES) for (const phrase of rejected[locale]) for (const facts of [UP, DOWN, LEVEL]) assert.equal(claimsHold(phrase, locale, facts), false, phrase);
+});
+
 test('a direction holds only for the computed one', () => {
   const said = {
     en: ['More roles on the board', 'Fewer new listings', 'New listings hold steady'],

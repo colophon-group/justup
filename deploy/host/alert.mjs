@@ -35,7 +35,8 @@ export const BILLING_EVENTS = {
     todo: 'A reader paid while the account was being deleted. Refund the payment of each subscription in Stripe. The account is gone, so nothing else shows this' },
   stripe_customer_unknown: { id: 'customerId', form: /^cus_[A-Za-z0-9]{1,128}$/u,
     todo: 'Stripe reports customers that no account here knows, after a restore. Cancel their subscriptions, refund what was paid and ask them to subscribe again' },
-  restored_subscription_unresolved: { todo: 'After a restore, paid access stays paused for readers whose subscription could not be checked. Look them up in Stripe', where: 'the log of the API and the table justup_billing_restored' },
+  billing_check_unresolved: { todo: 'The subscription or the deletion of these accounts could not be settled with Stripe three times in a row. After a restore their paid access stays paused until a check succeeds. Look them up in Stripe. While Stripe cannot be reached, one account stands for all', where: 'the logs of the API and the runner, which name the accounts and the reason' },
+  account_deletion_overdue: { todo: 'Readers confirmed the deletion of their account more than a day ago, and it still waits for the end of their subscription. End it in Stripe', where: 'the log of the API, which names the accounts' },
 };
 const IDS_A_MAIL = 50;
 const EMPTY = { problems: {}, restarts: {}, codeMail: { limits: {}, failedAt: null }, billing: { cursor: null, waiting: {} }, lookedAt: null, sent: { day: null, count: 0, names: [], held: null } };
@@ -145,7 +146,7 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   for (const [name, free] of Object.entries(disks)) if (free === null || free < DISKS[name].least) found[name] = free === null ? 'does not say how much space is free' : 'is almost full';
 
   const checks = { 'deletion journal': ['journalOk', 'cannot be written, so nobody can delete an account or a search'],
-    maintenance: ['maintenanceOk', 'fails, so expired data stays stored; the lines maintenance_failed in the log of the API name the part'],
+    maintenance: ['maintenanceOk', 'fails, so expired data or deleted accounts can stay stored; the lines maintenance_failed in the log of the API name the part'],
     'model providers': ['spendOk', 'are not all in use: one is off until an operator clears it, and the log of the runner or the API names it with the reason'] };
   if (!health) found.site = 'does not answer';
   else if (!health.ready) found.site = 'is not ready';

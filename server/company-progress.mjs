@@ -1,6 +1,6 @@
 // Shared company setup milestones and the bounded private operator handoff.
 import {initializeCompanyMonitoring, monitoringStatus} from './company-monitoring.mjs';
-import {publishRequestedCompany,requestedCompanyId} from './requested-companies.mjs';
+import {endFollows,isRequesterId,publishRequestedCompany,requestedCompanyId,requestedEntry,unpublishRequestedCompany} from './requested-companies.mjs';
 
 const problem=(code,status=400)=>Object.assign(new Error('Company setup could not be updated.'),{code,status});
 const iso=value=>value==null?null:new Date(value).toISOString();
@@ -22,7 +22,8 @@ export function initializeCompanyProgress(db) {
 export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,now=Date.now,accessForAccount=()=>null}={}) {
   if(!db||typeof catalogueId!=='function'||typeof now!=='function'||typeof accessForAccount!=='function')throw new TypeError('Invalid company setup dependencies.');
   const exists=name=>Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
-  // Requests hold their account's handle; setup and monitoring belong to the entry that the handles share.
+  // Requests hold their account's handle. Setup belongs to the entry that the handles share and, from publication on,
+  // to the catalogue company, as monitoring always does.
   const handles=exists('justup_requested_company_handles');
   const canonicalCompanyId=id=>catalogueId(handles?requestedCompanyId(db,id):id);
   const row=id=>exists('justup_company_setups')?db.prepare('SELECT * FROM justup_company_setups WHERE company_id=?').get(canonicalCompanyId(id)):null;
@@ -52,7 +53,7 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
     const priorityColumn = names.has('acceptance_priority') ? 'acceptance_priority' : "'standard' AS acceptance_priority";
     const boardsColumn = names.has('monitoring_boards_json') ? ',monitoring_boards_json' : '';
     // The operator reviews the name and website that recording monitoring puts into the catalogue.
-    const entry=exists('justup_requested_companies')?db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?'):null;
+    const entry=exists('justup_requested_companies')?db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=? OR catalogue_id=? ORDER BY published_at,id LIMIT 1'):null;
     const access=new Map();
     for(const request of db.prepare(`SELECT owner_id,scope,created_at,candidate_json,${priorityColumn}${boardsColumn}
       FROM justup_company_requests WHERE status='accepted' AND candidate_json IS NOT NULL ORDER BY created_at,id`).all()) {
@@ -65,8 +66,8 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
         if(request.acceptance_priority==='premium')previous.priority='premium';
         if(request.scope!==null)previous.requestedScopes.add(request.scope);
       } else {
-        const stored=entry?.get(id),company=stored?JSON.parse(stored.data_json):candidate;
-        groups.set(id,{companyId:id,name:company.name,websiteUrl:company.websiteUrl,
+        const stored=entry?.get(id,id),company=stored?JSON.parse(stored.data_json):candidate;
+        groups.set(id,{companyId:id,name:company.name,websiteUrl:company.websiteUrl,evidenceUrls:candidate.evidenceUrls??[],
         priority:request.acceptance_priority==='premium'?'premium':'standard',firstRequestedAt:iso(request.created_at),requestedScopes:new Set(request.scope===null?[]:[request.scope])});
       }
     }
@@ -111,6 +112,7 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
     return id => monitoringStatus(grouped.get(id) ?? [], at) ?? safe(values.get(id));
   }
   function monitoringRequests(companyId, after = '') {
+    companyId = canonicalCompanyId(companyId);
     const revision = row(companyId)?.revision ?? 0;
     const requests = db.prepare(`SELECT id,scope,owner_id,candidate_json FROM justup_company_requests
       WHERE id>? AND status='accepted' AND candidate_json IS NOT NULL ORDER BY id`);
@@ -122,36 +124,57 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
     }
     return {companyId, revision, items, nextRequest:null};
   }
-  function applyMonitoring({companyId, expectedRevision, sourceCompanyId, receipts, requests}) {
+  const inCatalogue = id => Boolean(db.prepare(`SELECT 1 FROM justup_requested_companies WHERE catalogue_id=?
+      UNION ALL SELECT 1 FROM justup_companies WHERE id=? OR id IN
+      (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) LIMIT 1`).get(id,id,id));
+  /** The requested companies in the catalogue, newest publication first, next to the website host the import has for their source. */
+  // The newest publications, or with a catalogue ID the entries that lead to that company.
+  function published({limit=20,catalogueId=null}={}) {
+    if(!Number.isSafeInteger(limit)||limit<1||limit>50)throw problem('invalid_limit');
+    const found=db.prepare(`SELECT id,catalogue_id,published_at,data_json,(SELECT official_domain FROM justup_company_aliases
+      WHERE source_company_id=catalogue_id) AS source_host FROM justup_requested_companies WHERE ${catalogueId===null?'catalogue_id IS NOT NULL':'catalogue_id=?'}
+      ORDER BY published_at DESC,id LIMIT ?`).all(...catalogueId===null?[]:[canonicalCompanyId(catalogueId)],limit+1);
+    return {items:found.slice(0,limit).map(entry=>{
+      const {name,websiteUrl}=JSON.parse(entry.data_json);
+      return {companyId:entry.id,catalogueId:entry.catalogue_id,name,websiteUrl,sourceHost:entry.source_host,
+        publishedAt:iso(entry.published_at),revision:row(entry.catalogue_id)?.revision??0};
+    }),truncated:found.length>limit};
+  }
+  // Records what an operator reviewed. The first current receipt for a company being added publishes it as its
+  // source company: the requested IDs lead there from then on, whether or not the source is imported already.
+  function applyMonitoring({companyId, expectedRevision, sourceCompanyId, company, receipts, requests}) {
     if (!db.isTransaction) throw new Error('Monitoring intake requires an operator write transaction.');
-    const canonical = canonicalCompanyId(sourceCompanyId);
-    const sourceBinding = db.prepare('SELECT company_id FROM justup_company_monitoring WHERE source_company_id=? LIMIT 1').get(sourceCompanyId);
-    if (canonicalCompanyId(companyId) !== companyId || (canonical !== sourceCompanyId && canonical !== companyId)
-        || (sourceCompanyId !== companyId && canonical === sourceCompanyId && !sourceBinding && db.prepare(`SELECT 1 FROM justup_requested_companies WHERE id=?
-           UNION ALL SELECT 1 FROM justup_companies WHERE id=? LIMIT 1`).get(sourceCompanyId, sourceCompanyId))
-        || (sourceBinding && sourceBinding.company_id !== companyId)) {
-      throw problem('revision_conflict', 409);
-    }
-    const found = row(companyId);
-    if (!found && !db.prepare(`SELECT 1 FROM justup_requested_companies WHERE id=?
-        UNION ALL SELECT 1 FROM justup_companies WHERE id=? OR id IN
-        (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) LIMIT 1`).get(companyId,companyId,companyId)) {
-      throw problem('not_found', 404);
-    }
+    if (isRequesterId(db, companyId)) throw problem('not_found', 404);
+    const entry = requestedEntry(db, companyId), adding = entry?.catalogueId === null;
+    const listedId = canonicalCompanyId(sourceCompanyId), currentId = adding ? companyId : listedId;
+    // The source is the crawler's own company, never something requested here.
+    if (requestedCompanyId(db, sourceCompanyId) !== sourceCompanyId || requestedEntry(db, sourceCompanyId)?.catalogueId === null
+        || canonicalCompanyId(companyId) !== currentId) throw problem('revision_conflict', 409);
+    const found = row(currentId);
+    if (!found && !adding && !inCatalogue(listedId)) throw problem('not_found', 404);
+    if (adding && company === null) throw problem('review_required');
+    // The import knows the website of most source companies; before the source is imported there is nothing to compare.
+    const sourceHost = db.prepare('SELECT official_domain FROM justup_company_aliases WHERE source_company_id=?').get(sourceCompanyId)?.official_domain;
+    const bare = host => host.toLowerCase().replace(/^www\./u, '');
+    if (adding && sourceHost && bare(new URL(company.websiteUrl).hostname) !== bare(sourceHost)) throw problem('source_website_mismatch', 409);
+    const reviewed = company === null ? {} : {websiteChecked:Boolean(sourceHost)};
+    // Only a company being added takes its wording from an approval. A repeated approval names the same again.
+    if (!adding && company !== null && (company.name !== entry?.name || company.websiteUrl !== entry.websiteUrl)) throw problem('revision_conflict', 409);
     const at = now();
     if (receipts.some(receipt => receipt.expiresAt !== null && receipt.expiresAt <= at)) throw problem('invalid_input');
+    if (adding && receipts.every(receipt => receipt.verifiedAt === null)) throw problem('monitoring_not_current', 409);
     const attached = [];
     for (const request of requests) {
       const current = db.prepare(`SELECT * FROM justup_company_requests WHERE id=? AND status='accepted'`).get(request.id);
       if (!current || current.scope !== request.scope || !accessForAccount(current.owner_id)
-          || canonicalCompanyId(JSON.parse(current.candidate_json).companyId) !== companyId) throw problem('revision_conflict', 409);
+          || canonicalCompanyId(JSON.parse(current.candidate_json).companyId) !== currentId) throw problem('revision_conflict', 409);
       attached.push(current);
     }
     const bindings = JSON.stringify(receipts.map(receipt => [receipt.boardId, receipt.revision]).sort(([a],[b]) => a.localeCompare(b)));
     const changed = receipts.filter(receipt => {
       const previous = db.prepare('SELECT * FROM justup_company_monitoring WHERE board_id=?').get(receipt.boardId);
       if (!previous) return true;
-      if (previous.company_id !== companyId || previous.source_company_id !== sourceCompanyId)
+      if (previous.company_id !== listedId || previous.source_company_id !== sourceCompanyId)
         throw problem('revision_conflict', 409);
       // A stale approval establishes unavailability for that revision only.
       if (receipt.reason === 'scope_changed' && previous.scope_revision !== receipt.revision) return false;
@@ -159,31 +182,52 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
       return previous.sha256 !== receipt.sha256;
     });
     const newBindings = attached.filter(request => request.monitoring_boards_json !== bindings);
-    if (!changed.length && !newBindings.length) return {companyId, revision:found.revision, changed:false};
+    if (!adding && !changed.length && !newBindings.length) return {companyId:listedId, revision:found?.revision ?? 0, changed:false, ...reviewed};
     if ((found?.revision ?? 0) !== expectedRevision) throw problem('revision_conflict', 409);
-    if (!found) ensure(companyId);
+    if (!found) ensure(currentId);
+    let revision = expectedRevision + 1;
+    if (adding) {
+      // Its setup becomes the source company's, unless that has one of its own.
+      const listed = row(listedId);
+      if (listed) {
+        db.prepare('DELETE FROM justup_company_setups WHERE company_id=?').run(companyId);
+        revision = Math.max(expectedRevision, listed.revision) + 1;
+      } else db.prepare('UPDATE justup_company_setups SET company_id=? WHERE company_id=?').run(listedId,companyId);
+      publishRequestedCompany(db,companyId,{catalogueId:listedId,publishedAt:at,...company});
+    }
     const save = db.prepare(`INSERT INTO justup_company_monitoring VALUES(?,?,?,?,?,?,?,?)
       ON CONFLICT(board_id) DO UPDATE SET scope_revision=excluded.scope_revision, sha256=excluded.sha256,
       observed_at=excluded.observed_at, verified_at=excluded.verified_at, expires_at=excluded.expires_at`);
-    for (const receipt of changed) save.run(receipt.boardId,companyId,sourceCompanyId,receipt.revision,receipt.sha256,
+    for (const receipt of changed) save.run(receipt.boardId,listedId,sourceCompanyId,receipt.revision,receipt.sha256,
       receipt.observedAt,receipt.verifiedAt,receipt.expiresAt);
-    if (receipts.some(receipt => receipt.verifiedAt !== null)) publishRequestedCompany(db,companyId,at);
     if (newBindings.length) {
       const attach = db.prepare(`UPDATE justup_company_requests SET monitoring_boards_json=?,
         monitoring_started_at=coalesce(monitoring_started_at,?) WHERE id=?`);
       for (const request of newBindings) attach.run(bindings,at,request.id);
     }
-    const revision = expectedRevision + 1;
-    db.prepare('UPDATE justup_company_setups SET revision=? WHERE company_id=?').run(revision,companyId);
-    return {companyId,revision,changed:true};
+    db.prepare('UPDATE justup_company_setups SET revision=? WHERE company_id=?').run(revision,listedId);
+    return {companyId:listedId,revision,changed:true,...reviewed};
   }
-  function positionSources(companyId, at) {
-    const sources = db.prepare(`SELECT DISTINCT source_company_id FROM justup_company_monitoring
-      WHERE company_id=? AND observed_at<=? AND expires_at>? ORDER BY source_company_id`).all(companyId,at,at);
-    return sources.map(row => row.source_company_id).filter(source => {
-      const canonical = canonicalCompanyId(source);
-      return source !== companyId && (canonical === source || canonical === companyId);
-    });
+  // Undoes a publication under the wrong source. The company is being added again, so recording it for the right
+  // source passes every check anew. Its setup revision stays above every earlier one, which refuses the old approval.
+  function makePrivate({companyId, sourceCompanyId, expectedRevision}) {
+    if (!db.isTransaction) throw new Error('Making a company private requires an operator write transaction.');
+    const entry = isRequesterId(db, companyId) ? null : requestedEntry(db, companyId);
+    if (!entry) throw problem('not_found', 404);
+    if (entry.catalogueId === null) return {companyId, revision:row(companyId)?.revision ?? 0, changed:false};
+    const listedId = canonicalCompanyId(sourceCompanyId), current = row(entry.catalogueId)?.revision ?? 0;
+    if (entry.catalogueId !== listedId || current !== expectedRevision) throw problem('revision_conflict', 409);
+    const remains = unpublishRequestedCompany(db, companyId), listed = inCatalogue(listedId);
+    const requested = db.prepare("SELECT candidate_json FROM justup_company_requests WHERE status='accepted' AND candidate_json IS NOT NULL").all()
+      .some(request => canonicalCompanyId(JSON.parse(request.candidate_json).companyId) === listedId);
+    // The source keeps its setup only for requests of its own.
+    if (listed && requested) db.prepare('UPDATE justup_company_setups SET revision=revision+1 WHERE company_id=?').run(listedId);
+    else db.prepare('DELETE FROM justup_company_setups WHERE company_id=?').run(listedId);
+    if (!listed) endFollows(db, listedId);
+    if (!remains) return {companyId, revision:null, changed:true};
+    ensure(companyId);
+    db.prepare('UPDATE justup_company_setups SET revision=? WHERE company_id=?').run(current + 1, companyId);
+    return {companyId, revision:current + 1, changed:true};
   }
-  return {ensure,snapshot,publicSnapshot,publicReader,pending,update,monitoringRequests,applyMonitoring,positionSources};
+  return {ensure,snapshot,publicSnapshot,publicReader,pending,update,monitoringRequests,published,applyMonitoring,makePrivate};
 }
