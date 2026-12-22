@@ -76,7 +76,7 @@ async function fixture(temporary) {
     import {mkdirSync,copyFileSync,writeFileSync,existsSync} from 'node:fs';
     import {isKnownCountryCode} from '../server/geonames-country-codes.mjs';
     import {isWirePhrase} from '../server/hiring-wire-phrase.mjs';
-    if (!isWirePhrase('New listings') || !existsSync('server/hiring-wire-phrase.d.mts') || !existsSync('server/geonames-country-codes.d.mts') || existsSync('server/unrelated.mjs')) throw new Error('Wrong staged build inputs');
+    if (!isWirePhrase('New listings','en') || !existsSync('server/hiring-wire-phrase.d.mts') || !existsSync('server/geonames-country-codes.d.mts') || existsSync('server/unrelated.mjs')) throw new Error('Wrong staged build inputs');
     mkdirSync('web/dist/assets',{recursive:true});
     mkdirSync('web/worker-dist',{recursive:true});
     copyFileSync('deploy/frontend/worker.mjs','web/worker-dist/worker.mjs');
