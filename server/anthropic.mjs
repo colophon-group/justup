@@ -38,6 +38,8 @@ const FRAMING_TOKENS = 1024;
 const MAX_RESPONSE_BYTES = 262_144;
 const RETRYABLE = new Map([[429, 'provider_rate_limited'], [500, 'provider_unavailable'], [502, 'provider_unavailable'],
   [503, 'provider_unavailable'], [504, 'provider_unavailable'], [529, 'provider_unavailable']]);
+// Whether a refusal ends with the UTC day: the app's or the workload's daily limit.
+export const isDailyLimit = (refusal) => refusal?.scope === 'day' || refusal?.scope === 'workload';
 const SPEND_CODES = new Set(['budget_exhausted', 'budget_halted', 'budget_unavailable']);
 // The provider's spend-limit message has not been observed yet; these phrases
 // are its documented wording for exhausted credit and usage limits.
@@ -157,6 +159,8 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
   };
   const available = (workload) => Object.hasOwn(WORKLOADS, workload) && ledger.status(ANTHROPIC_PROVIDER, workload).available;
 
+  const dailyLimitReached = (workload) => isDailyLimit(ledger.check({ provider: ANTHROPIC_PROVIDER, workload, amountNanodollars: 1 }));
+
   // One request with its own reservation, settlement and at most one retry.
   async function send(workload, body, { subject, signal }) {
     const model = body.model, price = catalogue[model], requestBytes = bytes(body);
@@ -236,5 +240,5 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
     if (issues.length) throw reject({ issues: issues.slice(0, 8) });
     return { data, usage, costNanodollars, model: value.model, durationMs: Math.max(0, now() - started) };
   }
-  return { available, call, modelFor };
+  return { available, dailyLimitReached, call, modelFor };
 }

@@ -70,7 +70,7 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
   // Counts the call before it is sent, and keeps its answer before anything can
   // stop publication, so neither a preemption nor a failed commit pays without bound.
   async function askEditorial(task,period,facts,previousEditions,signal) {
-    if(editorial?.available?.('hiring_wire')!==true || typeof editorial.generateHiringWire!=='function')throw wireError('dependency_unavailable');
+    const refused=editorial?editorial.refusal():'dependency_unavailable';if(refused)throw wireError(refused);
     const counted=tx(db,()=>{liveTask(task);return db.prepare("UPDATE hiring_wire_editions SET editorial_calls=editorial_calls+1 WHERE period_id=? AND status='pending' AND editorial_calls<?").run(period.id,MAX_EDITORIAL_CALLS).changes===1;});
     if(!counted)throw wireError('dependency_unavailable');
     const result=bounded(await editorial.generateHiringWire({period,facts:wireCandidates(facts),previousEditions},{signal}),65_536);
@@ -129,7 +129,7 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
       });
     } catch(error) {
       const preempted=signal?.aborted&&signal.reason?.code==='task_preempted';
-      const code=preempted?'task_preempted':['dependency_unavailable','task_timeout','revision_conflict','invalid_output'].includes(error.code)?error.code:'invalid_output';
+      const code=preempted?'task_preempted':['dependency_unavailable','model_budget_exhausted','task_timeout','revision_conflict','invalid_output'].includes(error.code)?error.code:'invalid_output';
       if(attempt)tx(db,()=>{
         db.prepare("UPDATE hiring_wire_executions SET outcome='failed',finished_at=?,error_code=? WHERE id=? AND outcome='running'").run(now(),code,attempt);
         db.prepare("UPDATE hiring_wire_editions SET publication_outcome=? WHERE period_id=? AND status='pending'").run(code,period.id);

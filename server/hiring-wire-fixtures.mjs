@@ -21,5 +21,5 @@ export async function fakeWireEditorial(db,decide,{available=true}={}) {
   let attempts=0;
   const ledger=createSpendLedger({db,limits:{anthropic:readModelLimits({})}});
   const editorial=createHiringWireEditorial({client:available?createFakeModelClient({ledger,answers:{hiring_wire:input=>decide(input,attempts)}}):null});
-  return {available:editorial.available,model:editorial.model,generateHiringWire:(...args)=>{attempts++;return editorial.generateHiringWire(...args);},attempts:()=>attempts};
+  return {refusal:editorial.refusal,model:editorial.model,generateHiringWire:(...args)=>{attempts++;return editorial.generateHiringWire(...args);},attempts:()=>attempts};
 }

@@ -73,12 +73,14 @@ export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,s
     if(task) {
       const outcome=task.status==='cancelled'?'cancelled':task.errorCode??'task_failed';
       if(schedule.outcome!==outcome&&!(schedule.outcome==='awaiting_source'&&outcome==='dependency_unavailable')) {
-        const retryAt=Date.parse(task.updatedAt)+(RETRY_MS[schedule.attempts]??0);
-        const record=db.prepare(`UPDATE hiring_wire_schedule SET outcome=?,next_attempt=?
+        // A spent daily budget is no attempt: the next day's is used instead.
+        const ended=Date.parse(task.updatedAt),overBudget=outcome==='model_budget_exhausted';
+        const attempts=schedule.attempts-(overBudget?1:0),retryAt=overBudget?(Math.floor(ended/DAY)+1)*DAY:ended+(RETRY_MS[schedule.attempts]??0);
+        const record=db.prepare(`UPDATE hiring_wire_schedule SET outcome=?,next_attempt=?,attempts=?
           WHERE period_end=? AND task_id=? AND attempts=? AND next_attempt=? AND outcome=?`)
-          .run(outcome,retryAt,end,task.id,schedule.attempts,schedule.next_attempt,schedule.outcome);
+          .run(outcome,retryAt,attempts,end,task.id,schedule.attempts,schedule.next_attempt,schedule.outcome);
         if(!record.changes)return {state:scheduled(end)?.outcome??'task_unavailable',periodEnd:end};
-        schedule={...schedule,outcome,next_attempt:retryAt};
+        schedule={...schedule,outcome,attempts,next_attempt:retryAt};
       }
       // A failed attempt is repeated on the frozen facts, within the bounded
       // backoff. A cancelled one stays cancelled.

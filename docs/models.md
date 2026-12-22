@@ -28,7 +28,7 @@ The service contracts are `server/intent.test.mjs`, `server/hiring-wire*.test.mj
 
 ## The Claude adapter
 
-`createModelClient({ledger,apiKey,models})` returns `{available(workload),call(request),modelFor(workload)}`. A call
+`createModelClient({ledger,apiKey,models})` returns `{available(workload),dailyLimitReached(workload),call(request),modelFor(workload)}`. A call
 names its workload, a system prompt, the input and the output JSON schema. It is one request and
 returns `{data,usage,costNanodollars,model,durationMs}`, where `model` is the one the reply names. A reply naming
 another model than the request is settled at its reported usage and fails as `invalid_output`. A failed call that

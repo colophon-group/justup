@@ -58,7 +58,8 @@ task left without a reference is still recovered by its idempotent period key.
 Polls do not create new
 tasks. A failed attempt, whatever its cause, is repeated on the frozen facts after 15 minutes and then two hours,
 with at most three scheduled attempts in the week. Queue-capacity admission
-uses the same bounded backoff. A cancelled task is not repeated. When every attempt fails, the previous edition
+uses the same bounded backoff. A task refused because a daily AI budget is
+spent does not count as an attempt; the next one starts at 00:00 UTC, with the new day's budget. A cancelled task is not repeated. When every attempt fails, the previous edition
 stays published ([public reads](hiring-wire.md#public-reads-persistence-and-retention)).
 
 The queue atomically claims every non-Wire kind before Wire, while preserving

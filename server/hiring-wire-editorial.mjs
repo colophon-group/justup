@@ -3,6 +3,7 @@
 // receives aggregate facts only, and no number in its answer is ever published.
 import { performance } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
+import { isDailyLimit } from './anthropic.mjs';
 import { WIRE_LOCALES, WIRE_PHRASE_LENGTH } from './hiring-wire-phrase.mjs';
 import { WIRE_METRICS, bounded, digest, exact, token, validateWireSelection, wireError } from './hiring-wire-facts.mjs';
 
@@ -47,21 +48,24 @@ export function editorialInput({period,facts,previousEditions}) {
   return bounded({week:{start:period.start,end:period.end},metrics:WIRE_METRICS,
     candidates:facts.map(({id,company,metrics,current,previous,change,percentageChange,daily})=>({factId:id,metrics,current,previous,change,percentageChange,daily,featuredRecently:featured.has(company.id)}))},MAX_INPUT_BYTES);
 }
-const modelCode=code=>['task_timeout','invalid_output'].includes(code)?code:'dependency_unavailable';
+// A daily limit has its own code, so the schedule can wait for the next day's budget.
+const modelCode=error=>isDailyLimit(error)?'model_budget_exhausted':['task_timeout','invalid_output'].includes(error.code)?error.code:'dependency_unavailable';
 
 // client: the model client (anthropic.mjs). The model ID it reports is recorded with the edition.
 export function createHiringWireEditorial({client}={}) {
   const available=kind=>kind===WIRE_PROFILE && client?.available?.(WIRE_PROFILE)===true;
+  // Why no call can be made now, as a task error code, or null.
+  const refusal=()=>available(WIRE_PROFILE)?null:client?.dailyLimitReached?.(WIRE_PROFILE)?'model_budget_exhausted':'dependency_unavailable';
   // input: {period, facts, previousEditions}, the latest edition first.
   async function generateHiringWire(input,{signal}={}) {
-    if(!available(WIRE_PROFILE))throw wireError('dependency_unavailable');
+    const refused=refusal();if(refused)throw wireError(refused);
     const started=performance.now();
     let result;
     try{result=await client.call({workload:WIRE_PROFILE,system:WIRE_INSTRUCTIONS,input:editorialInput(input),schema:WIRE_SELECTION_SCHEMA,signal});}
-    catch(error){if(error?.name==='ModelError')throw wireError(modelCode(error.code));throw error;}
+    catch(error){if(error?.name==='ModelError')throw wireError(modelCode(error));throw error;}
     // The adapter already rejects a reply from another model; the receipt check guards it.
     const execution={executionId:randomUUID(),model:result.model,promptVersion:WIRE_PROMPT_VERSION,elapsedMs:Math.floor(performance.now()-started)};
     return {data:validateWireSelection(result.data,input.facts),execution:validateEditorialExecution(execution,client.modelFor(WIRE_PROFILE))};
   }
-  return {available,generateHiringWire,model:()=>client?.modelFor?.(WIRE_PROFILE)};
+  return {available,refusal,generateHiringWire,model:()=>client?.modelFor?.(WIRE_PROFILE)};
 }

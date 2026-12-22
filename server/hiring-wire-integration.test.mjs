@@ -136,6 +136,24 @@ test('dependency retries use the frozen snapshot and stop after bounded backoff'
   // Three attempts, each repeated once by the model client.
   assert.equal(fake.calls(),6);assert.equal(fake.reads(),1);assert.equal(probes,1);
 });
+test('a spent daily budget is no attempt, and the next day publishes',async t=>{
+  // The app's day or the Wire's own is spent, or has too little left for one call.
+  const limit=500_000_000;
+  for(const [name,workload] of [['DAILY','search_intent'],['WIRE_DAILY','hiring_wire']])for(const left of [0,1000])await t.test(`${name} ${left}`,async t=>{
+    const s=state(t),limits={[`JUSTUP_ANTHROPIC_${name}_LIMIT_NANODOLLARS`]:String(limit)};let calls=0;
+    const ledger=env=>createSpendLedger({db:s.db,now:s.now,limits:{anthropic:readModelLimits(env)}});
+    const client=env=>createFakeModelClient({ledger:ledger(env),onRequest:()=>calls++}),tight=ledger(limits);
+    tight.settle(tight.reserve({provider:'anthropic',workload,amountNanodollars:limit-left}).id,limit-left);
+    const first=await composition(s,fakes(),{client:client(limits)});
+    await first.runner.runOnce();assert.equal((await first.wire.beforeClaim()).state,'model_budget_exhausted');
+    const row=()=>({...s.db.prepare('SELECT attempts,next_attempt FROM hiring_wire_schedule').get()});
+    assert.deepEqual(row(),{attempts:0,next_attempt:Date.parse(END)+86_400_000});
+    s.setNow(Date.parse(END)+86_400_000-1);assert.equal(await first.runner.runOnce(),false);assert.equal(calls,0);
+    s.setNow(Date.parse(END)+86_400_000);
+    const next=await composition(s,fakes(),{client:client({})});
+    await next.runner.runOnce();assert.equal(published(next.api).state,'published');assert.equal(calls,1);assert.equal(row().attempts,1);
+  });
+});
 test('a stale missing-file probe cannot move an enqueued edition back to waiting',async t=>{
   const s=state(t);
   let startProbe,finishProbe;
