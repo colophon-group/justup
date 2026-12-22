@@ -1048,7 +1048,18 @@ class DeployTest(unittest.TestCase):
         off = "\n".join(line.replace("=true", "=false") if not line.startswith("JUSTUP_POLICIES") else line for line in CONFIG["api.env"].decode().splitlines()
                         if not line.startswith(("JUSTUP_STRIPE_TEST_A", "JUSTUP_STRIPE_TEST_O", "JUSTUP_STRIPE_TEST_P", "JUSTUP_STRIPE_TEST_W")))
         runner = json.loads(CONFIG["runner.json"])
-        self.deploy(0, config={**CONFIG, "api.env": f"{off}\n".encode(), "runner.env": b"", "runner.json": json.dumps({key: runner[key] for key in ("dbPath", "sharedState", "signInMail")}).encode()})
+        config = {**CONFIG, "api.env": f"{off}\n".encode(), "runner.env": b"", "runner.json": json.dumps({key: runner[key] for key in ("dbPath", "sharedState", "signInMail")}).encode()}
+        with self.assertRaisesRegex(tool.Refused, "describe Plus, but JUSTUP_STRIPE_TEST_BILLING_ENABLED is off"):
+            self.deploy(0, config=config)
+        config["api.env"] = config["api.env"].replace(BUILDS["first"][2].encode(), BUILDS["withoutPlus"][2].encode())
+        self.deploy_kind("withoutPlus", config=config)
+        self.assertIs(self.active_proof()["plus"], False)
+
+    def test_a_site_that_sells_needs_the_notices_with_plus(self):
+        self.install()
+        with self.assertRaisesRegex(tool.Refused, "do not describe Plus, but JUSTUP_STRIPE_TEST_BILLING_ENABLED is on"):
+            self.deploy_kind("withoutPlus", config=approving("withoutPlus"))
+        self.assertEqual(self.slots(), [])
 
     def deploy_kind(self, kind, **options):
         archive, build, _ = BUILDS[kind]
@@ -1065,7 +1076,7 @@ class DeployTest(unittest.TestCase):
         self.deploy(0)
         first = self.active_proof()
         self.assertEqual((first["origin"], first["sourceCommit"]), (ORIGIN, "a" * 40))
-        self.assertEqual(set(first), {"origin", "sourceCommit", "assetsSha256", "locales"})
+        self.assertEqual(set(first), {"origin", "sourceCommit", "assetsSha256", "plus", "locales"})
         # New notices need a new approval; the old release keeps the one it was deployed with.
         with self.assertRaisesRegex(tool.Refused, f"not the approved ones.*JUSTUP_NOTICES_SHA256 to {BUILDS['changed'][2]}"):
             self.deploy_kind("changed")

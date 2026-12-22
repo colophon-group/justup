@@ -501,14 +501,17 @@ def policy_proof(raw: bytes, release: dict, api: dict) -> str:
         pages = {f"web/assets/{kind}{'' if locale == 'en' else f'.{locale}'}.html": page[f"{kind}Sha256"]
                  for locale, page in proof["locales"].items() for kind in ("privacy", "usage")}
         own = proof["sourceCommit"] == release["sourceSha"] and pages and all(files.get(path) == digest for path, digest in pages.items())
-        value = {"origin": api.get("JUSTUP_ORIGIN", ""), **{key: proof[key] for key in ("sourceCommit", "assetsSha256", "locales")}}
-        notices = proof["noticesSha256"]
+        value = {"origin": api.get("JUSTUP_ORIGIN", ""), **{key: proof[key] for key in ("sourceCommit", "assetsSha256", "plus", "locales")}}
+        notices, plus = proof["noticesSha256"], proof["plus"]
     except (ValueError, KeyError, TypeError, AttributeError):
         own = False
     if not own:
         raise Refused("The proof of the notices does not belong to this release")
     if api.get("JUSTUP_NOTICES_SHA256") != notices:
         raise Refused(f"The notices of this release are not the approved ones. After approving their text, set JUSTUP_NOTICES_SHA256 to {notices}")
+    stripe = api.get("JUSTUP_STRIPE_TEST_BILLING_ENABLED") == "true"
+    if plus is not stripe:
+        raise Refused(f"The notices of this release {'describe' if plus else 'do not describe'} Plus, but JUSTUP_STRIPE_TEST_BILLING_ENABLED is {'on' if stripe else 'off'}")
     return json.dumps(value, separators=(",", ":"))
 
 

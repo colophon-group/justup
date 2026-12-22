@@ -12,7 +12,7 @@ import { createDatabase } from './create-database.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createHandler } from './http.mjs';
-import { validatePolicyConfig,policyJson,policyScopes } from './policies.mjs';
+import { validateNoticeSet,validatePolicyConfig,policyJson,policyScopes } from './policies.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { validateTrustedIngressConfig } from './ingress.mjs';
 import { createMaintenance } from './maintenance.mjs';
@@ -145,7 +145,7 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, plusOpenedA
 }
 const storageFromEnv = env => ({ dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), deletionJournalPath: runtimeEnv(env, 'DELETION_JOURNAL_PATH') });
 export function configFromEnv(env = process.env) {
-  const config = validateFreeWeekConfig(validatePolicyConfig(validateTrustedIngressConfig({
+  const config = validateNoticeSet(validateFreeWeekConfig(validatePolicyConfig(validateTrustedIngressConfig({
     servicesEnabled: booleanEnv(env, 'SERVICES_ENABLED'), runnerStatusPath: runtimeEnv(env, 'RUNNER_STATUS_PATH'),
     ...storageFromEnv(env), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
     allowInsecureLocalhost: booleanEnv(env, 'ALLOW_LOCAL_HTTP'),
@@ -162,7 +162,7 @@ export function configFromEnv(env = process.env) {
     stripeBilling:stripeBillingFromEnv(env), plusOnSale: booleanEnv(env, 'PLUS_ON_SALE'), plusOpenedAt: runtimeEnv(env, 'PLUS_OPENED_AT'),
     // The same limits the runner enforces, so a search it would refuse fails at submission.
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),
-  }, { secretRequired: true })));
+  }, { secretRequired: true }))));
   // Whoever can sign in for the first time gets a free week, so its record must be kept from then on.
   if (config.signInCodeKey !== undefined && config.freeWeekKey === undefined) throw new TypeError('Signing in needs a free-week key.');
   validatePlusConfig(config);

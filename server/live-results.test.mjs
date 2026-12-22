@@ -161,7 +161,7 @@ test('a removal below the snapshot makes the browser ask about its rows again', 
 
 test('explicit stream locale requires one supported query value and binds replay to the exact reviewed policy proof',async t=>{
   const entry=locale=>({privacyUrl:`${ORIGIN}/privacy${locale==='en'?'':'.'+locale}.html`,usageUrl:`${ORIGIN}/usage${locale==='en'?'':'.'+locale}.html`,version:'fixture',reviewed:locale==='fr'});
-  const policyAssetProof={origin:ORIGIN,sourceCommit:'a'.repeat(40),assetsSha256:'b'.repeat(64),locales:{fr:{version:'fixture',privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}}};
+  const policyAssetProof={origin:ORIGIN,sourceCommit:'a'.repeat(40),assetsSha256:'b'.repeat(64),plus:false,locales:{fr:{version:'fixture',privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}}};
   const s=await setup(t,{policyLocales:{en:entry('en'),fr:entry('fr')},policyAssetProof});s.importJobs([job('eligible')]);s.search();
   assert.equal((await s.connect()).res.status,503);
   for(const query of [{locale:'ja'},{locale:'fr-FR'},{locale:'fr',extraQuery:'&locale=fr'},{locale:'fr',extraQuery:'&unexpected=1'},

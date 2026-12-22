@@ -24,27 +24,30 @@ import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } 
 
 process.umask(0o022);
 const COMMIT = 'a'.repeat(40), ORIGIN = SITE.publicOrigin, VERSION = 'synthetic-1';
-const page = (path, version = VERSION) => `<title>${path}</title><meta name="justup-policy-version" content="${version}"><meta name="justup-policy-reviewed" content="true">`;
+const page = (path, version = VERSION, plus = true) => `<title>${path}</title><meta name="justup-policy-version" content="${version}"><meta name="justup-policy-plus" content="${plus}"><meta name="justup-policy-reviewed" content="true">`;
 const locales = version => FULL.JUSTUP_POLICY_LOCALES.replaceAll(VERSION, version);
-const notices = await describeNotices(path => page(path));
-const proof = { sourceCommit: COMMIT, assetsSha256: 'b'.repeat(64), ...notices };
+const proofOf = async plus => ({ sourceCommit: COMMIT, assetsSha256: 'b'.repeat(64), ...await describeNotices(path => page(path, VERSION, plus)) });
+const proof = await proofOf(true), proofWithoutPlus = await proofOf(false);
 // Every switch on, and every setting given that has no fallback.
 const FULL = Object.fromEntries(exampleSettings(ORIGIN, proof));
-const OFF = Object.fromEntries(Object.entries(FULL).map(([name, value]) => [name, value === 'true' && name !== 'JUSTUP_POLICIES_REVIEWED' ? 'false' : value]));
-let temporary, release, count = 0;
+const OFF = Object.fromEntries(Object.entries({ ...FULL, JUSTUP_NOTICES_SHA256: proofWithoutPlus.noticesSha256 }).map(([name, value]) => [name, value === 'true' && name !== 'JUSTUP_POLICIES_REVIEWED' ? 'false' : value]));
+let temporary, release, releaseWithoutPlus, count = 0;
 // The recorded evaluation pass of the AI filter belongs to the repository, not to these settings.
 const options = { commit: COMMIT, qualify: () => {} };
 const place = async () => { const parent = join(temporary, `case-${++count}`); await mkdir(parent); return join(parent, 'config'); };
-const write = async env => { const directory = await place(); return { directory, report: await writeConfig(release, directory, { env, ...options }) }; };
+const write = async (env, from = release) => { const directory = await place(); return { directory, report: await writeConfig(from, directory, { env, ...options }) }; };
 const problemsOf = async promise => { try { await promise; } catch (error) { assert.ok(error instanceof Unfit, error.stack); return error.problems; } return []; };
 const without = (env, ...names) => Object.fromEntries(Object.entries(env).filter(([name]) => !names.includes(name)));
 
 before(async () => {
   temporary = await realpath(await mkdtemp(join(tmpdir(), 'justup-config-test-')));
   release = join(temporary, 'release');
-  await mkdir(release);
-  await writeFile(join(release, 'policy-proof.json'), JSON.stringify(proof));
-  await describeRelease(release, { sourceSha: COMMIT, treeSha: COMMIT, runtimes: {}, schemaVersion: 1 });
+  releaseWithoutPlus = join(temporary, 'release-without-plus');
+  for (const [root, content] of [[release, proof], [releaseWithoutPlus, proofWithoutPlus]]) {
+    await mkdir(root);
+    await writeFile(join(root, 'policy-proof.json'), JSON.stringify(content));
+    await describeRelease(root, { sourceSha: COMMIT, treeSha: COMMIT, runtimes: {}, schemaVersion: 1 });
+  }
 });
 after(() => rm(temporary, { recursive: true, force: true }));
 
@@ -130,14 +133,19 @@ test('a complete set opens the site in every language, in private files that pas
 
 test('the switch and the opening date of Plus go to the API, which stores the date for the runner', async () => {
   const opened = { JUSTUP_PLUS_OPENED_AT: '2026-01-15T08:00:00Z' };
-  for (const env of [{ ...FULL, ...opened, JUSTUP_PLUS_ON_SALE: 'true' }, { ...FULL, ...opened }, { ...OFF, ...opened }]) {
-    const { directory } = await write(env), api = await readFile(join(directory, 'api.env'), 'utf8'), runner = await readFile(join(directory, 'runner.json'), 'utf8');
+  for (const [env, from] of [[{ ...FULL, ...opened, JUSTUP_PLUS_ON_SALE: 'true' }, release], [{ ...FULL, ...opened }, release], [{ ...OFF, ...opened }, releaseWithoutPlus]]) {
+    const { directory } = await write(env, from), api = await readFile(join(directory, 'api.env'), 'utf8'), runner = await readFile(join(directory, 'runner.json'), 'utf8');
     assert.match(api, /^JUSTUP_PLUS_OPENED_AT=2026-01-15T08:00:00Z$/mu); assert.equal(api.includes('JUSTUP_PLUS_ON_SALE=true'), env.JUSTUP_PLUS_ON_SALE === 'true'); assert.doesNotMatch(runner, /plus/iu);
   }
 });
 
+test('the notices of the release have to match the Stripe connection', async () => {
+  assert.deepEqual(await problemsOf(write(OFF)), ['The notices of this release describe Plus, but JUSTUP_STRIPE_TEST_BILLING_ENABLED is off. Build the release with the other notices (PLUS in web/policies/content.ts), or change the setting']);
+  assert.match((await problemsOf(write({ ...FULL, JUSTUP_NOTICES_SHA256: proofWithoutPlus.noticesSha256 }, releaseWithoutPlus))).join(), /^The notices of this release do not describe Plus, but JUSTUP_STRIPE_TEST_BILLING_ENABLED is on\./u);
+});
+
 test('what is switched off is not written, and its values are not needed', async () => {
-  const { directory, report } = await write(OFF);
+  const { directory, report } = await write(OFF, releaseWithoutPlus);
   // Sign-in has no switch, so its mail stays.
   const { signInMail, ...rest } = JSON.parse(await readFile(join(directory, 'runner.json'), 'utf8'));
   assert.deepEqual(rest, RUNNER_BASE);
@@ -145,7 +153,7 @@ test('what is switched off is not written, and its values are not needed', async
   assert.equal(await readFile(join(directory, 'runner.env'), 'utf8'), '');
   assert.ok(report.notUsed.includes('GEMINI_API_KEY'));
   const switched = SETTINGS.filter(({ when }) => when).map(({ name }) => name);
-  await checkConfig(release, (await write(without(OFF, ...switched))).directory, options);
+  await checkConfig(releaseWithoutPlus, (await write(without(OFF, ...switched), releaseWithoutPlus)).directory, options);
 });
 
 test('an incomplete set names every missing setting and writes nothing', async () => {

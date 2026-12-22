@@ -38,7 +38,7 @@ leaves no output directory. When npm or a compiler fails, `frontend-prepare.mjs`
 | `runtime/` | Node for linux-arm64 and its licence. |
 | `cloudflared/` | `cloudflared` for linux-arm64 and its licence. |
 | `age/` | `age` for linux-arm64, which encrypts backups, and its licence. |
-| `policy-proof.json` | The commit, the digest of the web assets, and the version and SHA-256 of every notice. The [host](../host/README.md#deploy) gives it to the API. The build refuses a missing or unapproved notice. |
+| `policy-proof.json` | The commit, the digest of the web assets, whether the notices describe Plus, and the version and SHA-256 of every notice. The [host](../host/README.md#deploy) gives it to the API. The build refuses a missing or unapproved notice, and notices of two sets. |
 | `settings.json` | The names of the [host settings](../host/settings.md) of this commit, and which are required. |
 | `release.json` | Source commit and tree, runtime versions, the [schema](../../docs/schema.md) number of the database it opens, and the mode, size and SHA-256 of every file. |
 

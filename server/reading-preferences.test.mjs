@@ -359,7 +359,7 @@ test('an awaited live snapshot rejects revision and authority changes before ret
 
 test('real HTTP exposes account preferences and visitor languages with CSRF, handoff and account isolation',async t=>{
   const origin='https://preview.example';let intent,reading,modelInput;
-  const policyAssetProof={origin,sourceCommit:'a'.repeat(40),assetsSha256:'b'.repeat(64),locales:Object.fromEntries(['en','de','fr','it','es'].map(locale=>[locale,{version:'synthetic',privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}]))};
+  const policyAssetProof={origin,sourceCommit:'a'.repeat(40),assetsSha256:'b'.repeat(64),plus:false,locales:Object.fromEntries(['en','de','fr','it','es'].map(locale=>[locale,{version:'synthetic',privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}]))};
   const app=await createApplication({now:()=>AT,config:{...SIGN_IN_CONFIG,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:origin,policiesReviewed:true,privacyUrl:origin+'/privacy.html',usageUrl:origin+'/usage.html',policyVersion:'synthetic',policyAssetProof,policyLocales:Object.fromEntries(['en','de','fr','it','es'].map(locale=>[locale,{privacyUrl:origin+'/privacy'+(locale==='en'?'':'.'+locale)+'.html',usageUrl:origin+'/usage'+(locale==='en'?'':'.'+locale)+'.html',version:'synthetic',reviewed:true}]))},serviceFactories:[deps=>{
     const identity=createVisitorIdentity(deps),ownership={ownerAuthority:identity.principal,visitorIdentity:identity};
     reading=createReadingPreferencesService({...deps,...ownership});
@@ -406,7 +406,7 @@ test('French-only policy approval admits preference, follow and automatic accept
   const origin='https://preview.example';let companies,identity,modelCalls=0;
   const app=await createApplication({now:()=>AT,config:{...SIGN_IN_CONFIG,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:origin,
     policiesReviewed:true,policyLocales:{fr:{privacyUrl:origin+'/privacy.fr.html',usageUrl:origin+'/usage.fr.html',version:'reviewed-fr',reviewed:true}},
-    policyAssetProof:{origin,sourceCommit:'a'.repeat(40),assetsSha256:'b'.repeat(64),locales:{fr:{version:'reviewed-fr',privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}}}},
+    policyAssetProof:{origin,sourceCommit:'a'.repeat(40),assetsSha256:'b'.repeat(64),plus:false,locales:{fr:{version:'reviewed-fr',privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}}}},
     serviceFactories:[deps=>{
       identity=createVisitorIdentity(deps);
       const reading=createReadingPreferencesService({...deps,ownerAuthority:identity.principal});

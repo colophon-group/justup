@@ -1148,8 +1148,9 @@ gh run list --workflow release-build.yml --event workflow_dispatch --branch main
 Put the [configuration](#configuration) in `config/` beside `justup-release.tar.gz`.
 
 The build identity and the proof of the notices are not settings; `justup-deploy` takes them from the release and
-refuses them in `config/`. It also refuses a release without a proof, with the proof of another release, or with
-notices other than the approved ones. Each release keeps its proof beside its configuration, so a rollback returns
+refuses them in `config/`. It also refuses a release without a proof, with the proof of another release, with
+notices other than the approved ones, or with notices that describe Plus while `JUSTUP_STRIPE_TEST_BILLING_ENABLED` is
+off, or the other way round. `PLUS` in `web/policies/content.ts` decides what the notices of a release describe. Each release keeps its proof beside its configuration, so a rollback returns
 both. Without a proof the API keeps sign-in and search closed ([admission](../../docs/processing-admission.md)).
 
 Configuration goes first in the stream, which is a plain `ustar` archive; extended headers are refused:

@@ -1,12 +1,16 @@
-// One static document layout for all aligned notice translations.
-import { CONTACT, en, FACTS, LOCALE_NAMES, POLICY_LOCALES, POLICY_STATUS, POLICY_VERSION, SECTIONS } from "./content.ts";
-import type { PolicyCopy, PolicyKind, PolicyLocale } from "./content.ts";
-import { de } from "./de.ts";
-import { fr } from "./fr.ts";
-import { it } from "./it.ts";
-import { es } from "./es.ts";
+// One static document layout for all aligned notice translations, with Plus or without it.
+import { CONTACT, en, enWithoutPlus, FACTS, LOCALE_NAMES, PLUS, POLICY_LOCALES, POLICY_STATUS, policySections, policyVersion } from "./content.ts";
+import type { PolicyCopy, PolicyKind, PolicyLocale, WithoutPlusCopy } from "./content.ts";
+import { de, deWithoutPlus } from "./de.ts";
+import { fr, frWithoutPlus } from "./fr.ts";
+import { it, itWithoutPlus } from "./it.ts";
+import { es, esWithoutPlus } from "./es.ts";
 
-export const POLICY_COPY: Record<PolicyLocale, PolicyCopy> = { en, de, fr, it, es };
+const COPY: Record<PolicyLocale, PolicyCopy> = { en, de, fr, it, es };
+const WITHOUT_PLUS: Record<PolicyLocale, WithoutPlusCopy> = { en: enWithoutPlus, de: deWithoutPlus, fr: frWithoutPlus, it: itWithoutPlus, es: esWithoutPlus };
+export function policyCopy(locale: PolicyLocale, plus: boolean): PolicyCopy {
+  return plus ? COPY[locale] : { ...COPY[locale], ...WITHOUT_PLUS[locale] };
+}
 const contentsLabel: Record<PolicyLocale, string> = {
   en: "On this page", de: "Auf dieser Seite", fr: "Sur cette page", it: "In questa pagina", es: "En esta página",
 };
@@ -35,35 +39,37 @@ function paragraph(value: string, locale: PolicyLocale): string {
     return key === "email" ? `<a href="mailto:${escapeHtml(CONTACT)}">${escapeHtml(fact)}</a>` : escapeHtml(fact);
   }).join("");
 }
-export function renderPolicy(kind: PolicyKind, locale: PolicyLocale): string {
-  const copy = POLICY_COPY[locale];
+export function renderPolicy(kind: PolicyKind, locale: PolicyLocale, plus: boolean = PLUS): string {
+  const copy = policyCopy(locale, plus), parts = policySections(kind, plus), version = policyVersion(plus);
   const text = (key: keyof PolicyCopy) => escapeHtml(copy[key]);
   const other = kind === "privacy" ? "usage" : "privacy";
-  const sections = SECTIONS[kind].map(([id, heading, paragraphs], index) => `      <section class="policy-section" aria-labelledby="${id}">
+  const sections = parts.map(([id, heading, paragraphs], index) => `      <section class="policy-section" aria-labelledby="${id}">
         <h2 id="${id}"><span class="section-number" aria-hidden="true">${String(index + 1).padStart(2, "0")}</span>${text(heading)}</h2>
 ${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key], locale)}</p>`).join("\n")}
       </section>`).join("\n");
   const languages = POLICY_LOCALES.map(language => `<a href="${policyPath(kind, language)}" lang="${language}" hreflang="${language}"${language === locale ? ' aria-current="page"' : ""}>${LOCALE_NAMES[language]}</a>`).join("");
-  const contents = SECTIONS[kind].map(([id, heading], index) => `<li><a href="#${id}"><span class="section-number" aria-hidden="true">${String(index + 1).padStart(2, "0")}</span><span>${text(heading)}</span></a></li>`).join("\n");
+  const contents = parts.map(([id, heading], index) => `<li><a href="#${id}"><span class="section-number" aria-hidden="true">${String(index + 1).padStart(2, "0")}</span><span>${text(heading)}</span></a></li>`).join("\n");
   return `<!doctype html>
 <html lang="${locale}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="justup-policy-status" content="${POLICY_STATUS}">
-  <meta name="justup-policy-version" content="${POLICY_VERSION}">
+  <meta name="justup-policy-version" content="${version}">
+  <meta name="justup-policy-plus" content="${plus}">
   <meta name="justup-policy-reviewed" content="true">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
   <title>${text(`${kind}.title`)} — Justup</title>
   <meta name="description" content="${text(`${kind}.description`)}">
+  <link rel="icon" type="image/svg+xml" href="/justup-icon.svg">
   <link rel="preload" href="/fonts/anton-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/policies.css">
 </head>
-<body data-policy="${kind}" data-policy-status="${POLICY_STATUS}" data-policy-version="${POLICY_VERSION}" data-policy-reviewed="true">
+<body data-policy="${kind}" data-policy-status="${POLICY_STATUS}" data-policy-version="${version}" data-policy-reviewed="true">
   <a class="skip-link" href="#main">${text(`${kind}.skip`)}</a>
   <div class="policy-paper">
     <header class="policy-header">
-      <a class="policy-brand" href="${policySearchPath(locale)}" aria-label="${text("brand.label")}">JUST<span>UP.</span></a>
+      <a class="policy-brand" href="${policySearchPath(locale)}" aria-label="${text("brand.label")}"><img src="/justup-wordmark.svg" alt="" width="606" height="198"></a>
       <nav aria-label="${text("nav.label")}"><a href="${policyPath("privacy", locale)}"${kind === "privacy" ? ' aria-current="page"' : ""}>${text("nav.privacy")}</a><a href="${policyPath("usage", locale)}"${kind === "usage" ? ' aria-current="page"' : ""}>${text("nav.usage")}</a><a href="${policySearchPath(locale)}">${text("nav.back")} ↗</a></nav>
     </header>
     <nav class="policy-languages" aria-label="${text("nav.languages")}">${languages}</nav>
@@ -79,7 +85,7 @@ ${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key], lo
       <aside class="policy-status" aria-labelledby="review-status">
         <h2 id="review-status">${text("status.title")}</h2>
         <p>${text("status.body")}</p>
-        <p>${text("status.version")}: <strong>${POLICY_VERSION}</strong>. ${paragraph(copy["status.date"], locale)}</p>
+        <p>${text("status.version")}: <strong>${version}</strong>. ${paragraph(copy["status.date"], locale)}</p>
       </aside>
 ${sections}
         </article>
@@ -91,6 +97,7 @@ ${sections}
 </html>
 `;
 }
-export function policyDocuments(): ReadonlyMap<string, string> {
-  return new Map(POLICY_LOCALES.flatMap(locale => (["privacy", "usage"] as const).map(kind => [policyPath(kind, locale), renderPolicy(kind, locale)])));
+/** Every notice by path: the set this build carries, unless a caller names the other. */
+export function policyDocuments({ plus = PLUS }: { plus?: boolean } = {}): ReadonlyMap<string, string> {
+  return new Map(POLICY_LOCALES.flatMap(locale => (["privacy", "usage"] as const).map(kind => [policyPath(kind, locale), renderPolicy(kind, locale, plus)])));
 }

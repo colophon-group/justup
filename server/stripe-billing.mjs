@@ -235,7 +235,7 @@ function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,pol
 }
 
 // A customer without an account is reported again after this long, if Stripe still sends events for it.
-const UNKNOWN_CUSTOMER_MS=30*86_400_000;
+export const UNKNOWN_CUSTOMER_MS=30*86_400_000;
 // These can follow a deletion or an operator's refund and charge nobody.
 const CLOSING_EVENTS=['customer.subscription.deleted','checkout.session.expired','invoice.voided','invoice.marked_uncollectible','charge.refunded'];
 

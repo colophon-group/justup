@@ -205,10 +205,10 @@ test('justup-deploy installs, activates, rolls back and refuses against a tempor
   const directory = await temporary(t), releases = {};
   let config;
   // Two good releases with the same notices, one with changed notices, three with a proof that is not theirs, one that was not built from main,
-  // and one with another schema.
-  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f', unmerged: '1', raised: '2' };
+  // one with another schema, and one whose notices leave Plus out.
+  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f', unmerged: '1', raised: '2', withoutPlus: '9' };
   for (const [kind, sha] of Object.entries(kinds)) {
-    const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
+    const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-plus" content="${kind !== 'withoutPlus'}"><meta name="justup-policy-reviewed" content="true">`;
     const served = page(kind === 'changed' ? 'new text' : 'text');
     await mkdir(join(root, 'web/assets'), { recursive: true });
     await describeNotices(async path => { await writeFile(join(root, 'web/assets', path), served(path)); return served(path); });

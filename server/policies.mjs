@@ -12,7 +12,7 @@ function legacyPolicy(config) {
 function validateAssetProof(config) {
   const proof=config.policyAssetProof;if(proof===undefined)return;
   const sha=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
-  if(!object(proof)||Object.keys(proof).sort().join(',')!=='assetsSha256,locales,origin,sourceCommit'
+  if(!object(proof)||Object.keys(proof).sort().join(',')!=='assetsSha256,locales,origin,plus,sourceCommit'||typeof proof.plus!=='boolean'
     ||proof.origin!==config.allowedOrigin||!url(proof.origin+'/privacy.html',config)
     ||!/^[a-f0-9]{40}$/.test(proof.sourceCommit??'')||proof.sourceCommit!==config.sourceCommit||!sha(proof.assetsSha256)
     ||!object(proof.locales)||!Object.keys(proof.locales).length||Object.entries(proof.locales).some(([locale,entry])=>!POLICY_LOCALES.includes(locale)||!object(entry)
@@ -34,6 +34,12 @@ export function validatePolicyConfig(config={}) {
   }
   for(const [from,to] of Object.entries(config.policyFallbacks??{}))if(!POLICY_LOCALES.includes(from)||!POLICY_LOCALES.includes(to)||from===to||config.policyLocales?.[to]?.reviewed!==true)throw new TypeError('Invalid policy fallback configuration.');
   if(config.policyLocales!=null&&!object(config.policyLocales)||config.policyFallbacks!=null&&!object(config.policyFallbacks))throw new TypeError('Invalid policy locale configuration.');
+  return config;
+}
+// The notices describe Plus and Stripe exactly when the API is connected to Stripe.
+export function validateNoticeSet(config) {
+  const {policyAssetProof:proof,stripeBilling}=config;
+  if(proof!==undefined&&proof.plus!==(stripeBilling?.enabled===true))throw new TypeError(proof.plus?'The notices describe Plus, but the Stripe connection is off.':'The Stripe connection is on, but the notices do not describe Plus.');
   return config;
 }
 export function policyState(config={},locale='en') {

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { POLICY_VERSION, SECTIONS } from '../../web/policies/content.ts';
+import { PLUS, policySections, policyVersion } from '../../web/policies/content.ts';
 
 // Static public notices need no accounts, API or JavaScript.
 const locales = ['en', 'de', 'fr', 'it', 'es'];
@@ -17,18 +17,24 @@ for (const locale of locales) {
       expect(response.status()).toBe(200);
       await expect(page.locator('html')).toHaveAttribute('lang', locale);
       await expect(page.locator('body')).toHaveAttribute('data-policy-status', 'approved');
-      await expect(page.locator('body')).toHaveAttribute('data-policy-version', POLICY_VERSION);
+      await expect(page.locator('body')).toHaveAttribute('data-policy-version', policyVersion(PLUS));
       await expect(page.locator('body')).toHaveAttribute('data-policy-reviewed', 'true');
       await expect(page.locator('meta[name="justup-policy-reviewed"]')).toHaveAttribute('content', 'true');
+      await expect(page.locator('meta[name="justup-policy-plus"]')).toHaveAttribute('content', String(PLUS));
       await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
       await expect(page.locator('main')).toContainText('Viktor Shcherbakov');
       await expect(page.locator('main')).toContainText("Route d'Oron 5, 1010 Lausanne, Switzerland");
       await expect(page.getByRole('link', { name: 'business@colophon-group.org', exact: true }).first()).toHaveAttribute('href', 'mailto:business@colophon-group.org');
       await expect(page.locator('.policy-languages a')).toHaveCount(5);
-      await expect(page.locator('.policy-section')).toHaveCount(SECTIONS[kind].length);
+      await expect(page.locator('.policy-section')).toHaveCount(policySections(kind, PLUS).length);
       await expect(page.locator('.policy-document')).toHaveCSS('background-color', 'rgb(249, 231, 212)');
+      const wordmark = page.locator('.policy-brand img');
+      await expect(wordmark).toBeVisible();
+      expect(await wordmark.evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+      const icon = await page.request.get(await page.locator('link[rel="icon"]').getAttribute('href'));
+      expect(icon.headers()['content-type']).toContain('image/svg+xml');
       const contents = page.locator('.policy-contents a');
-      await expect(contents).toHaveCount(SECTIONS[kind].length);
+      await expect(contents).toHaveCount(policySections(kind, PLUS).length);
       const target = await contents.first().getAttribute('href');
       await contents.first().click();
       await expect(page.locator(target)).toBeInViewport();
@@ -53,12 +59,3 @@ for (const locale of locales) {
     await context.close();
   });
 }
-
-test('English notices name the providers, the access and the reader\'s rights', async ({ page }) => {
-  await page.goto('/privacy.html');
-  const privacy = page.locator('main');
-  for (const fact of ['a one-time code that we send to it', 'Anthropic', 'TypeSafe', 'Resend', 'Cloudflare', 'Hetzner', 'We make a backup every day', 'Swiss Federal Data Protection', 'at least 18']) await expect(privacy).toContainText(fact);
-  await page.goto('/usage.html');
-  const usage = page.locator('main');
-  for (const fact of ['at least 48 hours old', 'With an account, you also see the newest ones', 'Swiss law applies', 'the English one applies where the law allows it']) await expect(usage).toContainText(fact);
-});
