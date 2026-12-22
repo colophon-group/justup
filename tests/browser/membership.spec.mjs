@@ -12,14 +12,12 @@ const visitor = session({ user: null, access: access.visitor, capabilities: { se
 const account = accessState => session({ access: { ...accessState, billingEnabled: true }, capabilities: { search: true, billing: true } });
 const billingOff = current => ({ ...current, access: { ...current.access, billingEnabled: false }, capabilities: { ...current.capabilities, billing: false } });
 const ready = { kind: 'ready', fullAccess: false, legacy: false, billingEnabled: true, canActivateFreePeriod: true, description: 'Your free period is ready to start.' };
-const limited = { kind: 'limited', fullAccess: false, legacy: false, billingEnabled: true, canActivateFreePeriod: false, description: 'Verify your account to start your free period.' };
 const freeHint = 'No automatic charge at the end of your free period.';
 const plusHint = 'Cancelling renewal keeps access open through your paid period.';
 const states = {
   visitor: { session: visitor, heading: 'Keep your edition coming.', freeWeek: true, status: null, plus: false, hint: freeHint },
   freeWeekAvailable: { session: account(ready), heading: 'Keep your edition coming.', freeWeek: true, status: null, plus: false, hint: freeHint },
   // The server refuses checkout to these two, so they get no button.
-  unverified: { session: account(limited), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, button: false, hint: freeHint },
   settling: { session: account({ kind: 'pending', fullAccess: false, legacy: false, canActivateFreePeriod: false, description: 'Payment status is being checked.' }), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, button: false, hint: freeHint },
   freeWeek: { session: account(access.freeWeek), heading: 'Keep your edition coming.', freeWeek: false, status: ['Free week active', 'Full access until 17 December 2026.'], plus: false, hint: freeHint },
   welcomeMonth: { session: account(access.welcomeMonth), heading: 'Keep your edition coming.', freeWeek: false, status: ['Welcome month', 'Full access until 5 January 2027.'], plus: false, hint: freeHint },

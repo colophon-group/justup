@@ -312,7 +312,7 @@ def selftest() -> None:
     assert select(["scripts/frontend-smoke.mjs"], False)[0] == ("build", "deployment", "server", "browser")
     assert select(["new-server/runtime.go"], False) == (FULL_SUITES, "unrecognized path requires the full suite")
     assert select(["web/src/app/App.tsx"], True) == (FULL_SUITES, "full-ci label requested every available suite")
-    assert select(["web/public/privacy.html", "web/public/policies.css"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
+    assert select(["web/public/privacy.html", "web/policies/policies.css"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
     assert select(["docs/product.md"], True)[0] == FULL_SUITES
     assert select([".github/workflows/ci.yml"], False)[0] == FULL_SUITES
     assert classify("scripts/unregistered.mjs") == "unknown"

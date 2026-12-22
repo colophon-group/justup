@@ -166,7 +166,7 @@ Requests go only to `https://api.typesafe.ai/v1/systemone`, with redirects denie
 They contain the residual condition and the fixed judging rules once, in the
 shared `state`, plus one question per selected public posting with its title,
 company name and complete normalized body text. Owner, search and source job IDs,
-usernames, source URLs and private task metadata are omitted. Response parsing
+email addresses, source URLs and private task metadata are omitted. Response parsing
 requires the pinned model, exactly the requested opaque keys, complete three-way
 probability distributions, valid confidence and bounded integer usage. Replies
 are limited to 64 KiB and timeouts cover body reads. No heuristic classifier is

@@ -1,5 +1,6 @@
 // Retained browser/Worker -> real language catalogue, HTTP ownership/revision boundary and SQLite filtering.
 import { expect, test } from '@playwright/test';
+import { READER, signInWithCode } from './sign-in.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 
 async function json(read, path) {
@@ -157,8 +158,7 @@ async function revealAll(page, count) {
   await expect(page.locator('[data-job]')).toHaveCount(count);
 }
 async function login(page) {
-  await page.locator('#header-sign-in').click(); await page.locator('#auth-username').fill('assembled-reader');
-  await page.locator('#auth-password').fill('Synthetic-local-account-password'); await page.locator('#auth-submit').click();
+  await page.locator('#header-sign-in').click(); await signInWithCode(page, { email: READER, code: runtime.codeFor });
   await expect(page.locator('#header-sign-in')).toBeHidden();
 }
 test('real visitor catalogue allocates no owner; creation, filtering, handoff and account revision save retain exact draft', async ({ page }) => {

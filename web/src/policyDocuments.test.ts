@@ -1,9 +1,10 @@
 // Public policy delivery contracts; no credentials, APIs, providers or JavaScript required.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { CONTACT, en, FACTS, OPERATOR, POLICY_LOCALES, SECTIONS } from "../policies/content.ts";
 import { escapeHtml, POLICY_COPY, policyDocuments, policyPath, policySearchPath, renderPolicy } from "../policies/render.ts";
-import { policyDocumentsPlugin } from "../policies/vite.ts";
+import { policyDocumentsPlugin, policyStylesheet } from "../policies/vite.ts";
 
 const placeholders = (text: string) => [...text.matchAll(/\{\{([^}]+)\}\}/g)].map(match => match[1]).sort();
 
@@ -35,7 +36,7 @@ test("ten approved notices carry one version, operator and complete local naviga
     for (const kind of ["privacy", "usage"] as const) {
       const html = documents.get(policyPath(kind, locale))!;
       assert.match(html, new RegExp(`<html lang="${locale}">`));
-      assert.match(html, /data-policy-status="approved" data-policy-version="2026-11-01\.1" data-policy-reviewed="true"/);
+      assert.match(html, /data-policy-status="approved" data-policy-version="2026-12-22\.1" data-policy-reviewed="true"/);
       if (kind === "privacy") assert.match(html, /data-copy="privacy\.accounts\.acceptance"/);
       assert.match(html, /name="justup-policy-reviewed" content="true"/);
       assert.match(html, /name="robots" content="index,follow"/);
@@ -76,7 +77,15 @@ test("approved notice covers identity, consent, AI, purchases and mandatory righ
   }
 });
 
-test("Vite emits all notices only into the public build, using identical development bytes", () => {
+test("the notices' stylesheet starts with the app's display face and declares it once", () => {
+  const css = policyStylesheet();
+  assert.ok(css.startsWith(readFileSync(new URL("./styles/display-face.css", import.meta.url), "utf8")));
+  assert.equal([...css.matchAll(/font-family: Anton;/g)].length, 1);
+  assert.equal([...css.matchAll(/--display:/g)].length, 1);
+  assert.match(css, /\.policy-brand/);
+});
+
+test("Vite emits all notices and their stylesheet only into the public build, using identical development bytes", () => {
   const plugin = policyDocumentsPlugin();
   assert.equal(typeof plugin.configResolved, "function");
   assert.equal(typeof plugin.generateBundle, "function");
@@ -89,14 +98,15 @@ test("Vite emits all notices only into the public build, using identical develop
   };
   hooks.configResolved({ build: { ssr: false } });
   hooks.generateBundle.call({ emitFile: file => { emitted.push(file); } });
-  assert.equal(emitted.length, 10);
-  assert.deepEqual(new Map(emitted.map(file => [`/${file.fileName}`, file.source])), policyDocuments());
+  const files = new Map<string, string>([...policyDocuments(), ["/policies.css", policyStylesheet()]]);
+  assert.equal(emitted.length, 11);
+  assert.deepEqual(new Map(emitted.map(file => [`/${file.fileName}`, file.source])), files);
   hooks.configResolved({ build: { ssr: "src/private-server.ts" } });
   hooks.generateBundle.call({ emitFile: () => { assert.fail("private SSR output must not receive public notices"); } });
   let handler: ((request: { url: string; method: string }, response: object, next: () => void) => void) | undefined;
   hooks.configureServer({ middlewares: { use: middleware => { handler = middleware; } } });
   assert.ok(handler);
-  for (const [url, source] of policyDocuments()) {
+  for (const [url, source] of files) {
     for (const method of ["GET", "HEAD"]) {
       const headers = new Map();
       const response = { statusCode: 0, setHeader: (key: string, value: string) => headers.set(key, value), end: (body?: string) => {
@@ -104,7 +114,7 @@ test("Vite emits all notices only into the public build, using identical develop
       } };
       handler({ url: `${url}?review=1`, method }, response, () => assert.fail("known notice should be served"));
       assert.equal(response.statusCode, 200);
-      assert.equal(headers.get("Content-Type"), "text/html; charset=utf-8");
+      assert.equal(headers.get("Content-Type"), `text/${url.endsWith(".css") ? "css" : "html"}; charset=utf-8`);
     }
   }
   let passed = 0;

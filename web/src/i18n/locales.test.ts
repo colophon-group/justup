@@ -101,7 +101,7 @@ test('processing admission, free-period and edge notices are translated as owned
   const notices = [
     'Processing is unavailable until policies are approved for this language.',
     'Processing is paused until current policy and data protections are available.',
-    'Verify your account to activate the free period.',
+    'Sign-in is unavailable right now. Try again later.',
     'The free period is unavailable.',
     'Choose a supported interface language.',
     'This task could not finish.',

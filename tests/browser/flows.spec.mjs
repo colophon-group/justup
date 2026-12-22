@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { enterDeletionCode, enterSignInCode, requestDeletionCode, requestSignInCode, signInWithCode } from './sign-in.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { mockApi, search, job, session, company, completed, task, proposal, companyRequest, capture } from './api-fixture.mjs';
 const submit = async (page, query = 'Remote library jobs') => { await page.locator('#query').fill(query); await page.locator('#job-search button[type=submit]').click(); };
@@ -40,16 +41,27 @@ test('unavailable visitor search does not submit or pretend that signing in ran 
   await expect(page.locator('#sign-in-dialog a[href="/privacy.html"]')).toBeVisible();
 });
 
-test('credentials are policy-gated; rejected login preserves the visitor draft and clears password/invite', async ({ page }) => {
-  const calls = await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/login': { status: 401, body: { error: { code: 'invalid_credentials', message: 'Username or password is incorrect.' } } } }); await page.goto('/'); await page.locator('#query').fill('Garden jobs'); await page.locator('#header-sign-in').click();
-  await page.locator('#auth-username').fill('reader'); await page.locator('#auth-password').fill('test-only-password'); await page.locator('#auth-submit').click();
-  await expect(page.locator('#auth-status')).toContainText('incorrect'); await expect(page.locator('#auth-password')).toHaveValue(''); await expect(page.locator('#query')).toHaveValue('Garden jobs');
-  expect(calls.find(call => call.key === 'POST /auth/login').body).toEqual({ username: 'reader', password: 'test-only-password' }); expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
+test('a wrong code keeps the code step and the visitor draft, and a new code replaces an expired one', async ({ page }) => {
+  let refusal = { status: 400, body: { error: { code: 'code_invalid', message: 'Synthetic refusal.' } } };
+  const calls = await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/session': () => refusal });
+  await page.goto('/'); await page.locator('#query').fill('Garden jobs'); await page.locator('#header-sign-in').click();
+  await requestSignInCode(page, 'reader@example.test');
+  await page.locator('#sign-in-code').fill('1234 5678'); await expect(page.locator('#sign-in-code')).toHaveValue('12345678');
+  await page.locator('#sign-in-confirm').click();
+  await expect(page.locator('#auth-status')).toContainText('Synthetic refusal.'); await expect(page.locator('#sign-in-code')).toHaveValue('12345678');
+  refusal = { status: 410, body: { error: { code: 'code_expired', message: 'Synthetic expiry.' } } };
+  await enterSignInCode(page); await expect(page.locator('#auth-status')).toContainText('Synthetic expiry.');
+  await page.locator('#sign-in-resend').click(); await expect(page.locator('#auth-status')).toHaveText('New code sent.'); await expect(page.locator('#sign-in-code')).toHaveValue('');
+  expect(calls.filter(call => call.key === 'POST /auth/code').map(call => call.body.email)).toEqual(['reader@example.test', 'reader@example.test']);
+  expect(calls.filter(call => call.key === 'POST /auth/session').map(call => call.body)).toEqual([{ code: '12345678' }, { code: '12345678' }]);
+  await page.locator('#sign-in-change-email').click(); await expect(page.locator('#sign-in-email')).toHaveValue('reader@example.test');
+  await expect(page.locator('#query')).toHaveValue('Garden jobs'); expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
+  expect(calls.some(call => /reader|12345678/.test(call.url.href))).toBe(false);
 });
 
-test('unverified session policy keeps registration and login disabled without calling published notices drafts', async ({ page }) => {
+test('unverified session policy keeps sign-in closed without calling published notices drafts', async ({ page }) => {
   await mockApi(page, { 'GET /session': session({ user: null, policies: {locale:'en',reviewedLocale:null,fallback:false, reviewed: false, version: 'product-draft-4', privacyUrl: null, usageUrl: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click();
-  await expect(page.locator('#sign-in-unavailable')).toContainText('published notices and data protections are verified'); await expect(page.locator('#sign-in-form')).toBeHidden();
+  await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now'); await expect(page.locator('#sign-in-form')).toBeHidden();
 });
 
 test('unfinished zero-yield pages continue, while failed matching never becomes a clean empty search', async ({ page }) => {
@@ -109,10 +121,10 @@ test('request clarification and acceptance bind the exact preview revision', asy
   const accept = calls.find(call => call.key.endsWith('/accept')); expect(accept.body).toEqual({ candidateId: 'library', previewRevision: 4 }); expect(accept.headers['idempotency-key']).toBeTruthy(); expect(calls.find(call => call.key === 'POST /company-requests').body.input).toBe('Library');
 });
 
-test('password-confirmed deletion sends no request before confirmation and clears private state', async ({ page }) => {
-  let deleted = false; const calls = await mockApi(page, { ...saved, 'GET /session': () => session({ user: deleted ? null : { id: 'reader', username: 'tester' } }), 'DELETE /account': call => { expect(call.body.password).toBe('test-only-password'); deleted = true; return {}; } }); await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
+test('code-confirmed deletion sends no request before confirmation and clears private state', async ({ page }) => {
+  let deleted = false; const calls = await mockApi(page, { ...saved, 'GET /session': () => session({ user: deleted ? null : { id: 'reader', email: 'tester@example.test' } }), 'DELETE /account': call => { expect(call.body).toEqual({ code: '12345678' }); deleted = true; return {}; } }); await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click(); expect(calls.some(call => call.key === 'DELETE /account')).toBe(false);
-  await page.locator('#delete-password').fill('test-only-password'); await page.locator('#confirm-delete-account').click(); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#header-sign-in')).toBeVisible(); await expect(page.locator('#account-name')).toHaveCount(0); await expect(page.locator('#settings-dialog')).not.toBeVisible(); await expect(page.locator('#auth-username')).toHaveValue('');
+  await requestDeletionCode(page); expect(calls.some(call => call.key === 'DELETE /account')).toBe(false); await enterDeletionCode(page); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#header-sign-in')).toBeVisible(); await expect(page.locator('#account-name')).toHaveCount(0); await expect(page.locator('#settings-dialog')).not.toBeVisible();
 });
 
 test('401 expiry clears private state and rejects a late request preview from the prior session', async ({ page }) => {
@@ -130,10 +142,10 @@ test('unsafe source URLs cause an explicit contract error and optional surfaces 
   await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed([{ ...job(1), sourceUrl: 'javascript:alert(1)' }]) }); await page.goto('/'); await expect(page.locator('#feed-status')).toContainText('invalid position source URL'); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#followed-only')).toBeHidden(); await expect(page.locator('.search-config [data-posting-languages]')).toBeHidden(); await expect(page.locator('#hiring-wire')).toBeHidden();
 });
 
-test('an incorrect deletion password keeps the account and accepted results intact', async ({ page }) => {
-  await mockApi(page, { ...saved, 'DELETE /account': { status: 401, body: { error: { code: 'invalid_credentials', message: 'Password is incorrect.' } } } }); await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
-  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click(); await page.locator('#delete-password').fill('incorrect-test-password'); await page.locator('#confirm-delete-account').click();
-  await expect(page.locator('#delete-account-status')).toContainText('incorrect'); await expect(page.locator('[data-job]')).toHaveCount(1); await expect(page.locator('#sign-in-dialog')).not.toBeVisible(); await expect(page.locator('#delete-password')).toHaveValue('');
+test('an incorrect deletion code keeps the account and accepted results intact', async ({ page }) => {
+  await mockApi(page, { ...saved, 'DELETE /account': { status: 400, body: { error: { code: 'code_invalid', message: 'Synthetic refusal.' } } } }); await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click(); await requestDeletionCode(page); await enterDeletionCode(page, '00000000');
+  await expect(page.locator('#delete-account-status')).toContainText('Synthetic refusal.'); await expect(page.locator('[data-job]')).toHaveCount(1); await expect(page.locator('#sign-in-dialog')).not.toBeVisible(); await expect(page.locator('#delete-code')).toHaveValue('00000000');
 });
 
 test('a pending company task resumes after polling failure without a duplicate submission', async ({ page }) => {
@@ -162,7 +174,7 @@ test('an older save finishing cannot release the busy state of a newer tab submi
 });
 
 test('configured authentication availability is enforced independently of reviewed policies', async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'username_password', loginEnabled: false, registrationEnabled: false, reason: 'deletion_unavailable' } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
+  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'deletion_unavailable' } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
 });
 
 test('guest company submission prompts sign-in without a model POST or clearing either draft', async ({ page }) => {
@@ -203,7 +215,7 @@ test('the first job page appears whole; company initial fills measure wrapped ro
 
 test('logout and deletion mutations send the JSON object required by the HTTP boundary', async ({ page }) => {
   let signedOut = false;
-  const calls = await mockApi(page, { ...saved, 'GET /session': () => session({ user: signedOut ? null : { id: 'reader', username: 'tester' } }), 'DELETE /searches/search-1': { deleted: true }, 'POST /company-requests': { request: companyRequest() }, 'DELETE /company-requests/request-1': { deleted: true }, 'POST /session/logout': () => { signedOut = true; return {}; } });
+  const calls = await mockApi(page, { ...saved, 'GET /session': () => session({ user: signedOut ? null : { id: 'reader', email: 'tester@example.test' } }), 'DELETE /searches/search-1': { deleted: true }, 'POST /company-requests': { request: companyRequest() }, 'DELETE /company-requests/request-1': { deleted: true }, 'POST /session/logout': () => { signedOut = true; return {}; } });
   await page.goto('/'); await expect(page.getByRole('tab', { name: 'Library desk' })).toBeVisible();
   await page.getByRole('button', { name: 'Delete Library desk' }).click(); await page.locator('#confirm-delete-search').click(); await expect(page.getByRole('tab', { name: 'Library desk' })).toHaveCount(0);
   await page.getByRole('link', { name: 'Companies', exact: true }).click(); await page.getByRole('link', { name: 'Request a company +' }).click(); await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click(); await page.getByRole('button', { name: 'Not this company' }).click(); await expect(page.locator('#request-query')).toBeVisible();
@@ -237,41 +249,37 @@ test('a whole company list ends with the catalogue line', async ({ page }) => {
   await page.getByRole('link', { name: 'Request a company +' }).click(); await expect(page.getByRole('button', { name: 'Find company' })).toBeEnabled();
 });
 
-for (const registration of [false, true]) {
-  test(`successful ${registration ? 'registration' : 'login'} retains the visitor draft and uses the refreshed server CSRF`, async ({ page }) => {
-    let signedIn = false;
-    const draft = 'Part-time museum work';
-    const accountSession = () => session({ user: signedIn ? { id: 'reader', username: 'tester' } : null, csrfToken: signedIn ? 'fresh-account-csrf' : 'test-only-csrf' });
-    const authPath = registration ? 'POST /auth/register' : 'POST /auth/login';
-    const calls = await mockApi(page, {
-      'GET /session': accountSession,
-      [authPath]: () => { signedIn = true; return accountSession(); },
-      'POST /searches': { search: search(1, draft) },
-      'GET /searches/search-1/results': completed(),
-      'POST /session/logout': () => { signedIn = false; return {}; },
-    });
-    await page.goto('/'); await page.locator('#query').fill(draft); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-dialog')).toBeVisible();
-    await page.locator('#auth-username').fill('tester'); await page.locator('#auth-password').fill('test-only-password');
-    if (registration) { await page.locator('#auth-register').check(); await expect(page.locator('#registration-age-notice')).toBeVisible(); await expect(page.locator('#registration-age-notice')).toContainText('at least 18 and legally able'); await page.locator('#auth-invite').fill('test-only-invite'); }
-    await page.locator('#auth-submit').click();
-    await expect(page.locator('#sign-in-dialog')).not.toBeVisible(); await expect(page.locator('#header-sign-in')).toBeHidden(); await expect(page.locator('#query')).toHaveValue(draft);
-    expect(calls.filter(call => call.key === 'POST /searches')).toHaveLength(0);
-    await page.locator('#job-search button[type=submit]').click(); await expect(page.locator('[data-job]')).toHaveCount(1);
-    const create = calls.find(call => call.key === 'POST /searches'); expect(create.headers['x-csrf-token']).toBe('fresh-account-csrf'); expect(create.body.query).toBe(draft);
-    const credentials = calls.find(call => call.key === authPath).body;
-    expect(credentials).toEqual({ username: 'tester', password: 'test-only-password', ...(registration ? { inviteCode: 'test-only-invite', acceptance: { usageVersion: 'test-v1', locale: 'en', adultAndCapable: true } } : {}) });
-    await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click();
-    await expect(page.locator('#header-sign-in')).toBeVisible(); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.getByRole('tab', { name: 'Library desk' })).toHaveCount(0); await expect(page.locator('#query')).toHaveValue(''); await expect(page.locator('#auth-username')).toHaveValue('');
+test('a successful sign-in retains the visitor draft and uses the refreshed server CSRF', async ({ page }) => {
+  let signedIn = false;
+  const draft = 'Part-time museum work';
+  const accountSession = () => session({ user: signedIn ? { id: 'reader', email: 'tester@example.test' } : null, csrfToken: signedIn ? 'fresh-account-csrf' : 'test-only-csrf' });
+  const calls = await mockApi(page, {
+    'GET /session': accountSession,
+    'POST /auth/session': () => { signedIn = true; return accountSession(); },
+    'POST /searches': { search: search(1, draft) },
+    'GET /searches/search-1/results': completed(),
+    'POST /session/logout': () => { signedIn = false; return {}; },
   });
-}
+  await page.goto('/'); await page.locator('#query').fill(draft); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-dialog')).toBeVisible();
+  await expect(page.locator('#registration-age-notice')).toContainText('at least 18 and legally able');
+  await signInWithCode(page);
+  await expect(page.locator('#sign-in-dialog')).not.toBeVisible(); await expect(page.locator('#header-sign-in')).toBeHidden(); await expect(page.locator('#query')).toHaveValue(draft);
+  expect(calls.filter(call => call.key === 'POST /searches')).toHaveLength(0);
+  await page.locator('#job-search button[type=submit]').click(); await expect(page.locator('[data-job]')).toHaveCount(1);
+  const create = calls.find(call => call.key === 'POST /searches'); expect(create.headers['x-csrf-token']).toBe('fresh-account-csrf'); expect(create.body.query).toBe(draft);
+  expect(calls.find(call => call.key === 'POST /auth/code').body).toEqual({ email: 'tester@example.test', acceptance: { usageVersion: 'test-v1', locale: 'en', adultAndCapable: true } });
+  expect(calls.find(call => call.key === 'POST /auth/session').body).toEqual({ code: '12345678' });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click();
+  await expect(page.locator('#header-sign-in')).toBeVisible(); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.getByRole('tab', { name: 'Library desk' })).toHaveCount(0); await expect(page.locator('#query')).toHaveValue('');
+});
 
 test('closing a pending sign-in dialog prevents its late completion from refreshing account state', async ({ page }) => {
   let release;
   const pending = new Promise(resolve => { release = resolve; });
-  const calls = await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/login': async () => { await pending; return session(); } });
+  const calls = await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/session': async () => { await pending; return session(); } });
   await page.goto('/'); await page.locator('#query').fill('A visitor draft'); await page.locator('#header-sign-in').click();
-  await page.locator('#auth-username').fill('tester'); await page.locator('#auth-password').fill('test-only-password'); await page.locator('#auth-submit').click();
-  await expect.poll(() => calls.filter(call => call.key === 'POST /auth/login').length).toBe(1);
+  await signInWithCode(page);
+  await expect.poll(() => calls.filter(call => call.key === 'POST /auth/session').length).toBe(1);
   await page.getByRole('button', { name: 'Close sign in', exact: true }).click(); release();
   await page.waitForTimeout(200); await expect(page.locator('#sign-in-dialog')).not.toBeVisible(); await expect(page.locator('#header-sign-in')).toBeVisible(); await expect(page.locator('#query')).toHaveValue('A visitor draft');
   expect(calls.filter(call => call.key === 'GET /session')).toHaveLength(1);

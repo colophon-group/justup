@@ -1,5 +1,6 @@
 // The Settings dialog in each access state and the sign-in dialog's frame, at desktop and phone widths.
 import { expect, test } from '@playwright/test';
+import { requestSignInCode } from './sign-in.mjs';
 import { mockApi, session, access, capture } from './api-fixture.mjs';
 
 const now = new Date('2026-12-10T12:00:00.000Z');
@@ -85,7 +86,7 @@ for (const width of [1411, 390]) {
       await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     });
 
-    test('sign-in keeps the existing fields inside the edition frame', async ({ page }) => {
+    test('sign-in takes an email address, then a code, inside the edition frame', async ({ page }) => {
       const dialog = await openSettings(page, visitor);
       await dialog.getByRole('button', { name: 'Sign in ↗', exact: true }).click();
       const signIn = page.locator('#sign-in-dialog');
@@ -93,15 +94,20 @@ for (const width of [1411, 390]) {
       await expect(signIn.locator('.dialog-heading .eyebrow')).toHaveText('Your Justup edition');
       await expect(signIn.getByRole('heading', { level: 2 })).toHaveText('Your edition awaits.');
       await expect(signIn.locator('#sign-in-reason')).toHaveText('Sign in for your first free week, saved searches and followed companies.');
-      await expect(signIn.getByLabel('Username')).toBeVisible();
-      await expect(signIn.getByLabel('Password')).toBeVisible();
+      await expect(signIn.getByLabel('Email address')).toBeFocused();
       await expect(signIn.getByRole('button', { name: 'Continue ↗', exact: true })).toBeVisible();
-      await expect(signIn.locator('#auth-invite-field')).toBeHidden();
-      await expect(signIn.locator('#registration-age-notice')).toBeHidden();
+      await expect(signIn.locator('#registration-age-notice')).toContainText('at least 18 and legally able');
       const box = await signIn.boundingBox();
       if (width === 1411) expect(box.width).toBe(470);
       else expect(box.width).toBe(352);
       await capture(page, `${width === 390 ? 'm390' : 'desktop'}-signin`);
+      await requestSignInCode(page);
+      await expect(signIn.getByRole('heading', { level: 2 })).toHaveText('Check your email.');
+      await expect(signIn.locator('#sign-in-sent')).toHaveText('We sent a sign-in code to tester@example.test.');
+      await expect(signIn.getByLabel('Sign-in code')).toBeFocused();
+      await expect(signIn.getByRole('button', { name: 'Sign in ↗', exact: true })).toBeVisible();
+      expect((await signIn.boundingBox()).width).toBe(box.width);
+      await capture(page, `${width === 390 ? 'm390' : 'desktop'}-signin-code`);
     });
   });
 }

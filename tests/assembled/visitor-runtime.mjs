@@ -61,7 +61,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     execFileSync('tar', ['-x', '-C', source], { input: execFileSync('git', ['archive', API_COMMIT], { maxBuffer: 64 * 1024 * 1024 }), env: { ...process.env, LC_ALL: 'C' } });
   }
   const load = name => import(pathToFileURL(join(source, 'server', name)).href);
-  const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs'), { createFakeModelClient } = await load('model-fake.mjs'), { localInterpretation } = await load('local-providers.mjs');
+  const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs'), { createFakeModelClient } = await load('model-fake.mjs'), { localInterpretation } = await load('local-providers.mjs'), { createCodeMailbox, SIGN_IN_CONFIG } = await load('sign-in-test-helper.mjs');
   const origin = `https://127.0.0.1:${process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204}`;
   const generation = join(dir, 'private-generation'), backups = join(dir, 'backups'), status = join(dir, 'runner-status.json');
   mkdirSync(backups); writeFileSync(generation, '00000000-0000-4000-8000-000000000000\n', {mode:0o600});
@@ -76,12 +76,12 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     const suffix = locale === 'en' ? '' : `.${locale}`, hash = kind => createHash('sha256').update(readFileSync(`web/dist/${kind}${suffix}.html`)).digest('hex');
     return [locale, { version, privacySha256: hash('privacy'), usageSha256: hash('usage') }];
   })) };
-  const heartbeat = () => writeFileSync(status, JSON.stringify({ schemaVersion: 1, identity: 'assembled-local-queue', sourceCommit: API_COMMIT, buildIdentity: 'assembled-local', ready: true, updatedAt: new Date(now()).toISOString(), classifierVersion, capabilities: { search: available, companyRequests: knownCompanyRequests, aiMatching: matchingAvailable } }), { mode: 0o640 });
+  const heartbeat = () => writeFileSync(status, JSON.stringify({ schemaVersion: 1, identity: 'assembled-local-queue', sourceCommit: API_COMMIT, buildIdentity: 'assembled-local', ready: true, updatedAt: new Date(now()).toISOString(), classifierVersion, capabilities: { search: available, companyRequests: knownCompanyRequests, aiMatching: matchingAvailable, signInCodes: true } }), { mode: 0o640 });
   heartbeat(); heartbeatTimer = setInterval(heartbeat, 5000);
   app = await createConfiguredApplication({ now, config: { dbPath: join(dir, 'state.sqlite'), privateGenerationPath: generation, backupDir: backups,
     servicesEnabled: true, sourceCommit: API_COMMIT, buildIdentity: 'assembled-local', runnerStatusPath: status,
-    allowedOrigin: origin, trustedIngressSecret: ingressSecret, requiresInvitation: false, policiesReviewed: true, policyVersion: 'synthetic-reviewed', privacyUrl: origin + '/privacy.html', usageUrl: origin + '/usage.html',
-    policyLocales, policyAssetProof,
+    allowedOrigin: origin, trustedIngressSecret: ingressSecret, policiesReviewed: true, policyVersion: 'synthetic-reviewed', privacyUrl: origin + '/privacy.html', usageUrl: origin + '/usage.html',
+    policyLocales, policyAssetProof, signInCodeKey: SIGN_IN_CONFIG.signInCodeKey,
   } });
   trackSockets(app.server, apiSockets);
   const db = app.store.db, records = app.services.find(service => typeof service.onModelMetric === 'function'), identity = app.services.find(service => service.identity)?.identity;
@@ -109,7 +109,8 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     firstObserved: new Date(at - 3 * 86400000).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText: null,
     evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString(), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false },
   }] });
-  await app.auth.register({ username: 'assembled-reader', password: 'Synthetic-local-account-password' });
+  app.auth.signIn({ email: 'assembled-reader@example.test' });
+  const mailbox = createCodeMailbox({ db, now });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const api = `http://127.0.0.1:${app.server.address().port}`, assetsRoot = resolve('web/dist');
   const upstream = async (target, options) => {
@@ -176,7 +177,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   });
   trackSockets(server, frontendSockets);
   await new Promise(resolve => server.listen(Number(new URL(origin).port), '127.0.0.1', resolve));
-  return { origin, calls, modelInputs, app, db, sourceCommit: API_COMMIT, modelCalls: () => modelCalls,
+  return { origin, calls, modelInputs, app, db, codeFor: mailbox.codeFor, sourceCommit: API_COMMIT, modelCalls: () => modelCalls,
     refreshHeartbeat: heartbeat,
     liveConnections: () => liveConnections.size,
     dropLiveConnections() { for (const connection of liveConnections) connection.destroy(); },

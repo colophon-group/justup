@@ -1,5 +1,6 @@
 // Owner-scoped snapshots are network fixtures, never a deployed substitute for persistence.
 import { expect, test } from '@playwright/test';
+import { signInWithCode } from './sign-in.mjs';
 import { mockApi, session, search, job, completed } from './api-fixture.mjs';
 const guest = () => session({ user: null, access: { kind: 'guest', fullAccess: false, billingEnabled: false }, capabilities: { search: true, visitorSearch: true, viewed: true } });
 const empty = () => ({ revision: 0, state: { activeSearchId: null, drafts: {} }, viewed: [], recoveredDrafts: [] });
@@ -16,10 +17,6 @@ function stored(initial = empty()) {
       return copy(value);
     },
   };
-}
-async function credentials(page) {
-  await page.locator('#auth-username').fill('tester'); await page.locator('#auth-password').fill('test-only-password');
-  await page.locator('#auth-submit').click();
 }
 test.beforeEach(async ({ page }) => { await page.setViewportSize({ width: 1280, height: 1100 }); });
 
@@ -42,7 +39,7 @@ test('held hydration preserves current typing and confirmed autosave restores it
   expect(calls.filter(call => /^(POST|PATCH) \/visitor\/searches/.test(call.key))).toHaveLength(0);
 });
 
-test('credentials wait for an in-flight older save and then flush the latest unsent text', async ({ page }) => {
+test('the code waits for an in-flight older save and then flush the latest unsent text', async ({ page }) => {
   await page.clock.install();
   const guestState = stored(), member = stored(); let signedIn = false, writes = 0;
   let release; const held = new Promise(resolve => { release = resolve; });
@@ -50,18 +47,18 @@ test('credentials wait for an in-flight older save and then flush the latest uns
     'GET /session': () => signedIn ? session() : guest(),
     'GET /visitor/workspace': guestState.read, 'GET /visitor/searches': { items: [] },
     'PATCH /visitor/workspace': async call => { const reply = guestState.save(call); if (++writes === 1) await held; return reply; },
-    'POST /auth/login': () => { signedIn = true; member.replace(guestState.read()); return session(); },
+    'POST /auth/session': () => { signedIn = true; member.replace(guestState.read()); return session(); },
     'GET /workspace': member.read, 'PATCH /workspace': member.save,
   });
   await page.goto('/'); await page.locator('#query').fill('Earlier draft');
   await page.clock.runFor(1000); await expect.poll(() => writes).toBe(1);
-  await page.locator('#query').fill('The latest unsent draft'); await page.locator('#header-sign-in').click(); await credentials(page);
-  await expect(page.locator('#auth-submit')).toBeDisabled();
-  expect(calls.filter(call => call.key === 'POST /auth/login')).toHaveLength(0);
+  await page.locator('#query').fill('The latest unsent draft'); await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#sign-in-confirm')).toBeDisabled();
+  expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(0);
   release(); await expect(page.locator('#header-sign-in')).toBeHidden();
   await expect(page.locator('#query')).toHaveValue('The latest unsent draft');
   expect(member.read().state.drafts.new).toBe('The latest unsent draft');
-  const auth = calls.findIndex(call => call.key === 'POST /auth/login');
+  const auth = calls.findIndex(call => call.key === 'POST /auth/session');
   const saved = calls.findIndex(call => call.key === 'PATCH /visitor/workspace' && call.body.drafts.new === 'The latest unsent draft');
   expect(saved).toBeGreaterThan(-1); expect(auth).toBeGreaterThan(saved);
   expect(calls.filter(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toHaveLength(0);
@@ -76,7 +73,7 @@ test('sign-in reconciles a committed workspace save whose response was lost with
     'GET /visitor/searches': { items: [search()] }, 'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
     'GET /visitor/workspace': visitor.read,
     'PATCH /visitor/workspace': call => { const reply = visitor.save(call); return ++writes === 1 ? { abort: true } : reply; },
-    'POST /auth/login': () => { signedIn = true; member.replace(visitor.read()); return session(); },
+    'POST /auth/session': () => { signedIn = true; member.replace(visitor.read()); return session(); },
     'GET /searches': { items: [search()] }, 'GET /workspace': member.read, 'PATCH /workspace': member.save,
     'GET /searches/search-1/results': completed([visibleJob(1)]),
   });
@@ -84,13 +81,13 @@ test('sign-in reconciles a committed workspace save whose response was lost with
   await page.locator('#query').fill('Library roles without night shifts'); await page.clock.runFor(1000);
   await expect(page.locator('#workspace-sync-status')).toContainText('The service is unavailable');
   expect(visitor.read().state).toEqual({ activeSearchId: 'search-1', drafts: { new: 'Another unsent draft', 'search-1': 'Library roles without night shifts' } });
-  await page.locator('#header-sign-in').click(); await credentials(page);
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
   await expect(page.locator('#header-sign-in')).toBeHidden();
   await expect(page.locator('#query')).toHaveValue('Library roles without night shifts');
   await expect(page.locator('#workspace-conflict')).toHaveCount(0);
   expect(member.read().state).toEqual(visitor.read().state);
   expect(calls.filter(call => call.key === 'PATCH /visitor/workspace')).toHaveLength(2);
-  expect(calls.filter(call => call.key === 'POST /auth/login')).toHaveLength(1);
+  expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(1);
   expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
 });
 
@@ -102,25 +99,25 @@ test('reconciling an earlier lost save preserves and flushes typing made while i
     'GET /session': () => signedIn ? session() : guest(), 'GET /visitor/searches': { items: [] },
     'GET /visitor/workspace': async () => { if (++reads === 2) await held; return visitor.read(); },
     'PATCH /visitor/workspace': call => { const reply = visitor.save(call); return ++writes === 1 ? { abort: true } : reply; },
-    'POST /auth/login': () => { signedIn = true; member.replace(visitor.read()); return session(); },
+    'POST /auth/session': () => { signedIn = true; member.replace(visitor.read()); return session(); },
     'GET /workspace': member.read, 'PATCH /workspace': member.save,
   });
   await page.goto('/'); await page.locator('#query').fill('An earlier unsent museum search'); await page.clock.runFor(1000);
   await expect(page.locator('#workspace-sync-status')).toContainText('The service is unavailable');
   await page.locator('#retry-workspace').click(); await expect.poll(() => reads).toBe(2);
   await page.locator('#query').fill('My latest museum search with no night shifts');
-  await page.locator('#header-sign-in').click(); await credentials(page);
-  await expect(page.locator('#auth-submit')).toBeDisabled();
-  expect(calls.filter(call => call.key === 'POST /auth/login')).toHaveLength(0);
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#sign-in-confirm')).toBeDisabled();
+  expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(0);
   release();
   await expect(page.locator('#header-sign-in')).toBeHidden();
   await expect(page.locator('#query')).toHaveValue('My latest museum search with no night shifts');
   expect(member.read().state.drafts.new).toBe('My latest museum search with no night shifts');
   const saved = calls.findIndex(call => call.key === 'PATCH /visitor/workspace' && call.body.drafts.new === 'My latest museum search with no night shifts');
-  const auth = calls.findIndex(call => call.key === 'POST /auth/login');
+  const auth = calls.findIndex(call => call.key === 'POST /auth/session');
   expect(saved).toBeGreaterThan(-1); expect(auth).toBeGreaterThan(saved);
   expect(calls.filter(call => call.key === 'PATCH /visitor/workspace')).toHaveLength(3);
-  expect(calls.filter(call => call.key === 'POST /auth/login')).toHaveLength(1);
+  expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(1);
   expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
 });
 
@@ -144,9 +141,9 @@ for (const divergence of ['draft', 'selection']) {
     await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Remote library jobs');
     await page.locator('#query').fill('My latest library edit'); await page.clock.runFor(1000);
     await expect(page.locator('#workspace-sync-status')).toContainText('The service is unavailable');
-    await page.locator('#header-sign-in').click(); await credentials(page);
+    await page.locator('#header-sign-in').click(); await signInWithCode(page);
     await expect(page.locator('#auth-status')).toContainText('Review');
-    expect(calls.filter(call => call.key === 'POST /auth/login')).toHaveLength(0);
+    expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(0);
     await page.getByRole('button', { name: 'Close sign in', exact: true }).click();
     await expect(page.locator('#workspace-conflict')).toBeVisible();
     await expect(page.locator('#query')).toHaveValue('My latest library edit');
@@ -160,12 +157,12 @@ test('search handoff preserves a visitor company lead without starting discovery
   let signedIn = false;
   const calls = await mockApi(page, {
     'GET /session': () => signedIn ? session() : guest(),
-    'POST /auth/login': () => { signedIn = true; return session(); },
+    'POST /auth/session': () => { signedIn = true; return session(); },
   });
   await page.goto('/'); await page.locator('#query').fill('Part-time museum jobs');
   await page.getByRole('link', { name: 'Companies', exact: true }).click(); await page.getByRole('link', { name: 'Request a company +' }).click();
   await page.locator('#request-query').fill('A local museum'); await page.locator('#request-scope').fill('Education and visitor services');
-  await page.getByRole('button', { name: 'Find company' }).click(); await credentials(page);
+  await page.getByRole('button', { name: 'Find company' }).click(); await signInWithCode(page);
   await expect(page.locator('#sign-in-dialog')).not.toBeVisible();
   await expect(page.locator('#request-query')).toHaveValue('A local museum');
   await expect(page.locator('#request-scope')).toHaveValue('Education and visitor services');
@@ -187,9 +184,9 @@ for (const choice of ['local', 'saved']) {
       },
     });
     await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Original stored draft');
-    await page.locator('#query').fill('My latest unsent edit'); await page.locator('#header-sign-in').click(); await credentials(page);
+    await page.locator('#query').fill('My latest unsent edit'); await page.locator('#header-sign-in').click(); await signInWithCode(page);
     await expect(page.locator('#auth-status')).toContainText('Review');
-    expect(calls.filter(call => call.key === 'POST /auth/login')).toHaveLength(0);
+    expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(0);
     await page.getByRole('button', { name: 'Close sign in', exact: true }).click();
     await expect(page.locator('#workspace-conflict')).toBeVisible();
     await expect(page.locator('#query')).toHaveValue('My latest unsent edit');
@@ -252,12 +249,12 @@ test('a remotely deleted search keeps copyable edits until explicit discard and 
   await expect(page.getByRole('tab', { name: 'Library desk', exact: true })).toHaveCount(0);
 });
 
-test('a lost committed login reply restores both durable drafts and never repeats interpretation', async ({ page }) => {
+test('a lost committed sign-in reply restores both durable drafts and never repeats interpretation', async ({ page }) => {
   const visitor = stored(), member = stored(); let signedIn = false;
   const calls = await mockApi(page, {
     'GET /session': () => signedIn ? session() : guest(),
     'GET /visitor/workspace': visitor.read, 'PATCH /visitor/workspace': visitor.save, 'GET /visitor/searches': { items: [] },
-    'POST /auth/login': () => {
+    'POST /auth/session': () => {
       signedIn = true;
       member.replace({ ...empty(), revision: 5, state: { activeSearchId: null, drafts: { new: 'Existing member draft' } }, recoveredDrafts: [{ id: 'recovery-1', text: visitor.read().state.drafts.new, createdAt: '2026-11-01T12:00:00.000Z' }] });
       return { abort: true };
@@ -273,7 +270,7 @@ test('a lost committed login reply restores both durable drafts and never repeat
       state.revision++; member.replace(state); return state;
     },
   });
-  await page.goto('/'); await page.locator('#query').fill('Visitor draft before sign-in'); await page.locator('#header-sign-in').click(); await credentials(page);
+  await page.goto('/'); await page.locator('#query').fill('Visitor draft before sign-in'); await page.locator('#header-sign-in').click(); await signInWithCode(page);
   await expect(page.locator('#header-sign-in')).toBeHidden();
   await expect(page.locator('#query')).toHaveValue('Existing member draft');
   await page.locator('#recovered-drafts summary').click();
@@ -287,7 +284,7 @@ test('a lost committed login reply restores both durable drafts and never repeat
   expect(member.read().recoveredDrafts).toHaveLength(1);
   await page.getByRole('button', { name: 'Discard this saved draft', exact: true }).click(); await page.locator('#confirm-discard-draft').click();
   await expect(page.locator('#recovered-drafts')).toHaveCount(0);
-  expect(calls.filter(call => call.key === 'POST /auth/login')).toHaveLength(1);
+  expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(1);
   expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
 });
 
@@ -346,7 +343,7 @@ test('sign-in restores transferred searches, latest draft and viewed state along
     'POST /visitor/searches': { search: search() },
     'GET /visitor/searches/search-1/results': { ...completed([visibleJob(1)]), hiddenMatches: { status: 'exact', count: 2 } },
     'POST /visitor/viewed': call => { visitor.replace({ ...visitor.read(), viewed: [{ jobId: call.body.jobId, firstViewedAt: '2026-11-01T12:00:00.000Z' }] }); return { viewed: true }; },
-    'POST /auth/login': () => {
+    'POST /auth/session': () => {
       signedIn = true; transferred = true;
       member.replace({ ...visitor.read(), revision: visitor.read().revision + 1, state: { activeSearchId: 'search-1', drafts: { ...visitor.read().state.drafts, 'member-search': 'Existing private museum edit' } } });
       visitor.replace(empty()); return session();
@@ -361,7 +358,7 @@ test('sign-in restores transferred searches, latest draft and viewed state along
   await expect(page.locator('[data-job="job-1"]')).toBeVisible();
   const opened = page.waitForEvent('popup'); await page.locator('.posting-link').click(); const source = await opened; await source.close(); await page.bringToFront();
   await page.locator('#query').fill('Remote library jobs without night shifts');
-  await page.locator('#header-sign-in').click(); await credentials(page);
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
   await expect(page.getByRole('tab', { name: 'Museum desk', exact: true })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Library desk', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('#query')).toHaveValue('Remote library jobs without night shifts');

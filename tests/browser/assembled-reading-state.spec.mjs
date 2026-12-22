@@ -1,5 +1,6 @@
 // Retained browser/Worker -> actual follow/viewed/options HTTP routes and isolated SQLite.
 import { expect, test } from '@playwright/test';
+import { CODE, enterSignInCode, READER, requestSignInCode, signInWithCode } from './sign-in.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { companySetupCommand } from '../../scripts/company-requests/setup.mjs';
@@ -8,10 +9,9 @@ test.use({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 1100 } });
 let runtime;
 test.beforeEach(async () => { runtime = await startVisitorRuntime(); });
 test.afterEach(async () => { await runtime?.close(); });
-const password = 'Synthetic-local-account-password';
-async function login(page, username = 'assembled-reader') {
-  await page.locator('#header-sign-in').click(); await page.locator('#auth-username').fill(username);
-  await page.locator('#auth-password').fill(password); await page.locator('#auth-submit').click();
+const SECOND_READER = 'second-reader@example.test';
+async function login(page, email = READER) {
+  await page.locator('#header-sign-in').click(); await signInWithCode(page, { email, code: runtime.codeFor });
   await expect(page.locator('#header-sign-in')).toBeHidden();
 }
 async function logout(page) {
@@ -95,7 +95,7 @@ test('lost follow and option acknowledgements reconcile committed state without 
   expect(runtime.calls.filter(call => call.method === 'PATCH' && call.path.endsWith('/options'))).toHaveLength(1); expect(runtime.modelCalls()).toBe(1);
 });
 for(const order of [[0,1],[1,0]])test(`competing logout bootstraps in order ${order.join('-')} permit the next account and fence a held follow reply`, async ({ page, context }) => {
-  await runtime.app.auth.register({ username: 'second-reader', password });
+  runtime.app.auth.signIn({ email: SECOND_READER });
   await page.goto(runtime.origin); await login(page); await company(page);
   const other = await context.newPage(); await other.goto(runtime.origin); await expect(other.locator('#header-sign-in')).toBeHidden();
   const held = runtime.holdNext('PATCH', '/follows/assembled');
@@ -120,14 +120,15 @@ for(const order of [[0,1],[1,0]])test(`competing logout bootstraps in order ${or
     // Both metadata reads are complete; no reload or additional canonical read.
     await expect(page.locator('#live-label')).toHaveText('LIVE EDITION'); await expect(other.locator('#live-label')).toHaveText('LIVE EDITION');
     expect(runtime.calls.filter(call=>call.path==='/api/v1/session').length-before).toBe(2);
-    await other.locator('#header-sign-in').click(); await other.locator('#auth-username').fill('second-reader');
-    await other.locator('#auth-password').fill('Wrong synthetic password'); await other.locator('#auth-submit').click();
-    await expect(other.locator('#auth-password')).toHaveValue(''); await expect(other.locator('#auth-submit')).toBeEnabled();
-    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/login').map(call=>call.status)).toEqual([200,401]);
+    await other.locator('#header-sign-in').click(); await requestSignInCode(other, SECOND_READER);
+    const code = await runtime.codeFor(SECOND_READER), wrong = code === CODE ? '87654321' : CODE;
+    await enterSignInCode(other, wrong);
+    await expect(other.locator('#auth-status')).toContainText('That code didn’t work'); await expect(other.locator('#sign-in-confirm')).toBeEnabled();
+    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/session').map(call=>call.status)).toEqual([200,400]);
     expect(runtime.calls.filter(call=>call.path==='/api/v1/session').length-before).toBe(2);
-    await other.locator('#auth-password').fill(password); await other.locator('#auth-submit').click();
+    await enterSignInCode(other, code);
     await expect(other.locator('#header-sign-in')).toBeHidden(); await expect(page.locator('#header-sign-in')).toBeHidden();
-    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/login').map(call=>call.status)).toEqual([200,401,200]);
+    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/session').map(call=>call.status)).toEqual([200,400,200]);
     await expect(page.locator('[data-company="assembled"]').getByRole('button', { name: 'Follow Assembled Company', exact: true })).toBeEnabled();
     held.release();
     await expect(page.locator('[data-company="assembled"]').getByRole('button', { name: 'Follow Assembled Company', exact: true })).toBeEnabled();
@@ -138,7 +139,7 @@ for(const order of [[0,1],[1,0]])test(`competing logout bootstraps in order ${or
 });
 
 for(const seeded of [false,true])for(const releasing of ['logout','next-login'])test(`a ${seeded?'live-visitor':'unseeded'} session reply canceled by account invalidation cannot publish cookies after ${releasing}`,async ({page,context})=>{
-  await runtime.app.auth.register({username:'second-reader',password});
+  runtime.app.auth.signIn({email:SECOND_READER});
   let held;
   const other=await context.newPage();
   try {
@@ -154,14 +155,14 @@ for(const seeded of [false,true])for(const releasing of ['logout','next-login'])
     await expect(page.locator('#header-sign-in')).toBeHidden();
     await logout(other);await expect(page.locator('#header-sign-in')).toBeVisible();
     await expect(page.locator('#live-label')).toHaveText('LIVE EDITION');await expect(other.locator('#live-label')).toHaveText('LIVE EDITION');
-    if(releasing==='next-login'){await login(other,'second-reader');await expect(page.locator('#header-sign-in')).toBeHidden();}
+    if(releasing==='next-login'){await login(other,SECOND_READER);await expect(page.locator('#header-sign-in')).toBeHidden();}
     const cookies=await context.cookies(runtime.origin),reads=runtime.calls.filter(call=>call.path==='/api/v1/session').length;
     held.release();await held.finished;
     expect(JSON.stringify(await context.cookies(runtime.origin))===JSON.stringify(cookies)).toBe(true);
     expect(runtime.calls.filter(call=>call.path==='/api/v1/session')).toHaveLength(reads);
-    if(releasing==='logout'){await login(other,'second-reader');await expect(page.locator('#header-sign-in')).toBeHidden();}
-    const current=await (await other.request.get(runtime.origin+'/api/v1/session')).json();expect(current.user.username).toBe('second-reader');
-    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/login').map(call=>call.status)).toEqual([200,200]);
+    if(releasing==='logout'){await login(other,SECOND_READER);await expect(page.locator('#header-sign-in')).toBeHidden();}
+    const current=await (await other.request.get(runtime.origin+'/api/v1/session')).json();expect(current.user.email).toBe(SECOND_READER);
+    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/session').map(call=>call.status)).toEqual([200,200]);
     expect(runtime.db.prepare('SELECT count(*) n FROM justup_visitors WHERE handed_to IS NULL').get().n).toBe(0);expect(runtime.modelCalls()).toBe(0);
     expect(JSON.stringify((await (await other.request.get(runtime.origin+'/api/v1/workspace')).json()).state.drafts)).not.toContain('Prior visitor');
   } finally {held?.release();await other.close();}
@@ -183,7 +184,10 @@ test('a stale same-choice success reconciles another session’s invalidated fol
   const device = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const bootstrap = await (await device.request.get(runtime.origin + '/api/v1/session')).json();
-    const signedIn = await device.request.post(runtime.origin + '/api/v1/auth/login', { headers: { Origin: runtime.origin, 'X-CSRF-Token': bootstrap.csrfToken }, data: { username: 'assembled-reader', password } });
+    const headers = { Origin: runtime.origin, 'X-CSRF-Token': bootstrap.csrfToken };
+    const requested = await device.request.post(runtime.origin + '/api/v1/auth/code', { headers, data: { email: READER, acceptance: { usageVersion: bootstrap.policies.version, locale: 'en', adultAndCapable: true } } });
+    expect(requested.status()).toBe(202);
+    const signedIn = await device.request.post(runtime.origin + '/api/v1/auth/session', { headers, data: { code: await runtime.codeFor(READER) } });
     expect(signedIn.status()).toBe(200);
     const session = await (await device.request.get(runtime.origin + '/api/v1/session')).json();
     const remote = await device.request.patch(runtime.origin + '/api/v1/follows/assembled', { headers: { Origin: runtime.origin, 'X-CSRF-Token': session.csrfToken }, data: { followed: true, expectedRevision: 0 } });
