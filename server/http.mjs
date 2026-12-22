@@ -15,7 +15,7 @@ const SAFE_ERRORS = new Map([
   ['invalid_input', 'Invalid request.'], ['invalid_credentials', 'Invalid username, password or invite code.'],
   ['registration_closed', 'Registration is closed.'], ['account_limit', 'The account limit has been reached.'],
   ['username_taken', 'That username is unavailable.'], ['unauthenticated', 'Sign in to continue.'],
-  ['policy_unavailable', 'Processing is unavailable until policies are approved for this language.'],
+  ['policy_unavailable', 'This is unavailable right now. Try again later.'],
   ['deletion_unavailable', 'Account access is temporarily unavailable.'],
   ['forbidden', 'This request is not allowed.'], ['invalid_json', 'Send a bounded JSON object.'],
   ['access_denied','Active free or paid access is required for company priority.'],
@@ -44,7 +44,7 @@ const SAFE_ERRORS = new Map([
   ['invalid_limit', 'Invalid page size.'], ['invalid_query', 'Invalid query.'],
   ['dependency_unavailable', 'This feature is temporarily unavailable.'],
   ['revision_conflict', 'This search changed. Reload it and try again.'],
-  ['preview_conflict', 'This preview changed. Reload it and try again.'],
+  ['preview_conflict', 'This company match changed. Reload it and try again.'],
   ['unsupported_requirements', 'Some requirements are unsupported.'],
 ]);
 export {policyState} from './policies.mjs';
@@ -126,7 +126,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     const features=capabilities(locale);
     return { serverTime: new Date(now()).toISOString(), user: viewer?.account ?? null, expiresAt: viewer ? new Date(viewer.expiresAt).toISOString() : null,
       access: viewer?{...viewer.access,billingEnabled:features.billing===true}:GUEST_ACCESS, visitor:visitorService?.publicVisitor(visitor)??null, csrfToken: csrf(token, guestToken), capabilities: features,
-      policies:policies(locale), authentication: authentication(locale), coverage: feed.coverage() };
+      policies:policies(locale), authentication: authentication(locale) };
   }
   return async function handler(req, res) {
     const requestId = randomUUID(), started = now(); let category = 'unknown';
@@ -389,7 +389,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     } catch (error) {
       const known = SAFE_ERRORS.has(error.code), status = known && Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
       if (!res.headersSent) {
-        if (status === 429 || status === 503) res.setHeader('Retry-After', String(Number.isInteger(error.retryAfter) ? Math.min(3600, Math.max(1, error.retryAfter)) : 60));
+        // retryAfter: seconds to wait, null when no wait helps, absent for an outage of unknown length.
+        if ((status === 429 || status === 503) && error.retryAfter !== null) res.setHeader('Retry-After', String(Number.isInteger(error.retryAfter) ? Math.min(86_400, Math.max(1, error.retryAfter)) : 60));
         send(status, { error: { code: known ? error.code : 'internal_error', message: known ? SAFE_ERRORS.get(error.code) : 'The request could not be completed.', requestId } });
       } else res.destroy();
     } finally {

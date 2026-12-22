@@ -15,6 +15,15 @@ export function companyReportSample(companyId) {
     ] } };
 }
 
+// No sample: one approved career page, checked, and one tracked page without an approved link or a check.
+export function sourceOnlyCompanyReport(companyId) {
+  const trackedSince = '2026-10-01T00:00:00Z';
+  return { companyId, asOf: '2026-11-01T12:00:00.000Z', sourceChecks: { state: 'partial', items: [
+    { publicLink: { url: 'https://careers.example.com/jobs', status: 'approved', provenance: 'employer-careers', approvedAt: trackedSince }, trackedSince, lastVerifiedAt: '2026-10-26T00:00:00Z' },
+    { publicLink: null, trackedSince, lastVerifiedAt: null },
+  ] } };
+}
+
 export const hiringFootprintSample = {
   state: 'observed', source: 'jobseek_direct_country_locations_v1', sampleSize: 6,
   knownSampleSize: 3, unknownSampleSize: 3,
