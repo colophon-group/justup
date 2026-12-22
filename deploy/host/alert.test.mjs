@@ -29,7 +29,7 @@ async function host(t) {
       const before = self.mails.length;
       await check({ volume, now: self.now, maxDaily: self.maxDaily, free: path => self.free[path], signIn: async () => self.signIn,
         // The API calls listings current for three hours after the source's last change.
-        health: async () => self.health && { outdated: self.now - self.health.changedAt >= 3 * HOUR, ...self.health }, command: (program, ...args) => {
+        health: async watcher => { self.named = watcher; return self.health && { watchers: { outside: self.outsideSeenAt ?? self.now, host: self.now }, outdated: self.now - self.health.changedAt >= 3 * HOUR, ...self.health }; }, command: (program, ...args) => {
         self.commands.push([program, ...args]);
         if (self.silent) throw new Error('no answer');
         if (args.includes('--show-cursor')) {
@@ -145,12 +145,32 @@ test('every part that the API checks itself is told by its name, from the health
     storage: /^database has used three quarters.*storage_reserved/u, futurePart: /^unnamed part futurePart reports a problem/u };
   for (const part of [...Object.keys(CHECKS), 'futurePart']) {
     const site = await host(t), at = new Date(start).toISOString(), well = Object.fromEntries(Object.keys(CHECKS).map(key => [key, { ok: true }])), run = { status: 'succeeded', finishedAt: at, error: null };
-    const read = changed => readHealth('https://site.example.test', async () => Response.json({ ready: true, coverage: { verifiedAt: at, current: true, stale: false }, ingest: { lastRun: run, lastSuccess: run }, ...well, ...changed }));
+    const read = changed => readHealth('https://site.example.test', async () => Response.json({ ready: true, coverage: { verifiedAt: at, current: true, stale: false }, ingest: { lastRun: run, lastSuccess: run }, watchers: { outside: at, host: at }, ...well, ...changed }));
     site.health = await read({}); assert.deepEqual(await site.look(), []);
     site.health = await read({ [part]: { ok: false } }); const [mail, ...more] = await site.look();
     assert.match(mail.text, words[part]); assert.deepEqual(more, []);
     site.health = null; const [silent] = await site.look(); assert.doesNotMatch(silent.text, words[part]); assert.doesNotMatch(silent.text, /well again/u);
   }
+});
+
+test('an outside check that gives no sign for an hour is told, but not because the site was away', async t => {
+  const site = await host(t), since = site.now; site.outsideSeenAt = since;
+  for (let looks = 0; looks < 12; looks++) assert.deepEqual(await site.look(), []);
+  await site.look(); const [mail] = await site.look(); assert.match(mail.text, /^the outside check has given no sign for more than an hour.*justup-outside-check/u);
+  site.outsideSeenAt = null; assert.match((await site.ends())[0].text, /^the outside check is well again/u);
+  const away = await host(t); away.fresh = true; await away.look(); const { health } = away; away.health = null; away.fresh = false; for (let looks = 0; looks < 24; looks++) await away.look();
+  away.fresh = true;
+  away.health = health; away.outsideSeenAt = start; assert.deepEqual(await away.look(), []); away.outsideSeenAt = null; for (let looks = 0; looks < 15; looks++) assert.deepEqual(await away.look(), []);
+});
+
+test('the host names itself only while its mails are accepted, and the same text is another mail on another day', async t => {
+  const site = await host(t); await site.look(); assert.equal(site.named, 'host');
+  site.broken = true; site.health.ready = false; await assert.rejects(site.look()); assert.equal(site.named, 'host'); await assert.rejects(site.look()); assert.equal(site.named, null);
+  site.broken = false; await site.look(); await site.look(); assert.equal(site.named, 'host');
+  // A refused mail keeps its text, and its ID within a day.
+  const ids = async at => { const other = await host(t); other.now = at; other.broken = true; other.free[other.volume] = 400e6; await assert.rejects(other.look()); await assert.rejects(other.look()); return other.attempts.map(({ id }) => id); };
+  const [first, second] = await ids(start + 60 * MINUTE); assert.equal(first, second);
+  const late = await ids(start + 24 * HOUR - 10 * MINUTE); assert.notEqual(late[0], late[1]);
 });
 
 test('a disk that fills up is told before it is full', async t => {
@@ -275,7 +295,7 @@ test('codes that are back at the second look were not gone', async () => {
 });
 
 test('one lost request is not a problem', async () => {
-  const ok = { ok: true }, answer = { ready: true, coverage: { stale: false }, ingest: { lastRun: null, lastSuccess: null }, deletionJournal: ok, maintenance: ok, spend: ok, storage: ok };
+  const ok = { ok: true }, answer = { ready: true, coverage: { stale: false }, ingest: { lastRun: null, lastSuccess: null }, deletionJournal: ok, maintenance: ok, spend: ok, storage: ok, watchers: { outside: '2026-01-01T00:00:00Z', host: '2026-01-01T00:00:00Z' } };
   let calls = 0, waits = 0;
   const lose = count => ({ request: async () => { if (++calls <= count) throw new TypeError('lost'); return Response.json(answer); }, wait: async () => { waits++; } });
   assert.equal((await patientHealth('https://preview.justup.work', lose(1))).ready, true);

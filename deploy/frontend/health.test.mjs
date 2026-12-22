@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createApplication, createConfiguredApplication } from '../../server/main.mjs';
 import { writeRunnerStatus } from '../../server/runner-adapter.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
-import { CHECKS, describeHealth, readHealth } from './health.mjs';
+import { CHECKS, describeHealth, isSilent, readHealth } from './health.mjs';
 
 const now = Date.parse('2026-01-01T12:00:00Z');
 const accepted = finishedAt => ({ status: 'succeeded', finishedAt, error: null }), verifiedAt = '2026-01-01T11:03:00.000Z', recent = accepted('2026-01-01T11:18:00.000Z');
@@ -16,7 +16,7 @@ const judge = async (body, status = 200) => describeHealth(await readHealth('htt
   return Response.json(body, { status });
 }), now);
 // The parts that the API checks itself are well unless a test says otherwise.
-const check = (body, status) => judge({ ...Object.fromEntries(Object.keys(CHECKS).map(part => [part, { ok: true }])), ...body }, status);
+const check = (body, status) => judge({ ...Object.fromEntries(Object.keys(CHECKS).map(part => [part, { ok: true }])), watchers: { outside: verifiedAt, host: verifiedAt }, ...body }, status);
 
 test('a healthy site reports the age of the last accepted sweep and of its listings', async () => {
   assert.deepEqual(await check({ ready: true, coverage: { verifiedAt, current: true, stale: false }, ingest: { lastRun: recent, lastSuccess: recent } }), { healthy: true, lastSweepAgeMinutes: 42, listingsAgeMinutes: 57, problems: [] });
@@ -59,7 +59,7 @@ test('a part that a newer API sends is a problem when it fails', async () => {
 
 // Every field of the answer: with a value that has to make the site unhealthy, or as one that only informs. A field that the
 // API adds belongs here, and into health.mjs when it can name a fault.
-const FAULTS = [[/^ready$|^coverage\.current$|^\w+\.ok$/u, false], [/^coverage\.stale$/u, true], [/^ingest\.lastRun\.status$/u, 'failed'], [/^(?:ingest\.lastSuccess\.finishedAt|coverage\.verifiedAt)$/u, 'soon']];
+const FAULTS = [[/^ready$|^coverage\.current$|^\w+\.ok$/u, false], [/^coverage\.stale$/u, true], [/^ingest\.lastRun\.status$/u, 'failed'], [/^(?:ingest\.lastSuccess\.finishedAt|coverage\.verifiedAt|watchers\.\w+)$/u, 'soon']];
 // Fields that only inform, each by its full name: a new one fails the test until someone has decided that it names no fault.
 const INFORMATION = {
   // Repeats `ready`, and names the runner.
@@ -106,6 +106,13 @@ test('an accepted sweep without a usable time is an error, not a healthy site', 
 test('an API without any sweep or readiness names each problem', async () => {
   const health = await check({ ready: false, coverage: { verifiedAt: null, stale: true }, ingest: { lastRun: null, lastSuccess: null } }, 503);
   assert.deepEqual([health.healthy, health.lastSweepAgeMinutes, health.problems.length], [false, null, 3]);
+});
+
+test('a watcher names itself, and is silent after an hour in which the site answered', async () => {
+  const seen = [], answer = { ready: true, coverage: { verifiedAt, stale: false }, ingest: { lastRun: recent, lastSuccess: recent }, ...Object.fromEntries(Object.keys(CHECKS).map(part => [part, { ok: true }])), watchers: { outside: verifiedAt, host: verifiedAt } };
+  const read = watcher => readHealth('https://preview.justup.work', async (_url, { headers }) => { seen.push(headers['X-Justup-Check']); return Response.json(answer); }, watcher);
+  assert.deepEqual((await read('host')).watchers, { outside: Date.parse(verifiedAt), host: Date.parse(verifiedAt) }); await read(); assert.deepEqual(seen, ['host', undefined]);
+  const HOUR = 3_600_000; assert.deepEqual([[now - HOUR, 0], [now - HOUR - 1, now - HOUR], [now - HOUR - 1, now - HOUR - 1]].map(([last, since]) => isSilent(last, since, now)), [false, null, true]);
 });
 
 test('an answer that is not from the API is an error', async () => {

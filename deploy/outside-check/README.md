@@ -15,9 +15,10 @@ its mails go to another address. It uses nothing on the host, so it also speaks 
 | The service is not ready | `ready` or the `ok` of a part in `CHECKS` of [`health.mjs`](../frontend/health.mjs) is not true, or the JSON is not from the API. A part with `works`, such as `storage`, does not count: the host mails it |
 | No new listings | No import was accepted, or the last one ended more than 6 hours ago or more than 5 minutes in the future |
 | Listings are paused | `coverage.stale` is true |
+| The host gives no sign | The [operator mail](../host/README.md#operator-mail) did not name itself in the health answer for more than an hour, while the site answered. It does not run, or its mails are refused |
 | A check inside the service reports a problem | A part that `CHECKS` does not name has `ok: false`, because the API is newer than this check |
 
-The first two and the last count after four failed tries a minute apart, so a deployment is no problem. A dead host is told 3 to 9
+The first two and the last one count after four failed tries a minute apart, so a deployment is no problem. A dead host is told 3 to 9
 minutes after it dies.
 
 - `look.mjs` holds the rules, `worker.mjs` the schedule handler and the Durable Object that keeps what was told, and
@@ -47,8 +48,9 @@ minutes after it dies.
   `E_SENDER_DOMAIN_NOT_AVAILABLE` for a sender domain that is not set up, `E_RECIPIENT_NOT_ALLOWED` or
   `E_RECIPIENT_PLAN_RESTRICTED` for an address that is not verified. A mail that was accepted but did not arrive is in the
   activity log of Email Sending.
-- It cannot tell that Cloudflare is down, that its own schedule stopped, that the account's daily Workers limit is used up, or
-  that search, sign-in or payment fails.
+- It cannot tell that Cloudflare is down, or that search, sign-in or payment fails. When its schedule stops, its mails are refused
+  or the account's daily Workers limit is used up, the operator mail of the host tells it after an hour. It names itself in
+  the health request for that, but not while a mail of its own waits.
 
 Run `npm run test:node -- deploy/outside-check/*.test.mjs`. The tests use no network.
 
@@ -96,5 +98,5 @@ deploy the check again from the commit the API then runs; until then it says tha
 node deploy/outside-check/outside-check.mjs remove
 ```
 
-It deletes the Worker with its schedule, memory and address. Look in the dashboard that the Worker and its Durable Object are
+It deletes the Worker with its schedule, memory and address. The operator mail of the host tells after an hour that the check gives no sign. Look in the dashboard that the Worker and its Durable Object are
 gone. The sender domain and the verified address stay in Email Service.

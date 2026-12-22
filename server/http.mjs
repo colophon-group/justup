@@ -129,6 +129,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       access: viewer?{...viewer.access,billingEnabled:features.billing===true}:GUEST_ACCESS, visitor:visitorService?.publicVisitor(visitor)??null, csrfToken: csrf(token, guestToken), capabilities: features,
       policies:policies(locale), authentication: authentication(locale,signInCodes?.pending({token:codeToken,accountId:viewer?.account.id??null})??null) };
   }
+  // When each program that watches the site last asked for its health, or this process started.
+  const watchers = { outside: now(), host: now() };
   return async function handler(req, res) {
     const requestId = randomUUID(), started = now(); let category = 'unknown', route = null, failure = null;
     res.setHeader('X-Request-ID', requestId);
@@ -296,8 +298,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         return finish(200, company.id === id ? company : {...company, movedFrom:id});
       }
       if (method === 'GET' && path === '/health') {
+        const watcher = req.headers['x-justup-check'];
+        if (Object.hasOwn(watchers, watcher ?? '')) watchers[watcher] = now();
         const readiness = typeof config.readiness === 'function' ? config.readiness() : { ready: true, runner: { ready: false, identity: null } };
-        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), storage: { ok: storageOk(db) }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
+        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), storage: { ok: storageOk(db) }, coverage: feed.coverage(), ingest: feed.ingestStatus(),
+          watchers: Object.fromEntries(Object.entries(watchers).map(([name, at]) => [name, new Date(at).toISOString()])) });
       }
       if (method === 'GET' && path === '/version') return finish(200, {
         sourceCommit: config.sourceCommit ?? null, schemaVersion: SCHEMA_VERSION, buildIdentity: config.buildIdentity ?? null,

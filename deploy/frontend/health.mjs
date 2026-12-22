@@ -11,21 +11,27 @@ export const CHECKS = {
 };
 // A newer API can send a part that this list does not name.
 export const UNNAMED = 'unnamed part ';
+// Whether the other program has been silent for an hour: yes, no, or null while that cannot be told. While the site was away
+// nobody was seen, so the hour counts only from when it answered again, `answeredSince`.
+const SILENT_MS = 3_600_000;
+export const isSilent = (lastSeen, answeredSince, now) => now - lastSeen <= SILENT_MS ? false : now - answeredSince > SILENT_MS ? true : null;
 export const describePart = part => CHECKS[part] ?? { name: `${UNNAMED}${part}`, failure: 'reports a problem that this version has no words for; the API is newer, so ask from the release that runs' };
 
 // An API that is up but not ready answers 503 with the same body. JSON without the API's fields, as the site's Worker
-// gives while the API is away, has the error code `not_from_api`.
-export async function readHealth(origin, request = fetch) {
-  const response = await request(`${origin}/api/v1/health`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
+// gives while the API is away, has the error code `not_from_api`. The outside check (`outside`) and the operator mail (`host`)
+// name themselves as `watcher` while their mails go out; the answer says when each last did.
+export async function readHealth(origin, request = fetch, watcher = null) {
+  const response = await request(`${origin}/api/v1/health`, { redirect: 'error', cache: 'no-store', headers: watcher ? { 'X-Justup-Check': watcher } : {}, signal: AbortSignal.timeout(15_000) });
   if (![200, 503].includes(response.status) || !/^application\/json\b/u.test(response.headers.get('Content-Type') ?? '')) throw new Error(`The health request was answered with ${response.status}`);
   const answer = await response.json() ?? {}, { ready, coverage, ingest } = answer;
+  const watchers = Object.fromEntries(['outside', 'host'].map(name => [name, Date.parse(answer.watchers?.[name] ?? '')]));
   // Without an accepted sweep there is no time; beside one, a missing or broken time must not pass as healthy.
   const acceptedAt = ingest?.lastSuccess ? Date.parse(ingest.lastSuccess.finishedAt ?? '') : null;
   // The source's last change that sweep read. An empty sweep has none.
   const changedAt = coverage?.verifiedAt == null ? null : Date.parse(coverage.verifiedAt);
-  if ([ready, coverage?.stale, ...Object.keys(CHECKS).map(part => answer[part]?.ok)].some(value => typeof value !== 'boolean') || !ingest || Number.isNaN(changedAt) || Number.isNaN(acceptedAt)) throw Object.assign(new Error('The health answer is not from the Justup API'), { code: 'not_from_api' });
+  if ([ready, coverage?.stale, ...Object.keys(CHECKS).map(part => answer[part]?.ok)].some(value => typeof value !== 'boolean') || !ingest || Object.values(watchers).some(Number.isNaN) || Number.isNaN(changedAt) || Number.isNaN(acceptedAt)) throw Object.assign(new Error('The health answer is not from the Justup API'), { code: 'not_from_api' });
   return { ready, paused: coverage.stale, outdated: coverage.current === false, lastRun: ingest.lastRun,
-    acceptedAt, changedAt, failing: Object.keys(answer).filter(part => answer[part]?.ok === false) };
+    acceptedAt, changedAt, watchers, failing: Object.keys(answer).filter(part => answer[part]?.ok === false) };
 }
 
 // The build ID that the site reports, or null when the answer has none.

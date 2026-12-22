@@ -99,6 +99,8 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
       for (const key of [...headers.keys()]) {
         if (HOP_HEADERS.includes(key.toLowerCase()) || /^(forwarded|x-forwarded-|cf-|x-real-ip|host$|x-justup-(?:ingress|client-ip)$)/i.test(key)) headers.delete(key);
       }
+      // The two programs that watch the site name themselves with it, so that each can see the other in the health answer.
+      if (!['outside', 'host'].includes(headers.get('X-Justup-Check'))) headers.delete('X-Justup-Check');
       headers.delete('If-None-Match');
       headers.delete('If-Modified-Since');
       headers.set('X-Forwarded-Proto', 'https');

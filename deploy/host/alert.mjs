@@ -9,11 +9,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { sendAlert, validAccount } from '../../server/alert-mail.mjs';
 import { SOURCE_FIELDS } from '../../server/source-contract.mjs';
-import { CHECKS, describePart, readHealth, readSignInCodes, UNNAMED } from '../frontend/health.mjs';
+import { CHECKS, describePart, isSilent, readHealth, readSignInCodes, UNNAMED } from '../frontend/health.mjs';
 
 const VOLUME = '/srv/justup_preview';
 const SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
-const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer', API = 'justup-preview-api.service', RUNNER = 'justup-preview-runner.service', BILLING_LOG = 'the log of Stripe events';
+const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer', API = 'justup-preview-api.service', RUNNER = 'justup-preview-runner.service', BILLING_LOG = 'the log of Stripe events', OUTSIDE = 'the outside check';
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
 // justup-deploy counts with the same number.
 export const DEFAULT_MAX_DAILY = 6;
@@ -37,7 +37,7 @@ export const BILLING_EVENTS = {
   account_deletion_overdue: { todo: 'Readers confirmed the deletion of their account more than a day ago, and it still waits for the end of their subscription. End it in Stripe', where: 'the log of the API, which names the accounts' },
 };
 const IDS_A_MAIL = 50;
-const EMPTY = { problems: {}, restarts: {}, codeMail: { limits: {}, failedAt: null }, billing: { cursor: null, waiting: {} }, lookedAt: null, sent: { day: null, count: 0, names: [], held: null } };
+const EMPTY = { problems: {}, restarts: {}, codeMail: { limits: {}, failedAt: null }, billing: { cursor: null, waiting: {} }, lookedAt: null, sent: { day: null, count: 0, names: [], held: null }, unsent: false, answeredSince: null };
 
 const dayOf = at => new Date(at).toISOString().slice(0, 10), nextDay = at => Math.floor(at / DAY_MS) * DAY_MS + DAY_MS;
 const minutes = at => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -140,6 +140,11 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   // Without an answer a part that failed still counts as failing.
   if (!health) for (const name of Object.keys(previous.problems)) if (name.startsWith(UNNAMED) || Object.values(CHECKS).some(part => part.name === name)) leave(name);
 
+  // The outside check cannot tell itself that its mails stopped.
+  const silent = health ? isSilent(health.watchers.outside, previous.answeredSince ?? now, now) : null;
+  if (silent) found[OUTSIDE] = 'has given no sign for more than an hour: it does not run, or its mails are refused. Look at the cron events of the Worker justup-outside-check in the Cloudflare dashboard';
+  else if (silent === null) leave(OUTSIDE);
+
   // Only a sweep accepted after the problem started or came back ends it: neither a run in progress nor a restarted host does.
   // The API judges the age of the listings, which also grows while the source stands still. A run in progress may be about to
   // renew them, so that alone starts no problem before it ends; the time limit of its unit bounds the wait.
@@ -176,10 +181,11 @@ function note(previous, seen, now, logLine) {
     ingest.reminded = true;
     if (ingest.told.length) ingest.reminder = `${INGEST} still has no accepted sweep, or the source stands still, after 12 hours.`;
   }
-  return { ...previous, problems, codeMail, billing: billingState(previous.billing, seen.billing, now), lookedAt: now, restarts: seen.units ? Object.fromEntries(SERVICES.map(name => [name, seen.units[name]?.restarts ?? 0])) : previous.restarts };
+  return { ...previous, problems, codeMail, answeredSince: seen.health ? previous.answeredSince ?? now : null, billing: billingState(previous.billing, seen.billing, now), lookedAt: now, restarts: seen.units ? Object.fromEntries(SERVICES.map(name => [name, seen.units[name]?.restarts ?? 0])) : previous.restarts };
 }
 
-const compose = (subject, text) => ({ subject, text: text.slice(0, 8000), id: createHash('sha256').update(`${subject}\n${text}`).digest('hex') });
+// Resend delivers a mail with the same `id` once within 24 hours, so the day is in it: a text that comes back is sent again.
+const compose = (subject, text, day) => ({ subject, text: text.slice(0, 8000), id: createHash('sha256').update(`${day}\n${subject}\n${text}`).digest('hex') });
 const describe = (name, { summary, since, log }) => `${name} ${summary}.\nFirst seen at ${minutes(since)}.${log ? `\nLog: ${log}` : ''}`;
 
 // The mail that is due, with the state to keep once it was sent, or null. It is made from what is wrong now, so after a
@@ -204,7 +210,7 @@ function dueMail(state, now, maxDaily) {
   const subject = started.length ? 'Justup: a problem started' : events.length ? 'Justup: something to settle at Stripe' : reminded.length ? 'Justup: a problem goes on' : ended.length ? 'Justup: a problem ended' : 'Justup: mails go on';
   const problems = Object.fromEntries(Object.entries(state.problems).filter(entry => !ended.some(([name]) => name === entry[0])).map(([name, { reminder, ...problem }]) =>
     [name, started.some(([other]) => other === name) ? { ...problem, told: [...problem.told, problem.summary] } : problem]));
-  return { mail: compose(subject, `${parts.join('\n\n')}\n`), after: { ...state, problems, billing: { ...state.billing, waiting: eventsAfterMail(state.billing.waiting) },
+  return { mail: compose(subject, `${parts.join('\n\n')}\n`, dayOf(now)), after: { ...state, problems, billing: { ...state.billing, waiting: eventsAfterMail(state.billing.waiting) },
     sent: { day: sent.day, count: sent.count + 1, names: [...new Set([...sent.names, ...news])], held: last ? sent.day : null } } };
 }
 
@@ -272,7 +278,8 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
     // From where the last look ended, however long ago. The first look, or one after the state was lost, reads the whole log.
     const billing = quietly(() => readBillingEvents(journal, state.billing.cursor), null);
     const disks = Object.fromEntries(Object.entries(DISKS).map(([name, { of }]) => [name, quietly(() => free(of(volume)), null)]));
-    state = note(state, { units, health: await health(), signIn: await signIn(), codeMailEvents: events, billing, activatingSince, disks }, now, unit => quietly(() => safeLogLine(journal(`--unit=${unit}`, '--lines=50')), null));
+    // It names itself only while its mails go out, so that the outside check tells when they do not.
+    state = note(state, { units, health: await health(broken || state.unsent ? null : 'host'), signIn: await signIn(), codeMailEvents: events, billing, activatingSince, disks }, now, unit => quietly(() => safeLogLine(journal(`--unit=${unit}`, '--lines=50')), null));
   }
   if (!broken) try { writeState(path, state); } catch (error) { broken = error; }
   if (broken) {
@@ -280,9 +287,9 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
     throw Object.assign(new Error('The state cannot be kept.', { cause: broken }), { code: 'state_unavailable' });
   }
   const due = dueMail(state, now, maxDaily);
-  if (!due) return;
-  await send(due.mail);
-  writeState(path, due.after);
+  if (!due) { if (state.unsent) writeState(path, { ...state, unsent: false }); return; }
+  try { await send(due.mail); } catch (error) { writeState(path, { ...state, unsent: true }); throw error; }
+  writeState(path, { ...due.after, unsent: false });
 }
 
 export function run(command, ...args) {
@@ -298,7 +305,7 @@ async function patiently(read, settled, wait = () => sleep(30_000)) {
   }
   return answer;
 }
-export const patientHealth = (origin, { request = fetch, wait } = {}) => patiently(() => readHealth(origin, request), () => true, wait);
+export const patientHealth = (origin, { request = fetch, wait, watcher } = {}) => patiently(() => readHealth(origin, request, watcher), () => true, wait);
 export const patientSignIn = (origin, { request = fetch, wait } = {}) => patiently(() => readSignInCodes(origin, request), ({ enabled }) => enabled, wait);
 
 // The account and the limit from the unit's environment.
@@ -313,7 +320,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   try {
     const { maxDaily, ...account } = alertConfigFromEnv(process.env);
     const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8'));
-    await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send: mail => sendAlert({ ...account, ...mail }) });
+    await check({ health: watcher => patientHealth(publicOrigin, { watcher }), signIn: () => patientSignIn(publicOrigin), maxDaily, send: mail => sendAlert({ ...account, ...mail }) });
   } catch (error) {
     console.error(JSON.stringify({ event: 'alert', status: 'failed', error: error.code ?? 'internal_error' }));
     process.exitCode = 1;

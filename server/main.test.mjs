@@ -51,6 +51,19 @@ test('health/version expose fixed identity and explicitly unavailable runner', a
   assert.equal(version.buildIdentity, 'build-a'); assert.equal(version.schemaVersion,SCHEMA_VERSION); assert.equal(version.importGeneration, null);
 });
 
+test('health says when each program that watches the site last named itself, or when the API started', async (t) => {
+  const start = Date.parse('2026-12-22T12:00:00Z'); let at = start;
+  const application = await createApplication({ config: { allowedOrigin: 'https://preview.example' }, authFactory: () => ({ session: () => null }), now: () => at });
+  await new Promise((r) => application.server.listen(0, '127.0.0.1', r));
+  t.after(async () => { application.server.closeAllConnections(); await application.close(); });
+  const watchers = async (name) => (await (await fetch(`http://127.0.0.1:${application.server.address().port}/api/v1/health`, { headers: name ? { 'X-Justup-Check': name } : {} })).json()).watchers;
+  const iso = (value) => new Date(value).toISOString();
+  at += 60_000; assert.deepEqual(await watchers(), { outside: iso(start), host: iso(start) });
+  assert.deepEqual(await watchers('outside'), { outside: iso(at), host: iso(start) });
+  for (const name of ['reader', 'constructor', 'outside, host']) assert.deepEqual(await watchers(name), { outside: iso(at), host: iso(start) });
+  const seen = at; at += 60_000; assert.deepEqual(await watchers('host'), { outside: iso(seen), host: iso(at) });
+});
+
 test('health shows and the log names a failing cleanup and a halted provider while the site stays open', async (t) => {
   let used = null;
   const events = [], application = await createApplication({ config: { allowedOrigin: 'https://preview.example', paidProviders: () => used }, authFactory: () => ({ session: () => null, cleanup() {} }),

@@ -13,13 +13,14 @@ function world({ at = NOON } = {}) {
     at, tries: 0, state: null, inbox: [], posts: [], accepts: true, reads: true, writes: true, importedAt: null, build: 'a'.repeat(64), address: 'first',
     page: () => page(),
     health: more => Response.json({ ready: true, ...Object.fromEntries(Object.keys(CHECKS).map(part => [part, { ok: true }])), coverage: { verifiedAt: new Date(w.at).toISOString(), stale: false },
+      watchers: { outside: new Date(w.at).toISOString(), host: new Date(w.hostSeenAt ?? w.at).toISOString() },
       ingest: { lastRun: null, lastSuccess: { finishedAt: new Date(w.importedAt ?? w.at - HOUR).toISOString() } }, ...more }),
     answer: () => w.health(),
     version: () => Response.json({ buildIdentity: w.build }),
-    async request(url) {
+    async request(url, { headers } = {}) {
       if (url === `${origin}/`) { w.tries++; return w.page(); }
       if (url === `${origin}/api/v1/version`) return w.version();
-      assert.equal(url, `${origin}/api/v1/health`); return w.answer();
+      assert.equal(url, `${origin}/api/v1/health`); w.named = headers['X-Justup-Check'] ?? null; return w.answer();
     },
     async wait(ms) { w.at += ms; },
     store: {
@@ -275,6 +276,22 @@ test('a part that has not stopped anything is left to the host, and one without 
   // A site without an answer says nothing about it.
   w.down(); await w.look(); w.at += 5 * MINUTE; assert.match(w.inbox[1].text, /Still wrong:\n\nA check inside/u);
   w.up(); await w.look(); assert.match(w.inbox[2].text, /A check inside the service: this is over/u);
+});
+
+test('a host that gives no sign for an hour is told once, and an outage or a new memory is no sign of silence', async () => {
+  const w = world(); w.hostSeenAt = NOON; await w.watch(NOON + HOUR + 5 * MINUTE); assert.equal(w.inbox.length, 0);
+  await w.watch(NOON + 3 * HOUR); assert.deepEqual(w.subjects, ['New: The mail of the host']); assert.match(w.inbox[0].text, /has given no sign for more than an hour.*First seen at 2026-01-01 13:05 UTC/su);
+  // While the site is away, nobody can be seen: neither an end nor a start.
+  w.down(); await w.watch(NOON + 5 * HOUR); w.up(); await w.look(); w.at += 5 * MINUTE; assert.deepEqual(w.subjects.slice(1), [STARTED + ' (1 more wrong)', ENDED + ' (1 more wrong)']);
+  w.hostSeenAt = null; await w.look(); assert.equal(w.subjects.at(-1), 'Over: The mail of the host');
+  const away = world(); await away.look(); away.at += 5 * MINUTE; away.down(); await away.watch(NOON + 3 * HOUR); away.up(); away.hostSeenAt = NOON; await away.look(); away.at += 5 * MINUTE;
+  away.hostSeenAt = null; await away.watch(NOON + 5 * HOUR); assert.deepEqual(away.subjects, [STARTED, ENDED]);
+});
+
+test('the check names itself only while no mail of its own waits', async () => {
+  const w = world(); await w.look(); w.at += 5 * MINUTE; assert.equal(w.named, 'outside');
+  w.accepts = false; w.importedAt = w.at - 7 * HOUR; await w.look(); w.at += 5 * MINUTE; await w.look(); w.at += 5 * MINUTE; assert.equal(w.named, null);
+  w.accepts = true; await w.look(); assert.equal(w.named, 'outside');
 });
 
 test('an import time in the future is not fresh', async () => {

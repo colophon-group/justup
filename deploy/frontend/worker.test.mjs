@@ -282,3 +282,10 @@ test('signed webhook POST without browser Origin keeps exact bytes and signature
     assert.equal((await denied(request(path, { method: 'POST', body: '{}' }), environment())).status, 403);
   }
 });
+
+test('only the two programs that watch the site can name themselves to the API', async () => {
+  const seen = [], handle = createHandler(async (_url, { headers }) => { seen.push(headers.get('X-Justup-Check')); return Response.json({}); });
+  for (const name of ['outside', 'host', 'reader', 'outside, host', '']) await handle(request('/api/v1/health', { headers: { 'X-Justup-Check': name } }), environment());
+  await handle(request('/api/v1/health'), environment());
+  assert.deepEqual(seen, ['outside', 'host', null, null, null, null]);
+});

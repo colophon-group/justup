@@ -47,7 +47,7 @@ async function hashOf(address) {
 
 export async function run(env, { scheduledAt, request = (...args) => fetch(...args), now = Date.now, wait = ms => new Promise(resolve => { setTimeout(resolve, ms); }) } = {}) {
   const { remembers, refusals } = await check({
-    origin: env.PUBLIC_ORIGIN, request: (url, options) => request(url, { ...options, headers: CLIENT }), now, scheduledAt, wait,
+    origin: env.PUBLIC_ORIGIN, request: (url, options) => request(url, { ...options, headers: { ...options.headers, ...CLIENT } }), now, scheduledAt, wait,
     store: { read: () => ask(env.MEMORY), write: state => ask(env.MEMORY, { method: 'PUT', body: JSON.stringify(state) }) },
     send: mail => sendMail(env, mail), address: await hashOf(env.ALERT_EMAIL),
   });

@@ -54,6 +54,10 @@ operator through Resend, from the same address as account mail.
   go out today goes out later, also when the log line is deleted by then.
 - For what the API says about itself: a deletion journal that cannot be written, failing maintenance, and a model provider
   that is off until an operator clears it. The log names the part.
+- For the [outside check](../outside-check/README.md): when it gave no sign for an hour, because it does not run or its mails are
+  refused. Both ask the health address and name themselves there, but not while a mail of their own was refused, so each
+  sees when the other cannot mail. The hour counts from when the site answers. Anyone can send that name, which can hide
+  a silence and never causes a false mail.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB, and when the database has used
   [three quarters of its allowed size](../ingest/README.md#when-the-database-is-nearly-full).
 - At most `JUSTUP_ALERT_MAX_DAILY` mails a UTC day, because sign-in codes go out under the same Resend plan. The second
