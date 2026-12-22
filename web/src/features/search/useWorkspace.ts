@@ -2,6 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import { pollTask, SEARCH_CHECK, TaskFailure } from "../../api/tasks.ts";
+import { useUnsavedChoices } from "../../shared/ReleaseNotice.tsx";
 import type { Search, SearchOptions, SearchScope, SearchSubmission, Session, TaskResult } from "../../api/types.ts";
 import {
   currentProposal,
@@ -40,6 +41,7 @@ export function useWorkspace(
   current.current = state;
   const serial = useRef(0);
   const [newOptions, setNewOptions] = useState<SearchOptions>({ followedOnly: false, postingLanguages: [] });
+  useUnsavedChoices(newOptions.followedOnly || newOptions.postingLanguages.length > 0);
   const [optionsSaving, setOptionsSaving] = useState(false);
   const optionsOperation = useRef<AbortController | null>(null);
   const [accountSuggested, setAccountSuggested] = useState(false);

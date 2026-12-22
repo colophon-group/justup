@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { currentProposal, emptyWorkspace, hasUnsavedTab, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
+import { currentProposal, emptyWorkspace, unsavedTexts, hasUnsavedTab, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
 import { ageText, metadataText, salaryText, workplaceKind } from "./format.ts";
 import type { Search } from "../../api/types.ts";
 const search = (id = "s", revision = 1, query = "Library jobs"): Search => ({
@@ -11,6 +11,14 @@ const search = (id = "s", revision = 1, query = "Library jobs"): Search => ({
   status: "ready",
   requirements: [],
   warnings: [],
+});
+test("text counts as unsaved until the stored copy holds it", () => {
+  const stored = { activeSearchId: "s", drafts: { s: "Library jobs" } };
+  assert.deepEqual(unsavedTexts({ s: "Library jobs", new: " " }, stored), []);
+  assert.deepEqual(unsavedTexts({ s: "Library jobs in Bern" }, stored), ["Library jobs in Bern"]);
+  assert.deepEqual(unsavedTexts({ new: "Nurse" }, { activeSearchId: null, drafts: {} }), ["Nurse"]);
+  // Another tab deleted the search, or replaced its draft.
+  for (const drafts of [{}, { s: "Museum jobs" }]) assert.deepEqual(unsavedTexts({ s: "Library jobs" }, { activeSearchId: null, drafts }), ["Library jobs"]);
 });
 test("initial hydration respects an empty editor already chosen by the user", () => {
   for (const action of [

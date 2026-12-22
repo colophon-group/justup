@@ -1788,6 +1788,32 @@ export const messages = {
     "I tuoi dati salvati restano nel servizio.",
     "Tus datos guardados permanecen en el servicio."
   ],
+  "Justup was updated while this page was open, so please reload it.": [
+    "Justup wurde aktualisiert, während diese Seite offen war. Bitte lade sie neu.",
+    "Justup a été mis à jour pendant que cette page était ouverte, veuillez la recharger.",
+    "Justup è stato aggiornato mentre questa pagina era aperta: ricaricala, per favore.",
+    "Justup se ha actualizado mientras esta página estaba abierta. Recárgala, por favor."
+  ],
+  "Justup was updated while this page was open.": [
+    "Justup wurde aktualisiert, während diese Seite offen war.",
+    "Justup a été mis à jour pendant que cette page était ouverte.",
+    "Justup è stato aggiornato mentre questa pagina era aperta.",
+    "Justup se ha actualizado mientras esta página estaba abierta."
+  ],
+  "The text below may not be saved. Copy it before you reload.": [
+    "Der Text unten ist vielleicht nicht gespeichert. Kopiere ihn, bevor du neu lädst.",
+    "Le texte ci-dessous n’est peut-être pas enregistré. Copiez-le avant de recharger la page.",
+    "Il testo qui sotto potrebbe non essere salvato. Copialo prima di ricaricare la pagina.",
+    "Puede que el texto de abajo no esté guardado. Cópialo antes de recargar la página."
+  ],
+  "Text or choices that are not saved may be lost when you reload.": [
+    "Nicht gespeicherte Texte oder Auswahlen können beim Neuladen verloren gehen.",
+    "Les textes ou choix non enregistrés peuvent être perdus au rechargement.",
+    "Testi o scelte non salvati potrebbero andare persi ricaricando la pagina.",
+    "Al recargar pueden perderse textos u opciones sin guardar."
+  ],
+  "Your unsaved text": ["Dein nicht gespeicherter Text", "Votre texte non enregistré", "Il tuo testo non salvato", "Tu texto sin guardar"],
+  "Reload": ["Neu laden", "Recharger", "Ricarica", "Recargar"],
   "Reload Justup": [
     "Justup neu laden",
     "Recharger Justup",
