@@ -165,7 +165,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
       {monitoring === null ? null : <div className="coverage-stats"><div className="stat"><b>{monitoring.toLocaleString(locale)}</b><span>{t('monitoring')}</span></div></div>}</div>
     <form id="company-search" className="catalogue-search" action={pageHref('companies', locale)} method="get" onSubmit={submit}>
       <label htmlFor="company-query">{t('Find a company')}</label>
-      <div className="query-field"><input ref={queryInput} id="company-query" name="q" maxLength={100} type="search" placeholder={t("Name, website or industry")} autoComplete="off" value={query} onChange={event => setQuery(event.target.value)} /><button className="search-submit" type="submit">{t("Search")} <span aria-hidden="true">↵</span></button></div>
+      <div className="query-field"><input ref={queryInput} id="company-query" name="q" maxLength={100} type="search" placeholder={t("Company name")} autoComplete="off" value={query} onChange={event => setQuery(event.target.value)} /><button className="search-submit" type="submit">{t("Search")} <span aria-hidden="true">↵</span></button></div>
     </form>
     <div className="section-heading"><h1 ref={heading} tabIndex={-1}>{t('The sources.')}</h1><a className="button dark" href={requestHref}>{t('Request a company +')}</a></div>
     <div className="catalogue-toolbar">
@@ -192,8 +192,8 @@ export function CompaniesPage({ client, active, connected = true, session = null
         <div className="company-industry">{company.industry || company.description || ''}</div>
         <div className="company-state"><span className={`status ${state.tone}`}>{state.label}</span>
           {notes.map(note => <p key={note} className="status-note">{note}</p>)}
-          {view !== 'requested' && requests.mode && canPrioritize(state) ? <PriorityControl place="row" company={company} requests={requests} mode={requests.mode} onSignIn={onSignIn} /> : null}</div>
-        <div className="company-actions"><FollowButton companyId={company.id} name={company.name} follows={follows} onSignIn={owner ? undefined : onSignIn}
+          {view !== 'requested' && requests.mode && canPrioritize(state) ? <PriorityControl place="row" company={company} requests={requests} mode={requests.mode} sessionKnown={session !== null} onSignIn={onSignIn} /> : null}</div>
+        <div className="company-actions"><FollowButton companyId={company.id} name={company.name} follows={follows} sessionKnown={session !== null} onSignIn={owner ? undefined : onSignIn}
           onUnfollow={id => { if (view === 'followed') unfollowed.current = id; }} />
           <span className="company-open row-arrow" aria-hidden="true">↗</span></div>
       </article>;
@@ -212,23 +212,25 @@ export function CompaniesPage({ client, active, connected = true, session = null
  * "Prioritize ↑" for a company being set up. With full access it asks the server for priority, and shows
  * "Requested ✓" only once the server has recorded it. Without full access it opens the membership page;
  * signed out, it opens sign-in. The report of such a company has it in its header and in its pending section.
+ * Until the session is known it does nothing.
  */
 const priorityLook = {
   row: { className: 'company-priority', ask: 'Prioritize', done: 'Requested' },
   'report-header': { className: 'button dark', ask: 'Request priority', done: 'Priority requested' },
   'report-pending': { className: 'text-link', ask: 'Request higher priority', done: 'Priority requested' },
 } as const satisfies Record<string, { className: string; ask: MessageKey; done: MessageKey }>;
-export function PriorityControl({ place, company, requests, mode, onSignIn }: {
-  place: keyof typeof priorityLook; company: Company; requests: RequestedCompanies; mode: PriorityMode;
+export function PriorityControl({ place, company, requests, mode, sessionKnown, onSignIn }: {
+  place: keyof typeof priorityLook; company: Company; requests: RequestedCompanies; mode: PriorityMode; sessionKnown: boolean;
   onSignIn?: AskToSignIn | undefined;
 }) {
   const { t, locale } = useInterfaceLocale();
   const requested = mode === 'request' && requests.items.get(company.id)?.priority === 'premium';
   const pending = requests.pending === company.id, look = priorityLook[place];
-  return <button type="button" className={look.className} aria-pressed={requested} aria-busy={pending || undefined}
-    aria-disabled={requested || requests.pending !== null || undefined}
+  return <button type="button" className={look.className} aria-pressed={requested} aria-busy={pending || !sessionKnown || undefined}
+    aria-disabled={requested || requests.pending !== null || !sessionKnown || undefined}
     aria-label={place !== 'row' ? undefined : t(requested ? 'Priority already requested for {company}' : 'Request higher priority for {company}', { company: company.name })}
     onClick={() => {
+      if (!sessionKnown) return;
       if (mode === 'sign-in') onSignIn?.('Sign in to request priority for this company.', { kind: 'priority', companyId: company.id, name: company.name });
       else if (mode === 'plans') openPage(pageHref('membership', locale));
       else if (!requested && requests.pending === null) void requests.prioritize(company.id);

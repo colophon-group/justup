@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHandler, httpsOrigin } from './worker.mjs';
+import { messages } from '../../web/src/i18n/messages.ts';
 const ingressSecret = 'A'.repeat(43);
 const clientAddress = '203.0.113.25';
 const publicOrigin = 'https://preview.justup.test';
@@ -71,7 +72,8 @@ test('API paths never fall back to HTML and malformed origins fail closed', asyn
   for (const API_ORIGIN of [undefined, 'http://api.test', 'https://user:secret@api.test', 'https://api.test/path', 'https://api.test?q=x']) {
     const result = await handle(request('/api/v1/session'), { ...environment(), API_ORIGIN });
     assert.equal(result.status, 503); privateHeaders(result);
-    assert.equal((await result.json()).error.code, 'dependency_unavailable');
+    const { code, message } = (await result.json()).error;
+    assert.equal(code, 'dependency_unavailable'); assert.ok(Object.hasOwn(messages, message), message);
   }
   assert.throws(() => httpsOrigin('https://api.test/#x'));
 });
@@ -83,6 +85,7 @@ test('only exact API prefix proxies and alternate public hostnames are denied', 
   assert.equal(calls, 0);
   const result = await handle(new Request('https://alternate.workers.dev/api/v1/session'), environment());
   assert.equal(result.status, 403); assert.equal(calls, 0);
+  const { message } = (await result.json()).error; assert.ok(Object.hasOwn(messages, message), message);
 });
 
 test('a plain HTTP link to the public host leads to the same address over HTTPS', async () => {

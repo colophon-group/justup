@@ -112,7 +112,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 
       const footprint = page.getByRole('region', { name: 'Where the roles are.' });
       await expect(footprint).toContainText('THE HIRING FOOTPRINT');
-      await expect(footprint.getByRole('list', { name: 'Countries listed in the sample' }).getByRole('listitem')).toHaveText(['Switzerland 3', 'Japan 1', 'Tuvalu 1']);
+      await expect(footprint.getByRole('list', { name: 'Countries in recent listings' }).getByRole('listitem')).toHaveText(['Switzerland 3', 'Japan 1', 'Tuvalu 1']);
       const globe = footprint.getByRole('group', { name: 'Hiring country globe' });
       expect((await globe.boundingBox()).width).toBe(width === DESKTOP.width ? 280 : 230);
       await expect(globe.locator('[data-country="CH"]')).toHaveCount(1);
@@ -210,15 +210,15 @@ for (const viewport of [DESKTOP, PHONE]) {
 
     test('a pending report shows the first-report block and no figures', async ({ page }) => {
       const errors = await openReport(page, pendingCompanyReport('library'));
-      await expect(page.locator('.report-since')).toHaveText('First report incoming');
+      await expect(page.locator('.report-since')).toHaveText('No report yet');
       if (width === DESKTOP.width) await expect(page.locator('.report-edition')).toHaveText('Company file / 012');
-      const pending = page.getByRole('region', { name: 'First report incoming.' });
+      const pending = page.getByRole('region', { name: 'No report yet.' });
       await expect(pending).toContainText('ON OUR RADAR');
-      await expect(pending).toContainText('The company is in the catalogue. Its hiring history starts when we begin checking the career pages.');
+      await expect(pending).toContainText('Its hiring history starts when we begin checking the career pages.');
       for (const name of ['Hiring over time.', 'Listing snapshot', 'Where the demand is.', 'Where the roles are.', 'Worth a closer look.'])
         await expect(page.getByRole('region', { name })).toHaveCount(0);
       const record = page.getByRole('region', { name: 'Check the sources.' });
-      await expect(record).toContainText('We’re preparing the first company report.');
+      await expect(record).toContainText('There is no report for this company yet.');
       await expect(record.locator('.last-check')).toHaveText('Not checked yet');
       await expect(record.getByRole('link', { name: 'Missing a company? Send us a lead ↗' })).toBeVisible();
       expect(await noOverflow(page)).toBe(true);
@@ -260,19 +260,19 @@ for (const viewport of [DESKTOP, PHONE]) {
       expect(errors).toEqual([]);
     });
 
-    test('unavailable samples keep the chart and read "No recent sample" in every figure', async ({ page }) => {
+    test('unavailable samples keep the chart and read "No recent data" in every figure', async ({ page }) => {
       const errors = await openReport(page, unavailableSampleCompanyReport('library'));
       await expect(market(page).locator('.report-quote-line strong')).toHaveText('21');
       await expect(metric(page, 0)).toContainText('63');
-      await expect(metric(page, 1)).toHaveText('SALARY DISCLOSURE—No recent sample');
+      await expect(metric(page, 1)).toHaveText('SALARY DISCLOSURE—No recent data');
       await expect(metric(page, 2)).toContainText('—');
       await expect(metric(page, 3)).toContainText('—');
-      await expect(page.getByRole('region', { name: 'Where the demand is.' }).locator('.report-empty')).toHaveText('No recent sample');
-      await expect(page.locator('.report-levels li')).toHaveText(['No recent sample']);
-      await expect(page.getByRole('region', { name: 'The pay on paper.' }).locator('.report-empty')).toHaveText('No recent sample');
+      await expect(page.getByRole('region', { name: 'Where the demand is.' }).locator('.report-empty')).toHaveText('No recent data');
+      await expect(page.locator('.report-levels li')).toHaveText(['No recent data']);
+      await expect(page.getByRole('region', { name: 'The pay on paper.' }).locator('.report-empty')).toHaveText('No recent data');
       await expect(page.getByRole('region', { name: 'Where the roles are.' })).toContainText('Hiring countries are unknown.');
       const notes = page.getByRole('region', { name: 'Worth a closer look.' });
-      await expect(notes.locator('.report-notebook-row p')).toHaveText(['No recent sample', 'No recent sample']);
+      await expect(notes.locator('.report-notebook-row p')).toHaveText(['No recent data', 'No recent data']);
       expect(await noOverflow(page)).toBe(true);
       await capture(page, `report-unavailable-samples-${width}`);
       expect(errors).toEqual([]);
@@ -293,12 +293,12 @@ test('listings that state no workplace or experience are counted apart, never as
   expect(errors).toEqual([]);
 });
 
-test('an available sample without listings reads "No recent sample"', async ({ page }) => {
+test('an available sample without listings reads "No recent data"', async ({ page }) => {
   const errors = await openReport(page, emptySampleCompanyReport('library'));
-  await expect(metric(page, 1)).toHaveText('SALARY DISCLOSURE—No recent sample');
-  await expect(page.getByRole('region', { name: 'Where the demand is.' }).locator('.report-empty')).toHaveText('No recent sample');
-  await expect(page.getByRole('region', { name: 'The pay on paper.' }).locator('.report-empty')).toHaveText('No recent sample');
-  await expect(page.getByRole('region', { name: 'Worth a closer look.' }).locator('.report-notebook-row p')).toHaveText(['No recent sample', 'No recent sample']);
+  await expect(metric(page, 1)).toHaveText('SALARY DISCLOSURE—No recent data');
+  await expect(page.getByRole('region', { name: 'Where the demand is.' }).locator('.report-empty')).toHaveText('No recent data');
+  await expect(page.getByRole('region', { name: 'The pay on paper.' }).locator('.report-empty')).toHaveText('No recent data');
+  await expect(page.getByRole('region', { name: 'Worth a closer look.' }).locator('.report-notebook-row p')).toHaveText(['No recent data', 'No recent data']);
   expect(errors).toEqual([]);
 });
 
@@ -340,12 +340,23 @@ test('more roles than the rows: seven role and pay rows shown, every role ranked
   await expect(pay.locator('.report-pay-row').first()).toHaveText('Software EngineeringUSD 150k–200k');
   await pay.getByRole('button', { name: 'EUR' }).click();
   await expect(pay.locator('.report-pay-row')).toHaveText(['Product & DesignEUR 55k–60k', 'Infrastructure & SecurityEUR 58k–70k']);
-  const countries = page.getByRole('list', { name: 'Countries listed in the sample' }).getByRole('listitem');
+  const countries = page.getByRole('list', { name: 'Countries in recent listings' }).getByRole('listitem');
   await expect(countries).toHaveCount(7);
   await expect(page.locator('.report-country-list li:not(.sr-only)')).toHaveCount(5);
   await expect(metric(page, 3)).toContainText('7');
   await capture(page, 'report-many-roles-1280');
   expect(errors).toEqual([]);
+});
+
+test('an empty position list names the days it covers: 14 with full access, without the newest two otherwise', async ({ page }) => {
+  let fullAccess;
+  await mockApi(page, { 'GET /session': () => session({ access: { ...session().access, fullAccess } }), 'GET /companies/library/report': fullCompanyReport('library'),
+    'GET /companies/library/positions': { items: [], continuation: { state: 'exhausted', cursor: null } } });
+  for (const [access, text] of [[true, 'No positions in the last 14 days.'], [false, 'No positions first seen 2–14 days ago.']]) {
+    fullAccess = access;
+    await page.goto('about:blank'); await page.goto('/companies/library#positions');
+    await expect(page.locator('#positions p')).toHaveText(text);
+  }
 });
 
 test('the page says when the report is loading and when it failed, and a retry shows it', async ({ page }) => {
