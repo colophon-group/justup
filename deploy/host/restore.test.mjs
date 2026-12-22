@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { openDeletionJournal } from '../../server/deletion-journal.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
-import { DATABASE, JOURNAL } from './backup-set.mjs';
+import { DATABASE, JOURNAL, PACKED, writeManifest } from './backup-set.mjs';
 import { backUp } from './backup.mjs';
 import { clearHalt } from './operator.mjs';
 import { findStripe, restore } from './restore.mjs';
@@ -24,7 +24,7 @@ function host(t) {
   mkdirSync(state); mkdirSync(backups);
   t.after(() => rmSync(volume, { recursive: true, force: true }));
   const self = {
-    volume, state, backups, publicKey: hex(publicKey), journalPath: join(state, JOURNAL), ready: join(work, 'ready'),
+    volume, state, backups, privateKey, publicKey: hex(publicKey), journalPath: join(state, JOURNAL), ready: join(work, 'ready'),
     running(now, act) {
       const store = openStore(join(state, DATABASE)), journal = openDeletionJournal({ db: store.db, path: join(state, JOURNAL), now: () => now });
       try { return act({ db: store.db, remove: id => transaction(store.db, () => journal.record('account', id)) }); } finally { store.close(); }
@@ -69,6 +69,28 @@ test('without the live journal the newest signed copy that covers the set is use
   const done = await site.restore(start + 2 * HOUR);
   assert.deepEqual([done.journal, done.journalCopiedAt, done.journalLastEntryAt], ['copy', new Date(start + HOUR).toISOString(), new Date(start + HOUR).toISOString()]);
   site.running(start + 2 * HOUR, () => {});
+});
+
+test('a copy older than the database of the set is refused, although the database accepts it', async t => {
+  const site = host(t);
+  site.running(start, () => {});
+  await site.backUp(start);
+  // The set of the next day has no journal of its own, and the latest one was sent before its database was copied.
+  const set = join(site.backups, SET), at = start + HOUR;
+  rmSync(join(set, JOURNAL));
+  writeManifest(set, { set: SET, copied: { [PACKED]: at }, privateKey: site.privateKey });
+  rmSync(site.journalPath);
+  await assert.rejects(site.restore(at), { code: 'journal_older_than_database' });
+});
+
+test('after a restore the next backup takes a set of the restored database, also on the same day', async t => {
+  const site = host(t);
+  site.running(start, () => {});
+  await site.backUp(start);
+  mkdirSync(join(site.backups, 'replaced-20260110T010000Z'));
+  const { set, taken } = await site.backUp(start + HOUR);
+  assert.deepEqual([set, taken], ['20260110T012000Z', true]);
+  assert.equal((await site.backUp(start + 2 * HOUR)).taken, false);
 });
 
 test('a copy that lacks a deletion the present database knows is refused', async t => {

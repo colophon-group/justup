@@ -148,7 +148,9 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
   let copied = await copy();
   if (copied && remote) await attempt('journal_upload_failed', () => send(join(backups, JOURNAL_DIRECTORY), [JOURNAL], 'journals', identity()));
 
-  let newest = listSets(backups).find(set => day(set) === day(name)), taken = false;
+  // A set from before a restore does not hold the database of now.
+  const restoredAt = Math.max(0, ...readdirSync(backups).filter(entry => entry.startsWith(REPLACED)).map(entry => takenAt(entry.slice(REPLACED.length))));
+  let newest = listSets(backups).find(set => day(set) === day(name) && takenAt(set) > restoredAt), taken = false;
   if (!newest && privateKey) {
     taken = await attempt('backup_copy_failed', async () => {
       makeRoom({ state, backups, free });

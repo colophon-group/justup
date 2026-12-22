@@ -9,6 +9,8 @@ import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { DATABASE, JOURNAL, PACKED, journalIdentity, readManifest, reading, unpackDatabase } from './backup-set.mjs';
 
 const refuse = code => { throw Object.assign(new Error('The backup cannot be restored.'), { code }); };
+// A set of another release is not damaged.
+const unpack = set => unpackDatabase(set).catch(({ code }) => refuse(code === 'schema_epoch_differs' ? code : 'set_damaged'));
 const covers = (path, journal) => { try { reading(path, db => deletionsToReplay({ db, path: journal })); return true; } catch { return false; } };
 
 // The identity of the live database's journal, or null when the database is missing or does not open.
@@ -36,7 +38,7 @@ export async function findStripe({ state, work, name, publicKey, now = Date.now(
   const set = join(work, 'set'), database = join(set, DATABASE), present = join(state, DATABASE), manifest = readManifest(set, { publicKey, now });
   if (name !== 'opened' && manifest.set !== name) refuse('another_set');
   if (!manifest.copied[PACKED]) refuse('database_missing');
-  await unpackDatabase(set).catch(() => refuse('set_damaged'));
+  await unpack(set);
   try {
     if (soldIn(database)) return 'found';
     try { return journalIdentity(present) !== journalIdentity(database) ? 'unknown' : soldIn(present) ? 'found' : 'none'; } catch { return 'unknown'; }
@@ -50,7 +52,7 @@ export async function restore({ state, work, name, publicKey, now = Date.now() }
   const manifest = readManifest(set, { publicKey, now });
   if (!opened && manifest.set !== name) refuse('another_set');
   if (!manifest.copied[PACKED]) refuse('database_missing');
-  await unpackDatabase(set).catch(() => refuse('set_damaged'));
+  await unpack(set);
   const database = join(set, DATABASE), wanted = journalIdentity(database), live = join(state, JOURNAL), present = liveIdentity(join(state, DATABASE));
 
   // The live journal knows every deletion, also when its database is damaged or gone. A copy counts only when there is no
@@ -63,8 +65,9 @@ export async function restore({ state, work, name, publicKey, now = Date.now() }
     const copies = [];
     if (existsSync(latest)) copies.push([join(latest, JOURNAL), readManifest(latest, { publicKey, now }).copied[JOURNAL]]);
     if (manifest.copied[JOURNAL]) copies.push([join(set, JOURNAL), manifest.copied[JOURNAL]]);
-    const usable = copies.filter(([path]) => covers(database, path)).sort(([, a], [, b]) => b - a)[0];
-    if (!usable) refuse(copies.length ? 'journal_does_not_cover_set' : 'journal_missing');
+    // What was deleted while the set's database was copied is missing in an older journal, and the database cannot tell.
+    const later = copies.filter(([, at]) => at >= manifest.copied[PACKED]), usable = later.filter(([path]) => covers(database, path)).sort(([, a], [, b]) => b - a)[0];
+    if (!usable) refuse(later.length ? 'journal_does_not_cover_set' : copies.length ? 'journal_older_than_database' : 'journal_missing');
     // The present database may know a deletion that the copy lacks; the restore would bring that record back.
     if (present === wanted && !covers(join(state, DATABASE), usable[0])) refuse('journal_copy_lacks_known_deletions');
     [journal, copiedAt] = usable;

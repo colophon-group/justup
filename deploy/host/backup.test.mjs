@@ -10,11 +10,11 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { deletionJournalPath, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
+import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
 import { KEPT_SETS, backUp, backupSettings, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
-import { DATABASE, JOURNAL, PACKED, checkSet, readManifest, unpackDatabase, writeManifest } from './backup-set.mjs';
+import { DATABASE, JOURNAL, PACKED, checkSet, packDatabase, readManifest, reading, unpackDatabase, writeManifest } from './backup-set.mjs';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, start = Date.parse('2026-01-10T00:20:00Z');
 const RECIPIENT = `age1${'q'.repeat(58)}`, ENDPOINT = `https://${'a'.repeat(32)}.r2.cloudflarestorage.com`;
@@ -32,7 +32,7 @@ function host(t) {
     store,
     volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, free: 2 ** 40, settings: true, key: privateKey,
     remove: id => transaction(store.db, () => self.journal.record('account', id)),
-    run: () => backUp({ volume, clock: () => self.now, free: () => self.free, signer: () => self.key ?? readSigningKey('not a key'), connect: () => {
+    run: () => backUp({ volume, clock: () => { self.onClock?.(); return self.now; }, free: () => self.free, signer: () => self.key ?? readSigningKey('not a key'), connect: () => {
       if (!self.settings) backupSettings({});
       return { seal: async (directory, names, output) => writeFileSync(output, JSON.stringify(Object.fromEntries(names.map(name => [name, readFileSync(join(directory, name)).toString('base64')])))),
         put: async (key, file) => { if (self.offline) throw new Error('offline'); assert.ok(!self.bucket.has(key), key); self.bucket.set(key, JSON.parse(readFileSync(file, 'utf8'))); } };
@@ -157,6 +157,36 @@ test('the check prints when each file was copied and unpacks the database', asyn
   const refused = run(directory, hex(other.publicKey));
   assert.deepEqual([refused.status, refused.stderr.trimEnd().split('\n').at(-1)], [1, 'Refused: signature_invalid']);
   assert.equal(run(directory).status, 1);
+
+  const db = new DatabaseSync(join(directory, DATABASE)); db.exec('PRAGMA user_version=1'); db.close();
+  rmSync(join(directory, PACKED)); await packDatabase(directory);
+  writeManifest(directory, { set: site.sets()[0], copied: { [PACKED]: site.now, [JOURNAL]: site.now }, privateKey });
+  assert.match(run(directory, HOST).stderr, /Refused: schema_epoch_differs \(the database has 1, this release \d+\)\n$/u, 'Not called damaged');
+});
+
+test('a journal sent before the database was copied is refused, and the one in the set repeats every deletion', async t => {
+  const site = host(t), check = fileURLToPath(new URL('./backup-set.mjs', import.meta.url));
+  site.now = Date.now() - HOUR;
+  const { db } = site.store;
+  db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY); INSERT INTO auth_accounts VALUES('account-gone')");
+  // The account is deleted once the database is copied, so neither the first journal nor the copy knows of it.
+  site.onClock = () => {
+    site.now += 1000;
+    if (!site.sets().length) return;
+    site.onClock = null;
+    transaction(db, () => { site.journal.record('account', 'account-gone'); db.exec('DELETE FROM auth_accounts'); });
+  };
+  await site.run();
+  const set = site.open(site.keys('sets')[0]), sent = site.open(site.keys('journals')[0]), run = journal => spawnSync(process.execPath, [check, set, HOST, journal], { encoding: 'utf8' });
+  const repeated = journal => reading(join(set, DATABASE), db => deletionsToReplay({ db, path: join(journal, JOURNAL) }).deletions.map(({ id }) => id));
+  const refused = run(sent);
+  assert.deepEqual([refused.status, refused.stderr.trimEnd().split('\n').at(-1)], [1, 'Refused: journal_older_than_database']);
+  assert.deepEqual([repeated(sent), repeated(set)], [[], ['account-gone']], 'The database accepts both');
+  const accepted = run(set);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  // The journal of the next hour reaches past the database.
+  site.now += HOUR; await site.run();
+  assert.equal(run(site.open(site.keys('journals')[1])).status, 0);
 });
 
 test('a database copy is kept and sent when the journal is lost, and gets the journal once it is back', async t => {

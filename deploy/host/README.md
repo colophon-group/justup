@@ -200,8 +200,22 @@ node deploy/host/backup-set.mjs opened/set <backupPublicKey>
 The last command refuses a backup of another host, a changed or exchanged file, one that is seven days old, and a
 journal copied before its database. It prints when each file was copied and unpacks
 the database beside its compressed file. Deletions after the time of the journal are not
-in it, and nothing else shows them: compare that time with the moment the host was lost. A set holds a journal too: use
-the newer one of that and the latest journal.
+in it, and nothing else shows them: compare that time with the moment the host was lost. For a set of another schema
+epoch it names both numbers: use the release that wrote it.
+
+A set is restored with the newest journal. That can be older than the set, because the first run of a day sends a journal
+before it copies the database. Such a journal lacks what was deleted meanwhile, and those accounts would come back. So check
+the two together, once the journal is opened into `opened/journal` in the same way:
+
+```sh
+node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
+```
+
+When it refuses with `journal_older_than_database`, use the journal of the set itself, and run the command again:
+
+```sh
+rm -r opened/journal && cp -R opened/set opened/journal
+```
 
 ### Drill
 
@@ -213,6 +227,7 @@ synthetic data:
 mkdir opened/drill
 export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=http://127.0.0.1:8787 JUSTUP_ALLOW_LOCAL_HTTP=true
 export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
+node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
 cp opened/journal/deletion-journal.jsonl opened/drill/
 cp opened/set/preview.sqlite opened/drill/restored.sqlite
 node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite
@@ -237,9 +252,10 @@ ssh justup-deploy@<host> restore <set> <set>
 `justup-deploy` copies the set and the latest journal to where only root and the restore can reach them and checks the
 room, all before it stops anything. The restore then checks signature, age and content, repeats the deletions from the
 live journal, ends all sessions and pauses paid access. When the live journal is missing, it takes the newest signed copy
-that covers the set and prints when that was made. A copy that lacks a deletion the present database knows is refused, and
-so is a damaged live journal. When anything is refused, the old database runs again. Otherwise it moves to
-`backups/replaced-<UTC time>/`, which the backup deletes within seven days.
+that covers the set and prints when that was made. A copy older than the database of the set, or one that lacks a deletion
+the present database knows, is refused, and so is a damaged live journal. When anything is refused, the old database runs again. Otherwise it moves to
+`backups/replaced-<UTC time>/`, which the backup deletes within seven days. The next backup takes a set of the restored
+database, also when there is one of that day.
 
 Before the services start, the database is compared with Stripe. Handle everything that `billing` lists in the answer as
 [Operate backups](../../server/README.md#operate-backups) says. Without sales the runner has no Stripe key. The restore then
