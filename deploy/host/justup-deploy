@@ -1161,6 +1161,9 @@ class Host:
         parts = [refused.get("missing"), refused.get("redated")]
         if any(type(part) is not int or part < 0 for part in parts) or not sum(parts):
             raise Refused("The last ingest was not refused for listings that are missing from the source, so there is no drop to accept")
+        if refused["redated"] > refused["missing"]:
+            raise Refused(f"Of the listings that would go, {refused['redated']} only have another first observation and {refused['missing']} are missing; "
+                          "accepting that hides them for up to 16 days, so nothing was done")
         # The unit reads the number from here. The request only repeats what the operator has read.
         self.write(self.path(DROP_NUMBER), f"JUSTUP_ACCEPTED_DROP={sum(parts)}\n".encode(), 0o600)
         self.systemctl("start", ACCEPT_DROP, wait=False)

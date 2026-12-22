@@ -51,9 +51,15 @@ ingest, the backup and their timers, a release activation that was cut off, the 
 the public site. It mails the operator through Resend, from the same address as account mail.
 
 - One mail when a problem starts or changes, and one when it has been away for 90 minutes. A problem that comes back
-  sooner is still the same and is not told again. Problems found together share a mail.
-- For the ingest: one mail at the first failed, refused or overdue sweep, one reminder when the listings are 12 hours
-  old, and one after a newer sweep is accepted. Listings that grow old while a run is in progress are judged when it ends.
+  sooner is still the same. Problems found together share a mail.
+- Whatever is still wrong a day after it was told is told again, every day until it ends. That mail lists everything that
+  is wrong, with the time each problem was first seen and the latest log line, so there is one such mail a day. A mail that
+  was not accepted counts as not sent, and the next look tries again.
+- The subject names the most serious problem and how many more there are, with `still` in a daily mail and `over` at the end.
+  Each problem comes with what readers notice and what to do. `PROBLEMS` in `alert.mjs` holds these texts, in the order of
+  seriousness.
+- For the ingest: a failed, refused or overdue sweep, until a newer one is accepted. The mail says whether listings are
+  paused. Listings that grow old while a run is in progress are judged when it ends.
 - For the ingest, an accepted sweep of a source that stands still counts as none once the API calls the listings
   out of date.
 - For sign-in: when the site stops offering codes, when 80% and when all of the code mails of a day or month are used,
@@ -88,8 +94,20 @@ that is wrong, up to six times a day and at most half as often as the daily limi
 lost state, so on the day it breaks the host can send its daily limit and half as many again: 9 mails instead of 6.
 
 A backup problem ends only with a run that succeeded. Another failure is told as a changed problem, and a run that was
-stopped, for example for its memory, as stopped. While the problem lasts, a daily mail says when the last set that can be
-restored is deleted.
+stopped, for example for its memory, as stopped. Each of these mails says when the last set that can be restored is deleted.
+
+### Codes of a failed backup
+
+| Code | What happened | What to do |
+| --- | --- | --- |
+| `invalid_settings` | The address or the keys of the bucket, or the public key, are missing or wrong. Copies stay on the host only. | Compare `backup.env` with [the setup](#set-up-the-keys-and-the-bucket). |
+| `invalid_signing_key` | The signing key cannot be read. No new set is made, and the journal copy is unsigned. | Install the key again as in [the setup](#set-up-the-keys-and-the-bucket). |
+| `journal_copy_failed` | The deletion journal could not be read, does not match the database, or could not be copied. New sets cannot be restored without it. | Look for a mail about the journal, and at the free space. |
+| `journal_upload_failed`, `backup_upload_failed` | R2 did not take the journal or the set. It stays on the host and the next run tries again. | Look at the state of Cloudflare, then at the bucket's key. |
+| `backup_copy_failed` | The database could not be copied, or the copy did not pass its check. | Look at the free space. If it goes on, treat the database as damaged: keep the last good set and see [Restore](#restore). |
+| `backup_no_room` | The new set would not fit, so none was made. | Free space on the volume or make it larger. |
+| `unsent_set_deleted` | An old set was deleted for room before it was sent to R2. The new one was made. | Find out why sets are not sent. |
+| `backup_expiry_failed` | Old sets could not be deleted, so they stay longer than seven days. | Delete them in `backups/` as root. |
 
 ## Backups
 
@@ -399,7 +417,7 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can l
 | `restore <set> <set>` | [Restores](#restore) a backup of this host. |
 | `check-billing` | Finishes a restore that has left Justup stopped: compares the database with Stripe and starts the services. With no restore open it only compares again, and says so. |
 | `skip-billing` | The same without a comparison, when the restore could not find out whether anybody paid. Refused otherwise. |
-| `accept-drop <stored> <received>` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete` and these numbers. |
+| `accept-drop <stored> <received>` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete` and these numbers, and when more of the listings were `redated` than `missing`. |
 | `clear-halt <provider> <reason>` | Lets `anthropic` or `typesafe` work again after a [halt](../../docs/models.md#spend-limits). With another reason than the recorded one it clears nothing and prints the reason and the ledger's totals. |
 | `status` | Prints the releases, unit states, backups and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. `restoreUnfinished` is true from the start of a restore until everything runs again. `differsFromInstalled` names the units and host files that a release has in another version than the host; such a release may not run. |
 

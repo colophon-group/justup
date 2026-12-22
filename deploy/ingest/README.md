@@ -58,7 +58,7 @@ a run in progress, and has no timer. The run may withdraw as many postings as th
 file is deleted when the run ends, also when it fails, and without it the unit does not start. When the source answers
 with much less by then, the run is refused again. `logs ingest` shows how it ended.
 
-If the log line of the refused run shows mostly `redated` postings, do not use the flag: the source changed their first
+The request is refused when the log line shows more `redated` than `missing` postings: the source changed their first
 observation, and the flag would hide them for up to 16 days instead of relisting them.
 
 The flag applies to that run only. Do not add it to the unit.
