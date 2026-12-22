@@ -122,10 +122,10 @@ export function CompanyRequestUpdates({client, owner, active, latest, monitoring
     })}</ul>
     <button className="text-link" onClick={() => setRead(previous => previous + 1)}>{t('Refresh company requests')}</button>
     <Dialog id="delete-request-dialog" open={!!asked} onClose={keep} labelledBy="delete-request-title" describedBy="delete-request-description" initialFocus={keepButton}>
-      <div className="dialog-heading"><span className="eyebrow">{t('Your company requests')}</span><button className="icon-close" aria-label={t('Keep request')} onClick={() => keep()}>×</button></div>
+      <div className="dialog-heading"><span className="eyebrow">{t('Your company requests')}</span><button className="icon-close" aria-label={t('Keep request')} aria-disabled={deleting} onClick={() => keep()}>×</button></div>
       <h2 id="delete-request-title">{t('Delete this request?')}</h2>
       <p id="delete-request-description">{outcome}</p>
-      <div className="dialog-actions"><button ref={keepButton} className="button outline" onClick={() => keep()}>{t('Keep request')}</button>
+      <div className="dialog-actions"><button ref={keepButton} className="button outline" aria-disabled={deleting} onClick={() => keep()}>{t('Keep request')}</button>
         <button className="button dark" id="confirm-delete-request" aria-busy={deleting} onClick={() => void remove()}>{t('Delete request')}</button></div>
       <p role="status">{notice(deleteError)}</p>
     </Dialog>

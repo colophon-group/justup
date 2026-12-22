@@ -1,11 +1,12 @@
 import type { FollowControl } from "../companies/useFollows.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { errorText } from "../../api/client.ts";
+import { errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
 import type { CompanyRequestPrefill, Session } from "../../api/types.ts";
 import { Dialog } from "../../shared/Dialog.tsx";
+import { useFocusAfterRemoval } from "../../shared/useFocusAfterRemoval.ts";
 import { LandingOverview } from "./LandingOverview.tsx";
 import { ResultFeed } from "./ResultFeed.tsx";
 import { TypingExample } from "./TypingExample.tsx";
@@ -13,6 +14,13 @@ import { PostingLanguages } from "./PostingLanguages.tsx";
 import { SearchWarning } from "./SearchWarning.tsx";
 import { useWorkspace } from "./useWorkspace.ts";
 import { draftKey, hasUnsavedTab } from "./workspace.ts";
+/** What the page around the workspace may ask of it, about saving and about a visitor this workspace may have retired. */
+export interface WorkspaceBridge {
+  flush: (signal?: AbortSignal) => Promise<void>;
+  mayRetireVisitor: () => boolean;
+  visitorRefused: () => boolean;
+  visitorRetired: () => void;
+}
 interface Props {
   followInvalidation: FollowControl["invalidation"];
   followsNothing: boolean;
@@ -23,7 +31,7 @@ interface Props {
   onSignIn: (reason?: string) => void;
   dialogOpen: boolean;
   onCompanyRequest: (prefill: CompanyRequestPrefill) => void;
-  onPersistenceReady: (bridge: { flush: (signal?: AbortSignal) => Promise<void> } | null) => void;
+  onPersistenceReady: (bridge: WorkspaceBridge | null) => void;
   onVisitorRebootstrap: () => Promise<void>;
   onLiveInvalidated: (reason: LiveUnavailable) => void;
 }
@@ -44,6 +52,8 @@ export function SearchWorkspace({
   const { t, notice, locale } = useInterfaceLocale();
   const workspace = useWorkspace(client, session, onVisitorRebootstrap);
   const { state, search, query } = workspace;
+  const keepFocus = useFocusAfterRemoval();
+  const followedOnlyBox = useRef<HTMLInputElement>(null);
   const [followRefresh, setFollowRefresh] = useState(0), [followError, setFollowError] = useState(false);
   useEffect(() => {
     if (!followInvalidation.sequence) return;
@@ -52,9 +62,9 @@ export function SearchWorkspace({
     return () => controller.abort();
   }, [followInvalidation, followRefresh, workspace.refreshFollowedSearches]);
   useLayoutEffect(() => {
-    onPersistenceReady({ flush: workspace.flush });
+    onPersistenceReady({ flush: workspace.flush, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired });
     return () => onPersistenceReady(null);
-  }, [onPersistenceReady, workspace.flush]);
+  }, [onPersistenceReady, workspace.flush, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired]);
   const [focused, setFocused] = useState(false),
     [pendingDelete, setPendingDelete] = useState<string | null>(null),
     [pendingDiscard, setPendingDiscard] = useState<string | null>(null),
@@ -84,23 +94,35 @@ export function SearchWorkspace({
     focusAfterDelete = useRef(false);
   useLayoutEffect(() => {
     if (!active) { setPendingDelete(null); setPendingDiscard(null); }
-    if (active && pendingDelete === null && focusAfterDelete.current) {
+    // The search is gone, also when only a later read of the list has shown it.
+    if (active && pendingDelete !== null && !pendingTab) { focusAfterDelete.current = true; setPendingDelete(null); }
+    if (active && pendingDelete === null && !deleting && focusAfterDelete.current) {
       focusAfterDelete.current = false;
       const selectedTab = tabs.length ? tabRefs.current.get(draftKey(state.selectedId)) : undefined;
       (selectedTab ?? inputRef.current)?.focus();
     }
-  }, [active, pendingDelete]);
+  }, [active, pendingDelete, pendingTab === undefined, deleting]);
+  const activeNow = useRef(active);
+  activeNow.current = active;
+  // The dialog's buttons stay enabled during a deletion, so a failed one leaves the focus where it was.
+  const keepSearch = (closed = false) => {
+    if (!deleting || closed) setPendingDelete(null);
+  };
   const deleteSearch = async () => {
-    if (!pendingDelete) return;
+    if (!pendingDelete || deleting) return;
     setDeleting(true);
+    setDeleteError("");
     try {
       if (pendingDelete === draftKey(null)) workspace.discardNew();
       else await workspace.remove(pendingDelete);
       focusAfterDelete.current = true;
       setPendingDelete(null);
-      setDeleteError("");
     } catch (error) {
+      // A session check ends the request without an answer: the question stays and can be answered again.
+      if (isAbortError(error)) return;
       setDeleteError(errorText(error));
+      // Asked again with the error if the browser closed the question meanwhile.
+      if (activeNow.current) setPendingDelete(pendingDelete);
     } finally {
       setDeleting(false);
     }
@@ -154,7 +176,9 @@ export function SearchWorkspace({
                 <button
                   className="tab-remove"
                   aria-label={t("Delete {title}", { title: tab.label })}
+                  aria-disabled={deleting}
                   onClick={() => {
+                    if (deleting) return;
                     setDeleteError("");
                     setPendingDelete(draftKey(tab.id));
                   }}
@@ -216,7 +240,7 @@ export function SearchWorkspace({
                       workspace.beginEditing();
                       setFocused(true);
                     }}
-                    onBlur={() => { setFocused(false); void workspace.flush().catch(() => {}); }}
+                    onBlur={() => { setFocused(false); workspace.saveOnLeave(); }}
                     onKeyDown={(event) => {
                       if (
                         event.key === "Enter" &&
@@ -253,7 +277,7 @@ export function SearchWorkspace({
                 disabled={(!search && state.busy) || workspace.loading || workspace.recovering || !!workspace.conflict || search?.status === "unavailable"}
                 saving={workspace.optionsSaving} active={active} onSave={workspace.savePostingLanguages} />
               {session?.user && session.capabilities.follows ? <div className="followed-only" aria-busy={workspace.optionsSaving}>
-                <label><input id="followed-only" type="checkbox" checked={workspace.followedOnly}
+                <label><input ref={followedOnlyBox} id="followed-only" type="checkbox" checked={workspace.followedOnly}
                   disabled={workspace.loading || workspace.recovering || !!workspace.conflict || (!search && state.busy) || (!!search && !search.options) || search?.status === 'unavailable'}
                   aria-disabled={workspace.optionsSaving}
                   onClick={event => { if (workspace.optionsSaving) event.preventDefault(); }}
@@ -261,7 +285,7 @@ export function SearchWorkspace({
               </div> : null}
             </div>
             {session?.user && !search && (workspace.followedOnly || workspace.postingLanguages.length > 0) ? <p className="helper">{t("Unsaved options reset on reload or sign-out.")}</p> : null}
-            {followError ? <p role="status">{t("Followed searches could not be refreshed.")} <button type="button" className="text-link" onClick={() => setFollowRefresh(value => value + 1)}>{t("Try again")}</button></p> : null}
+            {followError ? <p role="status">{t("Followed searches could not be refreshed.")} <button type="button" className="text-link" onClick={event => { keepFocus(event, () => followedOnlyBox.current ?? inputRef.current); setFollowRefresh(value => value + 1); }}>{t("Try again")}</button></p> : null}
           </div>
           <div id="search-status" className="helper" role="status">
             {notice(state.status) ||
@@ -270,21 +294,21 @@ export function SearchWorkspace({
                 ? t("Search interpretation is unavailable right now. Your accepted searches remain available.")
                 : "")}
             {workspace.accountSuggested ? <button id="visitor-sign-in" className="text-link" onClick={() => onSignIn("Sign in to keep your searches and continue.")}>{t('Sign in to continue')}</button> : null}
-            {state.proposal ? (
+            {workspace.proposal ? (
               <>
                 <strong>{t("This search needs your decision.")}</strong>
                 <p>
-                  {state.proposal.message ||
+                  {workspace.proposal.message ||
                     t("Some requirements cannot be applied.")}
                 </p>
-                {state.proposal.requirements
+                {workspace.proposal.requirements
                   .filter((item) => item.handling === "unsatisfied")
                   .map((item, index) => (
                     <p key={item.id ?? index}>
                       {item.text}: {item.reason || t("not supported")}
                     </p>
                   ))}
-                {state.proposal.warnings.map((warning, index) => (
+                {workspace.proposal.warnings.map((warning, index) => (
                   <SearchWarning
                     key={index}
                     warning={warning}
@@ -295,7 +319,7 @@ export function SearchWorkspace({
                   className="button outline"
                   id="confirm-search-proposal"
                   disabled={state.busy}
-                  onClick={() => void workspace.confirm()}
+                  onClick={event => { keepFocus(event, () => inputRef.current); void workspace.confirm(); }}
                 >{t("Accept these limitations")}</button>
               </>
             ) : null}
@@ -315,12 +339,12 @@ export function SearchWorkspace({
               </div>)}
             </div> : null}
             <details><summary>{t('Review the saved copy')}</summary>{Object.entries(workspace.conflict.remote.state.drafts).map(([id, text]) => <p key={id} style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{text || t("Empty draft")}</p>)}</details>
-            <div className="dialog-actions"><button className="button outline" id="keep-local-drafts" disabled={workspace.deletedSearchDrafts.length > 0} onClick={() => workspace.resolveConflict("local")}>{t('Keep my edits')}</button><button className="text-link" id="use-saved-drafts" onClick={() => workspace.resolveConflict("saved")}>{t('Use saved copy and discard these edits')}</button></div>
+            <div className="dialog-actions"><button className="button outline" id="keep-local-drafts" disabled={workspace.loading || workspace.deletedSearchDrafts.length > 0} onClick={event => { keepFocus(event, () => inputRef.current); workspace.resolveConflict("local"); }}>{t('Keep my edits')}</button><button className="text-link" id="use-saved-drafts" disabled={workspace.loading} onClick={event => { keepFocus(event, () => inputRef.current); workspace.resolveConflict("saved"); }}>{t('Use saved copy and discard these edits')}</button></div>
           </section> : null}
           {workspace.recoveredDrafts.length ? <details className="helper" id="recovered-drafts"><summary>{t(workspace.recoveredDrafts.length === 1 ? "{count} saved draft" : "{count} saved drafts", { count: workspace.recoveredDrafts.length.toLocaleString(locale) })}</summary>
             {workspace.recoveredDrafts.map(draft => <div key={draft.id} data-recovered-draft={draft.id}>
               <p style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{draft.text}</p>
-              <button className="text-link" disabled={workspace.recovering} onClick={() => void workspace.recover(draft.id, "use")}>{t('Use this draft')}</button>{" "}
+              <button className="text-link" disabled={workspace.recovering} onClick={event => { keepFocus(event, () => inputRef.current); void workspace.recover(draft.id, "use"); }}>{t('Use this draft')}</button>{" "}
               <button className="text-link" disabled={workspace.recovering} onClick={() => setPendingDiscard(draft.id)}>{t('Discard this saved draft')}</button>
             </div>)}
           </details> : null}
@@ -352,7 +376,8 @@ export function SearchWorkspace({
           client={client}
           search={search}
           active={active}
-          paused={state.busy || dialogOpen || pendingDelete !== null || pendingDiscard !== null}
+          // A request for a search that may be gone, along with its visitor, would end the session on the page.
+          paused={state.busy || dialogOpen || pendingDelete !== null || pendingDiscard !== null || workspace.deletionUnanswered}
           reducedMotion={reducedMotion}
           session={session}
           followsNothing={followsNothing}
@@ -365,19 +390,17 @@ export function SearchWorkspace({
           onViewed={session?.capabilities.viewed ? workspace.markViewed : undefined}
         />
       ) : null}
-      <Dialog id="discard-draft-dialog" open={pendingDiscard !== null && active} onClose={() => { if (!workspace.recovering) setPendingDiscard(null); }} labelledBy="discard-draft-title">
+      <Dialog id="discard-draft-dialog" open={pendingDiscard !== null && active} onClose={closed => { if (closed || !workspace.recovering) setPendingDiscard(null); }} labelledBy="discard-draft-title">
         <h2 id="discard-draft-title">{t('Discard this saved draft?')}</h2>
         <p>{t('This removes only the saved draft you selected. Your other searches and drafts stay saved.')}</p>
         <div className="dialog-actions"><button className="button outline" disabled={workspace.recovering} onClick={() => setPendingDiscard(null)}>{t('Keep draft')}</button>
-          <button id="confirm-discard-draft" className="button dark" disabled={workspace.recovering} onClick={() => { if (pendingDiscard) void workspace.recover(pendingDiscard, "discard").then(saved => { if (saved) setPendingDiscard(null); }); }}>{t('Discard draft')}</button>
+          <button id="confirm-discard-draft" className="button dark" disabled={workspace.recovering} onClick={event => { keepFocus(event, () => inputRef.current); if (pendingDiscard) void workspace.recover(pendingDiscard, "discard").then(saved => { if (saved) setPendingDiscard(null); }); }}>{t('Discard draft')}</button>
         </div><p role="status">{notice(workspace.syncError)}</p>
       </Dialog>
       <Dialog
         id="delete-search-dialog"
         open={pendingDelete !== null && active}
-        onClose={() => {
-          if (!deleting) setPendingDelete(null);
-        }}
+        onClose={keepSearch}
         labelledBy="delete-search-title"
         describedBy="delete-search-description"
         initialFocus={keepSearchButton}
@@ -387,14 +410,15 @@ export function SearchWorkspace({
           <button
             className="icon-close"
             aria-label={t("Cancel deleting search")}
-            onClick={() => setPendingDelete(null)}
+            aria-disabled={deleting}
+            onClick={() => keepSearch()}
           >
             ×
           </button>
         </div>
         <h2 id="delete-search-title">{t("Delete this search?")}</h2>
         <p id="delete-search-description">
-          {notice(deleteError) || <>
+          {deleteError ? <span role="alert">{notice(deleteError)}</span> : <>
             {t("“{title}” will be removed from your searches.", { title: pendingTab?.title ?? t("search") })}
             {tabs.length === 1 ? <>{" "}{t("You can start a new search afterward.")}</> : null}
           </>}
@@ -403,12 +427,13 @@ export function SearchWorkspace({
           <button
             ref={keepSearchButton}
             className="button outline"
-            onClick={() => setPendingDelete(null)}
+            aria-disabled={deleting}
+            onClick={() => keepSearch()}
           >{t("Keep search")}</button>
           <button
             className="button dark"
             id="confirm-delete-search"
-            disabled={deleting}
+            aria-busy={deleting}
             onClick={() => void deleteSearch()}
           >{t("Delete search")}</button>
         </div>
