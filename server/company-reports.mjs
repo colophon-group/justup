@@ -4,6 +4,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { DAY_MS, problem } from './store.mjs';
 import { compileWireSnapshot, digest } from './hiring-wire-facts.mjs';
 import { postingCountryCode } from './geonames-country-codes.mjs';
+import { occupationDomain } from './occupation-domains.mjs';
 
 const iso = value => new Date(value).toISOString();
 const WEEK = 7 * DAY_MS;
@@ -15,7 +16,7 @@ const METHODOLOGY = Object.freeze({
   version: 'company-hiring-report-v1',
   activity: 'Distinct newly observed listings on the recorded career-page scopes. Missing or interrupted coverage is unknown; listing activity does not measure hires or headcount.',
   monitoring: 'Earliest tracked-since evidence among the scopes in this historical snapshot; this does not establish uninterrupted company-wide monitoring.',
-  roles: 'Source occupation labels among currently eligible public sample listings; unlabelled listings remain unknown.',
+  roles: 'Jobseek occupation domains of the source occupation labels among currently eligible public sample listings; listings without a known occupation remain unknown.',
   salaries: 'Reported numeric salary bounds among currently eligible public sample listings, grouped by currency and period without conversion or annualization. Crossed aggregate bounds remain unknown. These are listing values, not employee pay.',
   experience: 'Reported experience bounds in years among currently eligible public sample listings. Missing or inconsistent bounds remain unknown.',
   workplace: 'Reported workplace labels among currently eligible public sample listings. Count a mode once per listing, and allow multiple modes per listing.',
@@ -53,11 +54,12 @@ function roles() {
   return {
     add(job) {
       sampleSize++;
-      if (!job.occupation?.id || !job.occupation.name) return;
+      const domain = occupationDomain(job.occupation?.id);
+      if (!domain) return;
       labelledSampleSize++;
-      const previous = found.get(job.occupation.id);
+      const previous = found.get(domain.id);
       if (previous) previous.count++;
-      else found.set(job.occupation.id, { ...job.occupation, count: 1 });
+      else found.set(domain.id, { ...domain, count: 1 });
     },
     result: () => ({ sampleSize, labelledSampleSize, unknownSampleSize: sampleSize - labelledSampleSize,
       items: [...found.values()].sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)) }),

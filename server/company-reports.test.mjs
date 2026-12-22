@@ -54,15 +54,15 @@ async function publish(f, value = snapshot()) {
 }
 
 test('current snapshot supports sampled roles and separate salary units without inventing history or hidden jobs', async t => {
-  const f = fixture(t, [job('visible-usd', 3, { occupation: { id: '23', name: 'Developer' }, salary: { min: 100, max: 200, currency: 'USD', period: 'year' } }),
+  const f = fixture(t, [job('visible-usd', 3, { occupation: { id: '1', name: 'Software Engineer' }, salary: { min: 100, max: 200, currency: 'USD', period: 'year' } }),
     job('visible-eur', 4, { salary: { min: 10, max: null, currency: 'EUR', period: 'hour' } }),
-    job('visible-month', 5, { occupation: { id: '23', name: 'Developer' }, salary: { min: 5, max: 8, currency: 'USD', period: 'month' } }),
+    job('visible-month', 5, { occupation: { id: '1', name: 'Software Engineer' }, salary: { min: 5, max: 8, currency: 'USD', period: 'month' } }),
     job('missing-unit', 6, { salary: { min: 30, max: 40, currency: null, period: 'year' } }),
     job('unlabelled', 7), job('hidden-latest', 1, { occupation: { id: 'secret-role', name: 'Restricted title' }, salary: { min: 999, max: 999, currency: 'PRIVATE', period: 'secret' } })]);
   const report = await f.reports.report('company-1');
   assert.equal(report.monitoringSince, null); assert.equal(report.hiringHistory.state, 'unavailable');
   assert.deepEqual(report.sourceChecks,{state:'unavailable',items:[]});
-  assert.deepEqual(report.hiringRoles, { state: 'available', sampleSize: 5, labelledSampleSize: 2, unknownSampleSize: 3, items: [{ id: '23', name: 'Developer', count: 2 }] });
+  assert.deepEqual(report.hiringRoles, { state: 'available', sampleSize: 5, labelledSampleSize: 2, unknownSampleSize: 3, items: [{ id: 'software-engineering', name: 'Software Engineering', count: 2 }] });
   assert.equal(report.reportedSalaries.reportedSampleSize, 4); assert.equal(report.reportedSalaries.incompleteSampleSize, 1);
   assert.equal(report.reportedSalaries.unknownSampleSize, 1);
   assert.deepEqual(report.reportedSalaries.groups.map(value => [value.currency, value.period, value.min, value.max]), [['EUR', 'hour', 10, null], ['USD', 'month', 5, 8], ['USD', 'year', 100, 200]]);
@@ -73,6 +73,15 @@ test('current snapshot supports sampled roles and separate salary units without 
   f.setNow(AT + DAY_MS);
   assert.equal((await f.reports.report('company-1')).hiringRoles.state, 'unavailable');
   assert.equal((await f.reports.report('company-1')).provenance.sampleObservedThrough, null);
+});
+
+test('roles roll up to occupation domains and an unlisted occupation counts as unlabelled', async t => {
+  const occupied = (id, occupationId, name) => job(id, 3, { occupation: { id: occupationId, name } });
+  const f = fixture(t, [occupied('scientist', '8', 'Data Scientist'), occupied('engineer', '7', 'Data Engineer'), occupied('designer', '13', 'Designer'),
+    occupied('unlisted', '999999', 'Data Whisperer'), job('unlabelled')]);
+  const { hiringRoles } = await f.reports.report('company-1');
+  assert.deepEqual(hiringRoles, { state: 'available', sampleSize: 5, labelledSampleSize: 3, unknownSampleSize: 2,
+    items: [{ id: 'data-ai', name: 'Data & AI', count: 2 }, { id: 'product-design', name: 'Product & Design', count: 1 }] });
 });
 
 test('experience and workplace summaries count only structured labels on eligible public company listings', async t => {
@@ -133,7 +142,7 @@ test('hiring footprint counts direct country IDs only in eligible public company
 
 test('crossed one-sided salary observations keep their counts without a reversed band or lost role/source evidence', async t => {
   const f = fixture(t, [
-    job('lower-only', 3, { occupation: { id: '23', name: 'Developer' }, salary: { min: 100, max: null, currency: 'USD', period: 'year' } }),
+    job('lower-only', 3, { occupation: { id: '1', name: 'Software Engineer' }, salary: { min: 100, max: null, currency: 'USD', period: 'year' } }),
     job('upper-only', 4, { salary: { min: null, max: 50, currency: 'USD', period: 'year' } }),
   ]);
   await publish(f, snapshotV2());
@@ -144,7 +153,7 @@ test('crossed one-sided salary observations keep their counts without a reversed
     incompleteSampleSize: 0, unknownSampleSize: 0,
     groups: [{ currency: 'USD', period: 'year', sampleSize: 2, min: null, max: null }] });
   assert.deepEqual(report.hiringRoles, { state: 'available', sampleSize: 2, labelledSampleSize: 1, unknownSampleSize: 1,
-    items: [{ id: '23', name: 'Developer', count: 1 }] });
+    items: [{ id: 'software-engineering', name: 'Software Engineering', count: 1 }] });
   assert.equal(report.sourceChecks.state, 'available');
   assert.equal(report.sourceChecks.items[0].publicLink.url, 'https://careers.example.com/team/jobs');
   assert.equal(report.hiringHistory.state, 'available');

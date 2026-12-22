@@ -44,6 +44,7 @@ async function setup(t, options = {}) {
 test('session and auth set opaque host-only secure cookies and honest capabilities', async (t) => {
   const s = await setup(t); assert.equal(s.guest.body.user, null); assert.equal(s.guest.body.access.kind, 'guest');
   assert.equal(s.guest.body.capabilities.hiddenMatchCounts, false);
+  assert.equal(Object.hasOwn(s.guest.body, 'coverage'), false);
   const result = await s.login(); assert.equal(result.res.status, 200);
   const cookie = result.res.headers.getSetCookie()[0];
   assert.match(cookie, /^__Host-justup_session=[A-Za-z0-9_-]{43};/);
@@ -151,10 +152,10 @@ test('logout and confirmed account deletion clear cookie and invalidate viewer',
   assert.notEqual(guest.body.csrfToken,before.body.csrfToken);
 });
 
-test('authentication availability reflects deletion/config gates and wrong deletion password retains session', async (t) => {
-  const blocked = await setup(t, { config: { deletionReady: () => false } });
+test('authentication availability reflects maintenance and wrong deletion password retains session', async (t) => {
+  const blocked = await setup(t, { config: { authMaintenanceReady: () => false } });
   assert.equal(blocked.guest.body.authentication.loginEnabled, false);
-  assert.equal((await blocked.login()).body.error.code, 'deletion_unavailable');
+  assert.equal((await blocked.login()).body.error.code, 'dependency_unavailable');
   const s = await setup(t, { deleteError: true }); const login = await s.login();
   const denied = await s.request('/account', { method: 'DELETE', headers: { Origin: ORIGIN, 'X-CSRF-Token': login.body.csrfToken, Cookie: login.cookie, 'Content-Type': 'application/json' }, body: '{"password":"wrong"}' });
   assert.equal(denied.res.status, 401); assert.equal(denied.body.error.code, 'invalid_credentials');

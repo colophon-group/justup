@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { createFeed, SWEEP_TTL_MS } from './feed.mjs';
 import { createCompanyReports } from './company-reports.mjs';
+import { occupationDomain } from './occupation-domains.mjs';
 import { DAY_MS, problem } from './store.mjs';
 import { openWindowStore, READERS, recordReads, windowJobs, WINDOW_AT } from './fixtures/window-store.mjs';
 
@@ -43,7 +44,7 @@ test('a large company is read in chunks between which other work runs', async (t
   assert.ok(reads.every((rows) => rows <= 500)); assert.equal(reads.reduce((sum, rows) => sum + rows, 0), expected.length);
   assert.ok(turns >= reads.length - 1, `${turns} turns for ${reads.length} chunks`);
   assert.equal(report.hiringRoles.sampleSize, expected.length);
-  for (const role of report.hiringRoles.items) assert.equal(role.count, expected.filter((job) => job.occupation?.id === role.id).length);
+  for (const role of report.hiringRoles.items) assert.equal(role.count, expected.filter((job) => occupationDomain(job.occupation?.id)?.id === role.id).length);
   assert.equal(report.reportedSalaries.reportedSampleSize, expected.filter((job) => job.salary).length);
 });
 

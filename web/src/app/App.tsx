@@ -21,7 +21,7 @@ import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { sessionOwner } from '../api/sessionOwner.ts';
-import { confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionDeadlineRemaining } from './sessionCoherence.ts';
+import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
 
 export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap | undefined }) {
   const { t, locale, explicitRequestLocale, notice: localizeNotice } = useInterfaceLocale();
@@ -46,15 +46,26 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     [connecting, setConnecting] = useState(true),
     [epoch, setEpoch] = useState(0),
     [searchGeneration, setSearchGeneration] = useState(0);
-  const [quarantined, setQuarantined] = useState(false);
+  const [barrier, setBarrier] = useState<SessionBarrier>('open');
+  const quarantined = barrier !== 'open';
+  // The last session read failed, so the session on screen is unconfirmed.
+  const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
   const [sessionRequestStart, setSessionRequestStart] = useState({ wall: 0, monotonic: 0 });
   const sessionStartedAt = sessionRequestStart.wall;
-  const positionsReady = !!session && !connecting && !quarantined;
+  const sessionStartedRef = useRef(0);
+  // Checking the session again keeps loaded positions and monitoring labels on screen.
+  const positionsReady = !!session && barrier !== 'hidden';
   const monitoringClock = positionsReady && session.serverTime
     ? {serverTime:Date.parse(session.serverTime),monotonic:sessionRequestStart.monotonic} : null;
-  const heldFocus = useRef<{ element: HTMLElement | null; x: number; y: number; selection: [number | null, number | null] | null } | null>(null);
-  const consumedDeadline = useRef<string | null>(null);
+  const heldFocus = useRef<{ element: HTMLElement | null; scroll: { left: number; top: number } | null; selection: [number | null, number | null] | null } | null>(null);
+  // The confirmed session whose deadline already led to a read. A newly confirmed one gets its own.
+  const consumedDeadline = useRef<Session | null>(null);
   const ownershipUncertain = useRef(false);
+  // The account may have changed since the last confirmed session (another tab, a sign-in here, a refused result stream, a restored page); only a successful read settles it.
+  const ownerInDoubt = useRef(false);
+  const networkReturned = useRef(false);
+  // The session the server refused. The next successful read asks the reader to sign in again.
+  const refusedSession = useRef<Session | null>(null);
   const [companyPrefill, setCompanyPrefill] =
     useState<CompanyRequestPrefill | null>(null);
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
@@ -75,6 +86,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const [companyDocument, setCompanyDocument] = useState<{ id: string; state: PublicDocumentState } | null>(null);
   const companyDocumentChanged = useCallback((id: string, state: PublicDocumentState) => setCompanyDocument({ id, state }), []);
   const [editionTime] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
+  const editionZone = interactive ? undefined : 'UTC';
   const topLink = useRef<HTMLAnchorElement>(null),
     mainRef = useRef<HTMLElement>(null);
   const focusMain = useCallback(() => mainRef.current?.focus({ preventScroll: true }), []);
@@ -85,7 +97,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const clearPrivate = useCallback(() => {
     heldFocus.current = null;
     ownershipUncertain.current = false;
-    setQuarantined(false);
+    ownerInDoubt.current = false;
+    refusedSession.current = null;
+    setBarrier('open');
     client.setSession(null);
     sessionRef.current = null;
     setSession(null);
@@ -94,13 +108,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     setDialog(null);
   }, [client]);
   expiryHandler.current = () => {
-    requestGeneration.current++;
-    sessionRequest.current?.abort();
+    const refused = sessionRef.current;
     clearPrivate();
-    setConnecting(false);
-    setNotice("Your session expired. Reconnect before signing in again.");
-    setSignInReason("Your session expired. Reconnect before signing in again.");
-    setDialog("sign-in");
+    refusedSession.current = refused;
+    void refreshSession();
   };
   visitorExpiryHandler.current = () => {
     requestGeneration.current++;
@@ -117,23 +128,44 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     if (previous && !keepVisitorEditor) ownershipUncertain.current = true;
     const localAuthentication = ownAuthentication.current;
     ownAuthentication.current = false;
+    if (recoveryUsername) ownerInDoubt.current = true;
+    networkReturned.current = false;
+    const nextBarrier = sessionBarrier(previous, { keepEditor: keepVisitorEditor, ownerInDoubt: ownerInDoubt.current, requestStarted: sessionStartedRef.current, now: Date.now() });
     if (previous && !keepVisitorEditor && !heldFocus.current) {
       const element = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      heldFocus.current = { element, x: scrollX, y: scrollY,
+      heldFocus.current = { element, scroll: nextBarrier === 'hidden' ? { left: scrollX, top: scrollY } : null,
         selection: element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement ? [element.selectionStart, element.selectionEnd] : null };
     }
     client.suspendSession();
-    setQuarantined(Boolean(previous) && !keepVisitorEditor);
+    setBarrier(nextBarrier);
     const controller = new AbortController();
     sessionRequest.current = controller;
-    const started = { wall: Date.now(), monotonic: performance.now() };
+    let started = { wall: Date.now(), monotonic: performance.now() };
     setConnecting(true);
     if (!previous) setNotice("Connecting to the edition…");
     try {
-      const next = await client.getSession(controller.signal);
-      if (generation !== requestGeneration.current || controller.signal.aborted)
-        return;
-      if (expiredSessionSnapshot(next, started.wall)) throw new Error("Your session expired. Reconnect before signing in again.");
+      const superseded = () => generation !== requestGeneration.current || controller.signal.aborted;
+      let next = await client.getSession(controller.signal);
+      if (superseded()) return;
+      // The deadline passed while the answer travelled, but not yet on the server. Read once more when it has.
+      const left = sessionDeadlineRemaining(next, started.wall, started.wall) ?? 0;
+      if (left > 0 && expiredSessionSnapshot(next, started.wall)) {
+        await new Promise(resolve => setTimeout(resolve, left));
+        if (superseded()) return;
+        started = { wall: Date.now(), monotonic: performance.now() };
+        next = await client.getSession(controller.signal);
+        if (superseded()) return;
+      }
+      if (expiredSessionSnapshot(next, started.wall)) {
+        if (nextBarrier === 'inert') setBarrier('hidden');
+        throw new Error("Your session expired. Reconnect before signing in again.");
+      }
+      const refused = refusedSession.current;
+      // The server still names the session it just refused. Asking again would repeat the refusal.
+      if (refused && sessionOwner(refused) === sessionOwner(next) && refused.csrfToken === next.csrfToken) {
+        refusedSession.current = null;
+        throw new Error("The service is unavailable. Please try again.");
+      }
       const changedOwner = sessionOwner(previous) !== sessionOwner(next);
       // A retired owned visitor intentionally receives a new unallocated hint
       // and CSRF seed. Preserve that local editor only for this owned renewal.
@@ -152,23 +184,32 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         setCompanyPrefill(null);
         setDialog(null);
       }
+      if (!next.user && (refused?.user || accountSessionExpired(previous, next))) openSignIn("Your session expired. Sign in again.");
+      refusedSession.current = null;
       sessionRef.current = next;
       client.setSession(next, Boolean(reclaimedVisitor || sameGuestBootstrap));
       setSession(next);
       setSessionRequestStart(started);
-      setQuarantined(false);
+      sessionStartedRef.current = started.wall;
+      setBarrier('open');
+      setSessionCheckFailed(false);
       ownershipUncertain.current = false;
+      ownerInDoubt.current = false;
       setNotice("");
       if (recoveredAuthentication) signalBus.current?.notify();
     } catch (error) {
-      if (generation === requestGeneration.current && !isAbortError(error))
+      if (generation === requestGeneration.current && !isAbortError(error)) {
+        setSessionCheckFailed(true);
         setNotice(errorText(error));
+        // The network came back while this read was already under way.
+        if (networkReturned.current) void refreshSession();
+      }
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
-  }, [client]);
+  }, [client, openSignIn]);
   const recoverAuthentication = useCallback((username: string) => refreshSession(false, username), [refreshSession]);
-  authenticationChanged.current = () => { ownAuthentication.current = true; signalBus.current?.notify(); };
+  authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   useLayoutEffect(() => {
     if (quarantined || !heldFocus.current) return;
     const held = heldFocus.current, generation = requestGeneration.current;
@@ -179,7 +220,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       if (held.selection && (held.element instanceof HTMLTextAreaElement || held.element instanceof HTMLInputElement)
         && held.selection[0] !== null && held.selection[1] !== null) held.element.setSelectionRange(...held.selection as [number, number]);
     }
-    window.scrollTo({ left: held.x, top: held.y, behavior: 'instant' });
+    if (held.scroll) window.scrollTo({ ...held.scroll, behavior: 'instant' });
   }, [quarantined, session]);
   useEffect(() => {
     let queued = false;
@@ -188,24 +229,32 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       queued = true;
       queueMicrotask(() => { queued = false; if (!sessionRequest.current && document.visibilityState !== 'hidden') void refreshSession(); });
     };
-    const bus = openSessionSignals(() => { void refreshSession(); });
+    // A page restored from history may have missed another tab's sign-out.
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) { ownerInDoubt.current = true; void refreshSession(); } else resume();
+    };
+    const online = () => {
+      if (sessionRequest.current) networkReturned.current = true; else resume();
+    };
+    const bus = openSessionSignals(() => { ownerInDoubt.current = true; void refreshSession(); });
     signalBus.current = bus;
-    window.addEventListener('pageshow', resume);
+    window.addEventListener('pageshow', restore);
+    window.addEventListener('online', online);
     document.addEventListener('visibilitychange', resume);
-    return () => { bus.close(); signalBus.current = null; window.removeEventListener('pageshow', resume); document.removeEventListener('visibilitychange', resume); };
+    return () => { bus.close(); signalBus.current = null; window.removeEventListener('pageshow', restore); window.removeEventListener('online', online); document.removeEventListener('visibilitychange', resume); };
   }, [refreshSession]);
   useEffect(() => {
-    if (!session || quarantined) return;
+    // Kept content must go at its deadline too, whether or not the server can be reached.
+    if (!session || barrier === 'hidden') return;
     const delay = nextSessionDeadline(session, sessionStartedAt, Date.now());
     if (delay === null) return;
-    const key = JSON.stringify([sessionOwner(session), session.user ? session.expiresAt : session.visitor?.expiresAt, session.access.fullAccess ? session.access.until : null]);
-    if (consumedDeadline.current === key) return;
+    if (consumedDeadline.current === session) return;
     const timer = setTimeout(() => {
-      if ((sessionDeadlineRemaining(session, sessionStartedAt, Date.now()) ?? Infinity) <= 0) consumedDeadline.current = key;
+      if ((sessionDeadlineRemaining(session, sessionStartedAt, Date.now()) ?? Infinity) <= 0) consumedDeadline.current = session;
       void refreshSession();
     }, delay);
     return () => clearTimeout(timer);
-  }, [session, sessionStartedAt, quarantined, refreshSession]);
+  }, [session, sessionStartedAt, barrier, connecting, refreshSession]);
   const rebootstrapVisitor = useCallback(async () => {
     const previous = sessionRef.current;
     const generation = requestGeneration.current + 1;
@@ -291,7 +340,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               aria-current={route.page === "companies" ? "page" : route.page === "company" ? "true" : undefined}
             >{t("Companies")}</a>
           </nav>
-          <time id="edition-date" dateTime={editionDay(editionTime)}>{editionDate(editionTime, locale)}</time>
+          <time id="edition-date" dateTime={editionDay(editionTime, editionZone)}>{editionDate(editionTime, locale, editionZone)}</time>
           {session?.user ? null : (
             <button
               className="header-sign-in"
@@ -299,7 +348,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               onClick={() => openSignIn()}
             >{t("Sign in")}</button>
           )}
-          <AccountButton session={session} onOpen={() => setDialog("settings")} />
+          <AccountButton session={barrier === 'hidden' ? null : session} onOpen={() => setDialog("settings")} />
         </header>
         <div className="masthead">
           <a className="brand" href={pageHref("jobs", locale)} aria-label={t("Justup home")}>
@@ -311,7 +360,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             <span id="live-label">
               {connecting
                 ? t("CONNECTING")
-                : session
+                : session && !sessionCheckFailed
                   ? t("LIVE EDITION")
                   : t("SERVICE UNAVAILABLE")}
             </span>
@@ -334,10 +383,11 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               >{t("Reconnect")}</button>
             ) : null}
           </div>
-          <div id="session-private-surfaces" style={{ visibility: quarantined ? 'hidden' : undefined }} inert={quarantined || undefined} aria-busy={quarantined}>
+          <div id="session-private-surfaces" style={{ visibility: barrier === 'hidden' ? 'hidden' : undefined }} inert={quarantined || undefined} aria-busy={quarantined && connecting}>
           {interactive || route.page === "jobs" ? <SearchWorkspace
             key={`search-${epoch}-${searchGeneration}`}
             followInvalidation={follows.invalidation}
+            followsNothing={follows.loaded && !follows.items.size}
             client={client}
             session={session}
             active={route.page === "jobs"}
@@ -347,7 +397,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onCompanyRequest={requestCompany}
             onPersistenceReady={persistenceReady}
             onVisitorRebootstrap={rebootstrapVisitor}
-            onLiveInvalidated={() => { void refreshSession(); }}
+            onLiveInvalidated={reason => { if (reason === 'authority_lost') ownerInDoubt.current = true; void refreshSession(); }}
           /> : null}
           {interactive || route.page === "companies" ? <CompaniesPage
             key={`companies-${epoch}`}

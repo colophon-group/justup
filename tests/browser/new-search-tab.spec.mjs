@@ -9,33 +9,13 @@ const hold = () => { let release; const held = new Promise(resolve => { release 
 async function workspacePage(page, signedIn) {
   const scope = signedIn ? '' : '/visitor', create = hold(), edit = hold();
   let saved = [search()];
-  let workspace = { revision: 0, state: { activeSearchId: null, drafts: {} }, viewed: [], recoveredDrafts: [] };
-  // Like the server, deletion also drops the search from the stored workspace.
-  const remove = id => {
-    saved = saved.filter(item => item.id !== id);
-    const { [id]: _, ...drafts } = workspace.state.drafts;
-    if (Object.hasOwn(workspace.state.drafts, id) || workspace.state.activeSearchId === id)
-      workspace = { ...workspace, revision: workspace.revision + 1, state: { activeSearchId: workspace.state.activeSearchId === id ? null : workspace.state.activeSearchId, drafts } };
-    return {};
-  };
+  const remove = id => { saved = saved.filter(item => item.id !== id); return {}; };
   await mockApi(page, {
     ...(signedIn ? {} : { 'GET /session': guest() }),
     [`GET ${scope}/searches`]: () => ({ items: saved }),
     [`GET ${scope}/searches/search-1/results`]: completed(),
     [`GET ${scope}/searches/search-2/results`]: completed([job(2)], 1, 'search-2'),
-    [`GET ${scope}/workspace`]: () => structuredClone(workspace),
-    [`PATCH ${scope}/workspace`]: ({ body }) => {
-      if (body.expectedRevision !== workspace.revision) return { status: 409, body: { error: { code: 'revision_conflict', message: 'Workspace changed.' } } };
-      workspace = { ...workspace, revision: workspace.revision + 1, state: { activeSearchId: body.activeSearchId, drafts: body.drafts } };
-      return structuredClone(workspace);
-    },
-    // Like the server, creation moves the stored new draft to the created search.
-    [`POST ${scope}/searches`]: async () => {
-      await create.held; saved = [...saved, museum];
-      const { new: draft, ...drafts } = workspace.state.drafts;
-      workspace = { ...workspace, revision: workspace.revision + 1, state: { activeSearchId: workspace.state.activeSearchId ?? museum.id, drafts: { ...drafts, [museum.id]: draft ?? museum.query } } };
-      return { search: museum };
-    },
+    [`POST ${scope}/searches`]: async () => { await create.held; saved = [...saved, museum]; return { search: museum }; },
     [`PATCH ${scope}/searches/search-2`]: async ({ body }) => {
       await edit.held;
       const edited = { ...museum, revision: 2, query: body.query };
@@ -109,6 +89,7 @@ for (const width of [1411, 390]) for (const signedIn of [true, false]) test(`an 
   await query.fill('Museum jobs');
   await page.locator('#job-search button[type=submit]').click();
   await expect(page.locator('#job-search button[type=submit]')).toBeDisabled();
+  await expect(page.locator('#job-search button[type=submit]')).toHaveText('Reading…');
   // Opening the tab that is already selected keeps the running create.
   await fresh.click();
   await page.locator('#add-search').click();

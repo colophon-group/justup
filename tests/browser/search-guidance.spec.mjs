@@ -8,7 +8,9 @@ import {
   task,
   proposal,
   companyRequest,
+  session,
 } from "./api-fixture.mjs";
+import { translate } from "../../web/src/i18n/messages.ts";
 const hint = {
   code: "company_not_found",
   message: "This company is not in the catalogue.",
@@ -19,7 +21,7 @@ const unavailable = {
   continuation: { state: "paused", cursor: null, retryAfterMs: 5000 },
   coverage: {
     state: "import_unavailable",
-    description: "Imported listings need verification.",
+    description: "Listings are out of date. Results return with the next update.",
     stale: true,
     verifiedAt: null,
   },
@@ -137,7 +139,7 @@ test("unverified empty import is paused until manual retry returns a genuinely c
   });
   await page.goto("/");
   await expect(page.locator("#feed-status")).toContainText(
-    "Imported listings need verification.",
+    "Listings are out of date. Results return with the next update.",
   );
   await expect(page.locator("#feed-status")).not.toContainText(
     "No matches for this search.",
@@ -172,12 +174,48 @@ test("limited fresh listings remain searchable and qualify an empty result", asy
   await refresh.click();
   await expect(page.locator("[data-job]")).toHaveCount(0);
   await expect(status).toContainText("No matches in the available listings.");
+  await expect(status).toContainText("Try changing your search, or ask us to add a company.");
   await expect(status).toContainText("Search coverage is limited.");
   await expect(status).not.toContainText("No matches for this search.");
 
   await refresh.click();
   await expect(status).toContainText("No matches for this search.");
   await expect(status).not.toContainText("Search coverage is limited.");
+});
+test("an empty followed-only search says whether anything is followed and what to do next", async ({ page }) => {
+  let items = [];
+  await mockApi(page, {
+    "GET /session": session({ capabilities: { ...session().capabilities, follows: true } }),
+    "GET /follows": () => ({ accountId: "reader", revision: items.length, items, invalidatedSearchIds: [] }),
+    "GET /searches": { items: [{ ...search(), options: { followedOnly: true, postingLanguages: [] } }] },
+    "GET /searches/search-1/results": completed([]),
+  });
+  await page.goto("/");
+  const status = page.locator("#feed-status");
+  await expect(status).toContainText("Follow a company to start your edition.");
+  await expect(status.getByRole("link", { name: "Browse companies ↗", exact: true })).toHaveAttribute("href", "/companies");
+  items = [{ companyId: "library", followedAt: "2026-10-31T08:00:00.000Z" }];
+  await page.reload();
+  await expect(status).toContainText("No matches from your followed companies.");
+  await expect(status).toContainText("Try changing your search or turn off the followed-company limit.");
+  await expect(status.getByRole("link")).toHaveCount(0);
+});
+test("a page for another search revision shows a translated error", async ({ page }) => {
+  await mockApi(page, { "GET /searches": { items: [search()] }, "GET /searches/search-1/results": completed([], 2) });
+  await page.goto("/de/");
+  await expect(page.locator("#feed-status")).toContainText(translate("de", "The service returned an unreadable response. Please retry."));
+});
+test("a page that repeats its cursor shows a translated error and keeps the listed jobs", async ({ page }) => {
+  const calls = await mockApi(page, {
+    "GET /searches": { items: [search()] },
+    "GET /searches/search-1/results": () => ({ ...completed([job(1)]), continuation: { state: "open", cursor: "next", retryAfterMs: null } }),
+  });
+  await page.goto("/de/");
+  await expect(page.locator("[data-job]")).toHaveCount(1);
+  await page.locator("#feed-tail").scrollIntoViewIfNeeded();
+  await expect(page.locator("#feed-status")).toContainText(translate("de", "The service returned an unreadable response. Please retry."));
+  await expect(page.locator("[data-job]")).toHaveCount(1);
+  expect(calls.filter((call) => call.key.endsWith("/results"))).toHaveLength(2);
 });
 test("a newly stale page clears visible jobs and discards unverified page items before cursor validation; retry can return the same ids", async ({
   page,
@@ -208,7 +246,7 @@ test("a newly stale page clears visible jobs and discards unverified page items 
   await page.locator("#query").fill("Unsent search detail");
   await page.locator("#feed-tail").scrollIntoViewIfNeeded();
   await expect(page.locator("#feed-status")).toContainText(
-    "Imported listings need verification.",
+    "Listings are out of date. Results return with the next update.",
   );
   await expect(page.locator("[data-job]")).toHaveCount(0);
   await expect(page.locator("#access-notice")).toHaveCount(0);
@@ -247,15 +285,22 @@ test("prefill replaces only local discovery state and sends no rejection or new 
 test("session expiry clears a compiler-prefilled lead and scope without starting discovery", async ({
   page,
 }) => {
+  let expired = false;
   const calls = await mockApi(page, {
+    "GET /session": () => session(expired ? { user: null } : {}),
     "GET /searches": { items: [{ ...search(), warnings: [hint] }] },
-    "GET /searches/search-1/results": completed(),
-    "POST /session/logout": {
-      status: 401,
-      body: {
-        error: { code: "session_expired", message: "Your session expired." },
-      },
-    },
+    "GET /searches/search-1/results": () =>
+      expired
+        ? {
+            status: 401,
+            body: {
+              error: {
+                code: "session_expired",
+                message: "Your session expired.",
+              },
+            },
+          }
+        : completed(),
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Request this company" }).click();
@@ -263,8 +308,9 @@ test("session expiry clears a compiler-prefilled lead and scope without starting
   await expect(page.locator("#request-scope")).toHaveValue(
     "Public exhibitions",
   );
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Log out ↗", exact: true }).click();
+  await page.getByRole("link", { name: "Positions", exact: true }).click();
+  expired = true;
+  await page.locator("#refresh-results").click();
   await expect(page.locator("#sign-in-dialog")).toBeVisible();
   await page
     .getByRole("button", { name: "Close sign in", exact: true })

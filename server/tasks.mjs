@@ -6,7 +6,7 @@ import { boundedJson, problem, transaction, DAY_MS } from './store.mjs';
 const SAFE_TASK_ERRORS = new Set(['processing_unavailable', 'task_failed', 'task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', 'invalid_output', 'unsupported_requirements', 'revision_conflict', 'preview_conflict', 'model_budget_exhausted', 'search_limit', 'task_limit', 'company_research_limit']);
 // Failures with their own user-visible text; every other failure says the task could not finish.
 export const TASK_ERROR_MESSAGES = Object.freeze({
-  processing_unavailable: 'Processing is paused until current policy and data protections are available.',
+  processing_unavailable: 'This is unavailable right now. Try again later.',
   model_budget_exhausted: 'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
   search_limit: 'You have reached today\'s limit for new searches. Your saved searches and their results still work.',
   task_limit: 'The task limit has been reached.',
@@ -147,12 +147,12 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
   function deleteOwner(ownerId) { db.prepare('DELETE FROM justup_tasks WHERE owner_id=?').run(ownerId); }
   function deleteTask(ownerId, id) { return db.prepare('DELETE FROM justup_tasks WHERE owner_id=? AND id=? AND kind<>?').run(ownerId, id, CLEANUP_KIND).changes === 1; }
   // The billing service supplies a synchronous proof from its authoritative
-  // operation/account rows inside its private-deletion transaction. Check and
-  // release in that same transaction so backup protection covers the removal.
+  // operation/account rows inside its transaction. Check and release happen in
+  // that same transaction.
   // This is an internal API; no request handler accepts a caller proof.
   function releaseCleanupReceipt(ownerId, id, hasAbsorbedResult) {
     if (typeof hasAbsorbedResult !== 'function') throw new TypeError('A synchronous billing proof is required.');
-    if (!db.isTransaction) throw new TypeError('A private billing transaction is required.');
+    if (!db.isTransaction) throw new TypeError('A billing transaction is required.');
     const row = db.prepare('SELECT * FROM justup_tasks WHERE owner_id=? AND id=? AND kind=?').get(ownerId, id, CLEANUP_KIND);
     if (!row || !TERMINAL.has(row.status)) return false;
     const receipt = hydrate(row);

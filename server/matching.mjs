@@ -29,9 +29,9 @@ const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].in
 // needs it, the API role never has one. runnerClassifier (API role): returns the
 // classifier version the same-build runner publishes in its heartbeat while it
 // can execute AI matching, otherwise null. ledger: the shared spend ledger, whose
-// owner rows go with the owner's other matching data.
+// owner rows go with the owner's other matching data. batchSize: postings per request, below 24 only in tests.
 export function createMatchingService({ db, feed, tasks, config = {}, now = Date.now, provider = null, ledger = null,
-  runnerClassifier, readOnlyProvider = false, ownerAuthority, revisionIsCurrent, taskAdmission, readingPreferences } = {}) {
+  batchSize = 24, runnerClassifier, readOnlyProvider = false, ownerAuthority, revisionIsCurrent, taskAdmission, readingPreferences } = {}) {
   if (!db || !feed?.eligibleJobs || !feed?.publicJob || !tasks?.enqueue || !tasks?.get || !tasks?.complete) throw new TypeError('Matching dependencies are required.');
   if (typeof readOnlyProvider !== 'boolean' || (runnerClassifier != null && typeof runnerClassifier !== 'function')) throw new TypeError('Invalid matching role configuration.');
   // Verdicts and scans are keyed by the classifier version. A worker uses its
@@ -48,7 +48,9 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     return value;
   }
   const currentVersion = () => readOnlyProvider ? runnerVersion() ?? lastRunnerVersion : provider?.classifierVersion ?? CLASSIFIER_VERSION;
-  const batchSize = config.matching?.batchSize ?? 24, workMs = config.matching?.workMs ?? 60_000;
+  // The operator sets the pace only: postings per request belong to the classifier version.
+  if (Object.keys(config.matching ?? {}).some((key) => !['workMs', 'lookahead'].includes(key))) throw new TypeError('Invalid matching bounds.');
+  const workMs = config.matching?.workMs ?? 60_000;
   // Accepted rows kept checked ahead of what the reader has fetched: one page by default.
   const lookahead = config.matching?.lookahead ?? 12;
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 24
@@ -69,6 +71,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     CREATE TABLE IF NOT EXISTS justup_match_cursors (
     token_hash TEXT PRIMARY KEY, scan_id TEXT NOT NULL REFERENCES justup_match_scans(id) ON DELETE CASCADE,
     position INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
+    CREATE INDEX IF NOT EXISTS justup_match_cursors_scan ON justup_match_cursors(scan_id);
     CREATE TABLE IF NOT EXISTS justup_match_verdicts (
     cache_key TEXT PRIMARY KEY, classifier TEXT NOT NULL, decision TEXT NOT NULL,
     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL) STRICT;
@@ -113,16 +116,17 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   }
   // Verdicts are shared by everyone whose search has the same condition, and
   // kept while a search links to them. They hold no owner data.
-  const dropUnlinkedVerdicts = () => db.prepare('DELETE FROM justup_match_verdicts WHERE NOT EXISTS (SELECT 1 FROM justup_match_verdict_links l WHERE l.cache_key=justup_match_verdicts.cache_key)').run();
+  function dropUnlinkedVerdicts(unlinked) {
+    const drop = db.prepare('DELETE FROM justup_match_verdicts WHERE cache_key=?1 AND NOT EXISTS (SELECT 1 FROM justup_match_verdict_links WHERE cache_key=?1)');
+    for (const { cache_key } of unlinked) drop.run(cache_key);
+  }
   function deleteSearchData(ownerId, searchId) {
     for (const s of db.prepare('SELECT * FROM justup_match_scans WHERE owner_id=? AND search_id=?').all(ownerId, searchId)) deleteScan(s);
-    db.prepare('DELETE FROM justup_match_verdict_links WHERE owner_id=? AND search_id=?').run(ownerId, searchId);
-    dropUnlinkedVerdicts();
+    dropUnlinkedVerdicts(db.prepare('DELETE FROM justup_match_verdict_links WHERE owner_id=? AND search_id=? RETURNING cache_key').all(ownerId, searchId));
   }
   function deleteAccountData(ownerId) {
     for (const s of db.prepare('SELECT * FROM justup_match_scans WHERE owner_id=?').all(ownerId)) deleteScan(s);
-    db.prepare('DELETE FROM justup_match_verdict_links WHERE owner_id=?').run(ownerId);
-    dropUnlinkedVerdicts();
+    dropUnlinkedVerdicts(db.prepare('DELETE FROM justup_match_verdict_links WHERE owner_id=? RETURNING cache_key').all(ownerId));
     ledger?.deleteOwner(ownerId);
   }
   function transferOwner(from,to) {

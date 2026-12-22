@@ -26,6 +26,7 @@ read_when: You need a first picture of the code before changing a feature.
 | `server/evals/` | Model evaluation cases and scoring ([evals](../server/evals/README.md)). |
 | `server/model-schemas/` | JSON schemas for model output. |
 | `scripts/` | CI selector, test runners, frontend artifact tools ([scripts](../scripts/README.md)). |
+| `deploy/release/` | Release build, its format and the pinned runtimes ([release](../deploy/release/README.md)). |
 | `deploy/frontend/` | Worker boundary and artifact checks. |
 | `deploy/ingest/` | systemd service and hourly timer for the job ingest ([units](../deploy/ingest/README.md)). |
 | `tests/browser/` | Playwright specs and API fixtures. |
@@ -114,7 +115,7 @@ a lookup task whose candidate the user must confirm.
   centrally in `server/http.mjs`.
 - **Tasks** are idempotent by request key, leased with time limits, and recover interrupted work without
   committing twice.
-- **Account data deletion** goes through one barrier that rotates a generation file so old backups cannot restore
-  deleted rows ([server](../server/README.md#private-deletion-and-recovery)).
+- **Account data deletion** records each requested deletion in a journal outside the database, and preparing a
+  restored backup repeats them ([server](../server/README.md#private-deletion-and-recovery)).
 - **Processing admission** gates every private write and model call on reviewed policy metadata for the
   request language ([processing admission](processing-admission.md)).
