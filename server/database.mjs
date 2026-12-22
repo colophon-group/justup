@@ -36,7 +36,7 @@ export function checkDatabase(path, { live = true } = {}) {
   if (schema !== SCHEMA_VERSION) throw refusal('database_other_release');
   if (live && mark !== LIVE_MARK) throw refusal('database_not_live');
 }
-function open(location, options) {
+function open(location, options = {}) {
   const db = new DatabaseSync(location, { ...options, timeout: 5000 });
   // Overwrites deleted rows with zeros. The setting belongs to the connection, so each one needs it.
   try { db.exec('PRAGMA secure_delete = ON'); return db; } catch (error) { db.close(); throw error; }
@@ -51,18 +51,19 @@ export function connectDatabase(path, { live = true, readOnly = false } = {}) {
 }
 
 // Writes the write-ahead log into the database file and empties it, so that no older copy of a deleted row stays
-// there. It waits for no other process: false means that a reader or writer was in the way, or the log could not be cut.
+// there. It waits for no other process. Null when done, or what stopped it: `busy` for another
+// reader or writer, otherwise SQLite's result code, for example `sqlite_13` for a full disk.
 export function truncateLog(db) {
   const { timeout } = db.prepare('PRAGMA busy_timeout').get();
   try {
     db.exec('PRAGMA busy_timeout = 0');
-    return db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy === 0;
-  } catch { return false; } finally { db.exec(`PRAGMA busy_timeout = ${timeout}`); }
+    return db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy === 0 ? null : 'busy';
+  } catch (error) { return `sqlite_${error.errcode ?? 'unknown'}`; } finally { db.exec(`PRAGMA busy_timeout = ${timeout}`); }
 }
 
 // The mark reaches the file after everything written before it, and is there when this returns.
 export function setLiveMark(db, live) {
-  const settle = () => { if (!truncateLog(db)) throw new Error('Another program is using this database file.'); };
+  const settle = () => { const reason = truncateLog(db); if (reason !== null) throw new Error(`The database file could not be completed: ${reason}.`); };
   settle();
   db.exec(`PRAGMA application_id = ${live ? LIVE_MARK : 0}`);
   settle();

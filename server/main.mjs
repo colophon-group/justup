@@ -81,11 +81,11 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     }
     // Another process in the way is normal for minutes. After an hour the operator is told, once until it works again.
     function cutLog() {
-      const kept = !store.truncateLog(), at = now();
+      const reason = store.truncateLog(), kept = reason !== null, at = now();
       logKeptSince = kept ? logKeptSince ?? at : null;
       if (kept ? logReported || at - logKeptSince < 3_600_000 : !logReported) return;
       logReported = kept;
-      try { report?.(kept ? { event: 'database_log_not_cut', since: new Date(logKeptSince).toISOString() } : { event: 'database_log_cut' }); } catch { /* Reporting cannot stop maintenance. */ }
+      try { report?.(kept ? { event: 'database_log_not_cut', since: new Date(logKeptSince).toISOString(), reason } : { event: 'database_log_cut' }); } catch { /* Reporting cannot stop maintenance. */ }
     }
     maintainAuth();
     const maintenanceTimer = setInterval(maintainAuth, 60_000); maintenanceTimer.unref();

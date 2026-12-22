@@ -172,7 +172,7 @@ test('the mark is not set while another connection keeps it out of the file', t 
   const store = openStore(path), reader = openStore(path); t.after(() => { reader.close(); store.close(); });
   store.db.exec('CREATE TABLE probe(id INTEGER)'); reader.db.exec('BEGIN'); reader.db.prepare('SELECT count(*) FROM justup_jobs').get();
   store.db.exec('INSERT INTO probe VALUES(1)');
-  assert.throws(() => setLiveMark(store.db, false), /Another program/);
+  assert.throws(() => setLiveMark(store.db, false), /could not be completed: busy/);
   assert.equal(header(path).mark, LIVE_MARK);
 });
 
