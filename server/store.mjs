@@ -364,11 +364,15 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         yield* inSteps(count(table), (from, to) => { db.exec('DELETE FROM sweep_step'); pick.run(from, to); work(); });
       }
       // Someone can remove a posting or a company while this writes, so each step asks again in its own transaction.
-      const isRemoved = removalCheck(db), skipped = new Set(), skip = db.prepare('DELETE FROM sweep_step WHERE id=?');
+      const isRemoved = removalCheck(db), skip = db.prepare('DELETE FROM sweep_step WHERE id=?');
       const picked = db.prepare(`SELECT s.id AS posting,s.company_id AS company,json_extract(s.data_json,'$.sourceUrl') AS address
         FROM sweep_step t CROSS JOIN swept_jobs s ON s.id=t.id`);
+      // Their companies were written before, dated by postings that now stay out.
       function skipRemoved() {
-        for (const row of picked.all()) if (isRemoved(row)) { skip.run(row.posting); skipped.add(row.company); counts.seen--; withheld.count++; }
+        const gone = picked.all().filter(isRemoved);
+        for (const { posting } of gone) skip.run(posting);
+        counts.seen -= gone.length; withheld.count += gone.length;
+        return gone.map(({ company }) => company);
       }
       const adding = (work) => (...range) => { if (storageReserved(db)) throw problem('storage_reserved', 507, 'The rest of the database is kept for readers.'); work(...range); };
       // Deletions come first: they make room for the rest. A run that counted a deleted posting remembers it.
@@ -390,7 +394,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       const addPostings = db.prepare(`INSERT INTO justup_jobs(id,company_id,first_seen_at,active,reserved,listed,closed_observed_at,first_listed_at,data_json)
         SELECT s.id,s.company_id,s.first_seen_at,1,0,1,NULL,CAST(? AS INTEGER),s.data_json FROM sweep_step t CROSS JOIN swept_jobs s ON s.id=t.id
         WHERE true ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,active=1,reserved=0,listed=1,closed_observed_at=NULL,data_json=excluded.data_json`);
-      yield* eachPosting('sweep_changes', adding(() => { skipRemoved(); addPostings.run(verifiedAt); writeSearchRows(); }));
+      yield* eachPosting('sweep_changes', adding(() => { const removed = skipRemoved(); addPostings.run(verifiedAt); writeSearchRows(); if (removed.length) dateCompanies(db, removed); }));
       if (baseline) {
         const restamp = db.prepare('UPDATE justup_jobs SET first_listed_at=? WHERE id IN (SELECT id FROM sweep_step)');
         yield* eachPosting('sweep_restamped', () => restamp.run(verifiedAt));
@@ -400,7 +404,6 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       yield* inSteps(count('sweep_unused'), (from, to) => dropSets.run(from, to));
       const generation = randomUUID();
       step(() => {
-        if (skipped.size) dateCompanies(db, [...skipped]);
         db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,removed,answer_ms_median,answer_ms_max,drop_accepted,baseline)
           VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
           newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, withheld.count, answerMs?.median ?? null, answerMs?.max ?? null, acceptDrop && dropNeeded ? 1 : 0, baseline ? 1 : 0);

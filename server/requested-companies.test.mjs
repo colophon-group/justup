@@ -497,9 +497,10 @@ test('a removed company leaves the catalogue for good, and its requester reads t
   // In the catalogue, and no posting of it has arrived yet.
   f.db.exec('CREATE TABLE justup_viewed(owner_id TEXT,job_id TEXT)');
   const {company}=find({db:f.db,wanted:SOURCE});assert.deepEqual([company.companyId,company.company,company.postings],[SOURCE,'Quillmoss',0]);
+  assert.deepEqual(find({db:f.db,wanted:'quillmoss'}).companies.map(found=>[found.companyId,found.website]),[[SOURCE,'https://quillmoss.example.org/']]);
   const journal={record(){}},take=()=>remove({db:f.db,journal,kind:'company',id:SOURCE,postings:0,now:()=>AT});
   assert.equal(take().removal,'done');assert.equal(take().removal,'already_removed');
-  assert.equal(find({db:f.db,wanted:SOURCE}).company,null);
+  assert.equal(find({db:f.db,wanted:SOURCE}).company,undefined);
   f.advance(60_000);f.sweep([{id:'source-job',companyId:SOURCE,companyName:'Quillmoss'}]);
   for(const viewer of [null,'alice','bob']) {
     assert.equal((await f.get(`/companies/${SOURCE}`,viewer)).status,404);

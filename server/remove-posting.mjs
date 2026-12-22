@@ -1,6 +1,6 @@
 // Takes down a posting, or all postings of a company, for an operator on the host whom someone asked. Read when
-// changing removals or the procedure in docs/job-data.md. An ID or address to look up comes from standard input,
-// because the arguments of a command end up in shell histories and logs. The answer goes to standard output only.
+// changing removals or the procedure in docs/job-data.md. What to look up comes from standard input, because the
+// arguments of a command end up in shell histories and logs. The answer goes to standard output only.
 import { lstatSync, realpathSync } from 'node:fs';
 import { text } from 'node:stream/consumers';
 import { pathToFileURL } from 'node:url';
@@ -12,50 +12,95 @@ import { addressKey, postingsAtAddress, removalCheck, removeForGood, storedPosti
 import { requestedCompanyId } from './requested-companies.mjs';
 import { openStore, problem, transaction } from './store.mjs';
 
-const USAGE = `Usage: node server/remove-posting.mjs --find < posting ID, posting address or company ID
-  --remove posting|posting-only <ID> <the same ID>
-  --remove address|company <ID> <the same ID> <number of postings>`;
-const COUNTED = ['address', 'company'], KINDS = ['posting', 'posting-only', ...COUNTED];
-const ID = /^[A-Za-z0-9_-]{1,128}$/u;
+const USAGE = `Usage: node server/remove-posting.mjs
+  --find < posting ID, posting address, company ID or company name
+  --remove posting-only <ID> <the same ID>
+  --remove posting-and-address <ID> <the same ID> <postingsAtAddress>
+  --remove company <ID> <the same ID> <postings>
+  --keep-out posting|company <ID> <the same ID>
+  --keep-out address < posting address`;
+const COUNTED = ['posting-and-address', 'company'], KINDS = ['posting-only', ...COUNTED];
+const ID = /^[A-Za-z0-9_-]{1,128}$/u, SHOWN = 20;
+const ADVICE = 'If this address does not name this one job, use posting-only.';
 const iso = (ms) => ms === null ? null : new Date(ms).toISOString();
+const LISTED = '(SELECT value FROM json_each(?))';
 
-const viewedMarks = (db, ids) => db.prepare('SELECT count(*) AS n FROM justup_viewed WHERE job_id IN (SELECT value FROM json_each(?))').get(JSON.stringify(ids)).n;
-function posting(db, row, sharing) {
-  const job = JSON.parse(row.data_json);
-  return { postingId: row.id, title: job.title, companyId: canonicalCompanyId(db, row.company_id), company: job.companyName, address: job.sourceUrl, postingsAtAddress: sharing,
+const viewedMarks = (db, ids) => db.prepare(`SELECT count(*) AS n FROM justup_viewed WHERE job_id IN ${LISTED}`).get(JSON.stringify(ids)).n;
+const brief = (row) => { const job = JSON.parse(row.data_json); return { postingId: row.id, title: job.title, company: job.companyName, address: job.sourceUrl }; };
+function posting(db, row, postingsAtThisAddress) {
+  const { address, ...shown } = brief(row);
+  return { ...shown, companyId: canonicalCompanyId(db, row.company_id), address, postingsAtAddress: postingsAtThisAddress, advice: ADVICE,
     firstObserved: iso(row.first_seen_at), listed: row.listed === 1, closedObserved: iso(row.closed_observed_at), viewedMarks: viewedMarks(db, [row.id]) };
 }
-const companySources = (db, id) => sourceCompanyIds(db, [canonicalCompanyId(db, requestedCompanyId(db, id))]);
+
+/** The catalogue ID behind a company's ID, and its source companies in the order in which they are removed. */
+function companySources(db, id) {
+  // The others are found through the catalogue ID and through the ID that was given, so these two go last: a removal
+  // that was cut off finds the rest again.
+  const main = canonicalCompanyId(db, requestedCompanyId(db, id)), last = [main, id], sources = sourceCompanyIds(db, [main]);
+  return { main, sources: sources.toSorted((a, b) => last.indexOf(a) - last.indexOf(b)) };
+}
 function company(db, id) {
-  const sources = JSON.stringify(companySources(db, id)), LISTED = '(SELECT value FROM json_each(?))';
+  const { main, sources } = companySources(db, id), ids = JSON.stringify(sources);
   // A company that someone requested can be in the catalogue before the source has sent a posting of it.
-  const requested = db.prepare(`SELECT data_json FROM justup_requested_companies WHERE catalogue_id IN ${LISTED} ORDER BY published_at,id`).get(sources);
-  const name = db.prepare(`SELECT name FROM justup_companies WHERE id IN ${LISTED} ORDER BY newest_posting_at DESC`).get(sources)?.name ?? (requested && JSON.parse(requested.data_json).name);
+  const entry = db.prepare(`SELECT data_json FROM justup_requested_companies WHERE catalogue_id IN ${LISTED} ORDER BY published_at,id`).get(ids);
+  const requested = entry ? JSON.parse(entry.data_json) : null;
+  const name = db.prepare(`SELECT name FROM justup_companies WHERE id IN ${LISTED} ORDER BY newest_posting_at DESC`).get(ids)?.name ?? requested?.name;
   if (!name) return null;
-  const rows = db.prepare(`SELECT id,listed,data_json FROM justup_jobs WHERE company_id IN ${LISTED} ORDER BY first_seen_at DESC,id`).all(sources);
-  return { companyId: canonicalCompanyId(db, requestedCompanyId(db, id)), company: name, postings: rows.length, listed: rows.filter((row) => row.listed === 1).length,
-    viewedMarks: viewedMarks(db, rows.map((row) => row.id)),
-    items: rows.map((row) => { const job = JSON.parse(row.data_json); return { postingId: row.id, title: job.title, address: job.sourceUrl }; }) };
+  const host = db.prepare(`SELECT official_domain AS host FROM justup_company_aliases WHERE source_company_id IN ${LISTED} ORDER BY source_company_id=? DESC`).get(ids, main)?.host;
+  const { postings, listed } = db.prepare(`SELECT count(*) AS postings,count(*) FILTER (WHERE listed=1) AS listed FROM justup_jobs WHERE company_id IN ${LISTED}`).get(ids);
+  return { companyId: main, company: name, website: host ? `https://${host}/` : requested?.websiteUrl ?? null, postings, listed };
+}
+/** A company with its newest postings. */
+function companyWithPostings(db, id) {
+  const found = company(db, id);
+  if (!found) return null;
+  const newest = db.prepare(`SELECT id,data_json FROM justup_jobs WHERE company_id IN ${LISTED} ORDER BY first_seen_at DESC,id LIMIT ${SHOWN}`).all(JSON.stringify(companySources(db, id).sources));
+  return { ...found, newestPostings: newest.map((row) => { const { company: _name, ...shown } = brief(row); return shown; }) };
+}
+const fold = (value) => value.normalize('NFKC').toLocaleLowerCase('en');
+function companiesNamed(db, name) {
+  const wanted = fold(name), named = [...db.prepare('SELECT id,name FROM justup_companies').all(),
+    ...db.prepare("SELECT catalogue_id AS id,json_extract(data_json,'$.name') AS name FROM justup_requested_companies WHERE catalogue_id IS NOT NULL").all()]
+    .filter((row) => fold(row.name).includes(wanted)).sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name));
+  const ids = [...new Set(named.map((row) => canonicalCompanyId(db, row.id)))];
+  return { companiesFound: ids.length, companies: ids.slice(0, SHOWN).map((id) => company(db, id)) };
 }
 
-/** What the database holds under a posting ID, a posting's address or a company ID. A closed posting counts until it is deleted. */
+// How an address is compared to find a posting: without scheme, fragment, tracking parameters and the slash at the end.
+function looseAddress(address) {
+  const url = new URL(address);
+  for (const name of [...url.searchParams.keys()]) if (/^utm_/iu.test(name)) url.searchParams.delete(name);
+  return `${url.host}${url.pathname.replace(/\/+$/u, '')}${url.search}`;
+}
+function parseAddress(value) {
+  const typed = /^https?:\/\//iu.test(value) ? value : /^[^\s/]+\.[^\s/]+\/\S*$/u.test(value) ? `https://${value}` : null;
+  try { return typed && new URL(typed).href; } catch { return null; }
+}
+/**
+ * What the database holds under a posting ID, a posting's address, a company ID or a company's name. A closed posting
+ * counts until it is deleted. An address is compared loosely here, and exactly wherever it is kept out.
+ */
 export function find({ db, wanted }) {
-  const value = wanted.trim(), isRemoved = removalCheck(db);
-  if (ID.test(value)) {
-    const row = db.prepare('SELECT * FROM justup_jobs WHERE id=?').get(value);
-    const postings = row ? [posting(db, row, postingsAtAddress(db, JSON.parse(row.data_json).sourceUrl).length)] : [];
-    return { postings, company: company(db, value), removed: ['posting', 'company'].filter((kind) => isRemoved({ [kind]: value })) };
+  const value = wanted.trim(), isRemoved = removalCheck(db), address = parseAddress(value);
+  if (!value || value.length > 2048 || value.includes('\n')) throw problem('invalid_input', 400, 'Standard input has to hold one ID, address or name.');
+  if (address) {
+    const loose = looseAddress(address);
+    const rows = db.prepare("SELECT *,json_extract(data_json,'$.sourceUrl') AS address FROM justup_jobs WHERE instr(data_json,?) ORDER BY first_seen_at DESC,id").all(new URL(address).host)
+      .filter((row) => looseAddress(row.address) === loose);
+    return { postingsFound: rows.length, postings: rows.slice(0, SHOWN).map((row) => posting(db, row, rows.filter((other) => other.address === row.address).length)),
+      removed: isRemoved({ address }) ? ['address'] : [] };
   }
-  let address;
-  try { address = new URL(value).href; } catch { throw problem('invalid_input', 400, 'Standard input has to hold one ID or one address.'); }
-  const rows = postingsAtAddress(db, address);
-  return { postings: rows.map((row) => posting(db, row, rows.length)), company: null, removed: isRemoved({ address }) ? ['address'] : [] };
+  const row = ID.test(value) ? db.prepare('SELECT * FROM justup_jobs WHERE id=?').get(value) : null, found = ID.test(value) ? companyWithPostings(db, value) : null;
+  const removed = ['posting', 'company'].filter((kind) => isRemoved({ [kind]: value }));
+  if (row) return { postingsFound: 1, postings: [posting(db, row, postingsAtAddress(db, JSON.parse(row.data_json).sourceUrl).length)], removed };
+  return found ? { company: found, removed } : { ...companiesNamed(db, value), removed };
 }
 
 /**
- * Removes a posting and its address (`posting`), the ID alone (`posting-only`), all postings at the address of this one
- * (`address`), or every source company behind a company ID (`company`). The last two need the number of postings that go,
- * and `posting` is refused when others share the address. Each source company is a transaction of its own, because the
+ * Removes a posting by its ID alone (`posting-only`), a posting with its address and so every posting there
+ * (`posting-and-address`), or every source company behind a company ID (`company`). The last two need the number of
+ * postings that go. The answer says what stays out for good. Each source company is a transaction of its own, because the
  * journal records one deletion per transaction; a repeated command does what a failure left out.
  */
 export function remove({ db, journal, kind, id, postings, now = Date.now }) {
@@ -67,46 +112,62 @@ export function remove({ db, journal, kind, id, postings, now = Date.now }) {
     total.postings += erased.postings; total.viewedMarks += erased.viewedMarks;
   }
   const unknown = () => problem('not_found', 404, 'The database holds nothing under this ID.');
+  const done = (staysOut) => ({ kind, id, removal: 'done', ...total, staysOut });
   if (kind === 'company') {
-    const sources = companySources(db, id), pending = sources.filter((source) => !isRemoved({ company: source }));
+    const { main, sources } = companySources(db, id), pending = sources.filter((source) => !isRemoved({ company: source }));
     if (!pending.length) return { kind, id, removal: 'already_removed' };
     const found = company(db, id);
     if (!found && pending.length === sources.length) throw unknown();
     confirm(found?.postings ?? 0);
     for (const source of pending) transaction(db, () => erase('company', source, storedPostings(db, 'company', source)));
-    return { kind, id, removal: 'done', ...total };
+    return done({ company: found?.company ?? null, companyId: main, sourceCompanyIds: pending });
   }
   // Counted under the write lock, so that no import adds a posting in between.
   return transaction(db, () => {
-    const row = db.prepare('SELECT data_json FROM justup_jobs WHERE id=?').get(id);
+    const row = db.prepare('SELECT id,data_json FROM justup_jobs WHERE id=?').get(id);
     if (!row) { if (isRemoved({ posting: id })) return { kind, id, removal: 'already_removed' }; throw unknown(); }
-    if (kind === 'posting-only') erase('posting', id, [id]);
-    else {
-      const { sourceUrl } = JSON.parse(row.data_json), ids = postingsAtAddress(db, sourceUrl).map((posting) => posting.id);
-      if (kind === 'address') confirm(ids.length);
-      else if (ids.length > 1) throw problem('shared_address', 409, `${ids.length} postings have this address. Nothing was removed. Choose posting-only for this ID alone, or address with the number for all of them.`);
-      erase('address', addressKey(sourceUrl), ids);
-    }
-    return { kind, id, removal: 'done', ...total };
+    const { address, ...shown } = brief(row);
+    if (kind === 'posting-only') { erase('posting', id, [id]); return done(shown); }
+    const rows = postingsAtAddress(db, address);
+    confirm(rows.length); erase('address', addressKey(address), rows.map((other) => other.id));
+    return done({ address, postings: rows.slice(0, SHOWN).map((other) => { const { address: _same, ...rest } = brief(other); return rest; }) });
   });
 }
 
-async function command([mode, ...args]) {
+/** Keeps out what the database does not hold, for a removal that was lost with the host or its journal. */
+export function keepOut({ db, journal, kind, wanted, now = Date.now }) {
+  const address = kind === 'address' ? parseAddress(wanted.trim()) : null, id = kind === 'address' ? address && addressKey(address) : wanted;
+  if (!id) throw problem('invalid_input', 400, 'Standard input has to hold one address.');
+  return transaction(db, () => {
+    const held = kind === 'company' ? company(db, id) !== null : (kind === 'address' ? postingsAtAddress(db, address) : storedPostings(db, 'posting', id)).length > 0;
+    if (held) throw problem('stored', 409, 'The database holds this. Look it up with --find and use --remove.');
+    if (removalCheck(db)({ [kind]: address ?? id })) return { kind, removal: 'already_removed' };
+    journal.record(kind, id, kind === 'posting' ? undefined : []);
+    removeForGood(db, kind, id, now(), []);
+    return { kind, removal: 'done', staysOut: { [kind]: address ?? id } };
+  });
+}
+
+async function command([mode, kind, ...args]) {
   const path = runtimeEnv(process.env, 'DB_PATH');
   if (!path || !lstatSync(path).isFile()) throw new Error('Set explicit JUSTUP_DB_PATH to the live application database file.');
-  if (mode === '--find' && !args.length) {
+  if (mode === '--find' && kind === undefined) {
     const wanted = await text(process.stdin), db = connectDatabase(path, { readOnly: true });
     try { return find({ db, wanted }); } finally { db.close(); }
   }
-  const [kind, id, again, postings] = args;
-  if (mode !== '--remove' || !KINDS.includes(kind) || args.length !== (COUNTED.includes(kind) ? 4 : 3) || (COUNTED.includes(kind) && !/^\d{1,6}$/u.test(postings)) || !ID.test(id) || id !== again) throw new Error(USAGE);
-  const sharedState = booleanEnv(process.env, 'SHARED_STATE');
+  const [id, again, postings] = args, confirmed = ID.test(id) && id === again, counted = COUNTED.includes(kind);
+  const removing = mode === '--remove' && KINDS.includes(kind) && confirmed && args.length === (counted ? 3 : 2) && (!counted || /^\d{1,6}$/u.test(postings));
+  const byAddress = mode === '--keep-out' && kind === 'address' && !args.length;
+  if (!removing && !byAddress && !(mode === '--keep-out' && ['posting', 'company'].includes(kind) && confirmed && args.length === 2)) throw new Error(USAGE);
+  const wanted = byAddress ? await text(process.stdin) : id, sharedState = booleanEnv(process.env, 'SHARED_STATE');
   process.umask(sharedState ? 0o007 : 0o077);
   const journalPath = deletionJournalPath(path, { path: runtimeEnv(process.env, 'DELETION_JOURNAL_PATH'), sharedState });
   const store = openStore(path, { sharedState });
   try {
     const journal = openDeletionJournal({ db: store.db, path: journalPath });
-    try { return remove({ db: store.db, journal, kind, id, postings: Number(postings) }); } finally { journal.settle(); }
+    try {
+      return removing ? remove({ db: store.db, journal, kind, id, postings: Number(postings) }) : keepOut({ db: store.db, journal, kind, wanted });
+    } finally { journal.settle(); }
   } finally { store.close(); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)

@@ -39,6 +39,31 @@ test('weekly queue publishes one immutable edition and exposes only approved agg
   assert.throws(()=>db.prepare("UPDATE hiring_wire_editions SET snapshot_json='{}'").run(),/immutable/);
   assert.equal(service.taskResult(task),undefined);
 });
+test('a company removed on request is in no new edition, whenever it is removed',async t=>{
+  const fixture=wireFixture(),two={...fixture,companies:[...fixture.companies,{id:'gone',name:'Gone Company',url:'https://gone.example.com/'}],
+    scopes:[...fixture.scopes,{...fixture.scopes[0],id:'gone-board',companyId:'gone'}],postings:[...fixture.postings,...fixture.postings.map(p=>({...p,id:`gone-${p.id}`,scopeId:'gone-board'}))]};
+  // Before the snapshot, between it and the editorial call that publishes, and during that call.
+  for(const when of ['before','between','during']) {
+    const asked=[];let f;
+    const remove=()=>f.db.prepare("INSERT OR IGNORE INTO justup_removals VALUES('company','gone',?)").run(AT);
+    f=await setup(t,{decide:({candidates})=>{
+      asked.push(candidates.length);
+      if(when==='during')remove();
+      if(when==='between'&&!f.db.prepare('SELECT count(*) AS n FROM justup_removals').get().n)throw providerError(500);
+      return {items:candidates.map(candidate=>fakeWireItem(candidate))};
+    }});
+    f.replaceSnapshot(two);if(when==='before')remove();
+    f.service.enqueuePeriod(END);await f.runner.runOnce();
+    if(when!=='before') {
+      assert.equal(read(f.service).state,'unavailable',when);assert.equal(asked[0],2,when);
+      if(when==='between')remove();
+      f.setNow(AT+600_000);f.service.enqueuePeriod(END);await f.runner.runOnce();
+    }
+    const answer=read(f.service);assert.equal(answer.state,'published',when);assert.equal(asked.at(-1),1,when);
+    assert.deepEqual(answer.edition.items.map(item=>item.company.id),['fixture-company'],when);
+    assert.equal(JSON.stringify(f.db.prepare('SELECT snapshot_json FROM hiring_wire_editions').all()).includes('Gone'),when!=='before');
+  }
+});
 test('a failed editorial attempt retries frozen facts despite a changed source',async t=>{
   const {service,runner,tasks,reads,db,replaceSnapshot}=await setup(t,{decide:(context,attempt)=>{
     if(attempt===1)throw providerError(500,'api_error','private provider message');

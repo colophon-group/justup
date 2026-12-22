@@ -296,18 +296,20 @@ deploy the same release there.
 
 ## Removing a posting on request
 
-As root, first find the posting or company, then remove it with its ID given twice. There is no undo:
+As root, first find the posting or company. Then remove it with its ID given twice and the number that `--find` shows.
+There is no undo:
 
 ```sh
 cd /srv/justup_preview/current/app
 removal() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite \
   JUSTUP_SHARED_STATE=true ../runtime/bin/node server/remove-posting.mjs "$@"; }
 removal --find
-removal --remove posting <ID> <ID>
+removal --remove posting-and-address <ID> <ID> <postingsAtAddress>
 ```
 
-[Removal on request](../../docs/job-data.md#removal-on-request) has the steps, the answers, the forms for a company or a shared address,
-and what you can tell the person who asked.
+When the address does not name this one job, use `removal --remove posting-only <ID> <ID>` instead.
+[Removal on request](../../docs/job-data.md#removal-on-request) has the steps, the answers, the other forms, what to repeat after a
+lost host, and what you can tell the person who asked.
 
 `host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
 against a temporary root.

@@ -215,6 +215,7 @@ Imported companies have `coverage:{state:"imported_snapshot",verifiedAt}`, where
 | Company name/domain/link/scope and public evidence | Local request tracking and bounded identity research through Claude Code (Anthropic) with web search; official pages are fetched by Justup, not the model. | Account lifetime; removable request and account paths. |
 | Imported public listing fields | Read-only Jobseek public search import. No user records, credentials, private crawler configuration or internal traces. | Rolling 14-day eligibility while the last successful hourly ingest still returns the posting; postings are deleted by the first run that starts more than 16 whole UTC days after they were first observed. Company names and slugs are kept; ingest run records are kept 30 days. |
 | Operational diagnostics | Route category, status, request ID, duration, token/cost counts and redacted diagnostic codes; no raw query/body, email address, code, token or IP in application logs. | Bounded local retention of seven days. |
+| Removals on request (`justup_removals`) | The source's ID of a removed posting or company, or the SHA-256 hash of a posting's address, and the time; keeps it out of later imports. Host only; no response contains it. | Kept for good, also when an account is deleted: it holds nothing about who asked. [Procedure](job-data.md#removal-on-request). |
 
 Company research may use public web evidence. Model tools cannot reach runtime secrets, private host paths or production services. No model request or raw trace appears in browser errors.
 
