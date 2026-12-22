@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { mockApi, search, completed, session } from './api-fixture.mjs';
+import { mockApi, search, completed, session, capture } from './api-fixture.mjs';
 
 const localized = [
   ['en', 'Positions', 'What work are you looking for?'],
@@ -21,7 +21,7 @@ for (const [locale, positions, prompt] of localized) {
     await expect(page.locator('#settings-dialog')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(await page.locator('#settings-dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await page.screenshot({ path:`/tmp/justup-interface-${locale}-375.png`, fullPage:true });
+    await capture(page, `interface-${locale}-375`);
     await page.locator('#settings-dialog .icon-close').click();
     for (const route of ['companies', 'companies/library', '#request']) {
       await page.goto('/' + route);

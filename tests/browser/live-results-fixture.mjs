@@ -17,7 +17,7 @@ export async function liveFixture() {
     const call = { path: url.pathname, query: Object.fromEntries(url.searchParams), headers: req.headers, method: req.method, body: body.length ? JSON.parse(Buffer.concat(body)) : null }; calls.push(call);
     const json = (value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
     if (url.pathname.endsWith('/workspace/events')) {
-      if (streamFailure) { const failure = streamFailure; if (!failure.repeat) streamFailure = null; return json({ error: { code: 'live_unavailable' } }, failure.status); }
+      if (streamFailure) { const status = streamFailure; streamFailure = null; return json({ error: { code: 'live_unavailable' } }, status); }
       const stream = { res, call, closed: false }; streams.push(stream); connections.add(stream);
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' }); res.write('retry: 1000\n\n');
       res.on('close', () => { stream.closed = true; connections.delete(stream); }); return;
@@ -60,7 +60,7 @@ export async function liveFixture() {
       workspace = { ...workspace, revision: workspace.revision + 1, state: { activeSearchId: ids.has(workspace.state.activeSearchId) ? workspace.state.activeSearchId : null, drafts: Object.fromEntries(Object.entries(workspace.state.drafts).filter(([id]) => id === 'new' || ids.has(id))) } };
     }, staleCursor() { staleCursor = true; },
     unavailable(reason) { for (const stream of connections) { stream.res.write(`event: unavailable\ndata: ${JSON.stringify({ schemaVersion: 1, reason, retryAfterMs: 1000 })}\n\n`); stream.res.end(); } },
-    rejectStreams(status, repeat = false) { streamFailure = { status, repeat }; },
+    rejectStreams(status) { streamFailure = status; },
     disconnect() { for (const stream of connections) stream.res.destroy(); },
     async close() { for (const stream of connections) stream.res.destroy(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); },
   };

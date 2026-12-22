@@ -6,6 +6,7 @@ import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
 import { metadataText, salaryText } from '../search/format.ts';
 import { sevenDayComparison } from './listingActivity.ts';
+import { occupationDomainLabel } from './occupationDomains.ts';
 
 /** Salary rows shown per currency, most-sampled roles first. */
 export const SALARY_ROWS = 7;
@@ -59,6 +60,12 @@ function experienceLabel(min: number | null, max: number | null, locale: Interfa
   return min === max ? years.format(min) : `${plain.format(min)}–${years.format(max)}`;
 }
 
+/** A role family in the interface language; a family without a label keeps the server's English name. */
+function roleName(role: { id: string; name: string }, t: ReturnType<typeof useInterfaceLocale>['t']): string {
+  const label = occupationDomainLabel(role.id);
+  return label ? t(label) : role.name;
+}
+
 export function RoleMix({ report }: { report: CompanyReport }) {
   const { t, locale } = useInterfaceLocale();
   const number = (value: number) => value.toLocaleString(locale);
@@ -70,7 +77,7 @@ export function RoleMix({ report }: { report: CompanyReport }) {
     <h2 id="report-roles-title">{t('Where the demand is.')}</h2>
     {ranked.length ? <ol className="report-role-list">{ranked.map((role, index) => <li key={role.id} className={index < ROLE_ROWS ? 'report-role-row' : 'report-role-row sr-only'}>
       <span className="report-rank" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
-      <div><span>{role.name}</span><i style={{ width: `${role.count / highest * 100}%` }} aria-hidden="true" /></div>
+      <div><span>{roleName(role, t)}</span><i style={{ width: `${role.count / highest * 100}%` }} aria-hidden="true" /></div>
       <b>{number(role.count)}</b>
     </li>)}</ol> : <p className="report-empty">{t('No recent sample')}</p>}
     {roles && roles.unknownSampleSize ? <p className="report-coverage">{t('{labelled} labelled · {unknown} unlabelled', { labelled: number(roles.labelledSampleSize), unknown: number(roles.unknownSampleSize) })}</p> : null}
@@ -93,7 +100,7 @@ export function ReportSalaries({ report }: { report: CompanyReport }) {
   const sampled = pay.state === 'available' && available(report.hiringRoles) !== null;
   const currencies = pay.state === 'available' ? [...pay.currencies].sort((a, b) => b.sampleSize - a.sampleSize) : [];
   const active = currencies.find(block => block.currency === chosen) ?? currencies[0];
-  const names = new Map(report.hiringRoles?.state === 'available' ? report.hiringRoles.items.map(role => [role.id, role.name] as const) : []);
+  const names = new Map(report.hiringRoles?.state === 'available' ? report.hiringRoles.items.map(role => [role.id, roleName(role, t)] as const) : []);
   const rows = active ? [...active.roles].sort((a, b) => b.sampleSize - a.sampleSize).slice(0, SALARY_ROWS) : [];
   const lowest = Math.min(...rows.map(row => row.min)), span = Math.max(1, Math.max(...rows.map(row => row.max)) - lowest);
   return <section className="report-pay report-section" aria-labelledby="report-pay-title">

@@ -99,7 +99,7 @@ export function ResultFeed({
     status = (
       <>
         {feed.coverage?.stale || feed.coverage?.state === "import_unavailable"
-          ? (feed.coverage.description ? notice(feed.coverage.description) : "") || t("Imported listings need verification.")
+          ? (feed.coverage.description ? notice(feed.coverage.description) : "") || t("Listings are out of date. Results return with the next update.")
           : feed.continuation.state === "failed"
             ? t("Requirement checks failed. These positions are not included.")
             : feed.ai.status === "free_checks_used"
