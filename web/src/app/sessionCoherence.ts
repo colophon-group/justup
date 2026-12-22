@@ -41,6 +41,11 @@ export function keepsOwnedVisitorEditor(session: Session | null, expectedReclama
   return Boolean(expectedReclamation && session && !session.user && session.capabilities.visitorSearch && !ownershipUncertain);
 }
 
+/** Whether the visitor on the page was retired and nobody took their place, as this page's own deletion can cause. */
+export function retiredVisitor(previous: Session | null, next: Session): boolean {
+  return Boolean(previous && !previous.user && !next.user && next.visitor === null);
+}
+
 /**
  * What the page does with the previous session's content until a session read succeeds.
  * `open`: usable. `inert`: visible, but nothing on it can act. `hidden`: not shown either, because the content

@@ -80,12 +80,20 @@ DATABASE_REFUSALS = {
     "database_missing": "there is none",
     "database_journal_left": "there is none, but its deletion journal is there",
     "database_empty": "the file is empty",
-    "database_unreadable": "the file cannot be read or is no database",
+    "database_unreadable": "the API cannot read the file, or it is no database",
     "database_other_release": "it has the schema of another release",
     "database_not_live": "it is a backup, or its restore was not finished",
+    "database_has_old_wal": "a log that is not its own lies beside it",
 }
 # An empty database in its place would lose every account, and without the journal a backup brings back what people deleted.
 JOURNAL_LEFT = "If this site ever ran, do not create a database and do not remove the journal: restore a backup"
+# What another backup does not change, because it is about the journal on this host.
+JOURNAL_ADVICE = {
+    "live_journal_damaged": "The deletion journal on this host is damaged, so every backup is refused. Put its latest copy back, or follow \"When the journal is lost everywhere\" in the host guide",
+    "live_journal_does_not_cover_set": "The deletion journal on this host is older than the backup. Put its latest copy back, or restore an earlier backup",
+    "live_journal_of_another_database": "The deletion journal on this host belongs to another database than the backup, and nothing replaces it, because it repeats what people deleted here. "
+                                        "Restore a backup that was taken after this journal began{since}. Without one, the owner decides what to give up",
+}
 # The codes of restored-billing.mjs.
 BILLING_FAILURES = {"stripe_key_missing": "the runner has no Stripe key", "stripe_refused": "Stripe refused the request, so the key is wrong or lacks a right",
                     "provider_account_mismatch": "the key belongs to another Stripe account", "provider_mode_mismatch": "the key is of the wrong mode",
@@ -363,26 +371,33 @@ def read_manifest(raw: bytes, expected: str) -> dict:
     return release
 
 
+def database_header(path: Path) -> bytes:
+    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb", buffering=0) as file:
+        info = os.fstat(file.fileno())
+        return b"" if stat.S_ISREG(info.st_mode) and not info.st_size else file.read(100) if stat.S_ISREG(info.st_mode) else b"no file"
+
+
 def database_refusal(path: Path, schema: int) -> str:
     """Why this file is not a live database with this schema, or nothing. Only the start of the file is read: SQLite itself would
     make a missing one and delete the log beside an empty one."""
     try:
-        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb", buffering=0) as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                return "database_unreadable"
-            if not info.st_size:
-                return "database_empty"
-            head = file.read(100)
+        head = database_header(path)
+        if not head:
+            return "database_empty"
+        if len(head) < 100 or not head.startswith(b"SQLite format 3\0"):
+            return "database_unreadable"
+        if int.from_bytes(head[60:64], "big") != schema:
+            return "database_other_release"
+        if int.from_bytes(head[68:72], "big") != LIVE_MARK:
+            return "database_not_live"
+        # A log beside a file that does not use one is that of another database. The first opening changes byte 18 before it makes
+        # the log, so the byte is read again.
+        foreign = head[18] != 2 and os.path.lexists(f"{path}-wal") and database_header(path)[18:19] != b"\2"
+        return "database_has_old_wal" if foreign else ""
     except (FileNotFoundError, NotADirectoryError):
         return "database_missing"
     except OSError:
         return "database_unreadable"
-    if len(head) < 100 or not head.startswith(b"SQLite format 3\0"):
-        return "database_unreadable"
-    if int.from_bytes(head[60:64], "big") != schema:
-        return "database_other_release"
-    return "" if int.from_bytes(head[68:72], "big") == LIVE_MARK else "database_not_live"
 
 
 def settings(content: bytes) -> dict:
@@ -555,14 +570,18 @@ class Host:
 
     def database_refusal(self, slot: Path, path=None) -> str:
         schema = json.loads((slot / "release.json").read_text())["schemaVersion"]
-        cause = database_refusal(path or self.volume / "state" / DATABASE, schema)
+        present = self.volume / "state" / DATABASE
+        cause = database_refusal(path or present, schema)
+        # Root reads every file, the API only its own.
+        if not cause and not path and present.stat().st_uid != self.account("justup-preview-api")[0]:
+            return "database_unreadable"
         return "database_journal_left" if cause == "database_missing" and not path and os.path.lexists(self.volume / "journal" / JOURNAL) else cause
 
     def check_database(self, slot: Path) -> None:
         """No release starts, and none is stopped for one, unless the file is a live database of that release."""
         if cause := self.database_refusal(slot):
-            way = "Send a release with that schema" if cause == "database_other_release" else JOURNAL_LEFT if cause == "database_journal_left" else "After losing it, restore a backup. A new installation gets one from justup-deploy create-database"
-            raise Refused(f"The database is refused: {DATABASE_REFUSALS[cause]} ({cause}). Nothing was stopped. {way}")
+            way = "Send a release with that schema" if cause == "database_other_release" else JOURNAL_LEFT if cause == "database_journal_left" else "Look at its owner, its mode and the volume before you restore anything: it may be whole" if cause == "database_unreadable" else "After losing it, restore a backup. A new installation gets one from justup-deploy create-database"
+            raise Refused(f"The database is refused: {DATABASE_REFUSALS[cause]} ({cause}). {'' if self.restoring() else 'Nothing was stopped. '}{way}")
 
     def check_network(self) -> dict:
         """Try from inside the limits of the API and the tunnel what they must not reach. The kernel may not enforce them.
@@ -1097,7 +1116,31 @@ class Host:
         try:
             return json.loads(self.transient(("deploy/host/operator.mjs", *words), user="justup-preview-api", temporary=temporary, seconds=seconds, release=release, more={"PrivateNetwork": "yes"}))
         except subprocess.CalledProcessError as error:
-            raise Refused(f"{words[0]} failed: {self.failure_code(error) or 'the command could not run'}") from None
+            code = self.failure_code(error)
+            advice = f". {JOURNAL_ADVICE[code].format(since=self.journal_began())}" if code in JOURNAL_ADVICE else ""
+            raise Refused(f"{words[0]} failed: {code or 'the command could not run'}{advice}") from None
+
+    def journal_began(self) -> str:
+        try:
+            with open(self.volume / "journal" / JOURNAL, "rb") as file:
+                since = json.loads(file.readline(1000))["since"]
+            return f", at {datetime.datetime.fromtimestamp(since / 1000, datetime.timezone.utc):%Y-%m-%d %H:%M} UTC"
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            return ""
+
+    def check_held_database(self) -> None:
+        """A database that was deleted stays on the volume while a program has it open. Stopping that program deletes the last copy."""
+        told, held = self.volume / "restore/told-of-open-database", []
+        if not os.path.lexists(self.volume / "state" / DATABASE):
+            for unit in SERVICES[:2]:
+                with contextlib.suppress(subprocess.CalledProcessError):
+                    self.systemctl("is-active", unit)
+                    held.append(f"{unit} {self._run('systemctl', 'show', '--property=MainPID', '--value', unit).strip()}")
+        if held and not (told.is_file() and told.read_text() == "\n".join(held)):
+            self.write(told, "\n".join(held).encode(), 0o600)
+            raise Refused("The database file is gone, but Justup still runs and can have it open. Do not stop or restart anything: that would delete the last copy. "
+                          "Get help to copy it out first. To give it up and restore the backup, send this request again")
+        told.unlink(missing_ok=True)
 
     def compare_billing(self) -> dict:
         """The API opens a restored database only after this. The runner's user holds the only Stripe key."""
@@ -1314,6 +1357,7 @@ class Host:
         self.replaced, result = False, {}
         root, work = self.volume / "restore", self.volume / "restore/work"
         self.make_directory(root, 0o700, 0, 0)
+        self.check_held_database()
         shutil.rmtree(work, ignore_errors=True)
         try:
             self.make_directory(work, 0o700, *self.account("justup-preview-api"))
@@ -1377,7 +1421,7 @@ class Host:
         """After a restore that did nothing. The error that ended it is the one the operator has to read."""
         said = str(error) if isinstance(error, Refused) else "The restore was cut off"
         if cause := self.database_refusal(self.link("current")):
-            raise Refused(f"{said}. The present database is refused too: {DATABASE_REFUSALS[cause]} ({cause}). Justup is stopped; restore another backup") from None
+            raise Refused(f"{said}. The present database is refused too: {DATABASE_REFUSALS[cause]} ({cause}). Justup is stopped{'' if 'live_journal_' in said else '; restore another backup'}") from None
         try:
             self.finish_restore()
         except (Refused, subprocess.CalledProcessError):

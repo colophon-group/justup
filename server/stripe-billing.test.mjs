@@ -7,7 +7,7 @@ import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {createApplication,prepareRestoredDatabase} from './main.mjs';
-import {deletionJournalPath} from './deletion-journal.mjs';
+import {deletionJournalPath} from './database.mjs';
 import {checkRestoredBilling,restoredBillingCommand,skipRestoredBilling} from './restored-billing.mjs';
 import {createAuth} from './auth.mjs';
 import {openStore} from './store.mjs';

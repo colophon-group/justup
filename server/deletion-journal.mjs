@@ -2,7 +2,7 @@
 // restored backup can repeat them. Read when changing deletion, backups or restore.
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { refusal } from './database.mjs';
 import { problem, transaction } from './store.mjs';
 
@@ -22,14 +22,6 @@ const exact = (value, keys) => value !== null && typeof value === 'object' && Ob
 
 // A service composed without a journal cannot delete account data.
 export const noDeletionJournal = () => { throw unavailable(); };
-// Beside the database unless `path` names another place. In shared storage it has to: every service that may write the
-// database's directory could replace a journal in it.
-export function deletionJournalPath(dbPath, { path, sharedState = false } = {}) {
-  if (dbPath === ':memory:') return null;
-  const beside = dirname(resolve(dbPath)), chosen = path ?? join(beside, 'deletion-journal.jsonl');
-  if (!isAbsolute(chosen) || sharedState && dirname(resolve(chosen)) === beside) throw new Error('Set JUSTUP_DELETION_JOURNAL_PATH to a file in a directory that only the API can write.');
-  return chosen;
-}
 
 const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 const stored = (db, { kind, id }) => hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id));
@@ -47,8 +39,8 @@ function readBytes(path, { anyLinks = false } = {}) {
 }
 const isEntry = line => exact(line, 'at,kind,id') && Number.isSafeInteger(line.at) && Object.hasOwn(TABLES, line.kind) && ID.test(line.id);
 const keep = (entries, id) => { for (const entry of entries) if (entry.id === id) entry.kept = true; };
-function read(path) {
-  const text = readBytes(path).toString('utf8');
+function read(path, options) {
+  const text = readBytes(path, options).toString('utf8');
   // An append cut short has no newline, and its SQL transaction never committed.
   const whole = text.slice(0, text.lastIndexOf('\n') + 1), entries = [];
   try {
@@ -60,7 +52,7 @@ function read(path) {
       else throw new Error();
     }
     return { journal: head.journal, since: head.since, entries, bytes: Buffer.byteLength(whole), torn: whole !== text };
-  } catch { throw new Error('The deletion journal is damaged.'); }
+  } catch { throw Object.assign(new Error('The deletion journal is damaged.'), { code: 'deletion_journal_damaged' }); }
 }
 
 // The deletions in a damaged journal, and how many of its lines cannot be read. A second name of the file, which a restore
@@ -90,9 +82,16 @@ function asideFiles(path) {
   });
 }
 
+// Whether this journal was made by a takeover that was cut off before the database noted it: everything in it is also in a damaged
+// journal that was set aside, so taking it over again loses nothing.
+function begunBefore(path, { entries }) {
+  const aside = asideFiles(path).filter(file => file.at !== undefined).map(file => new Set(salvage(file.path).entries.map(({ at, id }) => `${at} ${id}`)));
+  return aside.some(known => entries.every(({ at, id }) => known.has(`${at} ${id}`)));
+}
+
 const unreadableLines = files => files.reduce((sum, file) => sum + (file.unreadable ?? 0), 0);
 
-function syncDirectory(path) { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
+export function syncDirectory(path) { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
 
 // Puts a whole file under `path`, or leaves what is there: a rename replaces that, a link as `put` fails. In shared storage, whose directory hands its group on, the
 // group may read: the backup runs as its own user.
@@ -103,11 +102,12 @@ function writeWhole(path, content, put = renameSync) {
     try { writeFileSync(fd, content); fsyncSync(fd); } finally { closeSync(fd); }
     put(temporary, path);
   } finally { rmSync(temporary, { force: true }); }
-  syncDirectory(directory);
-  syncDirectory(dirname(path));
 }
-const replace = (path, { journal, since, entries }, put) =>
+const place = (path, { journal, since, entries }, put) =>
   writeWhole(path, [{ journal, since }, ...entries.map(({ at, kind, id }) => ({ at, kind, id }))].map(line => `${JSON.stringify(line)}\n`).join(''), put);
+
+// The same for the journal in use, and it lasts once this returns.
+function write(path, state) { place(path, state, renameSync); syncDirectory(dirname(path)); }
 
 function exists(path) {
   try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
@@ -216,7 +216,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
       transaction(db, () => {
         const state = current(), at = currentTime(), cutoff = now() - DELETION_RETENTION_MS;
         writeNote(db, { journal: state.journal, at, last: newest(state.entries) });
-        if (state.entries.some(entry => entry.at <= cutoff)) replace(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
+        if (state.entries.some(entry => entry.at <= cutoff)) write(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
           entries: state.entries.filter(entry => entry.at > cutoff && !entry.kept) });
         end = null;
       });
@@ -243,13 +243,14 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
   return { state, record, settle, maintain };
 }
 
-// Writes the journal of a new database and its note. Fails with EEXIST when a journal is there.
-export function createDeletionJournal({ db, path, now = Date.now }) {
+// The journal of a new database: its note first, then its file, which fails with EEXIST when a journal is there.
+export function noteNewDeletionJournal({ db, now = Date.now }) {
   const journal = randomUUID(), at = now();
   createNote(db);
-  replace(path, { journal, since: at, entries: [] }, linkSync);
   writeNote(db, { journal, at, last: null });
+  return { journal, since: at, entries: [] };
 }
+export const placeNewDeletionJournal = (path, state) => place(path, state, linkSync);
 
 // Starts a journal for a database whose own is lost or damaged. Returns how many deletions it took over, and how
 // many lines of the old file it could not read. A copy of the old file stays aside for a while. No earlier backup is covered
@@ -260,9 +261,12 @@ export function startNewDeletionJournal({ db, path, now = Date.now }) {
     const note = readNote(db);
     let entries = [];
     if (exists(path)) {
-      let usable = false;
-      try { usable = Boolean(note) && mismatch(note, read(path)) === null; } catch { /* Damaged. */ }
-      if (usable) throw new Error('The deletion journal is intact and stays in use.');
+      // Only a damaged journal is lost, or one with a second name, which a restore that was cut off leaves.
+      let state = null;
+      try { state = read(path, { anyLinks: true }); } catch { /* The next step reads what is left, or says why it cannot. */ }
+      const fits = state && note && mismatch(note, state) === null;
+      if (state && !fits && !begunBefore(path, state)) throw new Error('A readable deletion journal that does not fit this database is there and stays. It may hold deletions that a restore must repeat.');
+      if (fits && lstatSync(path).nlink === 1) throw new Error('The deletion journal is intact and stays in use.');
       // A record that was still stored when the database saw the journal later was not deleted after all.
       const old = salvage(path);
       entries = old.entries.filter(entry => entry.at > now() - DELETION_RETENTION_MS && !(note && entry.at <= note.seen_at && stored(db, entry)));
@@ -273,7 +277,7 @@ export function startNewDeletionJournal({ db, path, now = Date.now }) {
     // that the API refuses it until it was prepared.
     const older = entries.some(entry => stored(db, entry));
     const journal = randomUUID(), at = older ? note?.seen_at ?? 0 : Math.max(now(), note?.seen_at ?? 0);
-    replace(path, { journal, since: at, entries });
+    write(path, { journal, since: at, entries });
     writeNote(db, { journal, at, last: newest(entries) });
     return { deletionsKept: entries.length, unreadableLines: unreadableLines(asideFiles(path)) };
   });

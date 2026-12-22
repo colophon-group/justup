@@ -74,7 +74,7 @@ def packed(pages=1, content=4096):
 
 def database(text="", schema=42, mark=tool.LIVE_MARK):
     """The start of a database file, with a text in place of its content."""
-    return b"SQLite format 3\0" + bytes(44) + schema.to_bytes(4, "big") + bytes(4) + mark.to_bytes(4, "big") + bytes(28) + text.encode()
+    return b"SQLite format 3\0" + bytes(2) + b"\2\2" + bytes(40) + schema.to_bytes(4, "big") + bytes(4) + mark.to_bytes(4, "big") + bytes(28) + text.encode()
 
 
 def text_of(path):
@@ -1045,6 +1045,42 @@ class DeployTest(unittest.TestCase):
         for value in (42, "43", True, None):
             with self.subTest(value), self.assertRaisesRegex(tool.Refused, "does not match"):
                 tool.read_manifest(json.dumps({**manifest, "schemaVersion": value}).encode(), manifest["buildId"])
+
+    def test_a_deleted_database_that_is_still_open_is_not_thrown_away_at_once(self):
+        self.with_backup()
+        (self.volume / "state/preview.sqlite").unlink()
+        self.commands.clear()
+        with self.assertRaisesRegex(tool.Refused, "Do not stop or restart anything.*send this request again"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertFalse([command for command in self.commands if command[:2] in (("systemctl", "stop"), ("systemctl", "disable"))])
+        self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.volume / "state/preview.sqlite").read_bytes(), database("prepared"))
+        # The next loss is told again.
+        (self.volume / "state/preview.sqlite").unlink()
+        with self.assertRaisesRegex(tool.Refused, "send this request again"):
+            self.ask(f"restore {SET} {SET}")
+
+    def test_a_refusal_about_the_journal_of_this_host_names_the_way_on(self):
+        self.with_backup()
+        (self.volume / "journal/deletion-journal.jsonl").write_text('{"journal":"one","since":1767225600000}\n')
+        for code, message in (("live_journal_damaged", "is damaged.*When the journal is lost everywhere"), ("live_journal_does_not_cover_set", "older than the backup"),
+                              ("live_journal_of_another_database", "another database.*began, at 2026-01-01 00:00 UTC.*the owner decides")):
+            self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output=json.dumps({"error": code}))
+            with self.subTest(code), self.assertRaisesRegex(tool.Refused, f"^restore failed: {code}. .*{message}"):
+                self.ask(f"restore {SET} {SET}")
+
+    def test_the_files_that_the_programs_would_refuse_are_named(self):
+        path = self.root / "preview.sqlite"
+        path.write_bytes(database().replace(b"\2\2", b"\1\1", 1))
+        self.assertEqual(tool.database_refusal(path, 42), "")
+        (self.root / "preview.sqlite-wal").write_text("of another database")
+        self.assertEqual(tool.database_refusal(path, 42), "database_has_old_wal")
+        path.write_bytes(database())
+        self.assertEqual(tool.database_refusal(path, 42), "")
+        self.install()
+        self.deploy(0)
+        self.host.account = lambda name: (os.getuid() + 1, os.getgid())
+        self.assertEqual(self.host.status()["database"], "database_unreadable")
 
     def test_root_creates_the_first_database_once(self):
         self.creates = False

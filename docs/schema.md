@@ -27,32 +27,39 @@ database is never replaced by an empty one.
 creates none. The command writes one line, `{"event":"database_refused","error":"<cause>"}`, to stderr and exits
 with 1. The first cause that fits is named:
 
-| Cause | When |
-|---|---|
-| `database_missing` | There is no file at the path |
-| `database_empty` | The file has 0 bytes |
-| `database_unreadable` | It is a link or no regular file, may not be read, or is no SQLite file |
-| `database_other_release` | It has another epoch |
-| `database_not_live` | The mark is missing: a backup, or a preparation that did not finish |
-| `database_has_old_wal` | Only from the two commands that take a copy: the copy is not live and a `-wal` or `-shm` lies beside it |
-| `database_no_journal_note` | Only from the API, after it has opened the database: the database has no note of its deletion journal. [`--new-deletion-journal`](../server/README.md#recover-the-journal) starts one |
-| `database_exists` | Only from `--create-database`: the database, its `-wal` or `-shm`, or a deletion journal is there |
+| Cause | When | What to do |
+|---|---|---|
+| `database_missing` | There is no file at the path, and no deletion journal beside it | [Restore](../server/README.md#operate-backups). Create a database only on a site that never ran |
+| `database_empty` | The file has 0 bytes | As for `database_missing` |
+| `database_unreadable` | It is a link or no regular file, may not be read, or is no SQLite file | Check the owner, the mode, whether the path is a link and whether the volume is mounted |
+| `database_other_release` | It has another epoch | Run the release that wrote it |
+| `database_not_live` | The mark is missing: a backup, or a preparation that did not finish | Move it to a separate path and prepare it there |
+| `database_half_prepared` | Only from the two commands that take a copy: a preparation of this copy was cut off | Copy the backup again and prepare the new copy |
+| `database_has_old_wal` | A `-wal` lies beside a database that has none of its own, or a `-wal` or `-shm` beside a copy | Move those files aside, keep them, and copy the backup again |
+| `database_no_journal_note` | Only from the API, after it has opened the database: the database has no note of its deletion journal | [Recover the journal](../server/README.md#recover-the-journal) |
+| `database_exists` | Only from `--create-database`: the database, its `-wal` or its `-shm` is there | Nothing to create. Find out what the files are before moving them |
+| `database_journal_left` | There is no file at the path, but its deletion journal is there | If this site ever ran, its database is lost: neither create one nor remove the journal, which every restore needs, but restore. Remove the journal only after a first creation that was killed |
 
 `--create-database` reads `JUSTUP_DB_PATH`, `JUSTUP_DELETION_JOURNAL_PATH` and `JUSTUP_SHARED_STATE`, makes the database and its deletion journal,
 and prints `{"database":"created","schemaVersion":8}`. It builds the database under another name and links it into
-place, so it appears whole or not at all. If it is killed on the way, a journal without a database or a file ending in
-`.new` can stay; remove them before running it again. `npm run seed:local` and tests call the same function.
+place, so it appears whole or not at all. If it is killed on the way, a journal without a database or a name ending in
+`.new` can stay. Remove the `.new` name; while it is a second name of the database, the company setup command refuses.
+`npm run seed:local` and tests call the same function.
 
-`--prepare-restored-db` and `--new-deletion-journal` also open a database that is not live, when no `-wal` or `-shm`
-lies beside it: SQLite would write the log of a lost database into the copy. No command deletes those files. Keep them
-aside, because an old `-wal` can hold the newest rows of the lost database, its last chance of recovery. A program that opens the
-database calls `openStore` or `connectDatabase` and reports a refusal with `reportRefusal`.
+`--prepare-restored-db` and `--new-deletion-journal` also open a database that is not live. SQLite would write the log
+of a lost database into it, so a copy has to stand alone. A new and a prepared database have no log until a service
+opens them first, and say so in their header; a `-wal` beside such a file belongs to another database. No command
+deletes these files. An old `-wal` can hold the newest rows of the lost database, its last chance of recovery.
+
+A program that opens the database calls `openStore` or `connectDatabase` in `server/database.mjs` and reports a refusal
+with `reportRefusal`. No other file may use SQLite; a test checks that.
 
 ## Prepare a restored database
 
 Restore a backup to a new separate file, then prepare it with
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite`. The command checks the epoch, removes the
-live mark, revokes every restored session, repeats the deletions made since the backup and sets the mark last. It
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite`. The command checks the epoch and
+the journal, marks the copy as being prepared, revokes every restored session, repeats the deletions made since the backup and sets the live mark last. A copy whose preparation was cut off is never
+prepared again: start from the backup. It
 refuses the live database path and never activates or overwrites the live database.
 
 Recovery preserves the job store and the spend ledger as of the backup; the next ingest run brings the jobs up to date. A backup understates spend

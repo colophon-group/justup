@@ -12,7 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
 import { createDatabase } from '../../server/create-database.mjs';
-import { checkDatabase as checkLiveDatabase } from '../../server/database.mjs';
+import { checkDatabase } from '../../server/database.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
 import { KEPT_SETS, backUp, backupSettings, bytesForNewSet, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
@@ -165,7 +165,7 @@ test('the check prints when each file was copied and unpacks the database', asyn
   const db = new DatabaseSync(join(directory, DATABASE)); db.exec('PRAGMA user_version=1'); db.close();
   rmSync(join(directory, PACKED)); await packDatabase(directory);
   writeManifest(directory, { set: site.sets()[0], copied: { [PACKED]: site.now, [JOURNAL]: site.now }, privateKey });
-  assert.match(run(directory, HOST).stderr, /Refused: schema_epoch_differs \(the database has 1, this release \d+\)\n$/u, 'Not called damaged');
+  assert.match(run(directory, HOST).stderr, /Refused: database_other_release\n$/u, 'Not called damaged');
 });
 
 test('a journal sent before the database was copied is refused, and the one in the set repeats every deletion', async t => {
@@ -231,8 +231,8 @@ test('a copy is never live, and only the live database is copied', async t => {
   const { set } = await site.run(), taken = join(site.backups, set);
   assert.deepEqual(readdirSync(taken).sort(), [JOURNAL, 'manifest.json', 'manifest.sig', PACKED, 'sent'].sort());
   await opens(taken);
-  assert.throws(() => checkLiveDatabase(join(taken, DATABASE)), { code: 'database_not_live' });
-  checkLiveDatabase(database);
+  assert.throws(() => checkDatabase(join(taken, DATABASE)), { code: 'database_not_live' });
+  checkDatabase(database);
   renameSync(join(taken, DATABASE), copy);
   const states = { database_missing: () => rmSync(database), database_empty: () => writeFileSync(database, ''), database_unreadable: () => writeFileSync(database, 'x'.repeat(200)), database_not_live: () => copyFileSync(copy, database) };
   for (const [code, make] of Object.entries(states)) {

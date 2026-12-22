@@ -36,24 +36,30 @@ The database lies in `state/`, which the API, the runner, the ingest and the bac
 
 A database becomes live in two ways only: [`create-database`](#install-as-root), once for a new installation, or a finished
 [restore](#restore). The file itself says that it is live and which [schema](../../docs/schema.md) it has. Every program
-reads both before it opens the file, and none makes a missing one. `status` prints `live` as `database`, or why the current
-release refuses the file:
-
-| Cause | The file |
-| --- | --- |
-| `database_missing` | is not there |
-| `database_journal_left` | is not there, but its deletion journal is. If this site ever ran, do not create a database and do not remove the journal: restore a backup. Without the journal a backup brings back what people deleted |
-| `database_empty` | has 0 bytes |
-| `database_unreadable` | is a link, no regular file, not readable or no SQLite database |
-| `database_other_release` | has the schema of another release |
-| `database_not_live` | is a backup, or its restore was not finished |
-| `database_has_old_wal` | is a backup with a `-wal` or `-shm` file beside it, which can be that of another database. Only the commands that [prepare one by hand](#when-the-journal-is-lost-everywhere) say this. Move those files aside and keep them: they can hold the last changes of the lost database |
-
-When the file was lost, leave everything in `state/` as it is, because a `-wal` file there can hold the last changes, and
-[restore](#restore) a backup.
+reads both before it opens the file, and none makes a missing one.
 
 Temporary files stay off the root disk: `/tmp` is a small in-memory file system and `/var/tmp`, where SQLite
 writes, is a directory on the volume.
+
+### When the database is lost or refused
+
+Do not restart, create or delete anything first:
+
+- A deleted file stays on the volume while the API or the runner has it open. The last restart deletes it.
+- A `-wal` file in `state/` can hold the last changes of the lost database. Leave everything in `state/` as it is.
+- An empty database in its place has no accounts, and without the deletion journal a backup brings back what people deleted.
+
+`status` prints `live` as `database`, or why the current release refuses the file:
+
+| Cause | The file | What to do |
+| --- | --- | --- |
+| `database_missing` | is not there | On a new host, [`create-database`](#install-as-root). Otherwise [restore](#restore) a backup |
+| `database_journal_left` | is not there, but its deletion journal is | If this site ever ran, do not create a database and do not remove the journal: [restore](#restore) a backup |
+| `database_empty` | has 0 bytes | [Restore](#restore) a backup |
+| `database_unreadable` | is a link, no regular file, no SQLite database, or not the API's | It may be whole, so restore nothing yet. Look with `ls -l`: it belongs to `justup-preview-api:justup-preview-state` with mode 660. Then look whether the volume is mounted |
+| `database_other_release` | has the schema of another release | [Deploy](#deploy) a release with that schema |
+| `database_not_live` | is a backup, or its restore was not finished | [Restore](#restore) a backup; a file put here by hand is never used |
+| `database_has_old_wal` | lies beside the `-wal` or `-shm` file of another database | Move those two files aside and keep them. When a command that [prepares a backup by hand](#when-the-journal-is-lost-everywhere) says it, copy the backup again too |
 
 ## Logs
 
@@ -319,9 +325,26 @@ ssh justup-deploy@<host> restore <set> <set>
 room, all before it stops anything. The restore then checks signature, age and content, repeats the deletions from the
 live journal, ends all sessions and pauses paid access. When the live journal is missing, it takes the newest signed copy
 that covers the set and prints when that was made. A copy older than the database of the set, or one that lacks a deletion
-the present database knows, is refused, and so is a damaged live journal. When anything is refused, the old database runs again. Otherwise it moves to
+the present database knows, is refused, and nothing replaces a live journal. When anything is refused, the old database runs again. Otherwise it moves to
 `backups/replaced-<UTC time>/`, which the backup deletes within seven days. The next backup takes a set of the restored
 database, also when there is one of that day.
+
+A refused restore ends with one of these words:
+
+| Word | Why | What to do |
+| --- | --- | --- |
+| `set_damaged`, `files_differ`, `signature_invalid`, `manifest_missing`, `manifest_version_unknown` | The set is damaged, changed or signed by another host | Restore another set. For the backup of another host, give the `backupPublicKey` of that host |
+| `another_set`, `set_without_database` | The set has another name inside, or no database | Restore another set |
+| `too_old_or_from_the_future` | It is older than the deletions that a journal keeps | Restore a newer set |
+| `database_other_release` | It has the schema of another release | [Deploy](#deploy) a release with that schema, then restore |
+| `journal_missing`, `journal_older_than_database`, `journal_does_not_cover_set` | This host has no journal, and no signed copy of it covers the set | Put the latest copy from the bucket into `backups/journal`, or restore another set |
+| `journal_copy_lacks_known_deletions` | The present database knows a deletion that the copy lacks | Bring a later copy of the journal |
+| `live_journal_damaged` | The journal on this host cannot be read, so every set is refused | Put its latest copy back, or follow [this section](#when-the-journal-is-lost-everywhere) |
+| `live_journal_does_not_cover_set` | The journal on this host is older than the set | Put its latest copy back, or restore an earlier set |
+| `live_journal_of_another_database` | The journal on this host began after the set, or belongs to another installation. It repeats deletions that the set does not know | Restore a set taken after the time that the answer names. Without one, the owner decides what is given up; only then move the journal out of `journal/` as root, keep it, and send the request again |
+
+When the database file is gone while the API or the runner still runs, the first request stops nothing and says so. The same
+request again gives the deleted file up.
 
 Before the services start, the database is compared with Stripe. Handle everything that `billing` lists in the answer as
 [Operate backups](../../server/README.md#operate-backups) says. Without sales the runner has no Stripe key. The restore then
@@ -355,8 +378,8 @@ After losing the host:
    [schema epoch](../../docs/schema.md) of the set, which is the release that wrote it if the epoch has changed since. Do
    steps 1, 2, 5 and 6: do not run `create-database`, and keep `/root/justup-release` for now. Do not deploy yet.
 2. Copy the opened files to the host and restore them with the `backupPublicKey` of the lost host, as root. The extracted
-   release does the work, because none is active, and no service starts. Only this
-   command may replace the journal of another database, and it deletes the two directories once the database is in place:
+   release does the work, because none is active, and no service starts. It is refused when a deletion journal is
+   on the new host already. It deletes the two directories once the database is in place:
 
    ```sh
    ssh root@<host> install -d -m 700 /srv/justup_preview/restore
@@ -514,8 +537,8 @@ sshd -T -C user=justup-deploy,host=localhost,addr=127.0.0.1 |
 systemd must be 254 or newer, which the growing restart delays need, and 13.6 GB must be free for the image. A list of
 allowed users or groups must let `justup-deploy` in, and key login must be on.
 
-1. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the run
-   that built it. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
+1. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the job
+   `Build and verify release` that built it, not of another job of the run. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
    archive as root.
 
    ```sh
@@ -734,7 +757,8 @@ page and what the code reads differ, or when the list names other files than the
 ### Get the release
 
 The `Release build` workflow builds each commit on `main` without any credential and keeps the archive for 30 days.
-Do not build a release on a machine that holds the deployment key: the build runs the code of npm packages.
+Do not build a release on a machine that holds the deployment key: its web build runs the code of npm packages.
+On GitHub only the job `Build the web files` does; the archive is made by the job `Build and verify release`.
 
 ```sh
 gh run list --workflow release-build.yml --event push --branch main --commit <commit>
@@ -743,8 +767,8 @@ gh run download <run-id> --name justup-release --dir <new-directory>
 shasum -a 256 <new-directory>/justup-release.tar.gz
 ```
 
-The run has to be green. The checksum has to be the `archiveSha256` in its summary, and `buildId` there is the build ID
-to deploy. The host checks every file against it.
+The run has to be green. The checksum has to be the `archiveSha256` in the summary of the job `Build and verify release`,
+and `buildId` there is the build ID to deploy. Every job of a run can write a summary, so take it from no other. The host checks every file against it.
 
 GitHub deletes the archive after 30 days and refuses to
 [re-run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) a workflow after

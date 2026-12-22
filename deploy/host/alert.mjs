@@ -43,6 +43,8 @@ export const OPERATOR_EVENTS = {
     todo: 'The API could not empty the log of the database for an hour. The log grows until the volume is full, and it keeps text that readers deleted. With the reason busy another process holds the database open: find it as the host guide describes under "The database log is not emptied". With sqlite_13 the volume is full: make room' },
   database_log_cut: { todo: 'The API has emptied the log of the database again. There is nothing left to do about it', where: 'the log of the API' },
 };
+// For a refused database and a backup that found one, because the first attempts to help can destroy what is left.
+const KEEP = '. Do not restart, create or delete anything. Read "When the database is lost or refused" in the host guide first';
 const IDS_A_MAIL = 50;
 const EMPTY = { problems: {}, restarts: {}, codeMail: { limits: {}, failedAt: null }, events: { cursor: null, waiting: {} }, lookedAt: null, sent: { day: null, count: 0, names: [], held: null } };
 
@@ -142,7 +144,7 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   if (room === null) leave(ROOM); else if (room < 3) found[ROOM] = `is running out: only ${room} earlier ${room === 1 ? 'set' : 'sets'} can stay when the next one is taken`;
   // Only a run that succeeded ends this problem: neither the next attempt nor a restarted host does.
   // Between two attempts it stays as it was, and another failure is a changed problem.
-  if (backup?.failed) found[BACKUP] = `could not make, check or send a backup (${backup.codes.join(', ')})${backup.codes.includes('set_much_smaller') ? '. The new set is less than half as large as the one before. Look whether accounts are missing before the older sets are deleted' : ''}`;
+  if (backup?.failed) found[BACKUP] = `could not make, check or send a backup (${backup.codes.join(', ')})${backup.codes.includes('set_much_smaller') ? '. The new set is less than half as large as the one before. Look whether accounts are missing before the older sets are deleted' : ''}${backup.codes.some(code => code.startsWith('database_')) ? KEEP : ''}`;
   // This also finds a run that waits or hangs. Without the timer there is a problem already.
   else if (units?.[BACKUP_TIMER]?.active === 'active' && now - backup?.finishedAt >= BACKUP_AGE_MS) found[BACKUP] = 'has made no backup for three hours';
   else if (Number.isFinite(backup?.finishedAt) && now - backup.newestSetAt >= SET_AGE_MS) found[BACKUP] = `works, but the newest set that can be restored is from ${minutes(backup.newestSetAt)}`;
@@ -210,7 +212,7 @@ function note(previous, seen, now, logLine) {
 }
 
 const compose = (subject, text) => ({ subject, text: text.slice(0, 8000), id: createHash('sha256').update(`${subject}\n${text}`).digest('hex') });
-const describe = (name, { summary, note = '', since, log }) => `${name} ${summary}.${note}\nFirst seen at ${minutes(since)}.${log ? `\nLog: ${log}` : ''}`;
+const describe = (name, { summary, note = '', since, log }) => `${name} ${summary}${log?.includes('"database_refused"') ? KEEP : ''}.${note}\nFirst seen at ${minutes(since)}.${log ? `\nLog: ${log}` : ''}`;
 
 // The mail that is due, with the state to keep once it was sent, or null. It is made from what is wrong now, so after a
 // time without mail one mail tells it all. At most `maxDaily` mails go out in a UTC day, because sign-in codes go out under

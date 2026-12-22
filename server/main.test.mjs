@@ -12,7 +12,7 @@ import { createApplication, prepareRestoredDatabase, configFromEnv } from './mai
 const INGRESS = { JUSTUP_TRUSTED_INGRESS_SECRET: Buffer.alloc(32, 7).toString('base64url') };
 import { createSpendLedger } from './spend-ledger.mjs';
 import { readJevLimits } from './jev.mjs';
-import { deletionJournalPath } from './deletion-journal.mjs';
+import { deletionJournalPath } from './database.mjs';
 import { createDatabase } from './create-database.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
 

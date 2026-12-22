@@ -9,8 +9,8 @@ import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { DELETION_RETENTION_MS, deletionsToReplay } from '../../server/deletion-journal.mjs';
-import { checkDatabase as checkLiveDatabase, connectDatabase, setLiveMark } from '../../server/database.mjs';
-import { DATABASE, JOURNAL, MANIFEST, PACKED, SIGNATURE, checkDatabase, checkSet, journalIdentity, packDatabase, reading, sync, unpackDatabase, writeManifest } from './backup-set.mjs';
+import { checkDatabase, connectDatabase, setMark } from '../../server/database.mjs';
+import { DATABASE, JOURNAL, MANIFEST, PACKED, SIGNATURE, checkIntegrity, checkSet, journalIdentity, packDatabase, reading, sync, unpackDatabase, writeManifest } from './backup-set.mjs';
 
 const VOLUME = '/srv/justup_preview', BUCKET = 'justup-backups';
 export const KEPT_SETS = 7;
@@ -58,8 +58,8 @@ function copyDatabase({ state, backups, name, clock, privateKey }) {
     const copy = join(directory, DATABASE), at = clock();
     reading(join(state, DATABASE), db => db.prepare('VACUUM INTO ?').run(copy));
     // A copy is not the live database, wherever somebody puts it.
-    const db = connectDatabase(copy, { live: false }); try { setLiveMark(db, false); } finally { db.close(); }
-    reading(copy, checkDatabase);
+    const db = connectDatabase(copy, { state: 'copy' }); try { setMark(db, 0); } finally { db.close(); }
+    reading(copy, checkIntegrity);
     await packDatabase(directory);
     sync(join(directory, PACKED));
     writeManifest(directory, { set: name, copied: { [PACKED]: at }, privateKey });
@@ -141,7 +141,7 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
   };
   // Copies of anything else than the live database would stand beside the good ones, and outlast them.
   let live = true;
-  try { checkLiveDatabase(join(state, DATABASE)); } catch (error) { live = false; failures.push(error); }
+  try { checkDatabase(join(state, DATABASE)); } catch (error) { live = false; failures.push(error); }
   await attempt('backup_expiry_failed', () => expire({ volume, now }));
   if (!live) return finish();
   let remote = null, privateKey = null;

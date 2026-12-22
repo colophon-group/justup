@@ -1,13 +1,13 @@
 // Compose the Justup API. Direct execution requires explicit isolated storage
 // and build configuration; import createApplication to add reviewed feature services.
 import { createServer } from 'node:http';
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { isIPv4 } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openStore } from './store.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
-import { connectDatabase, reportRefusal, setLiveMark } from './database.mjs';
+import { LIVE_MARK, PREPARING_MARK, connectDatabase, reportRefusal, setMark, deletionJournalPath } from './database.mjs';
 import { createDatabase } from './create-database.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
@@ -19,7 +19,7 @@ import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
 import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
 import { assertRestoredBillingSettled } from './restored-billing.mjs';
-import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
+import { deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createSignInCodes } from './sign-in-codes.mjs';
 import { expireRestoredVisitors } from './visitor.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
@@ -118,15 +118,19 @@ export async function createConfiguredApplication({ config = {}, ...options } = 
 }
 // Makes a restored backup safe to serve: repeats the deletions made since it was
 // taken, revokes sessions and visitors, pauses paid access until the provider
-// confirms it, and clears short-lived private rows. The copy is not live from the
-// first write to the last, so one that was cut off cannot start.
+// confirms it, and clears short-lived private rows. The first write marks the copy as
+// being prepared and the last as live, so one that was cut off neither starts nor is prepared again.
 export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.now } = {}) {
   if (typeof dbPath !== 'string' || dbPath === ':memory:') throw new Error('Use an existing restored application database file.');
-  const copy = connectDatabase(dbPath, { live: false });
-  try { setLiveMark(copy, false); } finally { copy.close(); }
-  const store = openStore(dbPath, { state: 'copy' });
+  const copy = connectDatabase(dbPath, { state: 'copy' });
+  let deletions, lastEntryAt;
   try {
-    const { deletions, lastEntryAt } = deletionsToReplay({ db: store.db, path: journalPath });
+    // Before the first write, so that a backup refused for its journal can be prepared later.
+    ({ deletions, lastEntryAt } = deletionsToReplay({ db: copy, path: journalPath }));
+    setMark(copy, PREPARING_MARK);
+  } finally { copy.close(); }
+  const store = openStore(dbPath, { state: 'preparing' });
+  try {
     const { createApiServices } = await import('./composition.mjs');
     // The live account's subscription was ended before its deletion was recorded.
     const { services, auth } = await composeServices({ store, config: { dbPath }, now, serviceFactories: [createApiServices],
@@ -143,7 +147,7 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     // A halt inside the backup must not hide that.
     const ledger = createSpendLedger({ db: store.db });
     for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database', { replace: true });
-    setLiveMark(store.db, true);
+    setMark(store.db, LIVE_MARK);
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
       spendHalted: [...PAID_PROVIDERS] };
   } finally { store.close(); }
@@ -168,6 +172,10 @@ export function configFromEnv(env = process.env) {
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),
   }, { secretRequired: true }));
 }
+const sameFile = (one, other) => {
+  const [a, b] = [one, other].map(path => statSync(path, { throwIfNoEntry: false }));
+  return Boolean(a && b) && a.dev === b.dev && a.ino === b.ino;
+};
 async function command(args) {
   const [name, file] = args, { dbPath, sharedState, deletionJournalPath: path } = storageFromEnv(process.env);
   if (args.length) process.umask(sharedState ? 0o007 : 0o077);
@@ -178,7 +186,7 @@ async function command(args) {
     console.log(JSON.stringify({ database: 'created', schemaVersion: SCHEMA_VERSION }));
   } else if (name === '--prepare-restored-db' && args.length === 2) {
     const restored = resolve(file);
-    if (restored === resolve(dbPath)) throw new Error('Use a separate restored application database file.');
+    if (restored === resolve(dbPath) || sameFile(restored, dbPath)) throw new Error('Use a separate restored application database file.');
     console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(dbPath, { path, sharedState }) })));
   } else if (name === '--new-deletion-journal' && args.length === 1) {
     // It also runs on a backup before its preparation, and leaves the live mark as it is.

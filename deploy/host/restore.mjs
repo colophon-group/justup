@@ -3,23 +3,20 @@
 // leaves in `ready/` in place.
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { deletionsToReplay } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { DATABASE, JOURNAL, PACKED, journalIdentity, readManifest, reading, unpackDatabase } from './backup-set.mjs';
 
 const refuse = code => { throw Object.assign(new Error('The backup cannot be restored.'), { code }); };
 // A set of another release is not damaged.
-const unpack = set => unpackDatabase(set).catch(({ code }) => refuse(code === 'schema_epoch_differs' ? code : 'set_damaged'));
-const covers = (path, journal) => { try { reading(path, db => deletionsToReplay({ db, path: journal })); return true; } catch { return false; } };
+const unpack = set => unpackDatabase(set).catch(({ code }) => refuse(code === 'database_other_release' ? code : 'set_damaged'));
+// Why the journal does not cover the database, or null when it does.
+function gap(path, journal) { try { reading(path, db => deletionsToReplay({ db, path: journal })); return null; } catch (error) { return error; } }
+const covers = (path, journal) => gap(path, journal) === null;
 
-// The identity of the live database's journal, or null when the database is missing or does not open.
-function liveIdentity(path) {
-  // SQLite would delete the log that lies beside an empty file.
-  if (!lstatSync(path, { throwIfNoEntry: false })?.size) return null;
-  // Closing the last connection also moves the end of its log into the file.
-  try { const db = new DatabaseSync(path); try { db.prepare('SELECT count(*) FROM sqlite_schema').get(); } finally { db.close(); } return journalIdentity(path); } catch { return null; }
-}
+// The identity of the present database's journal, or null when that cannot be read. A file that lies beside the log of another
+// database is not opened, because SQLite would write that log into it.
+function presentIdentity(path) { try { return journalIdentity(path); } catch { return null; } }
 
 // The identity in the first line of a journal, or null when that line cannot be read.
 function identityOf(journal) {
@@ -38,7 +35,7 @@ export const soldIn = path => reading(path, db => ['justup_billing_accounts WHER
 export async function findStripe({ state, work, name, publicKey, now = Date.now() }) {
   const set = join(work, 'set'), database = join(set, DATABASE), present = join(state, DATABASE), manifest = readManifest(set, { publicKey, now });
   if (name !== 'opened' && manifest.set !== name) refuse('another_set');
-  if (!manifest.copied[PACKED]) refuse('database_missing');
+  if (!manifest.copied[PACKED]) refuse('set_without_database');
   await unpack(set);
   try {
     if (soldIn(database)) return 'found';
@@ -49,20 +46,21 @@ export async function findStripe({ state, work, name, publicKey, now = Date.now(
 // `live` is the live journal. `name` is the set's name, or 'opened' for one that root brought from another host. `publicKey` is that of the host that
 // took it. `work` holds `set/` and, if there is one, the latest signed journal in `journal/`.
 export async function restore({ state, live, work, name, publicKey, now = Date.now() }) {
-  const set = join(work, 'set'), latest = join(work, 'journal'), ready = join(work, 'ready'), opened = name === 'opened';
+  const set = join(work, 'set'), latest = join(work, 'journal'), ready = join(work, 'ready');
   const manifest = readManifest(set, { publicKey, now });
-  if (!opened && manifest.set !== name) refuse('another_set');
-  if (!manifest.copied[PACKED]) refuse('database_missing');
+  if (name !== 'opened' && manifest.set !== name) refuse('another_set');
+  if (!manifest.copied[PACKED]) refuse('set_without_database');
   await unpack(set);
-  const database = join(set, DATABASE), wanted = journalIdentity(database), present = liveIdentity(join(state, DATABASE));
+  const database = join(set, DATABASE), wanted = journalIdentity(database);
 
-  // The live journal knows every deletion, also when its database is damaged or gone. A copy counts only when there is no
-  // live journal, or when root brings the backup to a host whose own journal is that of another database, such as the
-  // empty one of a new host. A host that cannot say whose journal it has gets no copy.
-  const alive = Boolean(lstatSync(live, { throwIfNoEntry: false })), known = [alive ? identityOf(live) : null, present].filter(id => id !== null);
-  if (alive && opened && !known.length) refuse('live_journal_unreadable');
+  // The live journal knows every deletion, also when its database is damaged or gone, so nothing replaces it. A copy counts only
+  // when there is none.
   let journal = live, copiedAt = null;
-  if (!alive || opened && !known.includes(wanted)) {
+  if (lstatSync(live, { throwIfNoEntry: false })) {
+    const error = gap(database, live), owner = identityOf(live);
+    if (error?.code === 'deletion_journal_damaged' || error && owner === null) refuse('live_journal_damaged');
+    if (error) refuse(owner === wanted ? 'live_journal_does_not_cover_set' : 'live_journal_of_another_database');
+  } else {
     const copies = [];
     if (existsSync(latest)) copies.push([join(latest, JOURNAL), readManifest(latest, { publicKey, now }).copied[JOURNAL]]);
     if (manifest.copied[JOURNAL]) copies.push([join(set, JOURNAL), manifest.copied[JOURNAL]]);
@@ -70,9 +68,9 @@ export async function restore({ state, live, work, name, publicKey, now = Date.n
     const later = copies.filter(([, at]) => at >= manifest.copied[PACKED]), usable = later.filter(([path]) => covers(database, path)).sort(([, a], [, b]) => b - a)[0];
     if (!usable) refuse(later.length ? 'journal_does_not_cover_set' : copies.length ? 'journal_older_than_database' : 'journal_missing');
     // The present database may know a deletion that the copy lacks; the restore would bring that record back.
-    if (present === wanted && !covers(join(state, DATABASE), usable[0])) refuse('journal_copy_lacks_known_deletions');
+    if (presentIdentity(join(state, DATABASE)) === wanted && !covers(join(state, DATABASE), usable[0])) refuse('journal_copy_lacks_known_deletions');
     [journal, copiedAt] = usable;
-  } else if (!covers(database, live)) refuse('journal_does_not_cover_set');
+  }
 
   const result = await prepareRestoredDatabase({ dbPath: database, journalPath: journal, now: () => now });
   mkdirSync(ready, { mode: 0o700 });

@@ -143,21 +143,21 @@ export const largeDrop = (withdrawn, listed, accepted) => largeShare(withdrawn -
 const DROP_STAGES = ['swept_jobs', 'swept_descriptions', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_withdrawn']
   .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join('');
 
-// Opens the live database, or one in memory. `state` names the two exceptions: 'copy' takes a file
-// that is not live, for the commands that prepare a backup, and 'new' is createDatabase's empty file.
+// Opens the live database, or one in memory. The commands that work on a backup name another
+// `state` of checkDatabase, and createDatabase names 'new' for its empty file.
 export function openStore(path = ':memory:', { sharedState = false, state = 'live' } = {}) {
   const mode = sharedState ? 0o660 : 0o600;
   const sidecars = [`${path}-wal`, `${path}-shm`];
-  const file = path !== ':memory:', existing = file && state !== 'new', live = state === 'live';
+  const file = path !== ':memory:', existing = file && state !== 'new';
   if (file) {
     // First, so that a refused file keeps its mode and its folder.
-    if (existing) checkDatabase(path, { live });
+    if (existing) checkDatabase(path, { state });
     const directory = lstatSync(dirname(resolve(path)));
     if (!directory.isDirectory() || directory.isSymbolicLink()
         || (sharedState && ((directory.mode & 0o7777) !== 0o2770 || process.umask() !== 0o007))) throw new Error('Shared application storage requires a setgid 02770 directory and umask 0007.');
     for (const name of [path, ...sidecars]) applyStorageMode(name, mode, true);
   }
-  const db = existing ? connectDatabase(path, { live }) : newDatabase(path);
+  const db = existing ? connectDatabase(path, { state }) : newDatabase(path);
   try {
     if (file) applyStorageMode(path, mode);
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
