@@ -423,6 +423,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 #positions > h2 { margin: -.025em 0 calc(18px - .025em); font: 900 35px/var(--display-caps-leading) var(--display); letter-spacing: -.3px; }
 #positions p { font-size: 12px; line-height: 1.7; }
 .position-rows { margin-bottom: 18px; border-bottom: 1px solid var(--rule); }
+.report-loading { margin: 35px 0; font-size: 12px; }
 .report-record { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 34px; margin-top: 24px; padding: 27px 0 40px; border-top: 3px solid var(--ink); }
 .report-record .eyebrow { font-size: 9px; }
 .report-record h2 { margin: calc(11px - .025em) 0 calc(12px - .025em); font: 900 32px/var(--display-caps-leading) var(--display); }

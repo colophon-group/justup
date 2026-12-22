@@ -143,7 +143,7 @@ export const messages = {
   ],
 "Your language preference changed elsewhere. Review your saved choice and try again.": ["Deine Spracheinstellung wurde anderswo geändert. Prüfe deine gespeicherte Auswahl und versuche es erneut.", "Votre préférence de langue a changé ailleurs. Vérifiez votre choix enregistré et réessayez.", "La preferenza di lingua è cambiata altrove. Controlla la scelta salvata e riprova.", "Tu preferencia de idioma cambió en otro lugar. Revisa tu elección guardada e inténtalo de nuevo."],
   "More companies ↗": [
-    "Weitere Firmen ↗",
+    "Weitere Unternehmen ↗",
     "Plus d’entreprises ↗",
     "Altre aziende ↗",
     "Más empresas ↗"
@@ -154,20 +154,14 @@ export const messages = {
     "Ricarica il catalogo",
     "Recargar el catálogo"
   ],
-  "Reload directory ↗": [
-    "Verzeichnis neu laden ↗",
-    "Recharger le répertoire ↗",
-    "Ricarica il catalogo ↗",
-    "Recargar el catálogo ↗"
-  ],
   "The company directory changed. Reload the directory to continue.": [
-    "Das Firmenverzeichnis hat sich geändert. Lade es neu, um fortzufahren.",
+    "Das Unternehmensverzeichnis hat sich geändert. Lade es neu, um fortzufahren.",
     "Le répertoire des entreprises a changé. Rechargez-le pour continuer.",
     "Il catalogo delle aziende è cambiato. Ricaricalo per continuare.",
     "El catálogo de empresas ha cambiado. Recárgalo para continuar."
   ],
   "The company directory could not be verified. Please try again shortly.": [
-    "Das Firmenverzeichnis konnte nicht überprüft werden. Versuche es in Kürze erneut.",
+    "Das Unternehmensverzeichnis konnte nicht überprüft werden. Versuche es in Kürze erneut.",
     "Le répertoire des entreprises n’a pas pu être vérifié. Réessayez dans un instant.",
     "Non è stato possibile verificare il catalogo delle aziende. Riprova tra poco.",
     "No se pudo verificar el catálogo de empresas. Inténtalo de nuevo en unos instantes."
@@ -192,7 +186,7 @@ export const messages = {
     "Cobertura no disponible temporalmente"
   ],
   "Find fresh jobs first observed in the last 14 days. Original employer sources, no paid placement, and transparent company coverage.": [
-    "Finde aktuelle Stellen, die wir in den letzten 14 Tagen erstmals gesehen haben. Originalquellen der Arbeitgeber, keine bezahlte Platzierung und transparente Firmenabdeckung.",
+    "Finde aktuelle Stellen, die wir in den letzten 14 Tagen erstmals gesehen haben. Originalquellen der Arbeitgeber, keine bezahlte Platzierung und transparente Abdeckung der Unternehmen.",
     "Trouvez des offres repérées pour la première fois dans les 14 derniers jours. Sources employeurs originales, aucun placement payant et couverture transparente des entreprises.",
     "Trova offerte rilevate per la prima volta negli ultimi 14 giorni. Fonti originali dei datori di lavoro, nessun posizionamento a pagamento e copertura trasparente delle aziende.",
     "Encuentra ofertas vistas por primera vez en los últimos 14 días. Fuentes originales de las empresas, sin posiciones de pago y con cobertura transparente."
@@ -514,7 +508,7 @@ export const messages = {
     "El servicio ha devuelto una versión confirmada inesperada."
   ],
   "The company check returned an unexpected result. Please try another lead.": [
-    "Die Firmenprüfung ergab ein unerwartetes Ergebnis. Versuche einen anderen Hinweis.",
+    "Die Prüfung des Unternehmens ergab ein unerwartetes Ergebnis. Versuche einen anderen Hinweis.",
     "La vérification de l’entreprise a renvoyé un résultat inattendu. Essayez une autre piste.",
     "La verifica dell’azienda ha restituito un risultato inatteso. Prova un’altra segnalazione.",
     "La comprobación de la empresa ha devuelto un resultado inesperado. Prueba otra pista."
@@ -1810,37 +1804,37 @@ export const messages = {
     "Fuentes:"
   ],
   "Sign in to request a company. Your lead stays here.": [
-    "Melde dich an, um eine Firma vorzuschlagen. Dein Hinweis bleibt hier.",
+    "Melde dich an, um ein Unternehmen vorzuschlagen. Dein Hinweis bleibt hier.",
     "Connectez-vous pour proposer une entreprise. Votre piste reste ici.",
     "Accedi per proporre un’azienda. La tua segnalazione resta qui.",
     "Inicia sesión para solicitar una empresa. Tu pista se queda aquí."
   ],
   "Which company did you mean?": [
-    "Welche Firma meinst du?",
+    "Welches Unternehmen meinst du?",
     "De quelle entreprise s’agit-il ?",
     "Quale azienda intendevi?",
     "¿A qué empresa te refieres?"
   ],
   "Company research has reached today’s limit. Try again after 00:00 UTC.": [
-    "Die Firmenrecherche hat ihr Tageslimit erreicht. Versuche es nach 00:00 UTC erneut.",
+    "Die Unternehmensrecherche hat ihr Tageslimit erreicht. Versuche es nach 00:00 UTC erneut.",
     "La recherche d’entreprises a atteint sa limite du jour. Réessayez après 00 h 00 UTC.",
     "La ricerca delle aziende ha raggiunto il limite di oggi. Riprova dopo le 00:00 UTC.",
     "La búsqueda de empresas ha alcanzado el límite de hoy. Vuelve a intentarlo después de las 00:00 UTC."
   ],
   "Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.": [
-    "Die Firmenrecherche hat das Limit von Justup für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut; jeden Tag um 00:00 UTC wird wieder Spielraum frei.",
+    "Die Unternehmensrecherche hat das Limit von Justup für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut; jeden Tag um 00:00 UTC wird wieder Spielraum frei.",
     "La recherche d’entreprises a atteint la limite de Justup pour les 32 derniers jours. Réessayez dans quelques jours ; de la marge se libère chaque jour à 00 h 00 UTC.",
     "La ricerca delle aziende ha raggiunto il limite di Justup per gli ultimi 32 giorni. Riprova tra qualche giorno: ogni giorno alle 00:00 UTC si libera nuovo margine.",
     "La búsqueda de empresas ha alcanzado el límite de Justup para los últimos 32 días. Vuelve a intentarlo en unos días; cada día a las 00:00 UTC se libera margen."
   ],
   "We couldn’t confidently identify this company. Try its website or full name.": [
-    "Wir konnten diese Firma nicht eindeutig identifizieren. Versuche es mit ihrer Website oder dem vollständigen Namen.",
+    "Wir konnten dieses Unternehmen nicht eindeutig identifizieren. Versuche es mit seiner Website oder dem vollständigen Namen.",
     "Nous n’avons pas pu identifier cette entreprise avec certitude. Essayez son site ou son nom complet.",
     "Non siamo riusciti a identificare l’azienda con certezza. Prova il sito o il nome completo.",
     "No pudimos identificar esta empresa con seguridad. Prueba con su web o nombre completo."
   ],
   "Your company request is recorded. Career-page collection is not confirmed.": [
-    "Dein Firmenwunsch ist erfasst. Die Erfassung der Karriereseite ist nicht bestätigt.",
+    "Deine Unternehmensanfrage ist erfasst. Die Erfassung der Karriereseite ist nicht bestätigt.",
     "Votre demande est enregistrée. La collecte de la page carrière n’est pas confirmée.",
     "La tua richiesta è registrata. La raccolta della pagina carriere non è confermata.",
     "Tu solicitud está registrada. La recopilación de la página de empleo no está confirmada."
@@ -1863,8 +1857,8 @@ export const messages = {
     "In monitoraggio",
     "En seguimiento"
   ],
-  "Your company requests": ["Deine Firmenanfragen", "Vos demandes d’entreprise", "Le tue richieste di aziende", "Tus solicitudes de empresas"],
-  "Refresh company requests": ["Firmenanfragen aktualisieren", "Actualiser les demandes d’entreprise", "Aggiorna le richieste di aziende", "Actualizar solicitudes de empresas"],
+  "Your company requests": ["Deine Unternehmensanfragen", "Vos demandes d’entreprise", "Le tue richieste di aziende", "Tus solicitudes de empresas"],
+  "Refresh company requests": ["Unternehmensanfragen aktualisieren", "Actualiser les demandes d’entreprise", "Aggiorna le richieste di aziende", "Actualizar solicitudes de empresas"],
   "In the company catalogue": ["Im Unternehmenskatalog", "Dans le catalogue des entreprises", "Nel catalogo delle aziende", "En el catálogo de empresas"],
   "Monitoring confirmed": ["Überwachung bestätigt", "Suivi confirmé", "Monitoraggio confermato", "Seguimiento confirmado"],
   "Monitoring setup pending": ["Einrichtung der Überwachung ausstehend", "Configuration du suivi en attente", "Configurazione del monitoraggio in attesa", "Configuración del seguimiento pendiente"],
@@ -2119,7 +2113,8 @@ export const messages = {
   "Sign in to request priority for this company.": ["Melde dich an, um Priorität für dieses Unternehmen anzufragen.", "Connectez-vous pour demander la priorité pour cette entreprise.", "Accedi per chiedere la priorità per questa azienda.", "Entra para solicitar prioridad para esta empresa."],
   "Plus priority": ["Plus-Priorität", "Priorité Plus", "Priorità Plus", "Prioridad Plus"],
   "Standard request": ["Standardanfrage", "Demande standard", "Richiesta standard", "Solicitud estándar"],
-  "Requested {date}": ["Angefragt {date}", "Demandées {date}", "Richiesta il {date}", "Solicitadas {date}"],
+  "Requested {date}": ["Angefragt am {date}", "Demandée le {date}", "Richiesta il {date}", "Solicitada el {date}"],
+  "Active free or paid access is required for company priority.": ["Priorität für Unternehmen gibt es nur mit aktivem kostenlosem oder bezahltem Zugang.", "La priorité pour une entreprise nécessite un accès gratuit ou payant actif.", "La priorità per un’azienda richiede un accesso gratuito o a pagamento attivo.", "La prioridad para una empresa requiere un acceso gratuito o de pago activo."],
   "Your companies start here.": ["Deine Unternehmen beginnen hier.", "Vos entreprises commencent ici.", "Le tue aziende iniziano qui.", "Tus empresas empiezan aquí."],
   "Follow companies to find them here.": ["Folge Unternehmen, um sie hier zu finden.", "Suivez des entreprises pour les retrouver ici.", "Segui le aziende per trovarle qui.", "Sigue empresas para encontrarlas aquí."],
   "No followed companies match.": ["Keine gefolgten Unternehmen passen.", "Aucune entreprise suivie ne correspond.", "Nessuna azienda seguita corrisponde.", "Ninguna empresa seguida coincide."],
