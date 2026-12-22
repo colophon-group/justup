@@ -451,7 +451,7 @@ test('a match accepted above a reader below the snapshot comes by paging once ch
   fixture.checkJobs(fixture.jobs, 'matching'); fixture.snapshot({ items: known.slice(0, 2) });
   await page.waitForTimeout(500); await expect(page.locator('[data-job="job-4"]')).toHaveCount(0);
   fixture.checkJobs(fixture.jobs, 'complete'); fixture.snapshot({ items: known.slice(0, 2) });
-  await reveal(page, 15); await expect(page.locator('[data-job="job-4"]')).toHaveCount(1);
+  await reveal(page, fixture.jobs.length); await expect(page.locator('[data-job="job-4"]')).toHaveCount(1);
   await expect(page.locator('.is-new')).toHaveCount(0);
 });
 test('a manual check shows new rows after the stream was lost', async ({ page }) => {
