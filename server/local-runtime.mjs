@@ -9,14 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { createConfiguredApplication } from './main.mjs';
 import { composeRunnerDependencies } from './runner-adapter.mjs';
 import { createRunner } from './runner.mjs';
-import { createConsoleMailClient } from './local-providers.mjs';
+import { createConsoleMailClient, localDescription } from './local-providers.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
 import { createFakeCompanyResearch } from './harness-fake.mjs';
 import { readModelLimits } from './anthropic.mjs';
 import { describeNotices, noticePath } from './policy-proof.mjs';
 import { DAY_MS } from './store.mjs';
 import { readJevLimits } from './jev.mjs';
-import { createFakeJevClient } from './jev-fake.mjs';
+import { createFakeJevClient, fakeDescriptions } from './jev-fake.mjs';
 
 export const LOCAL_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 // A second checkout can run beside the first on its own two ports.
@@ -94,7 +94,7 @@ export async function openLocalRunner(config, { log = line => console.log(line) 
   // (server/jev-fake.mjs) the AI filter, all under the default spend limits.
   const deps = await composeRunnerDependencies({ config: config.runner, jevLimits: readJevLimits({}), modelLimits: readModelLimits({}),
     modelClient: ({ ledger }) => createFakeModelClient({ ledger }), companyResearch: ({ ledger }) => createFakeCompanyResearch({ ledger }),
-    jevClient: ({ ledger }) => createFakeJevClient({ ledger }), mailClient: createConsoleMailClient({ write: log }) });
+    jevClient: ({ ledger }) => createFakeJevClient({ ledger }), descriptions: fakeDescriptions(localDescription), mailClient: createConsoleMailClient({ write: log }) });
   return { deps, runner: createRunner({ ...deps, pollMs: 250 }) };
 }
 
