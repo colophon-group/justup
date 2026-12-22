@@ -6,12 +6,20 @@ import {problem} from './store.mjs';
 
 export const RENEWAL_KINDS=['cancel_renewal','resume_renewal'];
 
-/** The change the account is waiting for. The same request again gets it; the opposite one has to wait for it. */
+/**
+ * The change the account is waiting for. The same request again gets it. A resume has to wait for a cancellation, but a
+ * cancellation waits for nothing: it is queued behind the resume, which `resumeReplaced` stops if it has not been sent.
+ */
 export function renewalUnderWay(db,owner,kind) {
-  const operation=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind IN ('cancel_renewal','resume_renewal') AND status IN ('pending','running')").get(owner);
+  const operation=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind IN ('cancel_renewal','resume_renewal') AND status IN ('pending','running') ORDER BY rowid DESC").get(owner);
+  if(operation?.kind==='resume_renewal'&&kind==='cancel_renewal')return null;
   if(operation&&operation.kind!==kind)throw problem('billing_pending',409);
   return operation??null;
 }
+
+/** The reader has cancelled since asking for this resume. */
+export const resumeReplaced=(db,operation)=>Boolean(db.prepare(`SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind='cancel_renewal'
+  AND rowid>(SELECT rowid FROM justup_billing_operations WHERE id=?)`).get(operation.account_id,operation.id));
 
 /** The subscription has ended, or ends with the period that is paid or being billed. */
 export const renewalCancelled=subscription=>!stripeSubscriptionLive(subscription)||subscription.status==='active'&&stripeRenewalStopped(subscription);

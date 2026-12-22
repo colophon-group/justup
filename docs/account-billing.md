@@ -87,8 +87,10 @@ cancelled period is still being billed, `access.kind` stays `paid`. A plan canno
 | Resume | A charge was refunded or disputed so that the renewal has to stop | Refused: `billing_renewal_refused` |
 
 A request for a state the subscription already has changes nothing and succeeds. While one change is under way, the same
-request from any device gets its operation, and the opposite one is answered `billing_pending`. When Stripe's answer to a change is
-lost, the queue reads the subscription to see whether it arrived.
+request from any device gets its operation, and a resume during a cancellation is answered `billing_pending`. A
+cancellation is accepted during a resume and runs after it; a resume that has not been sent to Stripe by then is not
+sent and fails with `billing_renewal_replaced`. When Stripe's answer to a change is lost, the queue reads the
+subscription to see whether it arrived.
 
 An accepted cancellation holds until Stripe has it. If the operation fails, `access.cancelling` is true, and every later check
 of the account tries again, also after the billing configuration has changed, on the schedule for [failed checks](#when-the-state-is-checked), until the renewal has stopped, the

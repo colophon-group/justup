@@ -395,6 +395,20 @@ for (const width of [1411, 390]) {
       release();
     });
 
+    test('a cancellation that was taken back in another tab is no longer shown here', async ({ page }) => {
+      let current = account(access.plus);
+      const { membership } = await openMembership(page, () => current, {
+        'POST /account/billing/cancel-renewal': () => { current = account(plusCancelled); return { status: 202, body: operation('7d8e9f0a-1b2c-4d3e-8f4a-6b7c8d9e0f1a', 'ready', { kind: 'cancel_renewal' }) }; },
+      });
+      await membership.locator('#membership-renewal').click();
+      await page.locator('#confirm-cancel-plan').click();
+      await expect(membership.locator('#membership-status')).toHaveText('Renewal cancelled. Your current access stays open.');
+      current = account({ ...access.plus, renewalStopped: false });
+      await comeBack(page);
+      await expect(membership.locator('#membership-renewal')).toHaveText('Cancel renewal');
+      await expect(membership.locator('#membership-status')).toHaveText('');
+    });
+
     test('opening Checkout goes on with the same key when the session is read again meanwhile', async ({ page }) => {
       await page.route('https://checkout.stripe.com/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Checkout</title>' }));
       const id = '4a5b6c7d-8e9f-4a0b-8c2d-3e4f5a6b7c8d', keys = [];

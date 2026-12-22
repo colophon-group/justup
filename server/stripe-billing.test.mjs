@@ -1171,6 +1171,22 @@ test('two devices share one change, and the opposite one waits for it',async t=>
   assert.equal((await f.change('resume')).status,'ready');assert.equal(f.access().kind,'paid');
 });
 
+test('a cancellation replaces a resume that Stripe does not have yet, also above the limit of changes',async t=>{
+  const f=await changing(t);await f.change('cancel');const resumed=f.press('resume'),cancelled=f.press('cancel');assert.notEqual(cancelled.id,resumed.id);
+  assert.throws(()=>f.press('resume'),{code:'billing_pending',status:409});await f.settle();
+  assert.equal(f.read(resumed).error.code,'billing_renewal_replaced');assert.equal(f.read(cancelled).status,'ready');
+  assert.equal(f.renewals(),1);assert.equal(f.access().kind,'cancelled');assert.equal('cancelling' in f.access(),false);
+  f.advance(3_600_000);for(let index=0;index<8;index++)await f.change(index%2?'cancel':'resume');
+  await f.change('cancel');f.advance(1);f.press('resume');f.press('cancel');await f.settle();f.advance(60_000);await f.settle();
+  assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.access().kind,'cancelled');
+});
+
+test('a cancellation pressed while Stripe is being asked to resume is carried out after it',async t=>{
+  const hooks={},f=await changing(t,{hooks});await f.change('cancel');let cancelled;
+  hooks.renewal=renews=>{if(renews)cancelled??=f.press('cancel');};await f.change('resume');
+  assert.equal(f.read(cancelled).status,'ready');assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.access().kind,'cancelled');
+});
+
 test('signing out after the press does not lose the cancellation',async t=>{
   const f=await changing(t);f.press('cancel');f.app.store.db.prepare('DELETE FROM auth_sessions').run();await f.settle();
   assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.access().kind,'cancelled');

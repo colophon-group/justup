@@ -171,12 +171,14 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   async function changeRenewal(change: RenewalChange, requestKey: string = crypto.randomUUID()) {
     const signal = begin();
     setConfirming(false); setBusy('renewal'); setStatus('');
-    let result = '';
+    // `replaced`: the reader has cancelled elsewhere since; the access read below shows it.
+    let result = '', replaced = false;
     try {
       const operation = await finished(await client.changeRenewal(change, requestKey, signal), signal);
       if (operation.error?.code === 'billing_reconcile_required') { await checkPayment(); return; }
+      replaced = operation.error?.code === 'billing_renewal_replaced';
       const refusal = renewalRefusals[operation.error?.code ?? ''];
-      if (operation.status !== 'ready') throw refusal ? new Error(refusal) : operationError(operation);
+      if (operation.status !== 'ready' && !replaced) throw refusal ? new Error(refusal) : operationError(operation);
     } catch (error) {
       if (dropped(error, signal, () => changeRenewal(change, requestKey))) return;
       result = pageError(error);
@@ -184,7 +186,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
     focusNext.current = document.activeElement === renewalButton.current;
     // Also after a failure: Stripe may have made the change although the answer was lost.
     await onSessionRefresh();
-    if (!signal.aborted) { setStatus(result); setChanged(result ? null : change); setBusy(null); }
+    if (!signal.aborted) { setStatus(result); setChanged(result || replaced ? null : change); setBusy(null); }
   }
   async function activate() {
     if (busy) return;
@@ -205,8 +207,13 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const box = view.box, current = membershipPlans.find(option => option.plan === view.current);
   // Said instead of the error of the attempt: the reader's cancellation stands, and the server repeats it.
   const cancelling = busy === null && session?.access.cancelling === true;
-  const shownStatus = cancelling ? t('Your cancellation is not confirmed yet. We keep trying until it is.') : changed === 'resume' ? t('Renewal resumed.')
-    : changed === 'cancel' ? t(session && accountPlan(session.access) === 'plus' ? 'Renewal cancelled. Your current access stays open.' : 'Subscription ended. You won’t be charged again.') : notice(status) || (unconfirmed ? t('We couldn’t check yet whether a payment was made. This page keeps trying.') : '');
+  // What this tab did last is shown only while the access agrees: another tab may have changed the renewal since.
+  const stopped = session?.access.renewalStopped === true, subscribed = session?.access.subscribed === true;
+  const done = changed === 'resume' && subscribed && !stopped ? t('Renewal resumed.')
+    : changed === 'cancel' && stopped ? t('Renewal cancelled. Your current access stays open.')
+      : changed === 'cancel' && session?.user && !subscribed ? t('Subscription ended. You won’t be charged again.') : '';
+  const shownStatus = cancelling ? t('Your cancellation is not confirmed yet. We keep trying until it is.')
+    : done || notice(status) || (unconfirmed ? t('We couldn’t check yet whether a payment was made. This page keeps trying.') : '');
   return <section id="membership-page" className="page">
     <a className="back" href={pageHref('jobs', locale)} onClick={onSettings}>{t('← Settings')}</a>
     <div className="section-heading"><h1>{t(view.heading)}</h1><span className="eyebrow">{t('Justup Plus')}</span></div>

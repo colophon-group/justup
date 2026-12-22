@@ -6,7 +6,7 @@ import {createStripeTestClient,verifyStripeWebhook,STRIPE_API_VERSION,STRIPE_TES
 import {stripeEventReference,stripeOffer,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,stripeHostedUrl,
   STRIPE_GIVE_UP_MS,stripeSettledPeriod,stripeRenewalStopped,stripeRequiredStop,stripeSubscriptionLive,stripeEntitlementSnapshot,stripeTerminationReady} from './stripe-billing-protocol.mjs';
 import {createEntitlements} from './entitlements.mjs';
-import {RENEWAL_KINDS,changeRenewal,renewalCancelled,renewalUnderWay} from './stripe-renewal.mjs';
+import {RENEWAL_KINDS,changeRenewal,renewalCancelled,renewalUnderWay,resumeReplaced} from './stripe-renewal.mjs';
 import {noDeletionJournal} from './deletion-journal.mjs';
 import {problem,transaction} from './store.mjs';
 
@@ -702,7 +702,8 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
       const stop=stripeRequiredStop({subscription,settledPeriods:settled,earlierDispute,now:now()}),options=providerOptions(operation,signal,'stop');
       if(stop==='now')subscription=await client.cancelSubscription(subscriptionId,options);
       if(stop==='at_period_end')subscription=await client.setRenewal(subscriptionId,false,options);
-      if(operation.kind==='resume_renewal')({subscription,refused}=await changeRenewal({client,change:operation.kind,operationId:operation.id,subscription,settledPeriods:settled,earlierDispute,now:now(),signal}));
+      if(operation.kind==='resume_renewal'&&resumeReplaced(db,operation))refused='billing_renewal_replaced';
+      else if(operation.kind==='resume_renewal')({subscription,refused}=await changeRenewal({client,change:operation.kind,operationId:operation.id,subscription,settledPeriods:settled,earlierDispute,now:now(),signal}));
       if(!stripeSubscriptionLive(subscription))await stopInvoices(subscription,operation,signal);
       return stripeEntitlementSnapshot({subscription,settledPeriods:settled,newestInvoice:newest,binding:localBinding,
         prices:Object.fromEntries(Object.entries(settings.offers).map(([plan,offer])=>[plan,offer.priceId])),observedAt:now()});
