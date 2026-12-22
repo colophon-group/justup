@@ -10,6 +10,8 @@ test('public metadata resets company descriptions and language links across rout
   assert.equal(company.alternates.length, 5); assert.equal(company.noindex, false);
   const catalogue = publicMetadata({ page: 'companies', locale: 'en' }, ready, origin, '/companies');
   assert.doesNotMatch(catalogue.description, /Public company|Reported description/);
+  // The description promises only what every report can show.
+  assert.doesNotMatch(catalogue.description, /career page|checked|over time|\bpay\b/i);
   assert.ok(catalogue.alternates.every(item => item.href.endsWith('/companies')));
   const landing = publicMetadata({ page: 'jobs', locale: 'en' }, ready, origin, '/');
   assert.match(landing.description, /14 days/); assert.equal(landing.canonical, origin + '/');
