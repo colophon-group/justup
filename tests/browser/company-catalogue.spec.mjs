@@ -25,12 +25,12 @@ async function readerApi(page, { followed = ['northline'], ...overrides } = {}) 
   const handlers = {
     'GET /session': reader(),
     'GET /follows': snapshot,
-    'GET /companies': call => ({ items: catalogue.filter(item => item.name.toLowerCase().includes((call.url.searchParams.get('q') || '').toLowerCase())), nextCursor: null }),
+    'GET /companies': call => ({ items: catalogue.filter(item => item.name.toLowerCase().includes((call.url.searchParams.get('q') || '').toLowerCase())), monitoring: 1 }),
     'GET /account/companies': call => {
       const view = call.url.searchParams.get('view');
       const ids = view === 'followed' ? account.follows : account.requests;
       const query = (call.url.searchParams.get('q') || '').toLowerCase();
-      return { accountId: 'reader', view, items: catalogue.filter(item => ids.has(item.id) && item.name.toLowerCase().includes(query)), nextCursor: null };
+      return { accountId: 'reader', view, items: catalogue.filter(item => ids.has(item.id) && item.name.toLowerCase().includes(query)), monitoring: 1 };
     },
     'GET /company-requests': () => ({ items: [...account.requests].map(([id, priority]) => accepted(id, priority)) }),
     'POST /account/companies/meridian/priority': () => { account.requests.set('meridian', 'premium'); follow('meridian'); return { request: accepted('meridian', 'premium') }; },
@@ -49,6 +49,14 @@ const fits = page => page.evaluate(() => document.documentElement.scrollWidth <=
 async function revealAll(page, count) {
   await expect.poll(async () => { await page.locator('#company-tail').scrollIntoViewIfNeeded(); return page.locator('#company-list [data-company]').count(); }).toBe(count);
 }
+
+test('the monitoring figure is left out while no company is monitored', async ({ page }) => {
+  await readerApi(page, { 'GET /companies': { items: [{ ...catalogue[0], setup: null }], monitoring: 0 } });
+  await page.goto('/companies');
+  await revealAll(page, 1);
+  await expect(page.locator('.intro-grid')).toContainText('Every company we monitor. On the record.');
+  await expect(page.locator('.coverage-stats')).toHaveCount(0);
+});
 
 for (const width of [1411, 390]) {
   test.describe(`at ${width}px`, () => {

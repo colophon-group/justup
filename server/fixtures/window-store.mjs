@@ -2,6 +2,7 @@
 // Read when adding a read of the window: it must return what `windowJobs` defines.
 import { createHash } from 'node:crypto';
 import { openStore, DAY_MS } from '../store.mjs';
+import { updateCatalogue } from '../catalogue.mjs';
 import { canonicalCompanyId } from '../company-identities.mjs';
 
 export const WINDOW_AT = Date.parse('2026-10-31T12:00:00Z');
@@ -67,6 +68,7 @@ export function openWindowStore({ count = 1200, companies = 40, seed = 7 } = {})
     gone.filter((_, index) => index % 2 === 0).map((job) => ({ id: job.id, active: false, reserved: false, observedAt: iso(WINDOW_AT + 60_000) })));
   const alias = store.db.prepare('INSERT INTO justup_company_aliases VALUES(?,?,?,?)');
   for (let index = 0; index < 6; index++) alias.run(`company-${index}`, `company-${index - index % 2}`, `company-${index}.example`, WINDOW_AT);
+  updateCatalogue(store.db);
   return store;
 }
 

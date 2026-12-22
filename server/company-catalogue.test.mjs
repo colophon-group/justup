@@ -55,25 +55,25 @@ test('requested pages contain only accepted canonical relationships and deletion
   const first=(await f.page('view=requested&limit=1')).body;
   await f.companies.route(f.ctx('DELETE',`/company-requests/${accepted.id}`));
   assert.deepEqual((await f.page('view=requested')).body.items.map(c=>c.id),[f.ids[41]]);
-  await assert.rejects(f.page(`view=requested&cursor=${first.nextCursor}`),{code:'stale_cursor',status:409});
+  assert.deepEqual((await f.page(`view=requested&cursor=${first.nextCursor}`)).body.items.map(c=>c.id),[f.ids[41]]);
   f.companies.deleteAccountData('alice');f.reading.deleteAccountData('alice');
   assert.deepEqual((await f.page('view=requested')).body.items,[]);assert.deepEqual((await f.page()).body.items,[]);
   assert.equal(f.feed.company(f.ids[40]).id,f.ids[40]);assert.equal((await f.page('view=requested','bob')).body.items[0].id,f.ids[59]);
 });
 
-test('private continuations bind scope, normalized filter, catalogue and membership generations with strict bounds',async t=>{
+test('private continuations bind scope and normalized filter, and continue after a new follow, a sweep and a day',async t=>{
   const f=fixture(t);f.follow(40);f.follow(41);
   const first=(await f.page('view=followed&q=company&limit=1')).body,cursor=first.nextCursor;
   await assert.rejects(f.page(`view=followed&cursor=${cursor}x`),{code:'invalid_cursor'});
   await assert.rejects(f.page(`view=requested&q=company&cursor=${cursor}`),{code:'invalid_cursor'});
   assert.throws(()=>f.feed.companies({cursor}),{code:'invalid_cursor'});
   await assert.rejects(f.page(`view=followed&q=40&cursor=${cursor}`),{code:'stale_cursor'});
-  f.follow(59);await assert.rejects(f.page(`view=followed&q=company&cursor=${cursor}`),{code:'stale_cursor'});
-  const next=(await f.page('view=followed&limit=1')).body.nextCursor;
+  f.follow(39);f.follow(59);const next=(await f.page(`view=followed&q=company&limit=1&cursor=${cursor}`)).body;
+  assert.deepEqual(next.items.map(c=>c.id),[f.ids[41]]);
   f.store.importSnapshot({schemaVersion:1,snapshotAt:new Date(AT).toISOString(),verifiedAt:new Date(AT).toISOString(),jobs:[],observations:[]});
-  await assert.rejects(f.page(`view=followed&cursor=${next}`),{code:'stale_cursor'});
-  const later=(await f.page('view=followed&limit=1')).body.nextCursor;f.advance(600_000);
-  assert.ok((await f.page(`view=followed&cursor=${later}`)).body.items.length,'a cursor has no age limit');
+  f.follow(41,false);assert.deepEqual((await f.page(`view=followed&q=company&cursor=${next.nextCursor}`)).body.items.map(c=>c.id),[f.ids[59]]);
+  const later=(await f.page('view=followed&limit=1')).body.nextCursor;f.advance(86_400_000);
+  assert.deepEqual((await f.page(`view=followed&cursor=${later}`)).body.items.map(c=>c.id),[f.ids[40],f.ids[59]]);
   for(const query of ['','view=all','view=followed&view=requested','view=followed&ownerId=bob','view=followed&q=a&q=b',`view=followed&q=${'a'.repeat(101)}`])await assert.rejects(f.page(query),{code:'invalid_query'});
   for(const limit of ['0','51','01','1.5',''])await assert.rejects(f.page(`view=followed&limit=${limit}`),{code:'invalid_limit'});
 });

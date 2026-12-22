@@ -13,6 +13,8 @@ test('public company reports and catalogue work without JavaScript', async ({ br
   expect(iconResponse.ok()).toBe(true);
   expect(iconResponse.headers()['content-type']).toBe('image/svg+xml');
   await expect(page.locator('#company-list [data-company]')).toHaveCount(20);
+  // The totals cover every page, also on a page that starts further down.
+  for (const text of [['#company-count', '30 companies'], ['.coverage-stats', '7monitoring']]) await expect(page.locator(text[0])).toHaveText(text[1]);
   await page.getByRole('link', { name: 'More companies' }).click();
   await expect(page.locator('#company-list [data-company]')).toHaveCount(10);
   await page.goBack();
@@ -85,6 +87,25 @@ test('catalogue continuation keeps buffered rows and reports stale cursors witho
   await expect(rows).toHaveCount(20); expect(pages).toBe(1);
   await page.waitForTimeout(600); expect(pages).toBe(1);
   await expect(page.locator('#company-scroll-status')).not.toContainText('All companies in our catalogue.');
+});
+
+test('a company that comes again after a rename keeps its first row and paging goes on', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  await page.goto('/companies');
+  const rows = page.locator('#company-list [data-company]');
+  const held = await rows.first().getAttribute('data-company');
+  const name = await rows.first().locator('.company-name').textContent();
+  await page.route('**/api/v1/companies?**', async route => {
+    const body = await (await route.fetch()).json(), [renamed, ...others] = body.items;
+    return route.fulfill({ json: { ...body, items: [{ ...renamed, id: held, name: 'Renamed company' }, ...others] } });
+  });
+  await expect(async () => {
+    await page.locator('#company-tail').scrollIntoViewIfNeeded();
+    await expect(rows).toHaveCount(29, { timeout: 500 });
+  }).toPass();
+  await expect(page.locator(`[data-company="${held}"]`)).toHaveCount(1);
+  await expect(rows.first().locator('.company-name')).toHaveText(name);
+  await expect(page.getByRole('button', { name: 'Reload directory' })).toHaveCount(0);
 });
 
 test('company report dates hydrate consistently across browser time zones', async ({ page }) => {

@@ -97,19 +97,6 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
       const result=snapshot(companyId);db.exec('RELEASE company_setup_write');return result;
     } catch(error) {db.exec('ROLLBACK TO company_setup_write; RELEASE company_setup_write');throw error;}
   }
-  function publicReader() {
-    const values=new Map(exists('justup_company_setups')?db.prepare('SELECT * FROM justup_company_setups').all().map(value=>[value.company_id,value]):[]);
-    const grouped = new Map();
-    if (exists('justup_company_monitoring')) {
-      for (const source of db.prepare('SELECT * FROM justup_company_monitoring').all()) {
-        const entries = grouped.get(source.company_id) ?? [];
-        entries.push(source);
-        grouped.set(source.company_id, entries);
-      }
-    }
-    const at = now();
-    return id => monitoringStatus(grouped.get(id) ?? [], at) ?? safe(values.get(id));
-  }
   function monitoringRequests(companyId, after = '') {
     const revision = row(companyId)?.revision ?? 0;
     const requests = db.prepare(`SELECT id,scope,owner_id,candidate_json FROM justup_company_requests
@@ -185,5 +172,5 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
       return source !== companyId && (canonical === source || canonical === companyId);
     });
   }
-  return {ensure,snapshot,publicSnapshot,publicReader,pending,update,monitoringRequests,applyMonitoring,positionSources};
+  return {ensure,snapshot,publicSnapshot,pending,update,monitoringRequests,applyMonitoring,positionSources};
 }

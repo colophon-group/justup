@@ -3,7 +3,8 @@
 // source window, the reader's access and the freshness gate, then publicJob.
 import { createHash, randomBytes } from 'node:crypto';
 import { createCursors } from './cursors.mjs';
-import { DAY_MS, SOURCE_WINDOW_MS, problem } from './store.mjs';
+import { DAY_MS, SOURCE_WINDOW_MS, problem, transaction } from './store.mjs';
+import { accountCataloguePage, cataloguePage, companyIdsNamed, foldName, monitoredCompanies } from './catalogue.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
 import { countMatches, searchPage } from './job-search.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
@@ -123,45 +124,37 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const run=latest();
     return run&&sourceWasCurrent(run,sourceTtlMs)?new Date(run.finished_at).toISOString():null;
   }
-  function companyDto(source,readSetup=setup.publicSnapshot,verifiedAt=listingsUpdatedAt()) {
-    const id=canonicalId(source.id),known=requests.published(id);
+  function companyDto(source) {
+    const id=canonicalId(source.id),known=requests.published(id),verifiedAt=listingsUpdatedAt();
     // A company without a posting in the source window of that sweep has no listings to date.
     const listed=verifiedAt!==null&&Date.parse(verifiedAt)-source.newest_posting_at<=SOURCE_WINDOW_MS;
     return { id, name:known?.name??source.name, slug: source.slug, logoUrl: null,
-      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot', verifiedAt: listed?verifiedAt:null }, setup:readSetup(id), history: null,
+      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot', verifiedAt: listed?verifiedAt:null }, setup:setup.publicSnapshot(id), history: null,
       evidence: [{ source: 'jobseek_public', url: typeof source.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.slug)
         ? `https://jseek.co/en/company/${source.slug}` : 'https://jseek.co/' }] };
-  }
-  // privateCompanies: unpublished companies of the one account that reads this page.
-  function catalogue(privateCompanies=[]) {
-    const found = new Map(),readSetup=setup.publicReader(),verifiedAt=listingsUpdatedAt();
-    for (const source of db.prepare('SELECT * FROM justup_companies ORDER BY newest_posting_at DESC, id').all()) {
-      const id=canonicalId(source.id);
-      if (!found.has(id)) found.set(id,companyDto(source,readSetup,verifiedAt));
-    }
-    for(const company of requests.allPublished())if(!found.has(company.id))found.set(company.id,{...company,setup:readSetup(company.id)});
-    for(const company of privateCompanies)if(!found.has(company.id))found.set(company.id,company);
-    return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, 'en') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
   function companyPage({ q = '', cursor = null, limit = 20, privateScope = null } = {}) {
     if (typeof q !== 'string' || q.length > 100 || /[\u0000-\u001f\u007f]/u.test(q)) throw problem('invalid_query');
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
-    const needle = q.trim().toLocaleLowerCase('en'), at = now();
-    const all = catalogue(privateScope?.companyIds.map(id => requests.privateTo(privateScope.ownerId, canonicalId(id))).filter(Boolean));
-    // Accepted public identities can change between imports. Bind the cursor to
-    // both the import and the allowlisted catalogue, never to account state.
-    const generation = createHash('sha256').update(JSON.stringify([latest()?.generation ?? null, all])).digest('hex');
-    const kind = privateScope ? `companies:${privateScope.view}:${privateScope.ownerId}` : 'companies';
-    const membership = privateScope ? new Set(privateScope.companyIds.map(canonicalId)) : null;
-    const membershipGeneration = membership ? createHash('sha256').update(JSON.stringify([...membership].sort())).digest('hex') : null;
-    const scope = { generation, membershipGeneration, q: needle }, position = cursor == null ? null : cursors.read(cursor, kind, scope);
-    const matching = all.filter(company => (!membership || membership.has(company.id)) && company.name.toLocaleLowerCase('en').includes(needle));
-    const start = position ? matching.findIndex(company => company.id === position.id) + 1 : 0;
-    if (position && !start) throw problem('invalid_cursor');
-    const items = matching.slice(start, start + limit), more = matching.length > start + limit;
-    return { items, coverage: coverageAt(at), nextCursor: more ? cursors.issue(kind, scope, { id: items.at(-1).id }) : null };
+    const text = foldName(q), at = now();
+    // The position is the last company served: the next page continues after its
+    // place in the order, whatever changed in the catalogue since.
+    const kind = privateScope ? `companies:${privateScope.view}:${privateScope.ownerId}` : 'companies', scope = { q: text };
+    const criteria = { text, last: cursor == null ? null : cursors.read(cursor, kind, scope), limit: limit + 1 }, ownerId = privateScope?.ownerId ?? null;
+    let found;
+    if (privateScope) {
+      const ids = [...new Set(privateScope.companyIds.map(canonicalId))];
+      // Companies being added are in the pages of their requester only.
+      const privateCompanies = ids.map(id => requests.privateTo(ownerId, id)).filter(Boolean);
+      found = accountCataloguePage(db, { ...criteria, ids, privateCompanies });
+    } else found = transaction(db, () => cataloguePage(db, criteria), 'DEFERRED');
+    const { rows, total } = found, page = rows.slice(0, limit), { id, name } = page.at(-1) ?? {};
+    return { items: page.map(row => company(row.id, { ownerId })), coverage: coverageAt(at), total, monitoring: monitoredCompanies(db, at),
+      nextCursor: rows.length > limit ? cursors.issue(kind, scope, { id, name }) : null };
   }
   const companies = ({q='',cursor=null,limit=20}={}) => companyPage({q,cursor,limit});
+  /** Every public company with this name, whatever its length and the size of the catalogue. */
+  const companiesNamed = name => transaction(db, () => companyIdsNamed(db, name).map(id => company(id)), 'DEFERRED');
   function accountCompanies({ownerId,view,companyIds,...options}) {
     if(typeof ownerId!=='string'||!ownerId||!['followed','requested'].includes(view)||!Array.isArray(companyIds))throw problem('invalid_input');
     return companyPage({...options,privateScope:{ownerId,view,companyIds}});
@@ -193,5 +186,5 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     return page('positions', { companyId }, { viewer, cursor, limit }, (range) => companyRows(sourceCompanyIds(db, [companyId, ...setup.positionSources(companyId, now())]), range),
       (job) => publicJob(job.companyId === companyId ? job : { ...job, companyId, companyName: name }));
   }
-  return { cursors, searchResults, hiddenCount, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { cursors, searchResults, hiddenCount, companies, companiesNamed, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }

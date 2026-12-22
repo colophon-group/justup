@@ -11,7 +11,7 @@ Run focused tests with `node --test server/*.test.mjs`. The core suite owns acce
 
 ## Start and ingest
 
-The application database epoch is 7. Empty storage initializes it atomically; a populated database with another epoch is refused. Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database. `schema.mjs` owns the epoch; feature modules own additive table initialization.
+The application database epoch is 8. Empty storage initializes it atomically; a populated database with another epoch is refused. Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database. `schema.mjs` owns the epoch; feature modules own additive table initialization.
 
 The [host settings](../deploy/host/settings.md) list every setting of a deployed server, whether it is required and whether it is secret; [host configuration](../deploy/host/README.md#configuration) explains the command that writes and checks them. The paragraphs below describe what the server does with them.
 
@@ -66,6 +66,8 @@ Health reports process readiness and a separate runner availability state. The c
 
 `requested-companies.mjs` owns companies known only from requests: one shared entry per company, private to its requesters until `company-progress.mjs` records monitoring for it. Requests and follows store the account's own random handle, chosen from its own requests alone, which leads to the entry's ID only once it is published; only operator work resolves a handle earlier. `feed.mjs` applies that to every public read; `requested-companies.test.mjs` has one test per surface.
 
+`catalogue.mjs` owns the order and the search of the public companies. Whatever changes a company's name, sources or visibility calls `updateCatalogue` in the same transaction. `shared-hosts.mjs` lists the recruiting and publishing services on which a host says nothing about the service's own company.
+
 `companies.mjs` also serves the bounded private followed/requested catalogue and the no-research known-company priority action. Acceptance stores `premium` setup priority for active ordinary free weeks, former-Jobseek welcome months and paid access, using the current server `fullAccess` projection; other requests store `standard`. The grant survives free or paid access expiry. Ordinary retries never upgrade it; a fresh explicit priority action can upgrade an earlier ordinary relationship while access is active. Existing rows without acceptance-time evidence default to `standard`, without historical inference. `company-progress.mjs` owns additive shared setup milestones and aggregates these stored grants. Public projections expose only safe progress; private requests expose their own grant. The [company setup handoff](../scripts/company-requests/README.md) defines bounded pending reads, revision-checked updates and operational limits, with no configuration execution. No producer of current-source monitoring receipts is implemented, so monitoring state stays unavailable. The adjacent catalogue/progress suites own these real SQLite and local HTTP contracts, normally under one second with synthetic files and no provider.
 
 `company-reports.mjs` serves keyless public report reads from guest-eligible structured listing samples and the existing published frozen source-history table. It never opens source files or queues work. The [company report guide](../docs/company-hiring-reports.md) defines sampled role/salary coverage, unknown periods, canonical identity, provenance and separate listing/history freshness. Its adjacent suite uses real SQLite and synthetic source/publication evidence, including the ingest run against a fake public source; it normally completes in under one second without providers.
@@ -119,7 +121,7 @@ Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUS
 
 ### Prepare a restored database
 
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:6,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
 
 ## Storage compatibility
 

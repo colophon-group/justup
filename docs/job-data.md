@@ -211,7 +211,11 @@ A record whose first observation differs from the stored one is withheld, loses 
 changed source company is applied. A `last_seen_at` later than the run's observation counts as the observation time.
 
 `justup_companies` holds each source company's ID, name, slug and the first observation of its newest posting. The
-company catalogue and pages read it. A company is never deleted, so it outlives its postings.
+company pages read it. A company is never deleted, so it outlives its postings.
+
+`justup_catalogue` holds each public company once in the order of the catalogue: its position, ID, name and official
+hosts. `server/catalogue.mjs` rewrites it when a sweep or a published request changes one of these, in the same
+transaction, and holds the queries of the company search and of the known company a request names.
 
 ### Search tables
 

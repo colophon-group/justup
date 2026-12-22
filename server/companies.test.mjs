@@ -6,6 +6,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { createCompanyService, validateCompanyUrl } from './companies.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
+import { foldName } from './catalogue.mjs';
+import { createFeed } from './feed.mjs';
+import { openStore } from './store.mjs';
+import { sweepWindow, WINDOW_AT } from './fixtures/window-store.mjs';
 import { createTasks } from './tasks.mjs';
 import { resolveCompanyIdentity } from './company-resolution.mjs';
 // A harness that answers every stage with answer(stage).
@@ -14,7 +18,7 @@ const harness=(answer)=>({run:async({stage})=>({...await answer(stage),webSearch
 const AT = Date.parse('2026-10-31T16:00:00Z');
 const COMPANY = { id: 'source-company', name: 'Known Company', websiteUrl: null,
   evidence: [{ source: 'jobseek_public', url: 'https://jseek.co/' }] };
-function fixture(t, { companies = [], model = null, recordDeletion = () => {}, maxPerOwner = 32 } = {}) {
+function fixture(t, { companies = [], model = null, recordDeletion = () => {}, maxPerOwner = 32, catalogue = null } = {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   let clock = AT, serial = 0;
@@ -36,7 +40,7 @@ function fixture(t, { companies = [], model = null, recordDeletion = () => {}, m
       Object.assign(task, outcome, { leaseToken: null, leaseUntil: null }); return true;
     },
   };
-  const feed = { companies: () => ({ items: companies }) };
+  const feed = catalogue ?? { companiesNamed: (name) => companies.filter((company) => foldName(company.name) === foldName(name)) };
   const service = createCompanyService({ db, feed, tasks, model, recordDeletion, now: () => clock,
     config: { maxCompanyRequestsPerOwner: maxPerOwner } });
   const ctx = (method, path = '/company-requests', body, ownerId = 'owner-a', extra = {}) => ({ method, path, body,
@@ -53,6 +57,24 @@ const body = (requestKey = 'create-1', extra = {}) => ({ input: 'New Company', r
 const candidate = () => ({ data: { status: 'candidate', candidate: { name: 'New Company', domain: 'newcompany.com',
   websiteUrl: 'https://newcompany.com/', evidenceUrls: ['https://newcompany.com/about'] }, clarification: null }, evidenceVerified: true });
 const rejectCode = (code, status) => (error) => error.code === code && (status == null || error.status === status);
+
+test('a request text of any allowed length looks for a known company by its whole name', async (t) => {
+  const store = openStore(); t.after(() => store.close());
+  const long = `The ${'Very '.repeat(38)}Long Company`, names = [...Array.from({ length: 60 }, (_, index) => `Alongo ${String(index).padStart(2, '0')}`), 'Go', long, 'Same', 'Same'];
+  sweepWindow(store, names.map((companyName, index) => ({ id: `job-${index}`, companyId: `company-${index}`, companyName, companySlug: null, title: 'Engineer', sourceUrl: `https://jobs.example.org/${index}`,
+    active: true, reserved: false, hasContent: true, firstObserved: new Date(WINDOW_AT - 3 * 86_400_000).toISOString(), lastObserved: new Date(WINDOW_AT).toISOString(), locales: [], locations: [], employmentTypes: [], seniority: null, salary: null,
+    bodyText: null, evidence: { source: 'jobseek_public', bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false } })), WINDOW_AT);
+  const f = fixture(t, { catalogue: createFeed({ db: store.db, now: () => WINDOW_AT, cursorSecret: 'x'.repeat(32) }) });
+  // 60 other names contain "go" and come first in the catalogue.
+  for (const [key, input, companyId] of [['go', ' GO ', 'company-60'], ['long', long.toUpperCase().replaceAll(' ', '  '), 'company-61'], ['part', long.slice(0, 150), null]]) {
+    const { status, body: { request } } = await f.create(body(key, { input }));
+    assert.deepEqual([status, request.candidate?.companyId ?? null], companyId ? [201, companyId] : [202, null], key);
+  }
+  const link = `https://careers.example.org/${'openings/'.repeat(12)}engineer`, joined = `${link} — The one in Bern, not the namesake in Vienna.`;
+  assert.ok(link.length > 100);
+  for (const [key, input] of [['text', 'x'.repeat(300)], ['link', link], ['joined', joined], ['two', 'Same']]) assert.equal((await f.create(body(key, { input }))).status, 202, key);
+  await assert.rejects(f.create(body('longer', { input: 'x'.repeat(301) })), rejectCode('invalid_input', 400));
+});
 
 test('known imported identity resolves without provider calls and retains an unknown official site', async (t) => {
   const f = fixture(t, { companies: [COMPANY], model: { resolveCompany() { assert.fail('Known identities must not invoke a model.'); } } });
@@ -351,7 +373,7 @@ test('a research task that fails outside its handler leaves the request unresolv
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   let clock = AT;
   const tasks = createTasks({ db, now: () => clock, maxAttempts: 1 });
-  const service = createCompanyService({ db, feed: { companies: () => ({ items: [] }) }, tasks, model: { resolveCompany: async () => candidate() }, now: () => clock });
+  const service = createCompanyService({ db, feed: { companiesNamed: () => [] }, tasks, model: { resolveCompany: async () => candidate() }, now: () => clock });
   const ctx = (method, path = '/company-requests', payload) => ({ method, path, body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
   const first = await service.route(ctx('POST', '/company-requests', body('first')));
   // The runner fails the task itself (a deadline), then a later lease expires during recovery.

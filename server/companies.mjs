@@ -2,16 +2,16 @@
 // exact-preview acceptance or account/request deletion; this never configures a crawler.
 import { createHash, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
+import { foldName } from './catalogue.mjs';
+import { isRecruitingHost } from './shared-hosts.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { lastingLimit, transaction as writeTransaction } from './store.mjs';
 
 const KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const COMPANY_EVIDENCE_MAX_BYTES = 384 * 1024;
-const ATS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayjobs.com', 'smartrecruiters.com', 'ashbyhq.com', 'bamboohr.com', 'recruitee.com', 'personio.com', 'personio.de', 'teamtailor.com', 'icims.com', 'jobvite.com', 'successfactors.com', 'oraclecloud.com'];
 const problem = (code, status = 400, message = 'Invalid request.') => Object.assign(new Error(message), { code, status });
 // Control, line-separator and text-direction characters: they could disguise what an operator reads in a terminal.
 const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
-const fold = (value) => value.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en');
 const plain = (value) => value != null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 // Why a request ended unresolved without a model answer.
 const UNRESOLVED_REASONS = ['research_limit_day', 'research_limit_month', 'research_unavailable'];
@@ -34,13 +34,12 @@ function publicHost(host) {
       || /(?:^|\.)localhost\./u.test(bare)) throw problem('invalid_input');
   return bare;
 }
-const isAts = (host) => ATS.some((domain) => host === domain || host.endsWith(`.${domain}`));
 export function validateCompanyUrl(value, { official = false } = {}) {
   let parsed;
   try { parsed = new URL(text(value, 2048)); } catch { throw problem('invalid_input'); }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || parsed.hash) throw problem('invalid_input');
   const host = publicHost(parsed.hostname);
-  if (official && isAts(host)) throw problem('invalid_input');
+  if (official && isRecruitingHost(host)) throw problem('invalid_input');
   parsed.hostname = host;
   if (parsed.href.length > 2048) throw problem('invalid_input');
   return parsed.href;
@@ -50,7 +49,7 @@ function domain(value, optional = false) {
   const valueText = text(value, 253);
   if (valueText.includes('/') || valueText.includes('@') || valueText.includes(':')) throw problem('invalid_input');
   const host = publicHost(valueText);
-  if (isAts(host)) throw problem('invalid_input');
+  if (isRecruitingHost(host)) throw problem('invalid_input');
   return host;
 }
 export function sameOfficialHost(left, right) {
@@ -112,6 +111,7 @@ function normalizedInput(body) {
     careerUrl: body.careerUrl == null || body.careerUrl === '' ? null : validateCompanyUrl(body.careerUrl),
     scope: text(body.scope, 500, true) };
 }
+const IMPORTED_NAME_LIMIT = 256; // As long as the import allows.
 function importedCandidate(company) {
   let websiteUrl = null, root = null;
   if (company.websiteUrl) {
@@ -121,12 +121,12 @@ function importedCandidate(company) {
   for (const evidence of company.evidence ?? []) {
     try { evidenceUrls.push(validateCompanyUrl(evidence.url)); } catch { /* Ignore unsupported imported links. */ }
   }
-  return { id: randomUUID(), companyId:company.id, name: text(company.name, 200), domain: root, websiteUrl,
+  return { id: randomUUID(), companyId:company.id, name: text(company.name, IMPORTED_NAME_LIMIT), domain: root, websiteUrl,
     evidenceUrls: [...new Set(evidenceUrls)].slice(0, 8), coverage: { state: company.coverage?.state??'imported_snapshot' } };
 }
 
 export function createCompanyService({ db, feed, tasks, config = {}, now = Date.now, recordDeletion = noDeletionJournal, model = null, availability, readingPreferences, ownerAuthority, records } = {}) {
-  if (!db || !feed?.companies || !tasks?.enqueue || typeof recordDeletion !== 'function') throw new TypeError('Invalid company service configuration.');
+  if (!db || !feed?.companiesNamed || !tasks?.enqueue || typeof recordDeletion !== 'function') throw new TypeError('Invalid company service configuration.');
   const maxPerOwner = config.maxCompanyRequestsPerOwner ?? 32;
   if (!Number.isSafeInteger(maxPerOwner) || maxPerOwner < 1 || maxPerOwner > 96) throw new TypeError('Invalid company request limit.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_company_requests (
@@ -215,7 +215,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if (db.prepare('SELECT count(*) AS n FROM justup_company_request_keys WHERE owner_id=?').get(ownerId).n >= maxPerOwner * 4) {
       throw lastingLimit('The request limit has been reached.');
     }
-    const fingerprint = createHash('sha256').update(JSON.stringify({ ...input, input: fold(input.input) })).digest('hex');
+    const fingerprint = createHash('sha256').update(JSON.stringify({ ...input, input: foldName(input.input) })).digest('hex');
     const duplicate = db.prepare('SELECT * FROM justup_company_requests WHERE owner_id=? AND fingerprint=?').get(ownerId, fingerprint);
     if (duplicate) {
       if(duplicate.status==='unresolved'){
@@ -233,8 +233,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if (db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n >= maxPerOwner) {
       throw lastingLimit('The request limit has been reached.');
     }
-    const companies = feed.companies({ q: input.input, limit: 50 }).items;
-    const exact = companies.filter((company) => fold(company.name) === fold(input.input)).filter((company) => {
+    const exact = feed.companiesNamed(input.input).filter((company) => {
       if (!input.domain && !input.careerUrl) return true;
       try {
         const knownHost = new URL(validateCompanyUrl(company.websiteUrl, { official: true })).hostname;

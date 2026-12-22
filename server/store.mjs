@@ -4,7 +4,9 @@ import { lstatSync, chmodSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
+import { initializeCatalogue, updateCatalogue } from './catalogue.mjs';
 import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
+import { initializeRequestedCompanies } from './requested-companies.mjs';
 import { compactTitles, dropSearchStages, initializeJobSearch, stageSearchChanges } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
@@ -186,6 +188,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
   `));
   initializeCompanyIdentities(db);
   initializeJobSearch(db);
+  initializeRequestedCompanies(db);
+  initializeCatalogue(db);
   const latestSweep = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
   const latestRun = () => db.prepare('SELECT * FROM justup_ingest_runs ORDER BY id DESC LIMIT 1').get() ?? null;
   // One sweep of the source window: stage records as they arrive, then commit
@@ -319,6 +323,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
             WHERE name<>excluded.name OR slug IS NOT excluded.slug OR newest_posting_at<excluded.newest_posting_at;`);
         writeSearchChanges();
         recordCompanyIdentities(db, companyIdentities, verifiedAt);
+        updateCatalogue(db);
         db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed)
           VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
           newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed);

@@ -69,16 +69,6 @@ export function catalogueStatus(company: Company, locale: InterfaceLocale, at: n
 }
 /** Priority can be requested only for a company that is still being set up, as in the mockup. */
 export const canPrioritize = (status: CatalogueStatus) => status.tone === 'configuring';
-/**
- * Figures over the loaded rows are shown only when those rows are the whole list: the first page was loaded and
- * no further page exists. A partial list would understate them.
- */
-export function catalogueCount(items: readonly Company[], whole: boolean): number | null {
-  return whole ? items.length : null;
-}
-export function monitoringCount(items: readonly Company[], whole: boolean, at: number | null): number | null {
-  return whole ? items.filter(company => catalogueStatus(company, 'en', at).tone === 'monitoring').length : null;
-}
 export function companyCountText(count: number, locale: InterfaceLocale): string {
   return translateCount(locale, count, { one: '{count} company', other: '{count} companies' });
 }

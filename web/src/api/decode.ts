@@ -932,7 +932,7 @@ export const decodeSearchList = (value: unknown): Search[] =>
 export const decodeRequestList = (value: unknown): CompanyRequest[] =>
   list(record(value).items, decodeCompanyRequest, "request list");
 
-// Public catalogue pages have bounded source-owned continuation, never a position total.
+// Public catalogue pages have bounded source-owned continuation and totals over all pages.
 export function decodeCompanyCataloguePage(value: unknown): CompanyCataloguePage {
   const o = record(value, 'company catalogue');
   if (!Array.isArray(o.items) || o.items.length > 50) return fail('bounded company catalogue');
@@ -940,7 +940,9 @@ export function decodeCompanyCataloguePage(value: unknown): CompanyCataloguePage
   if (new Set(items.map(item => item.id)).size !== items.length) return fail('unique company catalogue');
   const nextCursor = o.nextCursor === null ? null : text(o.nextCursor, 'company catalogue continuation');
   if (nextCursor && (nextCursor.length > 4096 || !items.length)) return fail('bounded company catalogue continuation');
-  return { items, nextCursor };
+  const total = count(o.total, 'company catalogue total'), monitoring = count(o.monitoring, 'monitored company total');
+  if (total < items.length) return fail('company catalogue total');
+  return { items, nextCursor, total, monitoring };
 }
 
 // Account catalogue pages name their owner and view; the caller binds both to its own request.

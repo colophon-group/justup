@@ -41,7 +41,7 @@ export async function liveFixture() {
       const searchId = url.pathname.split('/').at(-2);
       return json({ searchId, revision: searches.find(item => item.id === searchId)?.revision ?? 1, items, continuation: { state: more ? 'open' : 'exhausted', cursor: more ? String(offset + items.length) : null }, ai: { status: more && settledAi !== 'not_required' ? 'matching' : settledAi } });
     }
-    if (url.pathname.startsWith('/api/')) return json({ items: [], nextCursor: null });
+    if (url.pathname.startsWith('/api/')) return json({ items: [], nextCursor: null, total: 0, monitoring: 0 });
     let file = resolve(assets, '.' + url.pathname);
     if (!file.startsWith(assets + sep) && file !== assets) { res.writeHead(404); res.end(); return; }
     try { if (url.pathname === '/') file = resolve(assets, 'index.html'); const bytes = readFileSync(file); res.writeHead(200, { 'content-type': ({ '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' })[extname(file)] || 'application/octet-stream' }); res.end(bytes); }

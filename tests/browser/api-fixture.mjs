@@ -80,7 +80,10 @@ export async function mockApi(page, handlers = {}) {
       else if (key === 'GET /companies/library') result = company;
       else result = { status: 503, body: { error: { code: 'unavailable', message: 'Endpoint unavailable in this test.' } } };
     }
-    if (key === 'GET /companies' && Array.isArray((result.body || result).items)) { const body = result.body || result; if (!Object.hasOwn(body, 'nextCursor')) { if (result.body) result = { ...result, body: { ...body, nextCursor: null } }; else result = { ...result, nextCursor: null }; } }
+    if ((key === 'GET /companies' || key === 'GET /account/companies') && Array.isArray((result.body || result).items)) {
+      const { items } = result.body || result, page = { nextCursor: null, total: items.length, monitoring: 0, ...(result.body || result) };
+      result = result.body ? { ...result, body: page } : page;
+    }
     const status = result.httpStatus || (typeof result.status === 'number' ? result.status : 200), succeeded = !result.abort && status < 400;
     const changedSearch = path.match(/^(\/visitor)?\/searches(?:\/([^/]+))?$/);
     if (succeeded && changedSearch) {
