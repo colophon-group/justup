@@ -539,6 +539,7 @@ class DeployTest(unittest.TestCase):
         self.ingest_log = '{"event":"ingest","status":"failed","error":"sweep_incomplete","found":700,"refused":{"stored":1000,"received":700}}\n'
         self.assertEqual(self.ask("accept-drop justup-ingest justup-ingest")["refused"], {"stored": 1000, "received": 700})
         self.assertEqual(self.commands[-1], ("systemctl", "start", "--no-block", tool.ACCEPT_DROP))
+        self.assertTrue({f"--unit={tool.INGEST[1]}", f"--unit={tool.ACCEPT_DROP}"} <= set(self.commands[-2]))
         self.ingest_log += '{"event":"ingest","status":"succeeded","found":990}\n'
         with self.assertRaisesRegex(tool.Refused, "was not refused"):
             self.ask("accept-drop justup-ingest justup-ingest")

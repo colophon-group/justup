@@ -225,12 +225,12 @@ class Host:
             raise Refused(f"Not a Justup path: {absolute}")
         return self.root / absolute.lstrip("/")
 
-    def systemctl(self, verb: str, *units: str) -> str:
-        """The only way this program reaches the service manager."""
+    def systemctl(self, verb: str, *units: str, wait=True) -> str:
+        """The only way this program reaches the service manager. Without `wait` a long run goes on by itself."""
         foreign = [unit for unit in units if unit not in MANAGED]
         if foreign or not units and verb != "daemon-reload":
             raise Refused(f"Not a Justup unit: {', '.join(foreign) or 'none given'}")
-        return self._run("systemctl", verb, *units)
+        return self._run("systemctl", verb, *([] if wait else ["--no-block"]), *units)
 
     def write(self, path: Path, content: bytes, mode: int, group: int = 0) -> None:
         temporary = path.with_name(f".{path.name}.new")
@@ -621,7 +621,9 @@ class Host:
     def accept_drop(self) -> dict:
         """Only the last run of the ingest having been refused for its drop makes this a sensible request."""
         self.check_mounted()
-        output = self._run("journalctl", "--namespace=justup", f"--unit={INGEST[1]}", "--lines=50", "--output=cat", "--no-pager", "--quiet")
+        # Both units, so that a drop already accepted is not accepted again.
+        units = [f"--unit={unit}" for unit in LOGS["ingest"]]
+        output = self._run("journalctl", "--namespace=justup", *units, "--lines=50", "--output=cat", "--no-pager", "--quiet")
         last = {}
         for line in output.splitlines():
             try:
@@ -632,7 +634,7 @@ class Host:
                 last = value
         if last.get("error") != "sweep_incomplete":
             raise Refused("The last ingest was not refused for withdrawing too many listings")
-        self.systemctl("start", "--no-block", ACCEPT_DROP)
+        self.systemctl("start", ACCEPT_DROP, wait=False)
         return {"started": ACCEPT_DROP, "found": last.get("found"), "refused": last.get("refused")}
 
     def clear_halt(self, provider: str, reason: str) -> dict:
