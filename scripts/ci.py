@@ -36,6 +36,12 @@ IMPACT = {
     "tooling": FULL_SUITES,
     "unknown": FULL_SUITES,
 }
+# Each job runs on its own machine. The browser jobs divide the spec files that Playwright runs by default:
+# the assembled journeys, the slowest other specs listed here, and every remaining spec.
+NODE_JOB = "node"
+SPECS = "tests/browser"
+SLOW_SPECS = ("company-catalogue", "flows", "hiring-wire", "live-results", "membership")
+BROWSER_JOBS = ("browser-assembled", "browser-slow", "browser-rest")
 
 
 def validate_branch_name(name: str) -> None:
@@ -47,7 +53,10 @@ def validate_branch_name(name: str) -> None:
 
 
 def run(*command: str, capture: bool = False) -> str:
-    result = subprocess.run(command, cwd=ROOT, text=True, check=True, capture_output=capture)
+    result = subprocess.run(command, cwd=ROOT, text=True, capture_output=capture)
+    if result.returncode and capture:
+        print(result.stdout + result.stderr, file=sys.stderr)
+    result.check_returncode()
     return result.stdout if capture else ""
 
 
@@ -208,22 +217,6 @@ def check_guidebook(directory: Path = ROOT / "docs") -> int:
     return len(guides) - 1
 
 
-def browser_scripts_present() -> bool:
-    package = ROOT / "package.json"
-    if not package.is_file():
-        return False
-    scripts = json.loads(package.read_text(encoding="utf-8")).get("scripts", {})
-    return all(name in scripts for name in ("typecheck", "build", "test:web", "test:browser")) and (ROOT / "package-lock.json").is_file()
-
-
-def full_script_present() -> bool:
-    package = ROOT / "package.json"
-    if not package.is_file() or not (ROOT / "package-lock.json").is_file():
-        return False
-    scripts = json.loads(package.read_text(encoding="utf-8")).get("scripts", {})
-    return "test:full" in scripts
-
-
 def append_summary(lines: list[str]) -> None:
     target = os.getenv("GITHUB_STEP_SUMMARY")
     if target:
@@ -231,67 +224,147 @@ def append_summary(lines: list[str]) -> None:
             file.write("\n".join(lines) + "\n")
 
 
-def run_pr(event_path: Path) -> None:
-    event = json.loads(event_path.read_text(encoding="utf-8"))
-    pr = event["pull_request"]
+def spec_files(directory: Path = ROOT) -> set[str]:
+    """Return the specs a default run includes; playwright.config.mjs keeps deployed.spec.mjs for deployed URLs."""
+    return {path.relative_to(directory).as_posix() for path in (directory / SPECS).rglob("*.spec.mjs")
+            if path.name != "deployed.spec.mjs"}
+
+
+def browser_jobs(specs: set[str]) -> dict[str, tuple[str, ...]]:
+    assembled = {path for path in specs if path.startswith(f"{SPECS}/assembled-")}
+    slow = {f"{SPECS}/{name}.spec.mjs" for name in SLOW_SPECS}
+    return {name: tuple(sorted(files)) for name, files in zip(BROWSER_JOBS, (assembled, slow, specs - assembled - slow))}
+
+
+def check_browser_jobs(specs: set[str], jobs: dict[str, tuple[str, ...]]) -> None:
+    """Fail unless every spec is in exactly one job and every job has specs."""
+    assigned = [path for files in jobs.values() for path in files]
+    wrong = sorted(path for path in specs | set(assigned) if path not in specs or assigned.count(path) != 1)
+    if wrong:
+        raise ValueError("Each existing spec belongs in exactly one browser job: " + ", ".join(wrong))
+    if not all(jobs.values()):
+        raise ValueError("A browser job has no specs.")
+
+
+def listed_specs(files: tuple[str, ...] = ()) -> set[str]:
+    """Ask Playwright which spec files a run with these arguments includes."""
+    report = json.loads(run(str(ROOT / "node_modules/.bin/playwright"), "test", "--list", "--reporter=json", *files, capture=True))
+    return {f"{SPECS}/{suite['file']}" for suite in report["suites"]}
+
+
+def plan_jobs(selected: tuple[str, ...]) -> list[str]:
+    if any(suite not in SUITES for suite in selected):
+        raise ValueError("CI selected an unrecognized runtime suite.")
+    jobs = [NODE_JOB] if set(selected) - {"browser", "assembled"} else []
+    if "browser" in selected:
+        jobs.extend(BROWSER_JOBS)
+    elif "assembled" in selected:
+        jobs.append("browser-assembled")
+    return jobs
+
+
+def plan_pr(event_path: Path, output: Path) -> None:
+    pr = json.loads(event_path.read_text(encoding="utf-8"))["pull_request"]
+    base, head = pr["base"]["sha"], pr["head"]["sha"]
     validate_branch_name(pr["head"]["ref"])
-    paths = changed_paths(pr["base"]["sha"], pr["head"]["sha"])
+    paths = changed_paths(base, head)
+    if run("git", "rev-parse", "HEAD^2", capture=True).strip() != head:
+        raise ValueError("The checkout is not the merge of this pull request's head.")
     full_override = any(label.get("name") == "full-ci" for label in pr.get("labels", []))
     selected, reason = select(paths, full_override)
+    jobs = plan_jobs(selected)
     summary = ["### CI selection", f"- Target: `{pr['base']['ref']}`", f"- Reason: {reason}", "- Changed paths:"]
     summary.extend(f"  - `{path}` ({classify(path)})" for path in paths)
     summary.append("- Selected suites: " + (", ".join(selected) if selected else "policy and links only"))
+    summary.append("- Jobs: " + (", ".join(jobs) if jobs else "none; guides and templates only"))
     append_summary(summary)
     print("\n".join(summary))
 
-    validate_pr_body(pr.get("body"))
     if (ROOT / "prototype").exists():
         raise ValueError("Remove the legacy browser directory; only the built web application may remain.")
-    run("git", "diff", "--check", f"{pr['base']['sha']}...{pr['head']['sha']}")
+    run("git", "diff", "--check", f"{base}...{head}", capture=True)
     links = check_local_links()
     guides = check_guidebook()
-    print(f"Checked {links} local Markdown links, {guides} indexed guides and all contribution checklist items.")
+    print(f"Checked {links} local Markdown links and {guides} indexed guides.")
+    selftest()
+    with output.open("a", encoding="utf-8") as file:
+        file.write(f"suites={','.join(selected)}\njobs={json.dumps(jobs)}\n")
 
-    if not selected:
-        print("Runtime suites skipped: only guides and templates changed.")
-        append_summary(["- Runtime suites: skipped; guides and templates only."])
+
+def decide(needs: dict) -> str:
+    """Accept only a successful plan whose selected jobs all succeeded; raise for every other outcome."""
+    if needs["plan"]["result"] != "success":
+        raise ValueError(f"The plan job ended in {needs['plan']['result']}.")
+    jobs = json.loads(needs["plan"]["outputs"].get("jobs") or "null")
+    known = (NODE_JOB, *BROWSER_JOBS)
+    if not isinstance(jobs, list) or any(job not in known for job in jobs):
+        raise ValueError("The plan job did not report which jobs it selected.")
+    # GitHub skips the matrix only when the plan selects no job; its result is success only if every job succeeded.
+    expected, result = "success" if jobs else "skipped", needs["suites"]["result"]
+    if result != expected:
+        raise ValueError(f"The suite jobs ended in {result}; expected {expected} for: {', '.join(jobs) or 'no jobs'}.")
+    return f"Every selected job succeeded: {', '.join(jobs)}." if jobs else "No job was needed: guides and templates only."
+
+
+def decide_pr(event_path: Path) -> None:
+    event = json.loads(event_path.read_text(encoding="utf-8"))
+    result = decide(json.loads(os.environ["NEEDS"]))
+    # A re-run keeps its original event, so read the description as it is now.
+    validate_pr_body(run("gh", "api", f"repos/{event['repository']['full_name']}/pulls/{event['pull_request']['number']}",
+                         "--jq", ".body", capture=True))
+    print(result)
+    append_summary([f"- Result: {result}"])
+
+
+def run_job(job: str, selected: tuple[str, ...]) -> None:
+    if job not in plan_jobs(selected):
+        raise ValueError(f"The selected suites do not include the job {job}.")
+    if job == NODE_JOB:
+        run_suites(tuple(suite for suite in selected if suite not in {"browser", "assembled"}))
         return
-    run_suites(selected)
+    specs = spec_files()
+    jobs = browser_jobs(specs)
+    check_browser_jobs(specs, jobs)
+    install(browser=True)
+    # Playwright loads each spec to list it, and the assembled specs import the built Worker.
+    run_step("build", "build")
+    if listed_specs() != specs or listed_specs(jobs[job]) != set(jobs[job]):
+        raise ValueError("Playwright's spec files differ from the files assigned to the browser jobs.")
+    run_step(job, "test:browser", "--", *jobs[job])
+
+
+def install(browser: bool) -> None:
+    started = time.monotonic()
+    run("npm", "ci")
+    append_summary([f"- Dependency installation: {time.monotonic() - started:.2f}s."])
+    if browser:
+        started = time.monotonic()
+        run(str(ROOT / "node_modules/.bin/playwright"), "install", "--with-deps", "chromium")
+        append_summary([f"- Browser installation: {time.monotonic() - started:.2f}s."])
+
+
+def run_step(name: str, *command: str) -> None:
+    started = time.monotonic()
+    try:
+        run("npm", "run", *command)
+    except subprocess.CalledProcessError:
+        append_summary([f"- {name}: failed after {time.monotonic() - started:.2f}s."])
+        raise
+    append_summary([f"- {name}: passed in {time.monotonic() - started:.2f}s; test files appear in the runner log."])
 
 
 def run_suites(selected: tuple[str, ...]) -> None:
-    total_started = time.monotonic()
     if not selected or any(suite not in SUITES for suite in selected):
         raise ValueError("CI selected an empty or unrecognized runtime suite set.")
     if "deployment" in selected and ("build" not in selected or selected.index("build") > selected.index("deployment")):
         raise ValueError("Deployment contracts require the production build first.")
-    if selected == FULL_SUITES and not full_script_present():
-        raise ValueError("A full run requires a registered test:full suite.")
     package = ROOT / "package.json"
-    lockfile = ROOT / "package-lock.json"
-    if not package.is_file() or not lockfile.is_file():
+    if not package.is_file() or not (ROOT / "package-lock.json").is_file():
         raise ValueError("Selected suites require package.json and package-lock.json.")
-    scripts = json.loads(package.read_text(encoding="utf-8")).get("scripts", {})
-    commands = required_commands(selected, scripts)
-    if "browser" in selected and not browser_scripts_present():
-        raise ValueError("The browser suite is required but its runner or lockfile is missing.")
-    selftest()
-    started = time.monotonic()
-    run("npm", "ci")
-    append_summary([f"- Dependency installation: {time.monotonic() - started:.2f}s."])
-    if "browser" in selected or "assembled" in selected:
-        started = time.monotonic()
-        run(str(ROOT / "node_modules/.bin/playwright"), "install", "--with-deps", "chromium")
-        append_summary([f"- Browser installation: {time.monotonic() - started:.2f}s."])
+    commands = required_commands(selected, json.loads(package.read_text(encoding="utf-8")).get("scripts", {}))
+    install(browser="browser" in selected)
     for suite, command in zip(selected, commands):
-        started = time.monotonic()
-        try:
-            run("npm", "run", command)
-        except subprocess.CalledProcessError:
-            append_summary([f"- {suite}: failed after {time.monotonic() - started:.2f}s."])
-            raise
-        append_summary([f"- {suite}: passed in {time.monotonic() - started:.2f}s; test files appear in the runner log."])
-    append_summary([f"- Selected runtime suites: passed in {time.monotonic() - total_started:.2f}s."])
+        run_step(suite, command)
 
 
 def required_commands(selected: tuple[str, ...], scripts: dict[str, str]) -> tuple[str, ...]:
@@ -304,7 +377,57 @@ def required_commands(selected: tuple[str, ...], scripts: dict[str, str]) -> tup
 
 def run_full() -> None:
     append_summary(["### Full suite", "- Source: checked-out commit.", "- Selected suites: " + ", ".join(FULL_SUITES)])
+    selftest()
     run_suites(FULL_SUITES)
+
+
+def rejects(action, *arguments) -> str:
+    try:
+        action(*arguments)
+    except ValueError as error:
+        return str(error)
+    raise AssertionError(f"{action.__name__} accepted {arguments}")
+
+
+def selftest_browser_jobs() -> None:
+    specs = spec_files()
+    jobs = browser_jobs(specs)
+    check_browser_jobs(specs, jobs)
+    new = f"{SPECS}/brand-new.spec.mjs"
+    assert new in browser_jobs(specs | {new})["browser-rest"]
+    listed = f"{SPECS}/{SLOW_SPECS[0]}.spec.mjs"
+    assert new in rejects(check_browser_jobs, specs | {new}, jobs)
+    assert listed in rejects(check_browser_jobs, specs, {**jobs, "browser-rest": (*jobs["browser-rest"], listed)})
+    assert listed in rejects(check_browser_jobs, specs - {listed}, browser_jobs(specs - {listed}))
+    assert "no specs" in rejects(check_browser_jobs, specs - set(jobs["browser-assembled"]), browser_jobs(specs - set(jobs["browser-assembled"])))
+    assert plan_jobs(select(["docs/product.md"], False)[0]) == []
+    assert plan_jobs(select(["server/auth.mjs"], False)[0]) == [NODE_JOB, "browser-assembled"]
+    assert plan_jobs(select(["web/src/app/App.tsx"], False)[0]) == [NODE_JOB, *BROWSER_JOBS]
+    assert plan_jobs(FULL_SUITES) == [NODE_JOB, *BROWSER_JOBS]
+    rejects(plan_jobs, ("unregistered",))
+    rejects(run_job, "browser-rest", select(["server/auth.mjs"], False)[0])
+
+
+def selftest_decision() -> None:
+    def needs(plan: str, suites: str, jobs: str | None) -> dict:
+        return {"plan": {"result": plan, "outputs": {} if jobs is None else {"jobs": jobs}}, "suites": {"result": suites, "outputs": {}}}
+
+    selected = json.dumps([NODE_JOB, *BROWSER_JOBS])
+    outcomes = ("success", "failure", "cancelled", "skipped")
+    accepted = [(plan, suites, jobs) for plan in outcomes for suites in outcomes for jobs in (selected, "[]")
+                if accepts(needs(plan, suites, jobs))]
+    # A docs-only change selects no job, and then the skipped matrix is the only good outcome.
+    assert accepted == [("success", "success", selected), ("success", "skipped", "[]")]
+    for jobs in (None, "", "null", "{}", '["unregistered"]'):
+        for suites in outcomes:
+            rejects(decide, needs("success", suites, jobs))
+
+
+def accepts(needs: dict) -> bool:
+    try:
+        return bool(decide(needs))
+    except ValueError:
+        return False
 
 
 def selftest() -> None:
@@ -369,7 +492,7 @@ def selftest() -> None:
     assert select(["web/src/app/App.tsx"], True) == (FULL_SUITES, "full-ci label requested every available suite")
     assert select(["web/public/privacy.html", "web/policies/policies.css"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
     assert select(["docs/product.md"], True)[0] == FULL_SUITES
-    for path in (".github/workflows/ci.yml", ".github/workflows/full-suite.yml"):
+    for path in (".github/workflows/ci.yml", ".github/workflows/full-suite.yml", ".github/workflows/pull-request-text.yml"):
         assert select([path], False)[0] == FULL_SUITES
     assert classify("scripts/unregistered.mjs") == "unknown"
     assert classify("scripts/test-server.mjs") == "tooling"
@@ -409,6 +532,8 @@ def selftest() -> None:
         pass
     else:
         raise AssertionError("An unregistered selected suite must fail CI")
+    selftest_browser_jobs()
+    selftest_decision()
     body = "\n".join(f"- [x] {guideline} Rule — N/A: no behavior in this guide" for guideline in sorted(GUIDELINES))
     validate_pr_body(body)
     linked = body.replace(
@@ -440,8 +565,14 @@ def selftest() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
-    run_command = subparsers.add_parser("run")
-    run_command.add_argument("--event", type=Path, required=True)
+    plan = subparsers.add_parser("plan", help="check the pull request and select its jobs")
+    plan.add_argument("--event", type=Path, required=True)
+    plan.add_argument("--output", type=Path, required=True)
+    job = subparsers.add_parser("job", help="run one selected job")
+    job.add_argument("name")
+    job.add_argument("--suites", required=True)
+    for name, purpose in (("decide", "accept or reject the finished jobs"), ("text", "check the pull request description")):
+        subparsers.add_parser(name, help=purpose).add_argument("--event", type=Path, required=True)
     subparsers.add_parser("selftest")
     subparsers.add_parser("full")
     args = parser.parse_args()
@@ -450,10 +581,16 @@ def main() -> int:
             selftest()
         elif args.command == "full":
             run_full()
+        elif args.command == "plan":
+            plan_pr(args.event, args.output)
+        elif args.command == "job":
+            run_job(args.name, tuple(args.suites.split(",")))
+        elif args.command == "text":
+            validate_pr_body(json.loads(args.event.read_text(encoding="utf-8"))["pull_request"]["body"])
         else:
-            run_pr(args.event)
+            decide_pr(args.event)
     except (ValueError, KeyError, subprocess.CalledProcessError) as error:
-        print(f"CI / decision failed: {error}", file=sys.stderr)
+        print(f"CI failed: {error}", file=sys.stderr)
         append_summary([f"- Result: failed — {error}"])
         return 1
     return 0

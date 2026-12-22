@@ -15,7 +15,7 @@ const SAFE_ERRORS = new Map([
   ['invalid_input', 'Invalid request.'], ['invalid_credentials', 'Invalid username, password or invite code.'],
   ['registration_closed', 'Registration is closed.'], ['account_limit', 'The account limit has been reached.'],
   ['username_taken', 'That username is unavailable.'], ['unauthenticated', 'Sign in to continue.'],
-  ['policy_unavailable', 'Processing is unavailable until policies are approved for this language.'],
+  ['policy_unavailable', 'This is unavailable right now. Try again later.'],
   ['deletion_unavailable', 'Deletion is temporarily unavailable.'],
   ['forbidden', 'This request is not allowed.'], ['invalid_json', 'Send a bounded JSON object.'],
   ['access_denied','Active free or paid access is required for company priority.'],
@@ -44,7 +44,7 @@ const SAFE_ERRORS = new Map([
   ['invalid_limit', 'Invalid page size.'], ['invalid_query', 'Invalid query.'],
   ['dependency_unavailable', 'This feature is temporarily unavailable.'],
   ['revision_conflict', 'This search changed. Reload it and try again.'],
-  ['preview_conflict', 'This preview changed. Reload it and try again.'],
+  ['preview_conflict', 'This company match changed. Reload it and try again.'],
   ['unsupported_requirements', 'Some requirements are unsupported.'],
 ]);
 export {policyState} from './policies.mjs';

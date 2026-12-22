@@ -127,7 +127,7 @@ export function ResultFeed({
   } else
     status = (
       <>
-        {t("More results are not available yet.")}{" "}
+        {t("There may be more matches.")}{" "}
         <button className="text-link" id="resume-results" onClick={retry}>{t("Check again")}</button>
       </>
     );
