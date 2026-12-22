@@ -206,7 +206,7 @@ test('the check finds hand edits, open files and links', async () => {
   assert.match((await edit('api.env', text => text.replace('acct_example', 'acct_other')))[0], /^JUSTUP_STRIPE_TEST_ACCOUNT_ID differs between api\.env and runner\.json/u);
   assert.match((await edit('api.env', text => `${text}JUSTUP_ORIGIN=${ORIGIN}\n`))[0], /^JUSTUP_ORIGIN is in api\.env twice/u);
   assert.match((await edit('tunnel.env', text => `${text}TYPESAFE_API_KEY=example-filter-key\n`))[0], /^TYPESAFE_API_KEY does not belong in tunnel\.env/u);
-  assert.match((await edit('runner.env', text => `${text}JUSTUP_ANTHROPIC_DAILY_LIMIT_NANODOLLARS=5\n`))[0], /^api\.env does not hold exactly/u);
+  assert.match((await edit('runner.env', text => `${text}JUSTUP_ANTHROPIC_DAILY_LIMIT_NANODOLLARS=1200000000\n`))[0], /^api\.env does not hold exactly/u);
   assert.match((await edit('runner.json', text => text.replace('{', '{"matching":{},')))[0], /^runner\.json does not hold exactly/u);
   assert.match((await edit('api.env', text => text.replace(/^JUSTUP_CSRF_SECRET=.*\n/mu, '')))[0], /^JUSTUP_CSRF_SECRET is missing/u);
   await chmod(join(directory, 'api.env'), 0o640);
