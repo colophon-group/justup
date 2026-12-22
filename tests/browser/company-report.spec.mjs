@@ -144,7 +144,7 @@ for (const viewport of [DESKTOP, PHONE]) {
           : { items: [paid, job(2)], continuation: { state: 'open', cursor: 'next' } } });
       const section = page.locator('#positions'), rows = section.locator('[data-job]');
       for (const [locale, age, workplace, employment] of [['en', '1d', 'Remote', 'Full time'], ['de', '1 T', 'Remote', 'Vollzeit'],
-        ['fr', '1j', 'Télétravail', 'Temps plein'], ['it', '1g', 'Da remoto', 'Tempo pieno'], ['es', '1d', 'Remoto', 'Jornada completa']]) {
+        ['fr', '1j', 'À distance', 'Temps plein'], ['it', '1g', 'Da remoto', 'Tempo pieno'], ['es', '1d', 'Remoto', 'Jornada completa']]) {
         await page.goto(`${locale === 'en' ? '' : `/${locale}`}/companies/library#positions`);
         await expect(rows).toHaveCount(2);
         const row = rows.first();
