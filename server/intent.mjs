@@ -9,6 +9,7 @@ import { validateModelData } from './model-output.mjs';
 import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
 import { lastingLimit, DAY_MS } from './store.mjs';
 import { countMatches, fold, matchingIds, searchPage } from './job-search.mjs';
+import { widerEmploymentTypes } from './employment-types.mjs';
 import { languageMatcher, languageRanges, postingLanguageTag } from './language-tags.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
@@ -123,7 +124,8 @@ export function jobCatalogue(jobs) {
 }
 export const intentCapabilities = (jobs, aiAvailable = false) => capabilitiesFrom(jobCatalogue(jobs), aiAvailable);
 // Companies are listed newest first, so the newest name of a company wins. Posting languages
-// hold every range that matches a seen tag, so `de` is known when postings carry only `de-CH`.
+// hold every range that matches a seen tag, so `de` is known when postings carry only `de-CH`;
+// an employment type that wider ones find is offered as those, because a filter on it alone would find almost nothing.
 export function capabilitiesFrom(catalogue, aiAvailable = false) {
   const values = (items) => [...new Set(items.filter(Boolean))].sort();
   const companies = new Map(), seniors = new Map();
@@ -133,7 +135,7 @@ export function capabilitiesFrom(catalogue, aiAvailable = false) {
   }
   for(const s of catalogue.seniority) if(s?.id)seniors.set(s.id,{id:s.id,name:s.name,aliases:[s.name].filter(Boolean)});
   return { schemaVersion:1, operators:{ companyInclude:'any canonical company ID',companyExclude:'exclude every canonical company ID',titleAny:'case-insensitive substring OR',locations:'observed label or unambiguous city/country suffix OR; country suffix includes all observed labels; no remote eligibility inference',workplaces:'known workplace OR',employmentTypes:'known employment type OR',postingLanguages:'known posting language OR; a language also matches its regional and script variants',seniority:'known seniority ID OR' },
-    values:{companies:[...companies.values()].sort((a,b)=>a.id.localeCompare(b.id)),locations:values(catalogue.locations.map(l=>l.name)),workplaces:values(catalogue.locations.map(l=>l.workplace)),employmentTypes:values(catalogue.employmentTypes),postingLanguages:values(catalogue.postingLanguages.filter(Boolean).flatMap(languageRanges)),seniority:[...seniors.values()].sort((a,b)=>a.id.localeCompare(b.id))},
+    values:{companies:[...companies.values()].sort((a,b)=>a.id.localeCompare(b.id)),locations:values(catalogue.locations.map(l=>l.name)),workplaces:values(catalogue.locations.map(l=>l.workplace)),employmentTypes:values(catalogue.employmentTypes.flatMap(t=>{const wider=widerEmploymentTypes(t);return wider.length?wider:[t];})),postingLanguages:values(catalogue.postingLanguages.filter(Boolean).flatMap(languageRanges)),seniority:[...seniors.values()].sort((a,b)=>a.id.localeCompare(b.id))},
     aiAvailable, unknownEvidence:'Unknown never proves a requirement; location labels do not prove cross-border remote eligibility.' };
 }
 
@@ -201,7 +203,7 @@ export function primaryFilter({filters:f}) {
     if(titleAny){const title=fold(job.title);if(!titleAny.some(t=>title.includes(t))) return false;}
     if(locations&&!job.locations.some(l=>locations.has(l.name)||typeof l.name==='string'&&locations.has(l.name.split(',').at(-1).trim()))) return false;
     if(workplaces&&!job.locations.some(l=>workplaces.has(l.workplace))) return false;
-    if(employmentTypes&&!job.employmentTypes.some(t=>employmentTypes.has(t))) return false;
+    if(employmentTypes&&!job.employmentTypes.some(t=>employmentTypes.has(t)||widerEmploymentTypes(t).some(w=>employmentTypes.has(w)))) return false;
     if(postingLanguages&&!job.locales.some(postingLanguages)) return false;
     if(seniority&&!seniority.has(job.seniority?.id)) return false;
     return true;

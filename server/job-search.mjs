@@ -2,6 +2,7 @@
 // filter configuration reads them. Read when changing a primary filter, the
 // values a posting matches, or search speed.
 import { sourceCompanyIds } from './company-identities.mjs';
+import { widerEmploymentTypes } from './employment-types.mjs';
 import { fingerprint, listingEligible } from './jev.mjs';
 import { languageRanges } from './language-tags.mjs';
 
@@ -19,7 +20,7 @@ const KINDS = [
   { kind: 'location', filter: 'locations', carried: (job) => job.locations.map((location) => location.name), wider: (name) => [name.split(',').at(-1).trim()] },
   { kind: 'language', filter: 'postingLanguages', carried: (job) => job.locales, wider: languageRanges },
   { kind: 'workplace', filter: 'workplaces', carried: (job) => job.locations.map((location) => location.workplace), wider: () => [] },
-  { kind: 'employment', filter: 'employmentTypes', carried: (job) => job.employmentTypes, wider: () => [] },
+  { kind: 'employment', filter: 'employmentTypes', carried: (job) => job.employmentTypes, wider: widerEmploymentTypes },
   { kind: 'seniority', filter: 'seniority', carried: (job) => [job.seniority?.id], wider: () => [] },
 ];
 const columns = (name) => KINDS.map(({ kind }) => name(kind)).join(',');

@@ -81,7 +81,7 @@ export const SETTINGS = [
   ingest('KEY_URL', 'https://jseek.co/api/typesense-key', 'Where the ingest gets its public search key.'),
   ingest('SEARCH_ORIGIN', 'https://typesense.colophon-group.org', 'The search service of the job source.'),
   ingest('SEARCH_REQUESTS_PER_MINUTE', 120, 'The request rate to the search service.'),
-  ingest('DEADLINE_MS', 3_900_000, 'When a run ends itself, in milliseconds. More than five minutes.'),
+  ingest('DEADLINE_MS', 3_300_000, 'Length of a run in milliseconds, more than five minutes. The last five are for the commit; no request is sent in them.'),
   // Tunnel
   { name: 'TUNNEL_TOKEN', in: ['tunnel.env'], secret: true, pattern: /^[A-Za-z0-9+/=_-]{20,}$/u, example: 'example-tunnel-token-value', about: 'The connector token of the Cloudflare tunnel.' },
 ];
