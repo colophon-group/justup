@@ -93,6 +93,19 @@ test('an address on a shared host finds neither the service nor another customer
   for (const [q, id] of [['github.io', 'pages'], ['https://www.medium.com/', 'stories'], ['sites.google.com', 'site'], ['one.github.io', 'one'], ['https://one.github.io/jobs', 'one'], ['docs.one.github.io', 'one'], ['workable.com', 'board'], ['careers.google.com', 'search']]) assert.deepEqual(f.walk({ q }), [id], q);
 });
 
+test('an address above a shared host does not find the company on it', (t) => {
+  const f = fixture(t);
+  f.sweep([['site', 'Site', 'sites.google.com'], ['search', 'Search', 'www.google.com'], ['careers', 'Careers', 'careers.google.com']]);
+  const check = () => {
+    for (const q of ['google.com', 'https://www.google.com/careers']) assert.deepEqual(f.walk({ q }).sort(), ['careers', 'search'], q);
+    assert.deepEqual(f.walk({ q: 'sites.google.com' }), ['site']);
+  };
+  check();
+  // Hosts that an earlier release stored otherwise.
+  f.db.exec("UPDATE justup_catalogue SET hosts=replace(hosts,'/','.')"); assert.equal(f.walk({ q: 'google.com' }).length, 3);
+  updateCatalogue(f.db); check();
+});
+
 test('host rules know recruiting services and the hosts above one', () => {
   assert.equal(isRecruitingHost('boards.greenhouse.io'), true); assert.equal(isRecruitingHost('greenhouse.io.example.org'), false);
   assert.deepEqual(parentHosts('jobs.eu.example.org'), ['eu.example.org', 'example.org']);

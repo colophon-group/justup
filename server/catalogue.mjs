@@ -8,8 +8,10 @@ export const foldName = (name) => name.trim().replace(/\s+/gu, ' ').toLocaleLowe
 const bare = (host) => host.replace(/\.$/u, '').replace(/^www\./u, '');
 // Each host stands on its own line after a dot, so whole labels match up to
 // the end: `.example.org` and a line end finds jobs.example.org, and neither
-// myexample.org nor example.org.uk.
-const hostLines = (hosts) => (hosts.length ? `\n${hosts.map((host) => `.${bare(host)}\n`).sort().join('')}` : '');
+// myexample.org nor example.org.uk. A shared host has slashes for its dots:
+// google.com is not the company at sites.google.com.
+const hostLine = (host) => `.${isSharedHost(host) ? host.replaceAll('.', '/') : host}\n`;
+const hostLines = (hosts) => (hosts.length ? `\n${hosts.map((host) => hostLine(bare(host))).sort().join('')}` : '');
 const folded = ({ id, name, hosts }) => ({ id, name, nameFold: foldName(name), hosts });
 
 export function initializeCatalogue(db) {
@@ -54,7 +56,7 @@ function search(text) {
   try { url = new URL(/^https?:\/\//u.test(text) ? text : `https://${text}`); } catch { /* not an address */ }
   const host = url ? bare(url.hostname) : '', address = host.includes('.'), shared = isSharedHost(host);
   const exact = !address ? [] : !shared ? parentHosts(host) : url.pathname === '/' && !url.search ? [host] : [];
-  return { text, host: address && !shared ? `.${host}\n` : null, exact: JSON.stringify(exact.map((value) => `\n.${value}\n`)) };
+  return { text, host: address && !shared ? `.${host}\n` : null, exact: JSON.stringify(exact.map((value) => `\n${hostLine(value)}`)) };
 }
 
 // The position of the last company that does not come after `last`. The company
