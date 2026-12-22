@@ -655,6 +655,25 @@ test('in a new shell without the functions, no step of the restore without a jou
   }
 });
 
+test('before the deletions are repeated, the guide shows each one with its account in the set', async t => {
+  const { block, works, site, bring, check, place, start, prepare, found, accounts } = await restorable(t, ['again', 'gone', 'stays']);
+  // What the guide reads is the set, not the database that was there.
+  site.store.db.exec("UPDATE auth_accounts SET email=id||'@changed-since.test'");
+  works(bring); works(check); works(place); works(start);
+  const show = () => works(block('NOT IN THE SET')).trim().split('\n').map(line => line.replace(/^\S+Z /u, '')), withdraw = id => works(block('{"kept"').replace('<id>', id));
+  assert.deepEqual(show(), ['In the set: 0']);
+  for (const id of ['gone', 'stays', 'unknown', 'again']) works(found(id));
+  assert.deepEqual(show(), ['account gone gone@example.test', 'account stays stays@example.test', 'account unknown NOT IN THE SET', 'account again again@example.test', 'In the set: 3']);
+  assert.match(works(prepare), /"deletionsRepeated":3/u);
+  // Two wrong lines are withdrawn, and one deletion is undone and then repeated.
+  for (const id of ['stays', 'unknown', 'again']) withdraw(id);
+  works(found('again'));
+  assert.deepEqual(show(), ['account gone gone@example.test', 'account again again@example.test', 'In the set: 2']);
+  assert.match(works(prepare), /"deletionsRepeated":2/u);
+  works(block('rm -f preview.sqlite-wal'));
+  assert.deepEqual(accounts(), ['stays']);
+});
+
 test('an unfinished restore without any journal is undone without deleting a database, and the next attempt keeps the deletions that were found', async t => {
   const { block, run, works, site, bring, check, place, start, prepare, finish, undo, found, aside, accounts } = await restorable(t, ['gone', 'stays']);
   works(bring); works(check); works(place);

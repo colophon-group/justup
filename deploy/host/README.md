@@ -335,7 +335,8 @@ When nothing is refused, it moves to `backups/replaced-<UTC time>/`, which the b
 of the restored database, also when there is one of that day.
 
 The API refuses such a journal too, so Justup then stays stopped. An older copy shows as `live_journal_lacks_known_deletions`.
-Put a later copy back. When there is none, [recover the journal](../../server/README.md#recover-the-journal).
+Put a later copy back or, when there is none, [recover the journal](../../server/README.md#recover-the-journal). Then send
+`check-billing`, which starts Justup again.
 
 The same request sent again, after a lost answer for example, is refused: it would take away what was written since. To do
 it on purpose, add the time `endedAt` of `lastRestore` in `status`: `restore <set> <set> <time>`.
@@ -488,12 +489,35 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    Other deletions cannot be found. The owner decides before the site opens how the people with an account are told that
    something they deleted may be back.
 
-   Before step 5, compare each ID in the journal with what the lookup above prints for its request or its number. Nothing later
-   shows an ID that belongs to another account of the set: step 5 deletes that account. This prints the lines:
+   This prints every deletion that step 5 will repeat, with the address of its account, and at the end how many of them are in the
+   set:
 
    ```sh
-   as_api /bin/sh -c 'cat "$JUSTUP_DELETION_JOURNAL_PATH"'
+   as_api $node --no-warnings -e '
+     const { DatabaseSync } = require("node:sqlite"), db = new DatabaseSync(process.env.JUSTUP_DB_PATH, { readOnly: true }), lines = [];
+     for (const line of require("node:fs").readFileSync(process.env.JUSTUP_DELETION_JOURNAL_PATH, "utf8").trim().split("\n").slice(1).map(text => JSON.parse(text))) {
+       if (line.kept) { for (const one of lines) one.withdrawn ||= one.id === line.kept; } else { lines.push(line); }
+     }
+     const names = { account: "email FROM auth_accounts", search: "id FROM justup_searches", company_request: "id FROM justup_company_requests", recovered_draft: "id FROM justup_recovered_drafts" };
+     let present = 0;
+     for (const { at, kind, id, withdrawn } of lines) {
+       if (withdrawn) { continue; }
+       const row = db.prepare(`SELECT ${names[kind]} WHERE id = ?`).get(id);
+       if (row) { present++; }
+       console.log(new Date(at).toISOString(), kind, id, row ? row.email ?? "in the set" : "NOT IN THE SET");
+     }
+     console.log("In the set:", present);'
    ```
+
+   Each line that you added, in this attempt or an undone one, must show the account of its request or number. `NOT IN THE SET` at
+   such a line means a wrong ID. Withdraw a wrong line, as the API's user, and add the right one:
+
+   ```sh
+   echo '{"kept":"<id>"}' | as_api /bin/sh -c 'cat >> "$JUSTUP_DELETION_JOURNAL_PATH"'
+   ```
+
+   Lines that you did not add were recorded by Justup itself: never withdraw them. Run the first command again after every change,
+   and go on only when it is right.
 
 5. Prepare a copy, which repeats these deletions, ends all sessions, pauses paid access and halts both model providers, and put it in
    place. The copy is made by SQLite, because after a killed process the newest changes are only in the `-wal`. When a command
@@ -509,18 +533,8 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
      as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite
    ```
 
-   `deletionsRepeated` in the answer must be at least the number of lines added in step 4. It is higher only when step 3 took over
-   deletions from a damaged journal, or from an earlier attempt that was undone. A wrong line, of this attempt or an
-   earlier one, would delete an account that stays. Withdraw it, as the API's user:
-
-   ```sh
-   echo '{"kept":"<id>"}' | as_api /bin/sh -c 'cat >> "$JUSTUP_DELETION_JOURNAL_PATH"'
-   ```
-
-   Prepare again. `deletionsRepeated` must now be lower by the number of lines withdrawn; otherwise the ID is wrong, so do not go on.
-
-   **With fewer than the lines added do not go on either:** an ID is wrong. The database in `state/` is unchanged, so correct the
-   line and prepare again. With the right number, put the copy in place:
+   `deletionsRepeated` in the answer must be the number after `In the set:` in step 4. With another number do not go on: the
+   database in `state/` is unchanged, so look at the lines again and prepare again. With the right number, put the copy in place:
 
    ```sh
    : ${state:?} ${aside:?} && stopped && as_api /bin/sh -euc '
