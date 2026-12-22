@@ -11,6 +11,7 @@ A person signs in with an email address and a one-time code sent to it. The firs
 | --- | --- |
 | [`server/sign-in-codes.mjs`](../server/sign-in-codes.mjs) | Code requests and checks in the API; the code generator and mail loop in the runner. |
 | [`server/auth.mjs`](../server/auth.mjs) | Accounts, policy acceptance, sessions and deletion. |
+| [`server/delete-account.mjs`](../server/delete-account.mjs) | Deletion by an operator, for a person who asks by mail. |
 | [`server/http.mjs`](../server/http.mjs) | Routes, cookies, Origin and CSRF checks, request limits. |
 | [`server/account-provider-clients.mjs`](../server/account-provider-clients.mjs) | Address normalisation, mail templates and the Resend client. |
 
@@ -101,6 +102,32 @@ Signing out revokes one session. The reply also sets a fresh guest CSRF seed and
 
 Billing must stop first. While Stripe termination is pending the request answers `billing_termination_pending`, and the account and the code stay valid for a retry. Then one transaction rechecks the session, spends the code, revokes all sessions and outstanding codes for the address, runs every feature's synchronous deletion hook, and removes the acceptance and the account. The deletion is written to the [deletion journal](../server/README.md#private-deletion-and-recovery) in that transaction, before the private rows go. If the journal or any hook fails, everything rolls back, the code included.
 
+### Delete an account by mail
+
+The notices let a person ask for deletion by mail, for example after losing access to the app. `server/delete-account.mjs` takes the same path as `DELETE /account`: billing ends first, then the same transaction, hooks and journal entry. It needs no session and no code, so the operator has to know who is asking.
+
+1. Do not trust the sender of the mail; it can be forged. Write a new message, not a reply, to the address of the account and ask for an answer that repeats a phrase made up for this request. Continue only when that answer has arrived.
+2. Someone who no longer reads mail at that address cannot be identified this way. Do not delete on their word: whoever asks could be deleting someone else's account.
+3. Until the address is confirmed, do not say whether it has an account.
+4. Keep the address out of tickets, chats, file names and command arguments. The command reads it from standard input.
+
+Run both steps on the host as the API user. `--find` needs only `JUSTUP_DB_PATH`, changes nothing, and waits for the address: type it, then press Enter and Ctrl-D.
+
+```sh
+node server/delete-account.mjs --find
+node server/delete-account.mjs --delete <account ID>
+```
+
+`--find` prints `{accountId,createdAt,subscriptions,rows}`, where `rows` counts the rows of each table that name the account; `accountId` is null when there is none. It prints no address and no content. `--delete` needs the environment of the API and works while the API runs. It prints one of these as `deletion`:
+
+| Value | Meaning |
+| --- | --- |
+| `done` | The account and its data are deleted, and the journal repeats that after a restore. |
+| `waiting_for_billing` | The account is closed and the queue is ending its subscription. Run the command again after a few seconds until it prints `done`. |
+| `no_such_account` | No account has this ID, for example because it is deleted already. |
+
+A subscription ends at once and nothing is refunded; a refund is made in Stripe. The command fails with `billing_termination_unavailable` when billing is switched off or the queue is not running, and the account stays as it is. At the end, answer the person that the account is deleted.
+
 ## Cleanup and restore
 
 The API removes expired sessions and challenges at startup and once a minute. If cleanup fails, sign-in closes until it succeeds. Accounts have no age limit.
@@ -109,4 +136,4 @@ Preparing a restored database [repeats the deletions](../server/README.md#privat
 
 ## Tests
 
-Run `node --test server/sign-in-codes.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.
+Run `node --test server/sign-in-codes.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs server/delete-account.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.

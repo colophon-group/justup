@@ -7,6 +7,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {createApplication,prepareRestoredDatabase} from './main.mjs';
+import {deleteAccount,findAccount} from './delete-account.mjs';
 import {deletionJournalPath} from './deletion-journal.mjs';
 import {checkRestoredBilling,restoredBillingCommand,skipRestoredBilling} from './restored-billing.mjs';
 import {createAuth} from './auth.mjs';
@@ -119,6 +120,14 @@ test('unordered events use current subscription and failed or refunded payment c
   f.state.charge.amount_refunded=1;f.api.handleWebhook(f.notification('evt_Refund',f.state.charge,'charge.refunded'));
   assert.equal((await f.work()).result.status,'failed');assert.equal(f.app.auth.session(f.owner.token).access.fullAccess,false);
   assert.equal(f.app.auth.session(f.owner.token).access.kind,'pending');
+});
+
+test('an operator deletes an account without its session, and its subscription ends first',async t=>{
+  const f=await fixture(t),accountId=f.owner.account.id,remove=()=>deleteAccount({auth:f.app.auth,accountId});f.start();await f.work();f.paid();f.api.handleBilling(f.ctx({requestKey:'paid'},'/account/billing/reconcile'));await f.work();
+  assert.equal(findAccount({db:f.app.store.db,address:'person@example.test'}).subscriptions[0].status,'active');f.app.auth.logout(f.owner.token);
+  assert.deepEqual(await remove(),{accountId,deletion:'waiting_for_billing'});assert.ok(findAccount({db:f.app.store.db,address:'person@example.test'}));
+  assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.subscription.status,'canceled');
+  assert.deepEqual(await remove(),{accountId,deletion:'done'});assert.equal(findAccount({db:f.app.store.db,address:'person@example.test'}),null);
 });
 
 test('account deletion keeps all data until termination, then erases every owned billing and redemption row',async t=>{

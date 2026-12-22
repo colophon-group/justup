@@ -286,14 +286,16 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
       return operation;
     });
   }
-  function prepareDeletion({accountId,token}) {
-    const ctx={accountId,sessionHash:hash(token),interfaceLocale:'en'};current(ctx,{cleanup:true});
+  // An operator has no session of the account (delete-account.mjs).
+  function prepareDeletion({accountId,token,byOperator=false}) {
+    const confirmed=()=>byOperator?liveOwner(db,accountId)??fail('not_found',404):current({accountId,sessionHash:hash(token),interfaceLocale:'en'},{cleanup:true});
+    confirmed();
     cleanup();
     let binding=accountRow(db,accountId);if(!binding)return true;
     if(freshTerminationProof(binding,now())&&!hasTerminationReceipt(db,accountId))return true;
     if(!enabled())fail('billing_termination_unavailable',503);
     transaction(db,()=>{
-      current(ctx,{cleanup:true});binding=accountRow(db,accountId);
+      confirmed();binding=accountRow(db,accountId);
       if(binding.closing_revision===0){db.prepare('UPDATE justup_billing_accounts SET closing_revision=1,termination_revision=NULL,termination_verified_at=NULL WHERE account_id=?').run(accountId);
         db.prepare('UPDATE justup_billing_operations SET url=NULL WHERE account_id=?').run(accountId);}
       binding=accountRow(db,accountId);
