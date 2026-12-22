@@ -137,6 +137,18 @@ keeps text that readers deleted. A stuck reader fills the volume in one to two d
   until there is room.
 - Another number is an [SQLite result code](https://sqlite.org/rescode.html), such as 10 for an error of the disk.
 
+### Which mail comes by which route
+
+| Mail | Sent by | Through | Still arrives when |
+| --- | --- | --- | --- |
+| Problems on the host, and what to settle in Stripe | `alert.mjs`, every five minutes | Resend | the site's Worker is down |
+| A deployment or a rollback | `justup-deploy` | Resend | the site's Worker is down |
+| The site does not answer or is not ready, listings are old, the build has changed | The [outside check](../outside-check/README.md) | Cloudflare | the host or Resend is down |
+
+When Resend refuses the key or pauses the account, no mail comes from the host and readers get no sign-in codes. When Cloudflare is
+down, the outside check is silent, and the host reports the site. No mail at all is no proof that all is well: a dead
+host with Cloudflare down tells nobody.
+
 ## Backups
 
 `backup.mjs` runs every hour as its own user, which alone can read the backups and their keys. Each run first
@@ -988,7 +1000,7 @@ The [login key](#the-login-key) of `justup-deploy` is in no configuration and ne
 | --- | --- | --- | --- |
 | Claude | `ANTHROPIC_API_KEY` | New searches, company research and the Hiring Wire stop. The next request halts the provider, and the new key does not lift that: see below | A new search on the site gives results |
 | TypeSafe | `TYPESAFE_API_KEY` | The same for the AI filter | A search with a condition that no filter covers, such as a four-day week |
-| Resend | `JUSTUP_SIGN_IN_RESEND_API_KEY`, `JUSTUP_ALERT_RESEND_API_KEY` | No sign-in codes arrive, and the page does not say so. The operator gets no mail from the host, also none about the first deployment; the mails about the second one repeat it | A code arrives, and so do the two mails about the second deployment |
+| Resend | `JUSTUP_SIGN_IN_RESEND_API_KEY`, `JUSTUP_ALERT_RESEND_API_KEY` | No sign-in codes arrive, and the page does not say so. The outside check uses another route and goes on, but the operator gets no mail from the host, also none about the first deployment; the mails about the second one repeat it | A code arrives, and so do the two mails about the second deployment |
 | Stripe, API | `JUSTUP_STRIPE_TEST_API_KEY` | Checkout, the customer portal and the checks of subscriptions fail, accounts with a subscription are not deleted, and a restore cannot end | The membership page opens the checkout |
 | Stripe, webhook | `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET` | Events of Stripe are refused. The checks of subscriptions still find each change, later | Stripe shows the next event as delivered |
 | R2 | `JUSTUP_BACKUP_ACCESS_KEY_ID`, `JUSTUP_BACKUP_SECRET_ACCESS_KEY` | Backups stay on the host only, and each hourly run fails with a mail | As root, `systemctl start justup-backup.service` succeeds, and the [requests](#set-up-the-keys-and-the-bucket) show that the key is not too broad |
