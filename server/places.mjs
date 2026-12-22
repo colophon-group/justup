@@ -212,7 +212,12 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
       if(seen.has(id))return;
       seen.add(id);const row=rowOf(id);if(row===-1||row<numbered)all.add(id);if(row!==-1)membersOf(row).forEach(add);
     };
-    ids.map(String).forEach(add);return [...all];
+    for(const id of ids.map(String)){
+      add(id);
+      // A search saved before the table had the place finds it under its ID too.
+      if(isSentName(id))find(id.slice(SENT.length)).ids.forEach(add);
+    }
+    return [...all];
   }
   return {size:count,has,place,parents:parentsOf,countryCode,label,find,mentioned,expand};
 }

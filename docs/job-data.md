@@ -201,7 +201,7 @@ reached its page ceiling. `storage_reserved` means that the run stopped itself b
 readers, who could not sign in with a full database. Both leave the steps finished before. Every run deletes old postings first, so a run succeeds
 again without help once enough postings have grown too old.
 
-`GET /api/v1/health` reports the last run and the last successful run under `ingest`, and `storage:{ok}`, which is false
+`GET /api/v1/health` reports the last run and the last successful run under `ingest`, each with its count of `unknownPlaces`, which never makes the answer unhealthy, and `storage:{ok}`, which is false
 from 1.5 GiB in use. Pages that deletions freed do not count: they are filled again.
 
 ## Sources

@@ -136,7 +136,8 @@ test('a place knows its names, its parents and its country code',()=>{
 test('a filter on a group, an area or a city also covers its members',()=>{
   assert.deepEqual(new Set(places.expand(['5'])),new Set(['5','2658434','2782113',GERMANY]));
   assert.deepEqual(places.expand(['9']),['9'],'"worldwide" covers only the postings that say so');
-  assert.deepEqual(places.expand([GERMANY,'sent:neustadt']),[GERMANY,'sent:neustadt']);
+  assert.deepEqual(places.expand([GERMANY,'sent:xyzzy']),[GERMANY,'sent:xyzzy']);
+  assert.deepEqual(places.expand(['sent:neustadt']),['sent:neustadt',...places.expand(places.find('Neustadt').ids)],'a name that the table has learned');
   const bay=places.expand(['area:bay-area']);assert.ok(bay.includes('5391959')&&bay.includes('5392171')&&!bay.includes('area:bay-area'));
   const zurich=places.expand([ZURICH]);assert.equal(zurich[0],ZURICH);assert.ok(zurich.length>5);
   for(const id of zurich)assert.deepEqual(places.parents(id),['2657895','2658434']);

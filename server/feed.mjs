@@ -57,7 +57,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const row = (status) => db.prepare(`SELECT * FROM justup_ingest_runs ${status ? 'WHERE status=?' : ''} ORDER BY id DESC LIMIT 1`).get(...(status ? [status] : [])) ?? null;
     const iso = (value) => value == null ? null : new Date(value).toISOString();
     const run = (r) => r && { status: r.status, startedAt: iso(r.started_at), finishedAt: iso(r.finished_at), error: r.error,
-      found: r.found, seen: r.seen, new: r.new, updated: r.updated, closed: r.closed, failed: r.failed, newestSourceAt: iso(r.newest_source_at) };
+      found: r.found, seen: r.seen, new: r.new, updated: r.updated, closed: r.closed, failed: r.failed, unknownPlaces: r.unknown_places, newestSourceAt: iso(r.newest_source_at) };
     return { lastRun: run(row()), lastSuccess: run(row('succeeded')) };
   }
   // First-observation bounds of the postings one reader may see.

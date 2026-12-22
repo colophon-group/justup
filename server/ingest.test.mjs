@@ -569,20 +569,20 @@ test('a search for a place finds the postings in it, and not those of a wider gr
 });
 
 test('an unknown place is stored with its name, shown, found by it and counted, and becomes a known one when the table has it', async (t) => {
-  const f = placed(t), run = await f.run(), counted = () => f.store.latestSweep().unknown_places;
+  const f = placed(t), run = await f.run(), counted = () => f.feed.ingestStatus().lastSuccess.unknownPlaces;
   assert.deepEqual([run.status, run.unknownPlaces, counted()], ['succeeded', { count: 1, ids: ['1000000001'] }, 1]);
   assert.deepEqual([f.stored('newtown'), f.shown('newtown')], [[{ id: '1000000001', name: 'Newtown', workplace: 'onsite' }], [{ name: 'Newtown', workplace: 'onsite' }]]);
   assert.deepEqual([f.found('sent:newtown'), f.found('1000000001')], [['newtown'], []]);
   // As a sweep stored it before the table had Berlin.
   f.store.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locations',json(?)) WHERE id='berlin'").run(JSON.stringify([{ id: '2950159', name: 'Berlin', workplace: 'onsite' }]));
   f.advance(3_600_000); assert.equal((await f.run()).updated, 1); assert.deepEqual(f.stored('berlin'), [{ id: '2950159', workplace: 'onsite' }]);
-  assert.ok(f.found('2921044').includes('berlin'));
+  assert.ok(f.found('2921044').includes('berlin')); assert.deepEqual(f.found('sent:berlin'), ['berlin'], 'a search saved for the unknown place still finds it');
 });
 
 test('a run writes at most 20 unknown place IDs to its log', async (t) => {
   const f = placed(t, Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`job-${index}`, [1_000_000_001 + index % 25, 'Newtown']])));
   const { unknownPlaces } = await f.run();
-  assert.deepEqual([unknownPlaces.count, unknownPlaces.ids.length, f.store.latestSweep().unknown_places], [25, 20, 25]);
+  assert.deepEqual([unknownPlaces.count, unknownPlaces.ids.length, f.feed.ingestStatus().lastSuccess.unknownPlaces], [25, 20, 25]);
 });
 
 // A sweep that lists `count` postings, followed by one an hour later without the first `gone` of them.

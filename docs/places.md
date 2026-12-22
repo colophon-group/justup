@@ -34,10 +34,11 @@ first look-up by name, so a process that needs only parents and codes does not p
 | `label(id, locale)` | "Zurich, Switzerland". The region stands between them only if the country has another city of that name. A region that shares its name with its country or a city there is "New York (region), United States". `find` understands a label in each language. |
 | `find(text)` | `{ids, total}`: the places a name can mean, at most six of `total`. |
 | `mentioned(text)` | The runs of one to five words in a text that name a place, at most 24, as `{name, places: [{id, label, type}]}`. |
-| `expand(ids)` | The IDs a search for these places covers: members and their members are added, and an area is replaced by its members. |
+| `expand(ids)` | The IDs a search for these places covers: members and their members are added, an area is replaced by its members, and a `sent:` name brings the places it can mean. |
 
 The import calls only `has` and `parents`. A posting's place is searched by its ID, or by `sent:` and the folded name the source sent
-when the table does not have it (`placeValue`).
+when the table does not have it (`placeValue`). A search for such a name also covers what `find` gives for it, so a saved search
+goes on finding the place once the table has it.
 
 Names are compared without case, accents and punctuation, and "Koeln" equals "Köln". `find` applies these rules in order:
 
@@ -98,8 +99,12 @@ below 15,000 people, is in no metro area.
 
 ## Renewal
 
-The search tables hold the region and the country of each place, so a renewed table takes effect for the postings that a run
-writes. A posting that does not change keeps the parents of the table before until the search tables are built again.
+The search tables hold the region and the country of each place. A changed parent has no effect on a list of places that is already
+stored, not even for new postings, until the search tables are rebuilt. No import rebuilds them, so do not ship a table that
+changes the parent of a place.
+
+Between a release and its first import, a place that is new in the table shows its label but is not found under it. After a
+rollback to a smaller table, a newer place shows no name until the next import.
 
 ```sh
 node scripts/places.mjs --from <directory> --exported <YYYY-MM-DD>

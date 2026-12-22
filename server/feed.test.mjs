@@ -188,7 +188,7 @@ test('health reports the last run and the last success separately', (t) => {
   advance(60_000); s.recordFailedRun({ startedAt: AT + 1000, finishedAt: AT + 2000, error: 'source_rate_limited' });
   const status = feed.ingestStatus();
   assert.deepEqual(status.lastRun, { status: 'failed', startedAt: iso(AT + 1000), finishedAt: iso(AT + 2000), error: 'source_rate_limited',
-    found: null, seen: 0, new: 0, updated: 0, closed: 0, failed: 0, newestSourceAt: null });
+    found: null, seen: 0, new: 0, updated: 0, closed: 0, failed: 0, unknownPlaces: 0, newestSourceAt: null });
   assert.equal(status.lastSuccess.status, 'succeeded'); assert.equal(status.lastSuccess.found, 7); assert.equal(status.lastSuccess.new, 1);
   assert.equal(feed.coverage().stale, false);
 });
