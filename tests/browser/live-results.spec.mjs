@@ -3,7 +3,10 @@ import { test, expect } from '@playwright/test';
 import { liveFixture } from './live-results-fixture.mjs';
 import { job, session, search } from './api-fixture.mjs';
 let fixture;
-test.beforeEach(async ({ page }) => { fixture = await liveFixture(); await page.setViewportSize({ width: 1280, height: 900 }); });
+test.beforeEach(async ({ page, context }) => {
+  fixture = await liveFixture(); await page.setViewportSize({ width: 1280, height: 900 });
+  await context.route('https://employer.test/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
+});
 test.afterEach(async () => { await fixture?.close(); });
 async function open(page) {
   await page.goto(fixture.origin);
