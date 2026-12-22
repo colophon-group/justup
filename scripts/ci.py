@@ -118,7 +118,7 @@ def classify(path: str) -> str:
         return "docs"
     if path.startswith(".github/ISSUE_TEMPLATE/") and path.endswith(".md"):
         return "docs"
-    if path.endswith(".md") and path.startswith(("apps/", "src/", "web/", "server/", "shared/")):
+    if path.endswith(".md") and path.startswith(("web/", "server/", "shared/")):
         return "docs"
     if path.startswith("deploy/") or (path.startswith("scripts/frontend-") and path.endswith(".mjs")):
         return "deployment"
@@ -126,7 +126,7 @@ def classify(path: str) -> str:
         return "tooling"
     if path in {"package.json", "package-lock.json", "npm-shrinkwrap.json", "vite.config.ts", "tsconfig.json"}:
         return "tooling"
-    if path.startswith(("web/", "tests/browser/", "src/public/")):
+    if path.startswith(("web/", "tests/browser/")):
         return "web"
     if path.startswith("shared/"):
         return "shared"
@@ -298,8 +298,6 @@ def plan_pr(event_path: Path, output: Path) -> None:
     append_summary(summary)
     print("\n".join(summary))
 
-    if (ROOT / "prototype").exists():
-        raise ValueError("Remove the legacy browser directory; only the built web application may remain.")
     run("git", "diff", "--check", f"{base}...{head}", capture=True)
     links = check_local_links()
     guides = check_guidebook()

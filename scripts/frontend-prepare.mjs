@@ -69,7 +69,6 @@ export async function prepare(source, output, cwd = process.cwd()) {
   try { await lstat(out); throw new Error('Output must not exist; retain previous artifacts separately'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const entries = git('ls-tree', '-rz', '--full-tree', sourceSha).toString().split('\0').filter(Boolean);
   const inputs = [];
-  if (entries.some(entry => entry.slice(entry.indexOf('\t') + 1).startsWith('prototype/'))) throw new Error('Legacy runtime remains in the candidate tree');
   const workerEntry = entries.find(entry => entry.endsWith('\tdeploy/frontend/worker.mjs'));
   if (!workerEntry || !/^(100644|100755) blob /.test(workerEntry)) throw new Error('Worker must be a regular committed file');
   for (const entry of entries) {

@@ -13,31 +13,27 @@ const entryScript = '<script type="module" src="/assets/app.fixture.js"></script
 const entryStyles = '<link rel="stylesheet" href="/assets/app.fixture.css">';
 const committedIndex = `<!doctype html><html lang="en"><head>${entryScript}${entryStyles}</head><body><h1>Committed</h1></body></html>`;
 
-test('explicit API-off preview retains bytes, refuses production and verifies unavailable APIs without a health claim', async () => {
-  const temporary = await mkdtemp(join(tmpdir(), 'justup-api-off-'));
+test('the smoke test compares every asset, the entry files of the rendered document and the API answers', async () => {
+  const temporary = await mkdtemp(join(tmpdir(), 'justup-smoke-'));
   try {
     const { repository, sha } = await fixture(temporary);
     const artifact = join(temporary, 'artifact'), release = await prepare(sha, artifact, repository);
     const configure = (...args) => execFileSync(process.execPath, [new URL('scripts/frontend-configure.mjs', root).pathname, ...args], { stdio: 'pipe' });
-    configure(artifact, 'justup-preview-test', 'https://justup-preview-test.account.workers.dev', 'disabled', 'preview');
+    configure(artifact, 'justup-preview-test', 'https://preview.justup.test', 'https://api.preview.justup.test');
     const config = JSON.parse(await readFile(join(artifact, 'wrangler.json'), 'utf8'));
-    assert.equal(config.workers_dev, true); assert.equal(config.routes, undefined);
-    assert.equal(config.vars.API_DISABLED, 'true'); assert.equal(config.vars.API_ORIGIN, undefined);
-    assert.equal(config.vars.API_INGRESS_SECRET, undefined);
-    assert.equal(config.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: config.vars.PUBLIC_ORIGIN, apiOrigin: null, apiPrefix: '/api/v1', deploymentMode: 'preview' })));
     assert.deepEqual(await verifyArtifact(artifact), release);
-    assert.throws(() => configure(artifact, 'justup-preview-test', 'https://preview.justup.test', 'disabled', 'production'), error => /Disabled API.*only/.test(error.stderr.toString()));
-    assert.throws(() => configure(artifact, 'wrong-preview-name', config.vars.PUBLIC_ORIGIN, 'disabled'), error => /matching preview Worker name/.test(error.stderr.toString()));
-    const handle = createHandler(() => { throw new Error('Disabled API must never call an upstream'); });
+    const handle = createHandler(() => { throw new Error('No upstream is needed'); });
+    const api = { '/api/v1/health': {}, '/api/v1/version': {}, '/api/v1/session': { user: null, access: {} } };
     const headers = { 'X-Robots-Tag': 'noindex', 'Cache-Control': 'no-store' };
     const remote = async url => {
       const path = new URL(url).pathname;
-      if (path.startsWith('/api/') || path === '/__release/version' || path === '/robots.txt') return handle(new Request(url), config.vars);
+      if (path.startsWith('/api/')) return Response.json(api[path], { headers });
+      if (path === '/__release/version' || path === '/robots.txt') return handle(new Request(url), config.vars);
       if (path === '/') return new Response(`<!doctype html><html lang="en"><head><meta name="justup-public-document" content="v1"><meta name="justup-source" content="${release.sourceSha}"><meta name="justup-runtime-config" content="${config.vars.RUNTIME_CONFIG_SHA256}"><link rel="canonical" href="${config.vars.PUBLIC_ORIGIN}/">${entryScript}${entryStyles}</head><body><div id="root">Beat the endless scroll.</div><template id="public-bootstrap" data-public="{}"></template></body></html>`, { headers });
       return new Response(await readFile(join(artifact, 'assets', path.slice(1))), { headers });
     };
     const report = await smoke(config.vars.PUBLIC_ORIGIN, artifact, remote);
-    assert.equal(report.result, 'passed'); assert.equal(report.apiState, 'disabled'); assert.equal(report.completeReleaseGate, false);
+    assert.equal(report.result, 'passed');
     const replacingHeadTag = (tag, replacement) => async url => {
       if (new URL(url).pathname !== '/') return remote(url);
       const document = await (await remote(url)).text();
@@ -51,10 +47,7 @@ test('explicit API-off preview retains bytes, refuses production and verifies un
     await assert.rejects(smoke(config.vars.PUBLIC_ORIGIN, artifact, url =>
       new URL(url).pathname === '/assets/lazy.fixture.js' ? new Response('changed lazy bytes', { headers }) : remote(url),
     ), /Wrong asset bytes: assets\/lazy\.fixture\.js/);
-    await assert.rejects(smoke(config.vars.PUBLIC_ORIGIN, artifact, url => new URL(url).pathname === '/api/v1/health' ? new Response('{}', { headers }) : remote(url)), /Expected 503/);
-    const accidental = { ...config, vars: { ...config.vars } }; delete accidental.vars.API_DISABLED;
-    await writeFile(join(artifact, 'wrangler.json'), JSON.stringify(accidental));
-    await assert.rejects(smoke(config.vars.PUBLIC_ORIGIN, artifact, () => { throw new Error('Must fail before fetch'); }), /Invalid URL/);
+    await assert.rejects(smoke(config.vars.PUBLIC_ORIGIN, artifact, url => new URL(url).pathname === '/api/v1/health' ? new Response('{}', { status: 503, headers }) : remote(url)), /Expected 200/);
   } finally { await rm(temporary, { recursive: true, force: true }); }
 });
 
@@ -183,9 +176,6 @@ test('legacy runtime and symlink build inputs cannot be packaged', async () => {
     await symlink('index.html', join(repository, 'web/link.html'));
     git('add', '.'); git('commit', '-qm', 'Symlink fixture');
     await assert.rejects(prepare(git('rev-parse', 'HEAD'), join(temporary, 'symlink'), repository), /regular committed/);
-    git('rm', 'web/link.html'); await mkdir(join(repository, 'prototype')); await writeFile(join(repository, 'prototype/index.html'), 'legacy');
-    git('add', '.'); git('commit', '-qm', 'Legacy fixture');
-    await assert.rejects(prepare(git('rev-parse', 'HEAD'), join(temporary, 'legacy'), repository), /Legacy runtime remains/);
   } finally { await rm(temporary, { recursive: true, force: true }); }
 });
 
