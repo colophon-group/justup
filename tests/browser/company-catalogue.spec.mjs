@@ -499,6 +499,22 @@ const lookUp = async page => {
 const listedCandidate = setup => ({ request: companyRequest({ companyId: 'library',
   candidate: { id: 'preview', name: 'Test Library', coverage: { state: 'requested' }, setup } }) });
 
+test('the outcome of a search or filter is announced once', async ({ page }) => {
+  await readerApi(page, { 'GET /companies': call => {
+    const query = call.url.searchParams.get('q') || '', cursor = call.url.searchParams.get('cursor');
+    if (query === 'nobody') return { items: [], nextCursor: null };
+    if (query === 'library') return { items: [library], nextCursor: null };
+    return cursor ? { items: [library], nextCursor: null } : { items: [meridian, northline], nextCursor: 'rest' };
+  } });
+  const outcome = page.locator('#company-outcome'), find = async text => { await page.locator('#company-query').fill(text); await page.locator('#company-query').press('Enter'); };
+  await page.goto('/companies'); await revealAll(page, 3); await expect(outcome).toHaveRole('status'); await expect(outcome).toHaveText('');
+  await find('library'); await expect(outcome).toHaveText('1 company');
+  await find('nobody'); await expect(outcome).toHaveText('Not in our edition. Yet.');
+  await find(''); await expect(outcome).toHaveText('More than 2 companies');
+  await revealAll(page, 3); await expect(outcome).toHaveText('More than 2 companies');
+  await page.getByRole('button', { name: 'Followed', exact: true }).click(); await expect(outcome).toHaveText('1 company');
+});
+
 test('looking up a monitored company opens its page and leaves no request', async ({ page }) => {
   const calls = await readerApi(page, {
     'POST /company-requests': listedCandidate(monitored),
@@ -643,6 +659,12 @@ for (const [reason, text] of [['research_limit_day', 'Company research has reach
     await expect(page.getByRole('heading', { name: 'No confirmed match.' })).toBeFocused();
   });
 }
+
+test('a lookup that was interrupted says that it can be tried again now', async ({ page }) => {
+  await readerApi(page, { 'POST /company-requests': { request: companyRequest({ status: 'unresolved', reason: 'research_interrupted' }) } });
+  await page.goto('/#request'); await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click();
+  await expect(page.locator('#request-status')).toHaveText('No confirmed match. The search for this company was interrupted. You can try again now.');
+});
 
 const requestList = page => page.getByRole('region', { name: 'Your company requests' });
 const beingAdded = { ...accepted('newcomer', 'standard'), candidate: { ...company, id: 'newcomer', name: 'Newcomer', coverage: { state: 'being_added' } }, setup: undefined };

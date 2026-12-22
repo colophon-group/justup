@@ -20,9 +20,10 @@ test('the footer carries the legal links', async ({ page }) => {
   await mockApi(page);
   await page.goto('/');
   await expect(page.locator('#account-open')).toBeVisible();
-  await expect(page.locator('.policy-footer a')).toHaveText(['Privacy', 'Terms']);
+  await expect(page.locator('.policy-footer a')).toHaveText(['Privacy', 'Terms', 'Licences']);
   await expect(page.locator('.policy-footer a[href="/privacy.html"]')).toBeVisible();
   await expect(page.locator('.policy-footer a[href="/usage.html"]')).toBeVisible();
+  await expect(page.locator('.policy-footer a[href="/licenses.txt"]')).toBeVisible();
 });
 
 const editionDay = new Date('2026-12-06T10:00:00Z');
@@ -62,7 +63,7 @@ test('the top bar follows the interface locale for the date and controls', async
   await expect(page.locator('#edition-date')).toHaveText('SONNTAG, 6. DEZEMBER 2026');
   await expect(page.locator('#header-sign-in')).toHaveText('Anmelden');
   await expect(page.locator('#account-open')).toHaveText('Einstellungen');
-  await expect(page.locator('.policy-footer a')).toHaveText(['Datenschutz', 'Nutzungsbedingungen']);
+  await expect(page.locator('.policy-footer a')).toHaveText(['Datenschutz', 'Nutzungsbedingungen', 'Lizenzen']);
 });
 
 test('at 390px the top bar drops the date and keeps the gear, Sign in and initials only', async ({ page }) => {
