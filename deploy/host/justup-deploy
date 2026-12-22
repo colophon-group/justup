@@ -748,7 +748,7 @@ class Host:
                     "JUSTUP_POLICY_ASSET_PROOF": proof,
                     # The runner accepts only a path without links.
                     "JUSTUP_RUNNER_CONFIG": f"{VOLUME}/releases/{slot.name}/config/runner.json"}
-        self.write(slot / "identity.env", "".join(f"{key}={value}\n" for key, value in identity.items()).encode(), 0o644)
+        self.write(slot / "identity.env", ("".join(f"{key}={value}\n" for key, value in identity.items()) + CLOSED).encode(), 0o644)
 
     @staticmethod
     def group(name: str) -> int:
@@ -800,9 +800,24 @@ class Host:
         return CLOSED in (slot / "identity.env").read_text() or not self.approved(slot)
 
     def set_closed(self, slot: Path, value: bool) -> None:
+        """Only a configuration that says exactly `true` here can do without the line: the service manager reads more forms of it."""
         identity = (slot / "identity.env").read_text().replace(CLOSED, "")
-        self.write(slot / "identity.env", (identity + (CLOSED if value else "")).encode(), 0o644)
+        self.write(slot / "identity.env", (identity + ("" if self.approved(slot) and not value else CLOSED)).encode(), 0o644)
         self.sync(slot)
+
+    def is_open(self):
+        """What the release is marked as, when the running API says the same. Otherwise "unknown": the API is stopped, or an `open`
+        or `close` was cut off before its restart."""
+        if not self.mounted(self.volume):
+            return "unknown"
+        slot = self.link("current")
+        if not slot:
+            return False
+        marked = not self.closed(slot)
+        try:
+            return marked if self.version(slot)["open"] is marked else "unknown"
+        except Exception:  # Whatever goes wrong while asking, nothing shows what the API does.
+            return "unknown"
 
     def keep_closed(self) -> None:
         """Mark the current release as closed, on disk before this returns. Whatever is started next, deployed or rolled back to
@@ -1021,6 +1036,8 @@ class Host:
             raise Refused("Only the release that runs can be opened")
         if not self.approved(slot):
             raise Refused("The configuration keeps the site closed: JUSTUP_POLICIES_REVIEWED is not true")
+        if not self.healthy(slot):
+            raise Refused("Justup is not healthy, so nothing was opened; read the logs")
         self.announce(f"open {expected}", f"opening sign-in and search of {self.describe(slot)}")
         opened = False
         try:
@@ -1042,17 +1059,19 @@ class Host:
     def close_site(self) -> dict:
         """Close sign-in and search of the release that is there, whatever state it is in."""
         self.check_mounted()
-        # First, because whoever closes the site is in a hurry. While a restore has not ended, everything is stopped and stays so.
-        self.keep_closed()
-        slot = self.link("current")
-        failed = False
-        if not self.restoring():
-            try:
-                self.systemctl("restart", SERVICES[0])
-            except subprocess.CalledProcessError:
-                failed = True
-        self.announce("close", f"closing sign-in and search of {self.describe(slot)}")
-        if failed or not self.restoring() and not self.healthy(slot):
+        # First, because whoever closes the site is in a hurry.
+        try:
+            self.keep_closed()
+        except OSError:
+            raise Refused("The mark cannot be written, so nothing was closed. As root, stop the API: systemctl stop justup-preview-api.service") from None
+        slot, restoring, failed = self.link("current"), self.restoring(), False
+        try:
+            # While a restore has not ended, what it stopped stays stopped, but a site that did not become healthy runs.
+            self.systemctl("try-restart" if restoring else "restart", SERVICES[0])
+        except subprocess.CalledProcessError:
+            failed = True
+        self.announce("close", f"closing sign-in and search of {self.describe(slot)}", self.note)
+        if failed or not restoring and not self.healthy(slot):
             raise Refused("The release is marked as closed, but Justup did not become healthy; read the logs")
         return self.status()
 
@@ -1080,9 +1099,9 @@ class Host:
                 return (error.stdout or "unknown").strip()
 
         return {"current": describe(self.link("current")), "previous": describe(self.link("previous")),
-                # Whether the current release lets people sign in and search, and whether any did before.
-                "open": bool(self.link("current")) and not self.closed(self.link("current")),
-                "wasOpen": (self.volume / WAS_OPEN).exists(),
+                # Whether people can sign in and search, and whether they ever could. Null while the volume is away.
+                "open": self.is_open(),
+                "wasOpen": (self.volume / WAS_OPEN).exists() if self.mounted(self.volume) else None,
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
                 # True from before a restore stops anything until everything runs again, also after one that was cut off.
@@ -1138,8 +1157,8 @@ class Host:
         except (Refused, OSError, ValueError):
             pass  # The mail waits for a later change; the request itself says what is damaged.
 
-    def announce(self, request: str, outcome: str) -> None:
-        self.audit(request, outcome)
+    def announce(self, request: str, outcome: str, record=None) -> None:
+        (record or self.audit)(request, outcome)
         self.announced = True
         self.tell()
 
@@ -1777,7 +1796,8 @@ def answer(host: Host, arguments: list, request: str, stream) -> dict:
     request = " ".join(arguments) or request
     # Installing can run before there is a volume for the log.
     harmless = arguments[0].startswith("install") if arguments else request.split(" ")[0] in ("status", "logs")
-    record = host.note if harmless else host.audit
+    # Closing the site matters more than its line, for example on a full volume.
+    record = host.note if harmless or not arguments and request == "close" else host.audit
     try:
         work = root_work(host, arguments) if arguments else remote_work(host, request, stream)
     except Refused as error:

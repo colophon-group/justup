@@ -94,6 +94,8 @@ class DeployTest(unittest.TestCase):
         self.prepared, self.creates = database("prepared"), True
         self.mails, self.mail_failure, self.on_mail = [], None, lambda command: None
         self.compared, self.stripe, self.customers, self.violations = True, "none", "none", []
+        # What the running API lets people do, set when it starts; None while it is stopped.
+        self.api_open = None
         # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
         self.addCleanup(lambda violations: self.assertEqual(violations, []), self.violations)
         (self.root / "etc/systemd/system").mkdir(parents=True)
@@ -156,6 +158,11 @@ class DeployTest(unittest.TestCase):
             return self.old_logs if "--until=-7days" in command else self.ingest_log
         if command[1] in ("start", "restart", "enable") and tool.SERVICES[1] in command and self.uncompared():
             self.violations.append(command)
+        if tool.SERVICES[0] in command[2:]:
+            if command[1] == "stop":
+                self.api_open = None
+            elif command[1] == "restart" or command[1] == "start" and self.api_open is None or command[1] == "try-restart" and self.api_open is not None:
+                self.api_open = self.api_opened_by()
         # Like the real one: several units are active when any one of them is.
         if command[1] == "is-active" and self.dead_units.issuperset(command[2:]):
             raise subprocess.CalledProcessError(3, command, output="inactive\n")
@@ -174,7 +181,7 @@ class DeployTest(unittest.TestCase):
         release = json.loads((slot / "release.json").read_text())
         running = json.loads((self.host.link("current") / "release.json").read_text())
         self.assertEqual(release["buildId"], running["buildId"])
-        return {"sourceCommit": release["sourceSha"], "buildIdentity": release["buildId"], "runner": {"ready": release["buildId"] not in self.broken}}
+        return {"sourceCommit": release["sourceSha"], "buildIdentity": release["buildId"], "open": self.api_open, "runner": {"ready": release["buildId"] not in self.broken}}
 
     def install(self, index=0):
         archive, build = RELEASES[index]
@@ -463,24 +470,94 @@ class DeployTest(unittest.TestCase):
         self.assertIn((f"open {RELEASES[0][1]}", "done"), self.outcomes())
 
     def test_an_opening_that_fails_closes_again_and_leaves_the_mark(self):
-        def refusing(*units):
-            raise subprocess.CalledProcessError(1, ("systemctl", *units))
-
-        def interrupted(slot):
-            raise tool.Interrupted(15)
-
-        for name, failing, error in (("version", refusing, tool.Refused), ("version", interrupted, tool.Interrupted), ("systemctl", refusing, tool.Refused)):
+        refusing, interrupted = subprocess.CalledProcessError(1, ("systemctl",)), tool.Interrupted(15)
+        for name, failure, error in (("version", refusing, tool.Refused), ("version", interrupted, tool.Interrupted), ("systemctl", refusing, tool.Refused)):
             with self.subTest(name=name, error=error):
                 self.setUp()
                 self.install()
                 self.deploy(0)
                 works = getattr(self.host, name)
+
+                def failing(*args):
+                    # Healthy before the opening, and not once the release is no longer marked as closed.
+                    if self.api_opened_by():
+                        raise failure
+                    return works(*args)
+
                 setattr(self.host, name, failing)
                 with self.assertRaises(error):
                     self.ask(f"open {RELEASES[0][1]}")
                 setattr(self.host, name, works)
                 self.assertEqual((self.host.status()["open"], self.host.status()["wasOpen"], self.api_opened_by()), (False, True, False))
                 self.assertEqual(self.ask(f"open {RELEASES[0][1]}")["open"], True)
+
+    def test_a_site_that_is_not_healthy_is_not_opened(self):
+        self.install()
+        self.deploy(0)
+        self.broken = {RELEASES[0][1]}
+        with self.assertRaisesRegex(tool.Refused, "nothing was opened"):
+            self.ask(f"open {RELEASES[0][1]}")
+        self.assertEqual(((self.volume / tool.WAS_OPEN).exists(), self.api_opened_by(), self.api_open), (False, False, False))
+
+    def test_only_exactly_true_does_without_the_closed_line(self):
+        self.install()
+        # systemd drops the space, so for the API this is `true`.
+        self.deploy(0, config=replaced("api.env", "JUSTUP_POLICIES_REVIEWED=true", "JUSTUP_POLICIES_REVIEWED=true "))
+        slot = self.host.link("current")
+        self.assertIn(tool.CLOSED, (slot / "identity.env").read_text())
+        with self.assertRaisesRegex(tool.Refused, "configuration keeps the site closed"):
+            self.ask(f"open {RELEASES[0][1]}")
+        self.host.set_closed(slot, False)
+        self.assertIn(tool.CLOSED, (slot / "identity.env").read_text())
+
+    def test_status_says_unknown_when_the_api_does_not_do_what_the_release_is_marked_as(self):
+        self.open_first()
+        # A `close` that was cut off before the restart.
+        self.host.keep_closed()
+        self.assertEqual((self.ask("status")["open"], self.api_open), ("unknown", True))
+        self.assertEqual((self.ask("close")["open"], self.api_open), (False, False))
+        self.version_error = ConnectionRefusedError()
+        self.assertEqual(self.ask("status")["open"], "unknown")
+        self.version_error = None
+        self.host.mounted = lambda path: False
+        status = self.host.status()
+        self.assertEqual((status["open"], status["wasOpen"]), ("unknown", None))
+
+    def test_close_goes_on_without_a_line_and_says_when_it_cannot_close(self):
+        self.open_first()
+        audit, write = self.host.audit, self.host.write
+
+        def full(*args):
+            raise OSError(28, "No space left on device")
+
+        self.host.audit = full
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual((self.ask("close")["open"], self.api_open), (False, False))
+        self.host.audit = audit
+        self.ask(f"open {RELEASES[0][1]}")
+        self.host.write = full
+        with self.assertRaisesRegex(tool.Refused, "nothing was closed. As root, stop the API"):
+            self.ask("close")
+        self.host.write = write
+
+    def test_close_reaches_a_site_that_runs_while_its_restore_has_not_ended(self):
+        for replaced_database in (True, False):
+            with self.subTest(replaced_database=replaced_database):
+                self.setUp()
+                self.with_backup()
+                self.ask(f"open {RELEASES[0][1]}")
+                self.broken = {RELEASES[0][1]}
+                if not replaced_database:
+                    application = self.host.application
+                    self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
+                    self.host.application = lambda *words, **options: {"stripe": "none"} if words[0] == "find-stripe" else application(*words, **options)
+                with self.assertRaisesRegex(tool.Refused, "not become healthy"):
+                    self.ask(f"restore {SET} {SET}")
+                self.assertEqual((self.ask("status")["restoreUnfinished"], self.api_open), (True, True))
+                self.assertEqual((self.ask("close")["open"], self.api_open), (False, False))
+                self.broken = set()
+                self.ask("check-billing")
+                self.assertEqual((self.ask("status")["open"], self.api_open), (False, False))
 
     def test_a_kill_at_any_step_of_open_never_leaves_an_open_site_without_its_mark(self):
         class Killed(BaseException):
@@ -491,29 +568,26 @@ class DeployTest(unittest.TestCase):
                 self.setUp()
                 self.install()
                 self.deploy(0)
-                remaining, running = [step], [False]
+                remaining = [step]
 
-                def dying(name, call):
+                def dying(call):
                     def attempt(*args, **options):
                         # From the kill on, nothing this process does takes effect.
                         remaining[0] -= 1
                         if remaining[0] <= 0:
                             raise Killed
-                        result = call(*args, **options)
-                        if name == "systemctl" and args[0] == "restart":
-                            running[0] = self.api_opened_by()
-                        return result
+                        return call(*args, **options)
                     return attempt
 
                 for name in ("write", "sync", "systemctl", "audit"):
-                    setattr(self.host, name, dying(name, getattr(self.host, name)))
+                    setattr(self.host, name, dying(getattr(self.host, name)))
                 killed = False
                 try:
                     self.host.open_site(RELEASES[0][1])
                 except Killed:
                     killed = True
                 marked = (self.volume / tool.WAS_OPEN).exists()
-                self.assertTrue(marked or not running[0] and not self.api_opened_by())
+                self.assertTrue(marked or not self.api_open and not self.api_opened_by())
                 if not killed:
                     break
                 self.host = self.make_host()
