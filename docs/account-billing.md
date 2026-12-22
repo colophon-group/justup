@@ -177,7 +177,9 @@ days and applied when a check records the charge.
 Only cards are accepted. Checkout asks for them, and it has no field that passes this on to the subscription. So the check sets
 `payment_settings.payment_method_types` to `card` on a subscription that goes on and names anything else, after the access is
 stored. A failure is tried again after 15 minutes and never costs access; after three in a row the runner writes
-`cards_only_failed` with the account and subscription ID, once. The portal follows the payment methods of the Stripe account.
+`cards_only_failed` with the account and subscription ID, once. Stripe then refuses another
+method as the default of the subscription and names only cards on its invoices. It still charges the customer's default method, also a bank
+account, when the subscription has none of its own. The portal follows the payment methods of the Stripe account, so only cards may be on there.
 A payment by another method, whose charge can begin with `py_`, is checked like any other and gives access.
 
 A dispute event without a charge ID of a known form is answered with 200, because Stripe could only send the same again.

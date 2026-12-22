@@ -6,7 +6,7 @@ const fail = (code = 'billing_evidence_invalid', status = 400) => {
 };
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = (value, prefix) => typeof value === 'string' && new RegExp(`^${prefix}_[A-Za-z0-9]{1,128}$`).test(value);
-/** The ID of a charge. Stripe names charges of cards `ch_…`; those of other payment methods can begin with `py_`. */
+/** The ID of a charge. Stripe names charges of cards `ch_…`, and those of a bank account `py_…`. */
 export const stripeChargeId = value => id(value,'ch') || id(value,'py');
 const ref = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(value);
 const integer = value => Number.isSafeInteger(value) && value >= 0;
