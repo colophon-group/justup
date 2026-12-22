@@ -76,23 +76,32 @@ Every PR gets one required check, `CI / decision`, from `.github/workflows/ci.ym
 
 1. Rejects a branch name that is not `work/<slug>`.
 2. Validates the PR checklist above.
-3. Runs `git diff --check`, verifies every local Markdown link and the guidebook front matter and index.
+3. Runs `git diff --check`, verifies every local Markdown link, including its `#heading`, and the guidebook
+   front matter and index.
 4. Classifies each changed path and runs the suites the `IMPACT` map in `scripts/ci.py` selects.
 
 | Change | Suites |
 | --- | --- |
 | Docs and templates only | None (checks above only) |
 | `web/`, `tests/browser/` | typecheck, build, web, deployment, browser |
-| `server/` | build, web, deployment, server |
+| `server/` | build, web, deployment, server, assembled |
 | `deploy/`, host scripts, frontend scripts | build, deployment, server, browser |
 | CI tooling, workflows, `package.json`, lockfile, shared config, unknown paths | all |
 
 Deployment contracts import compiled assets, so the build always runs before them. A `full-ci` label runs
 every suite. The selection is reported in the job summary with the reason for each choice.
 
-`CI / full suite` runs every suite weekly on `main` and on manual dispatch from any branch.
-`.github/workflows/frontend-artifact.yml` builds and retains the frontend artifact on PRs and pushes to
-`main`.
+The assembled suite (`npm run test:assembled`) is the `tests/browser/assembled-*` part of the browser suite:
+the built app against the [real server](../tests/assembled/README.md). CI runs it on its own only when the
+whole browser suite is not selected.
+
+The job log lists every browser test by name. When a run fails, its screenshots and traces are kept for seven
+days as the `browser-failures-<attempt>` artifact.
+
+`CI / full suite`, from `.github/workflows/full-suite.yml`, runs every suite weekly on `main` and on manual
+dispatch from any branch. It does not appear on PRs.
+`.github/workflows/release-build.yml` builds and verifies the [release](../deploy/release/README.md) on PRs
+and pushes to `main`. It uploads and deploys nothing.
 
 Run `python3 scripts/ci.py selftest` after changing the selector; it covers branch names, selection,
-the checklist and the guidebook check.
+the checklist, Markdown links and the guidebook check.

@@ -12,6 +12,7 @@ import { JobRow } from "./JobRow.tsx";
 import { useFeed } from "./useFeed.ts";
 import { AccessNotice } from "./AccessNotice.tsx";
 import { feedAccess } from "./access.ts";
+import { pageHref } from "../../app/useRoute.ts";
 interface Props {
   client: ApiClient;
   search: Search;
@@ -19,6 +20,7 @@ interface Props {
   paused: boolean;
   reducedMotion: boolean;
   session: Session | null;
+  followsNothing: boolean;
   onSignIn: (reason?: string) => void;
   viewed: ReadonlySet<string>;
   onLiveInvalidated: (reason: LiveUnavailable) => void;
@@ -31,6 +33,7 @@ export function ResultFeed({
   paused,
   reducedMotion,
   session,
+  followsNothing,
   onSignIn,
   viewed,
   onViewed,
@@ -69,6 +72,7 @@ export function ResultFeed({
       (feed.continuation.state === "pending" ? 2000 : 450),
   });
   const buffered = feed.jobs.length > visible.length;
+  const followedOnly = search.options?.followedOnly === true;
   const limitedCoverage = feed.coverage?.state === "limited_coverage" && feed.coverage.stale === false;
   let status;
   if (feed.error)
@@ -111,7 +115,12 @@ export function ResultFeed({
         <span className="end-mark" aria-hidden="true">—</span>{t("You’ve reached the back page.")}
         <span className="end-note">{t(stream.status === "live" ? "No more matches in the last 14 days. Live updates stay on." : "No more matches in the last 14 days.")}</span>
       </>;
-    else if (limitedCoverage) status = t("No matches in the available listings.");
+    else if (followedOnly && followsNothing)
+      status = <>{t("Follow a company to start your edition.")}<span className="end-note"><a className="text-link" href={pageHref("companies", locale)}>{t("Browse companies ↗")}</a></span></>;
+    else if (followedOnly && !limitedAccess)
+      status = <>{t("No matches from your followed companies.")}<span className="end-note">{t("Try changing your search or turn off the followed-company limit.")}</span></>;
+    else if (limitedCoverage)
+      status = <>{t("No matches in the available listings.")}<span className="end-note">{t("Try changing your search, or ask us to add a company.")}</span></>;
     else if (limitedAccess)
       status = <>{t("No older matches.")}<span className="end-note">{t("Full access includes the latest eligible matches.")}</span></>;
     else status = <>{t("No matches for this search.")}<span className="end-note">{t("Try changing your search, or ask us to add a company.")}</span></>;
