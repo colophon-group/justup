@@ -3,6 +3,7 @@ import test from 'node:test';
 import { INTERFACE_LOCALES, formattingLocale, parseInterfaceLocale, resolveInterfaceLocale, resolvePresentationLocale } from './locales.ts';
 import { messages, translate, translateNotice, translateCount, type MessageKey } from './messages.ts';
 import { salaryText, metadataText } from '../features/search/format.ts';
+// @ts-expect-error The set the real store accepts; server modules have no declaration files.
 import { EMPLOYMENT_TYPES } from '../../../server/store.mjs';
 
 test('locale resolution is ordered, regional-aware and safe without browser globals', () => {
@@ -48,7 +49,7 @@ test('structured values format locally while unknown source and model text remai
 });
 
 test('every employment type the server stores has a label in every language', () => {
-  for (const type of EMPLOYMENT_TYPES) for (const locale of INTERFACE_LOCALES)
+  for (const type of EMPLOYMENT_TYPES as ReadonlySet<string>) for (const locale of INTERFACE_LOCALES)
     assert.notEqual(metadataText(type, locale), type, `${type} in ${locale}`);
   assert.equal(metadataText('full_or_part', 'en'), 'Full or part time');
 });
