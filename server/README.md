@@ -129,11 +129,7 @@ When the journal of the live database is missing or damaged, stop the API and pu
 
 Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUSTUP_DB_PATH` set to the live database. It starts a new journal, and refuses while a readable one is there, whatever database it belongs to: it may hold deletions that a restore must repeat. Move such a journal aside yourself, and only when you know that it belongs to another database. From a damaged one it takes over every deletion that can still be read, with its own date, and prints their number as `deletionsKept` and the number of lines it could not read as `unreadableLines`. A present journal that it may not read, or that is a link, is an error, and nothing changes. The command can be repeated when it was cut off: the journal's name always has the old file or the new one. A copy of the damaged file stays beside the new one as `deletion-journal.jsonl.<time>.<unreadable lines>.old`. The maintenance of the API deletes it after one day, or after three when it has unreadable lines, which gives the operator time to look at them and to delete it sooner. Until then `GET /health` has `deletionJournal.setAsideUntil` and `unreadableLines`, and the operator gets a mail, daily while lines are unreadable. No earlier backup can be prepared any more: take a new backup at once and delete the earlier ones. Never start the API on a backup after this command; prepare it first, or its sessions, visitors and deleted data would become live. The API refuses it only when one of the deletions taken over is still stored.
 
-When the database and its journal are both lost, on the host and off it, the command makes a journal for a backup:
-
-1. Copy the backup into a folder of its own and run the command with `JUSTUP_DB_PATH` set to that copy. The copy stays not live.
-2. Move the new `deletion-journal.jsonl` from that folder to the folder of the live `JUSTUP_DB_PATH`.
-3. Go on with the restore at step 3, with this copy as the backup. Deletions made after the backup was taken are not repeated.
+When no copy of the journal is left that covers a backup, follow [When the journal is lost everywhere](../deploy/host/README.md#when-the-journal-is-lost-everywhere).
 
 ### Prepare a restored database
 

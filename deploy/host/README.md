@@ -350,8 +350,7 @@ Before the services start, the database is compared with Stripe. Handle everythi
 [Operate backups](../../server/README.md#operate-backups) says. Without sales the runner has no Stripe key. The restore then
 looks for customers of Stripe in the set and in the present database before it stops anything. With none, it opens the site
 without a comparison. When it finds one, it is refused: deploy a configuration with the key first. Neither the API nor the
-runner starts on a restored database before the comparison is recorded in it. With an entry in `unmatchedSubscriptions` the
-site comes back closed, so that nobody who pays already buys again. Handle the list, then send `open <build-id>`.
+runner starts on a restored database before the comparison is recorded in it.
 
 When the present database is lost, a deployment and a rollback are refused. When it is broken inside, no release becomes healthy
 on it, and they end with `activating` true. A restore works in both cases, and starts the release that proved healthy last or
@@ -402,12 +401,13 @@ After losing the host:
    ssh root@<host> rm -r /root/justup-release /root/justup-release.tar.gz
    ```
 
-   On a host where a release has already proved healthy, send `close` first, and leave out the release and its build ID. That
-   restore compares with Stripe and starts Justup by itself, but closed.
-3. [Deploy](#deploy) the release with its configuration. While the restore is open this starts nothing.
+   On a host where a release has already proved healthy, deploy the closed configuration first, and leave out the release and its
+   build ID. That restore compares with Stripe and starts Justup by itself.
+3. [Deploy](#deploy) the release with the closed configuration (`JUSTUP_POLICIES_REVIEWED=false`), also when the site was
+   open. While the restore is open this starts nothing.
    [Repeat the deletions](#make-up-for-what-came-after-the-last-copies) made after the last copy of the journal. Then send
    `check-billing`, which compares the database with Stripe and starts Justup. Without sales, if nobody ever paid, send
-   `skip-billing` instead. The first release on a host starts closed, until you send `open`.
+   `skip-billing` instead.
 4. Every model provider is halted after a restore. Compare each provider's console with the totals that the first command
    prints, then clear both halts:
 
@@ -429,17 +429,14 @@ After losing the host, what happened after the last copies is missing:
   and do its step 5, between the deployment and `check-billing`, while nothing runs. When the restore has started Justup by
   itself, [stop it](#stop-justup) for this, do step 6 too, and start the tunnel after it.
 - **Purchases** made after the set are in the list that the comparison with Stripe prints. Handle every entry as
-  [Operate backups](../../server/README.md#operate-backups) says.
+  [Operate backups](../../server/README.md#operate-backups) says. Only then open the site as in
+  [First deployment](#first-deployment), step 5.
 - **Accounts, searches and company requests** made after the set are gone, and nothing brings them back.
 
-While the site is closed, a deleted account that is back harms nobody: the restore has ended every session, no one can sign
+With the closed configuration, a deleted account that is back harms nobody: the restore has ended every session, no one can sign
 in or search, no page shows an account, and Justup sends readers no mail but sign-in codes. So the site opens only when both lists are
 handled and the owner has decided how the people with an account are told that something they deleted may be back and has
-to be deleted again:
-
-```sh
-ssh justup-deploy@<host> open <build-id>
-```
+to be deleted again.
 
 ### When the journal is lost everywhere
 
@@ -543,8 +540,8 @@ order it, and the site stays closed until step 8. Work as root on the host:
 
 6. Compare the database with Stripe, and handle everything the answer lists as
    [Operate backups](../../server/README.md#operate-backups) says. The API does not start before this has completed. When
-   `restoreUnfinished` in `status` is false, the command only compares and starts nothing. When it is true, send `close` first,
-   because the command then ends that restore and starts Justup:
+   `restoreUnfinished` in `status` is false, the command only compares and starts nothing. When it is true, deploy the closed
+   configuration first, because the command then ends that restore and starts Justup:
 
    ```sh
    ssh justup-deploy@<host> check-billing
