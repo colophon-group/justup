@@ -1281,7 +1281,9 @@ test('cancelling while a renewal is being billed keeps access, and the access sa
     assert.equal((await f.change('cancel')).status,'ready');assert.equal(f.access().renewalStopped,true);
     if(outcome==='paid'){Object.assign(f.state.invoice,{status:'paid',attempt_count:1});f.api.handleWebhook(f.notification('evt_Renewed'));await f.settle();
       assert.equal(f.access().kind,'cancelled');assert.equal(f.access().renewalStopped,true);assert.equal(f.access().until,next);assert.equal('billedUntil' in f.access(),false);}
-    else{f.advance(allowance-f.now());await f.settle();assert.equal(f.access().fullAccess,false);}
+    // That payment can still be taken, so nothing says that the subscription has ended.
+    else{f.advance(allowance-f.now());await f.settle();const {kind,fullAccess,subscribed,renewalStopped}=f.access();
+      assert.deepEqual({kind,fullAccess,subscribed,renewalStopped},{kind:'pending',fullAccess:false,subscribed:true,renewalStopped:true});}
   }
 });
 
