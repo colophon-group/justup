@@ -90,7 +90,8 @@ export function stageSearchRows(db) {
     addRow.run(row.id, row.first_seen_at, row.company_id, ...KINDS.map((kind) => setOf(kind, job)), fold(job.title), listingEligible(job) ? fingerprint(job) : null);
   }
   const last = db.prepare('SELECT coalesce(max(seq),0) AS seq FROM justup_job_feed').get().seq;
-  const STAGED = 'sweep_step t JOIN search_rows r ON r.id=t.id', STORED = 'search_sets s JOIN justup_value_sets v ON v.kind=s.kind AND v.values_json=s.values_json';
+  // CROSS JOIN keeps the order: SQLite would walk every staged row in each step and look it up in the step.
+  const STAGED = 'sweep_step t CROSS JOIN search_rows r ON r.id=t.id', STORED = 'search_sets s JOIN justup_value_sets v ON v.kind=s.kind AND v.values_json=s.values_json';
   const addTitles = db.prepare(`INSERT INTO justup_job_titles(rowid,title) SELECT CAST(? AS INTEGER)+r.position,r.title_fold FROM ${STAGED}`);
   const addRows = db.prepare(`INSERT INTO justup_job_feed(first_seen_at,id,seq,company_id,${columns((kind) => `${kind}_set`)},title_fold,evidence_key)
     SELECT r.first_seen_at,r.id,CAST(? AS INTEGER)+r.position,r.company_id,${columns((kind) => `(SELECT v.id FROM ${STORED} WHERE s.id=r.${kind}_list)`)},r.title_fold,r.evidence_key FROM ${STAGED}`);
