@@ -37,7 +37,7 @@ node deploy/frontend/site.mjs check
 node deploy/frontend/site.mjs deploy <extracted-release> <build-id>
 node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
 node deploy/frontend/site.mjs health
-node deploy/frontend/site.mjs rollback [version-id]
+node deploy/frontend/site.mjs rollback <version-id>
 ```
 
 - `check` needs no credential. It names every missing DNS record: the address of the API hostname, and SPF, MX,
@@ -50,9 +50,9 @@ node deploy/frontend/site.mjs rollback [version-id]
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
   [ingest sweep](../../docs/job-data.md) and exits with 1 when the last ingest run failed or was refused, the API no
   longer calls the listings current or has paused them, or the API or runner is not ready.
-- `rollback` returns to the release that served before the active one, never to one that was itself rolled back; a
-  second rollback goes one release further back. It reads the last ten versions and deployments; name a version ID from
-  the Cloudflare dashboard to reach others. Roll the host back as well when the release changed the API.
+- `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
+  one that served before the active release, never one that was itself rolled back. It reads the last ten versions and
+  deployments; the Cloudflare dashboard lists older ones. Roll the host back as well when the release changed the API.
 
 A version keeps the ingress secret it was uploaded with. Rolling back past a change of that secret closes the API,
 unless the host is rolled back to the same secret; after a leaked secret, deploy again instead.

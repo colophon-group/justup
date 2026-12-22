@@ -98,7 +98,7 @@ const versionMessage = sourceSha => `Justup ${sourceSha}`;
 const commitOf = version => /^Justup ([a-f0-9]{40})$/u.exec(version.annotations?.['workers/message'] ?? '')?.[1];
 
 // The version of another commit that served before the active one. Going back to a version abandons those made after it,
-// so a release that was rolled back is never the answer, and repeating a rollback goes further back.
+// so a release that was rolled back is never the answer.
 export function previousVersion(versions, deployments) {
   const byId = new Map(versions.map(version => [version.id, version])), served = [];
   for (const { versions: shares } of deployments.toSorted((a, b) => a.created_on.localeCompare(b.created_on))) {
@@ -110,23 +110,26 @@ export function previousVersion(versions, deployments) {
   }
   const commit = served.length ? commitOf(served.at(-1)) : undefined;
   const target = commit && served.findLast(version => commitOf(version) && commitOf(version) !== commit);
-  if (!target) throw new Error('The last ten deployments show no earlier release. Name one: rollback <version-id>');
-  return target.id;
+  if (!target) throw new Error('The last ten deployments show no earlier release. The Cloudflare dashboard lists older versions.');
+  return target;
 }
 
+// The operator names the version, so that a command sent twice changes nothing the second time. Without a name it only says
+// which one served before.
 export async function rollbackSite(versionId, { site = SITE, env = process.env, run = execute } = {}) {
   checkSite(site);
   if (versionId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(versionId)) throw new Error('A version ID is a UUID');
   const secrets = credentials(env);
   return inPrivateDirectory(async home => {
     const wrangler = wranglerIn(home, secrets, env, run), named = ['--name', site.worker];
-    let target = versionId;
-    if (!target) {
-      const list = what => JSON.parse(wrangler(what, 'list', ...named, '--json'));
-      target = previousVersion(list('versions'), list('deployments'));
+    const list = what => JSON.parse(wrangler(what, 'list', ...named, '--json')), deployments = list('deployments');
+    if (!versionId) {
+      const before = previousVersion(list('versions'), deployments);
+      throw new Error(`Name the version to return to. Before the active one served ${commitOf(before)}: rollback ${before.id}`);
     }
-    wrangler('rollback', target, ...named, '--yes', '--message', 'Return to an earlier release');
-    return { worker: site.worker, version: target };
+    const active = deployments.toSorted((a, b) => a.created_on.localeCompare(b.created_on)).at(-1)?.versions ?? [], changed = active.length !== 1 || active[0].version_id !== versionId;
+    if (changed) wrangler('rollback', versionId, ...named, '--yes', '--message', 'Return to an earlier release');
+    return { worker: site.worker, version: versionId, changed };
   });
 }
 
