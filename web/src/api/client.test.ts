@@ -180,7 +180,7 @@ test("cancelling a response body preserves AbortError instead of becoming a cont
     (error) => error instanceof Error && error.name === "AbortError",
   );
 });
-test("task states reject mixed results/errors and unfinished successful envelopes", () => {
+test("task states reject failures without a reason and mixed results/errors", () => {
   const task = {
     id: "t",
     kind: "search_intent",
@@ -191,7 +191,7 @@ test("task states reject mixed results/errors and unfinished successful envelope
   assert.equal(decodeTask(task).status, "pending");
   for (const value of [
     { ...task, status: "failed" },
-    { ...task, status: "succeeded" },
+    { ...task, status: "succeeded", error: { code: "failed", message: "Failed.", retryable: false } },
     { ...task, result: { search: {} } },
   ])
     assert.throws(() => decodeTask(value));

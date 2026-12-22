@@ -29,7 +29,7 @@ After ingress authentication, [`server/rate-limit.mjs`](../server/rate-limit.mjs
 
 A network is an IPv4 address (IPv4-mapped spellings included) or the /64 of an IPv6 address. A site is an IPv4 address or an IPv6 /48. Accounts, visitors and requests without a reader are counted apart, so none of the three can use up another's part. Sign-in requests are mutations like any other.
 
-The numbers follow from what the page sends: loading it takes about 8 reads, and an AI search with unfinished hidden matches up to 30 a minute. So 120 reads serve one reader with several tabs. 6,000 are 50 readers at that ceiling, 200 readers who each watch an AI search, or 750 page loads a minute; 3,000 are 375 page loads. The API answers at least 25,000 session reads a minute from one process on a laptop, so one part of one site takes up at most about a quarter of that. 200 new visitors an hour are 4,800 in the visitor lifetime of 24 hours, below the table's 5,000.
+The numbers follow from what the page sends: loading it takes about 8 reads, and an AI search with unfinished hidden matches up to 30 a minute. So 120 reads serve one reader with several tabs. 6,000 are 50 readers at that ceiling, 200 readers who each watch an AI search, or 750 page loads a minute; 3,000 are 375 page loads. The API answers at least 25,000 session reads a minute from one process on a laptop, so 6,000 of them are about a quarter. A page of search results costs about 300 ms of processor time, 200 times as much, so these limits do not bound what search results can take. 200 new visitors an hour are 4,800 in the visitor lifetime of 24 hours, below the table's 5,000.
 
 A network gets 10 new accounts an hour. A refused request does not count against the site.
 

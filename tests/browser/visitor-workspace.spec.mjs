@@ -1,7 +1,7 @@
 // Owner-scoped snapshots are network fixtures, never a deployed substitute for persistence.
 import { expect, test } from '@playwright/test';
 import { signInWithCode } from './sign-in.mjs';
-import { mockApi, session, search, job, completed } from './api-fixture.mjs';
+import { mockApi, session, search, job, completed, task } from './api-fixture.mjs';
 const guest = () => session({ user: null, access: { kind: 'guest', fullAccess: false, billingEnabled: false }, capabilities: { search: true, visitorSearch: true, viewed: true } });
 const empty = () => ({ revision: 0, state: { activeSearchId: null, drafts: {} }, viewed: [], recoveredDrafts: [] });
 const copy = value => structuredClone(value);
@@ -153,6 +153,7 @@ for (const divergence of ['draft', 'selection']) {
   });
 }
 
+const resumePage = page => page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
 const refusedSave = { status: 429, headers: { 'Retry-After': '2400' }, body: { error: { code: 'rate_limit', message: 'Too many requests. Try again later.' } } };
 test('a refused draft save does not stop the sign-in, and the account gets the text afterwards', async ({ page }) => {
   const member = stored(); let signedIn = false;
@@ -191,7 +192,8 @@ for (const [name, failures, again] of [
 });
 test('unsaved text meets another unsent draft in the account: the reader chooses, nothing is overwritten', async ({ page }) => {
   const member = stored({ ...empty(), revision: 4, state: { activeSearchId: null, drafts: { new: 'Draft from the laptop' } } }); let signedIn = false;
-  await mockApi(page, {
+  await page.clock.install();
+  const calls = await mockApi(page, {
     'GET /session': () => signedIn ? session() : guest(), 'GET /visitor/searches': { items: [] }, 'GET /visitor/workspace': empty, 'PATCH /visitor/workspace': refusedSave,
     'POST /auth/session': () => { signedIn = true; return session(); },
     'GET /searches': { items: [] }, 'GET /workspace': member.read, 'PATCH /workspace': member.save,
@@ -199,9 +201,102 @@ test('unsaved text meets another unsent draft in the account: the reader chooses
   await page.goto('/'); await page.locator('#query').fill('Draft from the phone');
   await page.locator('#header-sign-in').click(); await signInWithCode(page);
   await expect(page.locator('#workspace-conflict')).toContainText('Your account already has an unsent draft.'); await expect(page.locator('#query')).toHaveValue('Draft from the phone');
+  // Looking at another tab and coming back does not answer the question.
+  const reads = () => calls.filter(call => call.key === 'GET /workspace').length;
+  for (let visit = 0; visit < 2; visit++) {
+    const before = reads(); await resumePage(page); await expect.poll(reads).toBe(before + 1); await expect(page.locator('#keep-local-drafts')).toBeEnabled(); await page.clock.runFor(6000);
+    await expect(page.locator('#workspace-conflict')).toContainText('Your account already has an unsent draft.'); await expect(page.locator('#query')).toHaveValue('Draft from the phone');
+  }
+  expect(calls.filter(call => call.key === 'PATCH /workspace')).toHaveLength(0);
   expect(member.read().state.drafts.new).toBe('Draft from the laptop');
   await page.locator('#keep-local-drafts').click();
   await expect.poll(() => member.read().state.drafts.new).toBe('Draft from the phone');
+});
+// Two saved searches, each with a stored draft. Only the first one is edited here.
+const garden = { ...search(1, 'Garden jobs'), id: 'search-2', title: 'Garden desk' };
+const twoDrafts = () => stored({ ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: { 'search-1': 'Library draft', 'search-2': 'Garden draft' } } });
+const elsewhere = (state, changes) => { const now = state.read(); state.replace({ ...now, revision: now.revision + 1, state: { ...now.state, drafts: { ...now.state.drafts, ...changes } } }); };
+const workspaceReads = calls => calls.filter(call => call.key === 'GET /visitor/workspace').length;
+
+for (const order of ['check first', 'page first']) test(`keeping my edits leaves a draft I did not touch as the other tab saved it, ${order}`, async ({ page }) => {
+  await page.clock.install(); const state = twoDrafts(); let superseded = false;
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': { items: [search(), garden] }, 'GET /visitor/searches/search-1/results': completed([]),
+    'GET /visitor/workspace': state.read, 'PATCH /visitor/workspace': state.save,
+    'PATCH /visitor/searches/search-1': { search: search(), task: task('check') },
+    'GET /visitor/tasks/check': () => superseded ? { ...task('check', 'succeeded'), result: null } : task('check'),
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Library draft');
+  await page.locator('#query').fill('Library check'); await page.locator('#job-search button[type=submit]').click();
+  await expect.poll(() => calls.some(call => call.key === 'GET /visitor/tasks/check')).toBe(true);
+  elsewhere(state, { 'search-1': 'Library elsewhere', 'search-2': 'Garden elsewhere' });
+  await page.locator('#query').fill('Library here'); await page.clock.runFor(6000);
+  const keep = page.locator('#keep-local-drafts'); await expect(keep).toBeEnabled();
+  const read = async cause => { const before = workspaceReads(calls); await cause(); await expect.poll(() => workspaceReads(calls)).toBe(before + 1); await expect(keep).toBeEnabled(); };
+  const causes = [() => { superseded = true; return page.clock.runFor(6000); }, () => resumePage(page)];
+  for (const cause of order === 'check first' ? causes : causes.reverse()) await read(cause);
+  await keep.click(); await expect.poll(() => state.read().state.drafts).toEqual({ 'search-1': 'Library here', 'search-2': 'Garden elsewhere' });
+});
+
+test('saving again after an outage keeps this edit and the other tab\'s draft without a question', async ({ page }) => {
+  await page.clock.install(); const state = twoDrafts(); let down = false;
+  await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': { items: [search(), garden] }, 'GET /visitor/searches/search-1/results': completed([]),
+    'GET /visitor/workspace': () => { if (!down) return state.read(); down = false; return { status: 503, body: { error: { code: 'unavailable', message: 'The service could not complete this request.' } } }; },
+    'PATCH /visitor/workspace': state.save,
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Library draft');
+  await page.clock.pauseAt(Date.now() + 3_600_000);
+  elsewhere(state, { 'search-2': 'Garden elsewhere' }); down = true;
+  await page.locator('#query').fill('Library here'); await resumePage(page);
+  await expect(page.locator('#workspace-sync-status')).toContainText('Saved workspace unavailable');
+  await page.locator('#retry-workspace').click(); await expect(page.locator('#retry-workspace')).toHaveCount(0);
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0); await expect(page.locator('#query')).toHaveValue('Library here');
+  await page.clock.runFor(6000); await expect.poll(() => state.read().state.drafts).toEqual({ 'search-1': 'Library here', 'search-2': 'Garden elsewhere' });
+});
+
+for (const again of [false, true]) test(`text typed after a question that outlived a failed read ${again ? 'keeps a way to save it while reading fails' : 'is saved'}`, async ({ page }) => {
+  await page.clock.install(); const state = twoDrafts(); let down = false;
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': { items: [search(), garden] }, 'GET /visitor/searches/search-1/results': completed([]),
+    'GET /visitor/workspace': () => down ? { status: 503, body: { error: { code: 'unavailable', message: 'The service could not complete this request.' } } } : state.read(),
+    'PATCH /visitor/workspace': state.save,
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Library draft');
+  elsewhere(state, { 'search-1': 'Library elsewhere' });
+  await page.locator('#query').fill('Library here'); await page.clock.runFor(6000); await expect(page.locator('#workspace-conflict')).toBeVisible();
+  down = true; await resumePage(page); await expect(page.locator('#workspace-sync-status')).toContainText('Saved workspace unavailable');
+  down = again; const before = workspaceReads(calls);
+  await page.locator('#use-saved-drafts').click(); await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+  await expect.poll(() => workspaceReads(calls)).toBe(before + 1); await expect(page.locator('#query')).toHaveValue('Library elsewhere');
+  await page.locator('#query').fill('Library afterwards'); await page.locator('#query').blur();
+  if (again) {
+    await expect(page.locator('#retry-workspace')).toBeVisible(); down = false; await page.locator('#retry-workspace').click();
+    await expect(page.locator('#retry-workspace')).toHaveCount(0);
+  }
+  await page.clock.runFor(6000); await expect.poll(() => state.read().state.drafts['search-1']).toBe('Library afterwards');
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+});
+
+for (const lost of [false, true]) test(`creating a search ${lost ? 'whose answer is lost ' : ''}leaves a draft changed elsewhere meanwhile`, async ({ page }) => {
+  const state = twoDrafts(), made = { ...search(1, 'Archive jobs'), id: 'search-3', title: 'Archive desk' }; let created = false;
+  let release; const held = new Promise(resolve => { release = resolve; });
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': () => ({ items: [search(), garden, ...(created ? [made] : [])] }),
+    'GET /visitor/searches/search-1/results': completed([]), 'GET /visitor/searches/search-3/results': completed([], 1, 'search-3'),
+    'GET /visitor/workspace': state.read, 'PATCH /visitor/workspace': state.save,
+    'POST /visitor/searches': async () => {
+      await held; created = true; const now = state.read(), { new: draft, ...drafts } = now.state.drafts;
+      state.replace({ ...now, revision: now.revision + 1, state: { activeSearchId: 'search-3', drafts: { ...drafts, 'search-3': draft } } });
+      return lost ? { abort: true } : { search: made };
+    },
+  });
+  await page.goto('/'); await page.getByRole('button', { name: '+ New search' }).click(); await page.locator('#query').fill('Archive jobs');
+  await page.locator('#job-search button[type=submit]').click(); await expect.poll(() => calls.some(call => call.key === 'POST /visitor/searches')).toBe(true);
+  elsewhere(state, { 'search-2': 'Garden elsewhere' }); release();
+  await expect(page.locator('#keep-local-drafts')).toBeEnabled(); await page.locator('#keep-local-drafts').click();
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0); await page.getByRole('tab', { name: 'Garden desk', exact: true }).click();
+  await expect(page.locator('#query')).toHaveValue('Garden elsewhere'); expect(state.read().state.drafts['search-1']).toBe('Library draft');
 });
 
 test('search handoff preserves a visitor company lead without starting discovery', async ({ page }) => {
