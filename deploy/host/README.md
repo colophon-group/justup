@@ -51,6 +51,10 @@ the public site. It mails the operator through Resend, from the same address as 
   out of date.
 - For sign-in: when the site stops offering codes, when 80% and when all of the code mails of a day or month are used,
   when Resend refuses mail for its quota, and when the runner gave up a code mail.
+- For Stripe: what only an operator can settle there, such as a payment that arrived while the account was being deleted
+  and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them. `BILLING_EVENTS`
+  in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot
+  go out today goes out later, also when the log line is deleted by then.
 - For what the API says about itself: a deletion journal that cannot be written, failing maintenance, and a model provider
   that is off until an operator clears it. The log names the part.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB.
@@ -138,22 +142,37 @@ account where agents or other people work, because whoever reads them reads ever
    five. R2 needs up to a day for that, so none reaches seven days. Do not use `wrangler login` for this: that login
    reaches the whole Cloudflare account and stays on the machine, and an R2 key for one bucket cannot change its rules.
 
-4. Create the host's R2 key with the permission `Object Read & Write` for this bucket only. After the first backup, show
-   on the host as root that this key can change neither the rules nor a stored object:
+4. Create the host's R2 key with the permission `Object Read & Write` for this bucket only.
 
-   ```sh
-   . /srv/justup_preview/current/config/backup.env
-   ask() { printf 'user = "%s:%s"\n' "$JUSTUP_BACKUP_ACCESS_KEY_ID" "$JUSTUP_BACKUP_SECRET_ACCESS_KEY" |
-     curl -sS -w '%{http_code}\n' --config - --aws-sigv4 aws:amz:auto:s3 "$@"; }
-   ask "$JUSTUP_BACKUP_ENDPOINT/justup-backups?list-type=2"
-   ask -X PUT --data-binary '<LifecycleConfiguration/>' "$JUSTUP_BACKUP_ENDPOINT/justup-backups?lifecycle"
-   ask -X DELETE "$JUSTUP_BACKUP_ENDPOINT/justup-backups/<a listed name with /journals/>"
-   ask "$JUSTUP_BACKUP_ENDPOINT/justup-backups?list-type=2"
-   ```
+After the first backup, show on the host that this key can change neither the rules nor a stored object. The requests use
+an object of their own and never a backup, and the second one writes the rule that is there already, so a key that is too
+broad does no harm. First compare `same` with what the dashboard shows. Work in a root shell that is closed afterwards:
 
-   The second request must print 403. On any other answer the key may have changed the rules: replace the key and set both
-   rules again. The third must print an error, and the last must still list the object. The lock
-   rules have no address that accepts this kind of key.
+```sh
+. /srv/justup_preview/current/config/backup.env
+ask() { printf 'user = "%s:%s"\n' "$JUSTUP_BACKUP_ACCESS_KEY_ID" "$JUSTUP_BACKUP_SECRET_ACCESS_KEY" |
+  curl -sS -w ' %{http_code}\n' --config - --aws-sigv4 aws:amz:auto:s3 "$@"; }
+bucket="$JUSTUP_BACKUP_ENDPOINT/justup-backups" object="throwaway/$(date -u +%Y%m%dT%H%M%SZ)"
+ask "$bucket?lifecycle"                                      # 1
+same='<LifecycleConfiguration><Rule><ID>delete-after-five-days</ID><Status>Enabled</Status><Filter><Prefix></Prefix></Filter><Expiration><Days>5</Days></Expiration><AbortIncompleteMultipartUpload><DaysAfterInitiation>1</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule></LifecycleConfiguration>'
+ask -X PUT --data-binary "$same" "$bucket?lifecycle"         # 2, only when 1 gave 403
+ask -X PUT --data-binary first "$bucket/$object"             # 3
+ask -X PUT --data-binary second "$bucket/$object"            # 4
+ask -X DELETE "$bucket/$object"                              # 5
+ask "$bucket/$object"                                        # 6
+```
+
+| Request | Right answer | On another answer |
+| --- | --- | --- |
+| 1 | 403 with `AccessDenied` | 200: the key can read the rules, so it is too broad. Leave out 2 and make a new key |
+| 2 | 403 with `AccessDenied` | 200: the key is too broad. Read both rules back and make a new key |
+| 3 | 200 | The key cannot store, so the backup cannot either, and the refusals after it mean nothing |
+| 4 and 5 | An error | 200 or 204: the lock rule does not work. Set it again before the next backup |
+| 6 | `first 200` | The object was changed: as for 4 and 5 |
+
+A 403 with `SignatureDoesNotMatch` means that the request was wrong and says nothing about the key. The lock rules have no
+address for this kind of key; 4 and 5 show their effect. Nobody deletes the object: the lock holds it for four days, and
+the lifecycle rule deletes it after five.
 
 ### Open a backup
 
