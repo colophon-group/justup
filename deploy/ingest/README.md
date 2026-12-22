@@ -27,8 +27,8 @@ output goes to the journal; a failed run leaves the unit failed until the next o
 ## First run
 
 Run the service once before the site opens: `sudo systemctl start justup-ingest.service`. The first run of an empty
-store writes the whole window in one transaction and holds the write lock for about FIRSTFILL seconds. The API and the
-runner wait at most 5 seconds for that lock, so their writes would fail meanwhile. Later runs write only what changed.
+store writes the whole window in one transaction and holds the write lock for several seconds. The API and the runner
+wait at most 5 seconds for that lock, so a write of theirs could fail meanwhile. Later runs write only what changed.
 
 ## Accept a genuine drop
 
