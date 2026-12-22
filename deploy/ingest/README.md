@@ -39,4 +39,7 @@ sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=j
   /srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop
 ```
 
+If the log line of the refused run shows mostly `redated` postings, do not use the flag: the source changed their first
+observation, and the flag would hide them for up to 16 days instead of relisting them.
+
 The flag applies to that run only. Do not add it to the unit.

@@ -425,10 +425,10 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
     // An incomplete answer would hide jobs. Postings closing mid-sweep shift
     // pages a little; far fewer hits than `found` means pages were lost. This
     // comes before the lookups, which would ask for every missing posting.
-    const { listed, missing } = sweep.absence();
+    const { listed, missing, redated } = sweep.absence();
     if (found - received > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL) || largeShare(rejected, received)
-        || (!acceptDrop && largeShare(missing, listed))) {
-      refused = { stored: listed, received, malformed: rejected, withdrawn: missing };
+        || (!acceptDrop && largeShare(missing + redated, listed))) {
+      refused = { stored: listed, received, malformed: rejected, missing, redated };
       throw new IngestFailure('sweep_incomplete');
     }
     for (let after = ''; ;) {
@@ -478,7 +478,7 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
     });
     const result = sweep.commit({ verifiedAt: now(), found, companyIdentities, acceptDrop });
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
-      closed: result.closed, failed: result.failed + rejected, deferred, durationMs: now() - startedAt,
+      closed: result.closed, withdrawn: result.withdrawn, failed: result.failed + rejected, deferred, durationMs: now() - startedAt,
       hosts: client.stats() };
     log(summary);
     return summary;

@@ -20,6 +20,8 @@ sample", and a missing figure is a dash.
   when the company record has them. "Company file / 007" comes from
   `fileNumber` and "On record since" from `listingActivity.coveredFrom`.
   "See positions ↗" opens the Positions section.
+- Positions (`CompanyPositions.tsx`): the company's eligible listings, 12 at a
+  time, as the feed's own rows without the employer.
 - Market block (`HiringOverTime.tsx`, geometry in `hiringChart.ts`): new
   listings in the last 7 days, the change against the 7 days before ("Comparison
   paused" for a `stale` report or an uncovered day, "No previous-week baseline"

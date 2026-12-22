@@ -21,6 +21,10 @@ export const BODY_ERRORS = Object.freeze(['body_unavailable', 'body_missing', 'b
 export function problem(code, status = 400, message = 'Invalid request.') {
   return Object.assign(new Error(message), { code, status });
 }
+/** A cap that no wait lifts, only deleting something or a new session: the HTTP layer sends no Retry-After for it. */
+export function lastingLimit(message) {
+  return Object.assign(problem('task_limit', 429, message), { retryAfter: null });
+}
 export function transaction(db, work, mode = 'IMMEDIATE') {
   db.exec(`BEGIN ${mode}`);
   try {
@@ -240,10 +244,13 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     }
     // Stored open jobs of the window that are not staged, in ID order after `after`.
     const absentOpen = (after, limit) => absent.all(after, windowStart, limit).map((row) => row.id);
-    // The listed postings of the window, and how many of them are neither staged
-    // nor reported closed: the commit would withdraw those without a reason.
-    const absence = () => ({ ...db.prepare(`SELECT count(*) AS listed, count(*) FILTER (WHERE NOT EXISTS(SELECT 1 FROM swept_jobs s WHERE s.id=j.id)
-      AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id)) AS missing FROM justup_jobs j WHERE listed=1 AND first_seen_at>=?`).get(windowStart) });
+    // The listed postings of the window, and how many of them the commit would
+    // withdraw without a closure: `missing` are not staged, `redated` are staged
+    // with another discovery time and therefore withheld.
+    const absence = () => ({ ...db.prepare(`SELECT count(*) AS listed,
+      count(*) FILTER (WHERE s.id IS NULL AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id)) AS missing,
+      count(*) FILTER (WHERE s.first_seen_at<>j.first_seen_at) AS redated
+      FROM justup_jobs j LEFT JOIN swept_jobs s ON s.id=j.id WHERE j.listed=1 AND j.first_seen_at>=?`).get(windowStart) });
     // Every staged company in sweep order, and whether its official host is recorded.
     const companies = () => db.prepare(`SELECT company_id AS companyId,
       EXISTS(SELECT 1 FROM justup_company_aliases a WHERE a.source_company_id=s.company_id) AS identified
@@ -265,8 +272,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       if (!Number.isSafeInteger(verifiedAt) || verifiedAt < observedThrough || verifiedAt > Date.now() + 60_000
           || (found != null && (!Number.isSafeInteger(found) || found < 0))) throw problem('invalid_import');
       const companyIdentities = validateCompanyIdentities(identities);
-      const { listed, missing } = absence();
-      if (!acceptDrop && largeShare(missing, listed)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
+      const { listed, missing, redated } = absence(), withdrawn = missing + redated;
+      if (!acceptDrop && largeShare(withdrawn, listed)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
       db.exec(`-- Source discovery time is immutable: a record that changes it is withheld.
         CREATE TEMP TABLE sweep_changes AS SELECT s.id AS id, j.id IS NULL AS added,
             j.id IS NOT NULL AND (j.active=0 OR j.reserved=1 OR json_remove(j.data_json,'$.evidence')<>s.data_json
@@ -312,7 +319,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RUN_RETENTION_MS);
         // A posting older than the window cannot be listed again: its discovery time never changes.
         db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run((Math.floor(startedAt / DAY_MS) - POSTING_RETENTION_DAYS) * DAY_MS);
-        return { generation, ...counts };
+        return { generation, ...counts, withdrawn };
       });
     }
     return { stage, describe, close, absentOpen, absence, companies, undescribed, commit, discard: () => db.exec(DROP_STAGES) };
