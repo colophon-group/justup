@@ -120,10 +120,34 @@ test('an older copy that was put in place of the live journal is refused when th
   site.running(start + 3 * HOUR, ({ remove }) => remove('account-gone-later'));
   const live = readFileSync(site.journalPath), known = readFileSync(join(site.state, DATABASE));
   writeFileSync(site.journalPath, older);
-  await assert.rejects(site.restore(start + 4 * HOUR), { code: 'journal_copy_lacks_known_deletions' });
+  await assert.rejects(site.restore(start + 4 * HOUR), { code: 'live_journal_lacks_known_deletions' });
   assert.deepEqual([readFileSync(site.journalPath), readFileSync(join(site.state, DATABASE))], [older, known]);
   writeFileSync(site.journalPath, live);
   assert.equal((await site.restore(start + 4 * HOUR)).journal, 'live');
+});
+
+test('a present database with an unreadable table says nothing against a complete journal', async t => {
+  for (const copy of [false, true]) {
+    const site = host(t), path = join(site.state, DATABASE);
+    site.running(start, () => {});
+    await site.backUp(start);
+    site.running(start + HOUR, ({ db, remove }) => {
+      db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL) STRICT; INSERT INTO auth_accounts VALUES('account-stays','stays@example.test',1)");
+      remove('account-gone');
+    });
+    await site.backUp(start + HOUR);
+    const db = new DatabaseSync(path), pages = db.prepare("SELECT rootpage FROM sqlite_schema WHERE tbl_name='auth_accounts' AND rootpage>0").all().map(row => row.rootpage), size = db.prepare('PRAGMA page_size').get().page_size;
+    db.close();
+    const content = readFileSync(path);
+    for (const page of pages) content.fill(255, (page - 1) * size, page * size);
+    writeFileSync(path, content);
+    const damaged = new DatabaseSync(path);
+    assert.throws(() => damaged.prepare("SELECT 1 FROM auth_accounts WHERE id='account-gone'").get(), /malformed/u);
+    damaged.close();
+    if (copy) rmSync(site.journalPath);
+    const done = await site.restore(start + 2 * HOUR);
+    assert.deepEqual([done.journal, done.journalLastEntryAt], [copy ? 'copy' : 'live', new Date(start + HOUR).toISOString()]);
+  }
 });
 
 test('a damaged live journal and one of another database are never replaced by a copy', async t => {

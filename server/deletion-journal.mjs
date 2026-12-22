@@ -288,6 +288,13 @@ export function startNewDeletionJournal({ db, path, now = Date.now }) {
   });
 }
 
+// Whether the database noted a deletion that this journal lacks. It reads only the note, so an unreadable record elsewhere in
+// the database does not look like a gap in the journal.
+export function lacksNotedDeletion({ db, path }) {
+  const note = hasTable(db, 'justup_deletion_journal') ? readNote(db) : null;
+  return Boolean(note) && mismatch(note, read(path)) !== null;
+}
+
 // The deletions a restored database must repeat, oldest first, and the time of the
 // newest one in the journal. Refuses a backup the journal cannot vouch for.
 export function deletionsToReplay({ db, path }) {
