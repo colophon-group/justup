@@ -59,15 +59,25 @@ the public site. It mails the operator through Resend, from the same address as 
   in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot
   go out today goes out later, also when the log line is deleted by then.
 - For what the API says about itself: a deletion journal that cannot be written, a damaged one that was set aside and when
-  it is deleted, failing maintenance, and a model provider
-  that is off until an operator clears it. The log names the part.
+  it is deleted, failing maintenance, and a model provider that is off until an operator clears it. The log names the part.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB.
 - At most `JUSTUP_ALERT_MAX_DAILY` mails a UTC day, because sign-in codes go out under the same Resend plan. The second
   half of them is kept for problems that were not told that day. The last one says that no more follow. The first mail of
   the next day lists what is wrong then.
 - A mail names the unit, the time and the codes and counts of its last structured log line, never other log text.
 
-What it found and told is kept in `/srv/justup_preview/alert/state.json`, so a restart of the host repeats nothing. While
+`justup-deploy` sends mails of its own about every `deploy` and `rollback`, also a refused or failed one, because whoever
+holds the deployment key can install any release. They repeat the audit log: the time, the request, the old and the new
+build ID and commit, whether the new release says that it was built from main, and the outcome. One mail goes out before the
+switch and one after it. Both run `alert.mjs` and use `alert.env` of the release that proved healthy last, not of the new one.
+The first release on a host reports itself. At most six of these mails go out in a UTC day, and refusals get none of the last
+two. What a mail could not tell, the next one repeats. A mail that fails does not stop the change; `justup-deploy` prints a
+note.
+
+These mails have limits. A release that is running can use the mail key, stop later alert mails and disturb the second mail,
+but not take back the first. It becomes the sender for the change after it. The mark for main is only what the release says.
+
+What the five-minute look found and told is kept in `/srv/justup_preview/alert/state.json`, so a restart of the host repeats nothing. While
 no mail can be sent, every look tries again and `justup-alert.service` is `failed` in `status`; then one mail tells what is
 wrong by that time. When the state itself cannot be read or stored, for example on a full volume, a mail lists everything
 that is wrong, up to six times a day and at most half as often as the daily limit allows. These mails are not counted in the
@@ -609,7 +619,7 @@ Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 | `runner.env` | Provider keys and limits of the runner. |
 | `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. Without `harness`, company research is off. With it, the value is `{"client":"claude-code","executable":"/srv/justup_preview/claude/claude"}`. |
 | `tunnel.env` | `TUNNEL_TOKEN`, the connector token of the tunnel. |
-| `alert.env` | `JUSTUP_ALERT_EMAIL`, the operator's address, `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key, and `JUSTUP_ALERT_MAX_DAILY`, how many alert mails may go out in a day: at least 2, and 6 when it is not given. That number and the 3 of the check that runs outside this host must fit into `signInMail.alertReserveDaily` of `runner.json`, and 31 times as many into `alertReserveMonthly`. |
+| `alert.env` | `JUSTUP_ALERT_EMAIL`, the operator's address, `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key, and `JUSTUP_ALERT_MAX_DAILY`, how many alert mails may go out in a day: at least 2, and 6 when it is not given. That number, the 3 of the check that runs outside this host and the 6 about deployments must fit into `signInMail.alertReserveDaily` of `runner.json`, and 31 times as many into `alertReserveMonthly`. |
 | `backup.env` | `JUSTUP_BACKUP_RECIPIENT`, the public `age1…` key of the [owner's pair](#set-up-the-keys-and-the-bucket); `JUSTUP_BACKUP_ENDPOINT`, `https://<account-id>.r2.cloudflarestorage.com`; `JUSTUP_BACKUP_ACCESS_KEY_ID` and `JUSTUP_BACKUP_SECRET_ACCESS_KEY`, limited to the bucket. |
 | `ingest.env` | `JUSTUP_INGEST_*` settings. A file with only a comment keeps the defaults. |
 

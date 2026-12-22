@@ -54,6 +54,9 @@ MEMORY_LIMIT = 256 * 1024**2
 CONFIG = ("api.env", "runner.env", "runner.json", "tunnel.env", "alert.env", "backup.env", "ingest.env")
 # The operator mails a day that alert.mjs sends without a setting, and those of the check that runs outside this host.
 ALERT_MAX_DAILY, OUTSIDE_CHECK_MAX_DAILY = 6, 3
+# The mails a day about deployments and rollbacks. A refused request gets none of the last two, so that refusals cannot use
+# up the mails of the change that follows them. Each mail that went out has a line in the audit log under this name.
+CHANGE_MAX_DAILY, REFUSAL_MAX_DAILY, CHANGE_MAIL, CHANGE_LINES = 6, 4, "operator mail", 12
 SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "justup-preview-tunnel.service")
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
 ACCEPT_DROP = "justup-ingest-accept-drop.service"
@@ -83,6 +86,9 @@ MANAGED = UNITS | {LOGGING, OPERATOR}
 # Services whose logs an operator can read, and the units that write them.
 LOGS = {"api": SERVICES[:1], "runner": SERVICES[1:2], "tunnel": SERVICES[2:], "ingest": (INGEST[1], ACCEPT_DROP), "alert": ALERT[1:], "backup": BACKUP[1:]}
 LOG_LINES = 200
+# The network of a program that calls a provider: public addresses and the DNS resolver.
+PUBLIC_ONLY = {"RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6", "IPAddressAllow": "127.0.0.53/32",
+               "IPAddressDeny": "localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7"}
 AUDIT, AUDIT_READ = f"{VOLUME}/audit.log", 1024**2
 SET = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 # The files of a backup, whose format is in backup-set.mjs, with the largest size of each.
@@ -274,6 +280,8 @@ class Host:
         self.api, self.request_seconds = api, request_seconds
         # Whether the running restore has put its database in place.
         self.replaced = False
+        # The release that mails the operator about a change, and whether its first mail about the running one was due.
+        self.reporter, self.announced = None, False
         self.volume = self.path(VOLUME)
         self.releases = self.volume / "releases"
 
@@ -468,14 +476,14 @@ class Host:
         given = re.findall(rb"^JUSTUP_ALERT_MAX_DAILY=(.*)$", alert, re.MULTILINE)
         if len(given) > 1 or given and not re.fullmatch(rb"[2-9]|[1-9][0-9]{1,4}", given[0]):
             raise Refused("JUSTUP_ALERT_MAX_DAILY in config/alert.env must be one whole number of at least 2")
-        daily = (int(given[0]) if given else ALERT_MAX_DAILY) + OUTSIDE_CHECK_MAX_DAILY
+        daily = (int(given[0]) if given else ALERT_MAX_DAILY) + OUTSIDE_CHECK_MAX_DAILY + CHANGE_MAX_DAILY
         try:
             sign_in = json.loads(runner).get("signInMail")
             reserves = None if sign_in is None else (int(sign_in["alertReserveDaily"]), int(sign_in["alertReserveMonthly"]))
         except (ValueError, KeyError, TypeError, AttributeError):
             raise Refused("config/runner.json is not a configuration with signInMail.alertReserveDaily and signInMail.alertReserveMonthly") from None
         if reserves and (reserves[0] < daily or reserves[1] < 31 * daily):
-            raise Refused(f"JUSTUP_ALERT_MAX_DAILY and the {OUTSIDE_CHECK_MAX_DAILY} mails of the outside check need signInMail.alertReserveDaily of at least {daily} "
+            raise Refused(f"JUSTUP_ALERT_MAX_DAILY, the {OUTSIDE_CHECK_MAX_DAILY} mails of the outside check and the {CHANGE_MAX_DAILY} about deployments need signInMail.alertReserveDaily of at least {daily} "
                           f"and alertReserveMonthly of at least {31 * daily} in config/runner.json")
 
     @staticmethod
@@ -649,6 +657,7 @@ class Host:
             running = self.link("current")
             if running and (different := self.differences(running)):
                 print(f"Note: the running release has other versions of {', '.join(different)}, so a return to it may fail", file=sys.stderr, flush=True)
+            self.announce(f"deploy {expected}", slot)
             if self.restoring():
                 self.switch(slot)
             else:
@@ -664,7 +673,12 @@ class Host:
         have the same build ID and another configuration, so the name is that of the release on the volume."""
         # The disk floor protects against new files; a rollback writes none.
         self.check_mounted()
-        current, previous, activate = self.link("current"), self.link("previous"), self.switch if self.restoring() else self.activate
+        current, previous = self.link("current"), self.link("previous")
+
+        def activate(slot):
+            self.announce(f"rollback {name}", slot)
+            (self.switch if self.restoring() else self.activate)(slot)
+
         # An activation of this release that was cut off is repeated; one that has finished is left alone.
         if current and current.name == name:
             if self.activating():
@@ -728,37 +742,91 @@ class Host:
         except (Refused, OSError):
             pass
 
+    def audit_lines(self) -> list:
+        path = self.path(AUDIT)
+        if not path.is_file():
+            return []
+        with open(path, "rb") as file:
+            start = max(0, os.fstat(file.fileno()).st_size - AUDIT_READ)
+            file.seek(start)
+            # The first line of a part that begins inside the file is not whole.
+            return file.read(AUDIT_READ).decode("ascii").splitlines()[1 if start else 0:]
+
+    # Mails about changes. Whoever holds the deployment key can install any code, so the operator hears of every use. The
+    # first mail leaves before the new release or its configuration is used, through the last release that proved healthy.
+
+    def choose_reporter(self) -> None:
+        self.reporter, self.announced = None, False
+        try:
+            proven = self.restoring()
+            self.reporter = self.releases / proven if proven else self.link("previous" if self.activating() else "current")
+        except (Refused, OSError, ValueError):
+            pass  # The mail waits for a later change; the request itself says what is damaged.
+
+    def announce(self, request: str, slot: Path) -> None:
+        running = self.link("current")
+        self.audit(request, f"switching from {self.describe(running) if running else 'nothing'} to {self.describe(slot)}")
+        self.announced = True
+        self.tell()
+
+    @staticmethod
+    def describe(slot: Path) -> str:
+        # The host cannot check the origin: it repeats what the release says of itself.
+        release = json.loads((slot / "release.json").read_text())
+        return f"build {release['buildId']} of commit {release['sourceSha']}, {'NOT built from main' if release.get('unmerged') else 'which says it was built from main'}"
+
+    def tell(self) -> None:
+        """Mail what the audit log says of deployments and rollbacks since the last such mail. A failure never stops the change."""
+        try:
+            # The first release of a host can only report itself.
+            slot = self.reporter or (None if self.activating() else self.link("current"))
+            entries, today, sent, news = [json.loads(line) for line in self.audit_lines()], f"{self.clock():%Y-%m-%d}", 0, []
+            for entry in entries:
+                if entry["request"] == CHANGE_MAIL and entry["outcome"] == "sent":
+                    sent, news = sent + entry["at"].startswith(today), []
+                elif re.match(r"(?:deploy|rollback)\b", entry["request"]):
+                    news.append(entry)
+            if not slot or not news or sent >= (CHANGE_MAX_DAILY if self.announced else REFUSAL_MAX_DAILY):
+                return
+            # Many refused requests must not push out what was changed.
+            told = news if len(news) <= CHANGE_LINES else ([entry for entry in news if not entry["outcome"].startswith("refused: ")] or news)[-CHANGE_LINES:]
+            lines = [f"{len(news) - len(told)} more lines are only in the audit log."] if len(told) < len(news) else []
+            lines += [change_line(entry) for entry in told]
+            if sent == CHANGE_MAX_DAILY - 1:
+                lines.append("This is the last mail about deployments today. The audit log shows what follows, and the next mail repeats it.")
+            release = f"{VOLUME}/releases/{slot.name}"
+            self.transient(("deploy/host/alert.mjs", "change"), user="justup-alert", temporary=None, seconds=45, release=release, stdin="\n".join(lines) + "\n", more={
+                "SupplementaryGroups": None, "ReadWritePaths": None, "MemoryMax": "128M", "EnvironmentFile": f"{release}/config/alert.env", **PUBLIC_ONLY})
+            self.audit(CHANGE_MAIL, "sent")
+        except Exception as error:  # Whatever goes wrong here, the change matters more, and the next mail repeats these lines.
+            self.note(CHANGE_MAIL, f"failed: {type(error).__name__}")
+            print("Note: the operator mail about this request could not be sent", file=sys.stderr, flush=True)
+
     def logs(self, service: str, lines: int) -> dict:
         if service == "audit":
-            path = self.path(AUDIT)
-            if not path.is_file():
-                return {"lines": []}
-            with open(path, "rb") as file:
-                start = max(0, os.fstat(file.fileno()).st_size - AUDIT_READ)
-                file.seek(start)
-                # The first line of a part that begins inside the file is not whole.
-                return {"lines": file.read(AUDIT_READ).decode("ascii").splitlines()[1 if start else 0:][-lines:]}
+            return {"lines": self.audit_lines()[-lines:]}
         units = [f"--unit={unit}" for unit in LOGS[service]]
         output = self._run("journalctl", "--namespace=justup", *units, f"--lines={lines}", "--output=short-iso", "--no-pager", "--quiet")
         # cloudflared may log the address of a request that failed, and what follows `?` can be private.
         return {"lines": [line.split("?")[0] if service == "tunnel" else line for line in output.splitlines()]}
 
-    def transient(self, program: tuple, *, user: str, temporary: str, seconds: int, more: dict) -> str:
-        """Run a program of the current release in a sandbox, and return what it printed."""
+    def transient(self, program: tuple, *, user: str, temporary, seconds: int, more: dict, release=f"{VOLUME}/current", stdin="") -> str:
+        """Run a program of a release in a sandbox, and return what it printed. A property without a value is left out."""
         properties = {
             "User": user, "Group": user, "SupplementaryGroups": "justup-preview-state", "Slice": SLICES[0],
-            "WorkingDirectory": f"{VOLUME}/current/app", "UMask": "0007", "MemoryMax": "448M", "OOMScoreAdjust": "700", "TasksMax": "32", "RuntimeMaxSec": str(seconds),
+            "WorkingDirectory": f"{release}/app", "UMask": "0007", "MemoryMax": "448M", "OOMScoreAdjust": "700", "TasksMax": "32", "RuntimeMaxSec": str(seconds),
             "LimitFSIZE": str(SET_FILES[f"{DATABASE}.gz"]), "LimitCORE": "0",
             "NoNewPrivileges": "yes", "CapabilityBoundingSet": "", "ProtectSystem": "strict", "ProtectHome": "yes",
-            "PrivateDevices": "yes", "ReadWritePaths": f"{VOLUME}/state", "TemporaryFileSystem": "/tmp:size=32M,mode=1777,nosuid,nodev",
-            "BindPaths": f"{temporary}:/var/tmp",
+            "PrivateDevices": "yes", "ReadWritePaths": f"{VOLUME}/state",
+            "TemporaryFileSystem": "/tmp:size=32M,mode=1777,nosuid,nodev" + ("" if temporary else " /var/tmp:size=8M,mode=1777,nosuid,nodev"),
+            "BindPaths": f"{temporary}:/var/tmp" if temporary else None,
             "InaccessiblePaths": "-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home",
             "ProtectKernelTunables": "yes", "ProtectKernelModules": "yes", "ProtectKernelLogs": "yes", "ProtectControlGroups": "yes", "ProtectProc": "invisible",
             "RestrictSUIDSGID": "yes", "RestrictNamespaces": "yes", "LockPersonality": "yes", "SystemCallFilter": "@system-service", "SystemCallArchitectures": "native", **more,
         }
         try:
-            return self._run("systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={OPERATOR}", *(f"--property={key}={value}" for key, value in properties.items()),
-                             f"{VOLUME}/current/runtime/bin/node", *program, seconds=seconds + 60)
+            return self._run("systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={OPERATOR}", *(f"--property={key}={value}" for key, value in properties.items() if value is not None),
+                             f"{release}/runtime/bin/node", *program, stdin=stdin, seconds=seconds + 60)
         except subprocess.CalledProcessError:
             raise
         except BaseException:
@@ -778,9 +846,7 @@ class Host:
         slot = self.link("current")
         try:
             return json.loads(self.transient(("server/restored-billing.mjs", "--check"), user="justup-preview-runner", temporary=f"{VOLUME}/tmp/runner", seconds=15 * 60, more={
-                "EnvironmentFile": f"{VOLUME}/current/config/runner.env", "Environment": f"JUSTUP_RUNNER_CONFIG={VOLUME}/releases/{slot.name}/config/runner.json",
-                "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6", "IPAddressAllow": "127.0.0.53/32",
-                "IPAddressDeny": "localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7"}))
+                "EnvironmentFile": f"{VOLUME}/current/config/runner.env", "Environment": f"JUSTUP_RUNNER_CONFIG={VOLUME}/releases/{slot.name}/config/runner.json", **PUBLIC_ONLY}))
         except subprocess.CalledProcessError as error:
             code = self.failure_code(error)
             mark = self.restore_mark()
@@ -1202,7 +1268,27 @@ class Host:
         return entry.pw_uid, entry.pw_gid
 
 
+def change_line(entry: dict) -> str:
+    """A line of the audit log for a mail. Whoever sent the request chose its words, so only known ones are repeated."""
+    request, outcome = entry["request"], entry["outcome"]
+    if not re.fullmatch(r"deploy [a-f0-9]{64}|rollback [0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}", request):
+        request = f"a malformed {'deploy' if request.startswith('deploy') else 'rollback'} request"
+    # What follows a second colon can be a name from the request.
+    return f"{entry['at']} {request}: {': '.join(outcome.split(': ')[:2]) if outcome.startswith('refused: ') else outcome}"
+
+
 def handle(host: Host, arguments: list, request: str, stream) -> dict:
+    change = not arguments and re.match(r"(?:deploy|rollback)\b", request)
+    if change:
+        host.choose_reporter()
+    try:
+        return answer(host, arguments, request, stream)
+    finally:
+        if change:
+            host.tell()
+
+
+def answer(host: Host, arguments: list, request: str, stream) -> dict:
     request = " ".join(arguments) or request
     # Installing can run before there is a volume for the log.
     harmless = arguments[0].startswith("install") if arguments else request.split(" ")[0] in ("status", "logs")

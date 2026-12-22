@@ -322,6 +322,16 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
   writeState(path, due.after);
 }
 
+// Sends what justup-deploy, which alone can read the audit log, says of a deployment or rollback. It keeps no state here: the
+// audit log says what was told. The mail has the same id in every try, so it arrives once.
+export async function tellChange(text, { send, wait = () => sleep(3_000) }) {
+  if (!/^[\x20-\x7e\n]{1,7000}$/u.test(text) || !text.trim()) throw new Error('Not a line of the audit log.');
+  const mail = compose('Justup: a deployment or rollback', `${text.trimEnd()}\n\nIf this was not you, someone else has the deployment key: remove it from the host, and look at what runs there.\n`);
+  for (let left = 3; ; await wait()) {
+    try { return await send(mail); } catch (error) { if (!--left) throw error; }
+  }
+}
+
 export function run(command, ...args) {
   return execFileSync(command, args, { encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 }
@@ -343,8 +353,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   try {
     const { JUSTUP_ALERT_EMAIL: email, JUSTUP_ALERT_RESEND_API_KEY: apiKey } = process.env, maxDaily = Number(process.env.JUSTUP_ALERT_MAX_DAILY ?? DEFAULT_MAX_DAILY);
     if (!email || !apiKey || !Number.isSafeInteger(maxDaily) || maxDaily < 2) throw new Error('Set JUSTUP_ALERT_EMAIL, JUSTUP_ALERT_RESEND_API_KEY and, if at all, JUSTUP_ALERT_MAX_DAILY to at least 2');
-    const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8'));
-    await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send: mail => sendAlert({ apiKey, email, ...mail }) });
+    const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8')), send = mail => sendAlert({ apiKey, email, ...mail });
+    if (process.argv[2] === 'change') await tellChange(readFileSync(0, 'utf8'), { send });
+    else await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send });
   } catch (error) {
     console.error(JSON.stringify({ event: 'alert', status: 'failed', error: error.code ?? 'internal_error' }));
     process.exitCode = 1;

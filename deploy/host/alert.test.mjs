@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BILLING_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine } from './alert.mjs';
+import { BILLING_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
 const refusal = { event: 'ingest', status: 'failed', error: 'sweep_incomplete', found: 900, refused: { stored: 1000, received: 700, malformed: 0, withdrawn: 300 }, durationMs: 1200, hosts: { 'example.org': 1 } };
@@ -237,6 +237,15 @@ test('a damaged journal that was set aside is told once, with the time it is del
   assert.deepEqual(await site.look(), []);
   site.health.journalSetAsideUntil = null;
   assert.equal((await site.ends())[0].subject, 'Justup: a problem ended');
+});
+
+test('a deployment is told from the lines of the audit log, with one id in every try', async () => {
+  const line = '2026-01-01T00:00:00Z deploy abc: done\n', mails = [], wait = async () => {};
+  await tellChange(line, { wait, send: async mail => { mails.push(mail); if (mails.length < 3) throw new Error('refused'); } });
+  assert.equal(mails.length, 3); assert.equal(new Set(mails.map(({ id }) => id)).size, 1);
+  assert.equal(mails[0].subject, 'Justup: a deployment or rollback'); assert.ok(mails[0].text.startsWith(line));
+  await assert.rejects(tellChange(line, { wait, send: async () => { throw new Error('refused'); } }), /refused/);
+  for (const text of ['', '\n', 'a\tb', 'x'.repeat(7001)]) await assert.rejects(tellChange(text, { wait, send: async () => assert.fail() }), /audit log/);
 });
 
 test('a disk that fills up is told before it is full', async t => {

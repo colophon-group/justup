@@ -56,6 +56,7 @@ class DeployTest(unittest.TestCase):
         self.commands, self.broken, self.free, self.ticks = [], set(), 20 * 1000**3, 0
         self.old_logs, self.dead_units, self.version_error, self.mounted, self.accepted = "", set(), None, False, None
         self.ingest_log, self.answer, self.billing, self.ready = "", {"event": "restore", "status": "succeeded"}, {"restoredBilling": "checked"}, ("preview.sqlite",)
+        self.mails, self.mail_failure, self.on_mail = [], None, lambda command: None
         self.compared, self.stripe, self.customers, self.violations = True, "none", "none", []
         # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
         self.addCleanup(lambda violations: self.assertEqual(violations, []), self.violations)
@@ -76,6 +77,12 @@ class DeployTest(unittest.TestCase):
 
     def run_command(self, *command, stdin="", seconds=180):
         self.commands.append(command)
+        if "deploy/host/alert.mjs" in command:
+            self.on_mail(command)
+            if self.mail_failure:
+                raise self.mail_failure
+            self.mails.append(stdin)
+            return ""
         if command[0] == "systemd-run":
             answer = self.billing if "server/restored-billing.mjs" in command else self.answer
             if isinstance(answer, BaseException):
@@ -292,7 +299,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(used)
         for command in used:
             self.assertLessEqual(set(command[2:]), tool.MANAGED)
-        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4"})
+        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4"})
 
     def test_rollback_returns_to_the_previous_release(self):
         self.install()
@@ -375,8 +382,8 @@ class DeployTest(unittest.TestCase):
             "lacks configuration: tunnel.env": lambda: self.deploy(config={name: value for name, value in CONFIG.items() if name != "tunnel.env"}),
             "not a setting": lambda: self.deploy(config={**CONFIG, "api.env": f"JUSTUP_BUILD_ID={build}\n".encode()}),
             "one whole number of at least 2": lambda: self.deploy(config={**CONFIG, "alert.env": b"JUSTUP_ALERT_MAX_DAILY=1\n"}),
-            "alertReserveDaily of at least 8": lambda: self.deploy(config={**CONFIG, "runner.json": b'{"signInMail":{"alertReserveDaily":7,"alertReserveMonthly":300}}'}),
-            "alertReserveMonthly of at least 279": lambda: self.deploy(config={**CONFIG, "alert.env": b"# the default\n", "runner.json": b'{"signInMail":{"alertReserveDaily":10,"alertReserveMonthly":278}}'}),
+            "alertReserveDaily of at least 14": lambda: self.deploy(config={**CONFIG, "runner.json": b'{"signInMail":{"alertReserveDaily":13,"alertReserveMonthly":500}}'}),
+            "alertReserveMonthly of at least 465": lambda: self.deploy(config={**CONFIG, "alert.env": b"# the default\n", "runner.json": b'{"signInMail":{"alertReserveDaily":15,"alertReserveMonthly":464}}'}),
             "not a configuration with signInMail": lambda: self.deploy(config={**CONFIG, "runner.json": b'{"signInMail":{}}'}),
             "Unexpected entry in the request: ../escape": lambda: self.deploy(extra=[("../escape", b"")]),
             "Unexpected entry in the request: config/other": lambda: self.deploy(extra=[("config/other", b"")]),
@@ -388,9 +395,9 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(self.slots(), [])
         self.assertEqual(self.commands, [])
 
-    def test_the_mail_reserve_holds_both_senders(self):
+    def test_the_mail_reserve_holds_every_sender(self):
         self.install()
-        self.deploy(config={**CONFIG, "alert.env": b"# the default\n", "runner.json": b'{"signInMail":{"alertReserveDaily":10,"alertReserveMonthly":300}}'})
+        self.deploy(config={**CONFIG, "alert.env": b"# the default\n", "runner.json": b'{"signInMail":{"alertReserveDaily":15,"alertReserveMonthly":465}}'})
         self.assertIn(f"DEFAULT_MAX_DAILY = {tool.ALERT_MAX_DAILY};", (HERE / "alert.mjs").read_text())
 
     def test_changed_units_need_root(self):
@@ -1105,6 +1112,94 @@ class DeployTest(unittest.TestCase):
         for words in ("logs docker", "logs api 5000", "logs api -f", "logs"):
             with self.subTest(words), self.assertRaisesRegex(tool.Refused, "Send one of"):
                 self.ask(words)
+
+    def test_the_operator_hears_of_a_change_before_the_new_release_runs(self):
+        self.install()
+        self.deploy(0)
+        old, commits = self.host.link("current"), [json.loads(tarfile.open(archive).extractfile("release.json").read())["sourceSha"] for archive, _ in RELEASES]
+        # The first release of a host has nobody else to report it.
+        self.assertEqual(len(self.mails), 1)
+        self.assertIn(f"switching from nothing to build {RELEASES[0][1]}", self.mails[0])
+        self.mails.clear()
+        seen = []
+        self.on_mail = lambda command: seen.append((self.host.link("current").name, command))
+        self.deploy(1)
+        started, ended = self.mails
+        self.assertIn(f"switching from build {RELEASES[0][1]} of commit {commits[0]}, which says it was built from main to build {RELEASES[1][1]} of commit {commits[1]}", started)
+        self.assertRegex(ended, rf"^2026-01-01T[0-9:]+Z deploy {RELEASES[1][1]}: done\n$")
+        self.assertEqual(seen[0][0], old.name, "The first mail left before the switch")
+        # Both use the code and the settings that were there before.
+        for _, command in seen:
+            self.assertIn(f"/srv/justup_preview/releases/{old.name}/runtime/bin/node", command)
+            for value in (f"EnvironmentFile=/srv/justup_preview/releases/{old.name}/config/alert.env", f"WorkingDirectory=/srv/justup_preview/releases/{old.name}/app", "User=justup-alert"):
+                self.assertIn(f"--property={value}", command)
+            self.assertFalse([word for word in command if "/current" in word or "SupplementaryGroups" in word or "ReadWritePaths" in word])
+        self.back()
+        self.assertIn(f"to build {RELEASES[0][1]}", self.mails[2])
+        self.assertRegex(self.mails[3], r": done\n$")
+
+    def test_after_a_cut_the_last_good_release_reports(self):
+        self.install()
+        self.deploy(0)
+        good, self.on_mail = self.host.link("current").name, lambda command: seen.append(command)
+        self.host.set_activating(True)
+        self.host.set_link("previous", self.host.link("current"))
+        unproven = self.host.releases / "20260101T000000Z-aaaaaaaaaaaa"
+        shutil.copytree(self.host.link("current"), unproven)
+        self.host.set_link("current", unproven)
+        seen = []
+        self.back()
+        self.assertTrue(seen)
+        for command in seen:
+            self.assertIn(f"/srv/justup_preview/releases/{good}/runtime/bin/node", command)
+
+    def test_an_unhealthy_or_foreign_release_is_named_in_the_mail(self):
+        self.install()
+        self.deploy(0)
+        self.mails.clear()
+        self.broken = {RELEASES[1][1]}
+        with self.assertRaises(tool.Refused):
+            self.deploy(1)
+        self.assertIn("refused: The release did not become healthy; the one before it runs again", self.mails[-1])
+        slot = self.root / "foreign"
+        slot.mkdir()
+        (slot / "release.json").write_text(json.dumps({"buildId": "b", "sourceSha": "c", "unmerged": True}))
+        self.assertEqual(self.host.describe(slot), "build b of commit c, NOT built from main")
+
+    def test_refused_requests_are_mailed_without_their_words_and_leave_mails_for_a_change(self):
+        self.install()
+        self.deploy(0)
+        self.mails.clear()
+        for words in ("deploy call +1 555 now", f"deploy {'a' * 64}", "rollback x", *["deploy"] * 20):
+            with self.assertRaises(tool.Refused):
+                tool.handle(self.host, [], words, request(b"", extra=[("visit example.org", b"")]))
+        self.assertEqual(len(self.mails), tool.REFUSAL_MAX_DAILY - 1)
+        self.assertIn("a malformed deploy request: refused: ", self.mails[0])
+        self.assertIn(f"deploy {'a' * 64}: refused: ", self.mails[1])
+        self.assertNotRegex("".join(self.mails), "555|example.org")
+        # What is refused later waits for the change, which it cannot push out.
+        self.deploy(1)
+        self.assertRegex(self.mails[3], r"^20 more lines are only in the audit log\.\n(.*\n)?.*switching from")
+        self.assertIn("last mail about deployments today", self.mails[4])
+        self.back()
+        self.assertEqual(len(self.mails), 5)
+        self.clock = lambda: datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)
+        self.host.clock = self.clock
+        self.deploy(1)
+        self.assertRegex(self.mails[5], r"rollback .*switching from[^$]*rollback .*: done\n[^$]*switching from")
+
+    def test_a_mail_that_fails_stops_no_change_and_is_made_up_for(self):
+        self.install()
+        self.deploy(0)
+        self.mails.clear()
+        self.mail_failure = subprocess.CalledProcessError(1, ("systemd-run",))
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as note:
+            self.deploy(1)
+        self.assertIn("could not be sent", note.getvalue())
+        self.assertEqual(self.outcomes()[-1], ("operator mail", "failed: CalledProcessError"))
+        self.mail_failure = None
+        self.back()
+        self.assertRegex(self.mails[0], rf"deploy {RELEASES[1][1]}: switching from[^$]*deploy {RELEASES[1][1]}: done\n[^$]*rollback .*switching from")
 
     def test_every_request_leaves_a_line(self):
         self.with_backup()
