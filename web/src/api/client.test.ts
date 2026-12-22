@@ -142,6 +142,20 @@ test("invalid credentials remain local while expired authorization clears the se
   await assert.rejects(client.getSession());
   assert.equal(expired, 1);
 });
+test("logging out of a session that is already over succeeds and is not an expiry", async () => {
+  let expired = 0, changes = 0, status = 401;
+  const client = new ApiClient({
+    onSessionExpired: () => expired++,
+    onAuthenticationChanged: () => changes++,
+    fetch: async () => json({ error: { code: "unauthenticated", message: "Sign in to continue." } }, status),
+  });
+  client.setSession(session());
+  await client.logout();
+  assert.deepEqual([expired, changes], [0, 1]);
+  status = 503;
+  await assert.rejects(client.logout());
+  assert.deepEqual([expired, changes], [0, 1]);
+});
 test("cancelling a response body preserves AbortError instead of becoming a contract failure", async () => {
   const controller = new AbortController();
   const client = new ApiClient({

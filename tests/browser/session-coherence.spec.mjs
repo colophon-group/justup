@@ -69,6 +69,9 @@ async function sharedAccounts(context, baseURL, options = {}) {
       if (call.page === holdPage) { const gate = deferred(); held.push({ route, snapshot, gate }); await gate.promise; return; }
       await respond(route, snapshot); return;
     }
+    if (method === 'POST' && path === '/session/logout' && !owner) {
+      await respond(route, { error: { code: 'unauthenticated', message: 'Sign in to continue.' } }, 401); return;
+    }
     if (method !== 'GET' && headers['x-csrf-token'] !== `csrf-${owner || 'guest'}`) {
       await respond(route, { error: { code: 'csrf_invalid', message: 'Reconnect before saving.' } }, 403); return;
     }
@@ -405,6 +408,43 @@ test('same-owner revalidation resumes the recorded task without interpreting a n
     'GET /tasks/alpha-recorded-task', 'GET /tasks/alpha-recorded-task',
   ]);
   expect(fixture.calls.filter(call => /^(?:POST|PATCH) \/(?:visitor\/)?searches(?:\/|$)/.test(call.key))).toEqual([]);
+});
+
+for (const travel of [0, 40]) test(`a deadline read that reaches the server 5 ms early and takes ${travel} ms still ends in sign-in`, async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL, { now: START + 1000, deadlineKind: 'session', deadline: START + 11_000 });
+  const [reader] = await openPages(context, baseURL, fixture, { clock: true });
+  const refreshed = reader.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/session');
+  await returnToTab(reader); await (await refreshed).finished();
+  await expect(reader.locator('#live-label')).toHaveText('LIVE EDITION');
+  const reads = () => fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length;
+  const before = reads();
+  fixture.state.now = START + 10_995; fixture.holdSessions(reader);
+  await reader.clock.runFor(10_000);
+  await expect.poll(reads).toBe(before + 1);
+  if (travel) await reader.clock.runFor(travel);
+  await fixture.releaseSessions();
+  await expect(reader.locator('#live-label')).toHaveText(travel ? 'CONNECTING' : 'LIVE EDITION');
+  await expect(reader.locator('#sign-in-dialog')).toBeHidden();
+  fixture.state.now = START + 11_000;
+  // The page clock is paused; advance it until the scheduled second read is made.
+  await expect.poll(async () => { await reader.clock.runFor(5); return reads(); }).toBe(before + 2);
+  await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+  await expect(reader.locator('#sign-in-form')).toBeVisible();
+  await expect(reader.locator('#service-notice')).toBeHidden();
+  expect(reads()).toBe(before + 2);
+});
+
+test('logging out of a session that is already over counts as signed out', async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader] = await openPages(context, baseURL, fixture);
+  await reader.locator('#account-open').click();
+  await context.clearCookies({ name: 'fixture_owner' });
+  await reader.locator('#logout').click();
+  await expect(reader.locator('#confirmation')).toHaveText('You’re signed out.');
+  await expect(reader.locator('#header-sign-in')).toBeVisible();
+  await expect(reader.locator('[data-job]')).toHaveCount(0);
+  await expect(reader.locator('#sign-in-dialog')).toBeHidden();
+  await expect(reader.locator('#service-notice')).toBeHidden();
 });
 
 for (const reachable of [true, false]) test(`an action refused for an expired session leads to a working sign-in ${reachable ? 'at once' : 'after reconnecting'}`, async ({ context, baseURL }) => {
