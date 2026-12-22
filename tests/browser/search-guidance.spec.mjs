@@ -205,6 +205,18 @@ test("a page for another search revision shows a translated error", async ({ pag
   await page.goto("/de/");
   await expect(page.locator("#feed-status")).toContainText(translate("de", "The service returned an unreadable response. Please retry."));
 });
+test("a page that repeats its cursor shows a translated error and keeps the listed jobs", async ({ page }) => {
+  const calls = await mockApi(page, {
+    "GET /searches": { items: [search()] },
+    "GET /searches/search-1/results": () => ({ ...completed([job(1)]), continuation: { state: "open", cursor: "next", retryAfterMs: null } }),
+  });
+  await page.goto("/de/");
+  await expect(page.locator("[data-job]")).toHaveCount(1);
+  await page.locator("#feed-tail").scrollIntoViewIfNeeded();
+  await expect(page.locator("#feed-status")).toContainText(translate("de", "The service returned an unreadable response. Please retry."));
+  await expect(page.locator("[data-job]")).toHaveCount(1);
+  expect(calls.filter((call) => call.key.endsWith("/results"))).toHaveLength(2);
+});
 test("a newly stale page clears visible jobs and discards unverified page items before cursor validation; retry can return the same ids", async ({
   page,
 }) => {
