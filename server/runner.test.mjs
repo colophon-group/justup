@@ -23,7 +23,7 @@ test('runner dispatches injected handler exactly once and does not claim concurr
   const pending=runner.runOnce();await Promise.resolve();assert.equal(await runner.runOnce(),false);release({status:'succeeded',output:{searchId:'s',revision:1}});assert.equal(await pending,true);assert.equal(await runner.runOnce(),false);assert.equal(calls,1);assert.equal(q.completions,1);
 });
 test('task deadline aborts handler and clears lease with a safe failure',async()=>{
-  const q=queue();let signal;const runner=createRunner({tasks:q.tasks,taskTimeoutMs:20,handlers:{search_intent:async(_,opts)=>{signal=opts.signal;return new Promise(()=>{});}}});
+  const q=queue();let signal;const runner=createRunner({tasks:q.tasks,taskTimeoutMs:20,settleMs:20,handlers:{search_intent:async(_,opts)=>{signal=opts.signal;return new Promise(()=>{});}}});
   assert.equal(await runner.runOnce(),true);assert.equal(signal.aborted,true);assert.equal(q.record.status,'failed');assert.equal(q.record.errorCode,'task_timeout');
 });
 test('handler exceptions and invalid terminal output become safe task failures',async()=>{
@@ -174,7 +174,7 @@ test('a lookup and a paid search run side by side, and the lookup is not interru
   finish();await lookup;
   assert.deepEqual(order,['search','company']);assert.equal(tasks.get('owner',company.id).status,'succeeded');
 });
-for(const [place,kind,ownerId] of [['background','hiring_wire','__hiring_wire__'],['billing','billing_checkout','buyer']])test(`a timed-out ${place} task holds its place until its cancelled request settles`,async t=>{
+for(const [place,kind,ownerId] of [['background','hiring_wire','__hiring_wire__'],['billing','billing_checkout','buyer'],['reader','search_intent','owner']])test(`a timed-out ${place} task holds its place until its cancelled request settles`,async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=Date.now();const tasks=createTasks({db,now:()=>at++});
   const first=tasks.enqueue({ownerId,kind,requestKey:'week',payload:{}});
   tasks.enqueue({ownerId,kind,requestKey:'next',payload:{}});
@@ -200,6 +200,29 @@ test('AI filter batches run in the reader place; company research and the Wire t
   assert.deepEqual(order,['match','company','wire']);
 });
 
+test('an error of the queue in one place lets the task of the other end, claims nothing more and is then thrown',async t=>{
+  for(const method of ['claim','complete','release','beforeClaim'])await t.test(method,async t=>{
+    const s=stopping(t,{kinds:['search_intent','company_resolution'],graceMs:method==='release'?0:5_000}),broken=Object.assign(new Error('database is locked'),{code:'ERR_SQLITE_ERROR'});
+    let armed=false,claims=0;const tasks={...s.tasks,claim:options=>{claims++;if(armed&&method==='claim')throw broken;return s.tasks.claim(options);},
+      complete:(id,...rest)=>{if(method==='complete'&&id===s.queued[0].id)throw broken;return s.tasks.complete(id,...rest);},release:(id,...rest)=>{if(method==='release'&&id===s.queued[0].id)throw broken;return s.tasks.release(id,...rest);}};
+    const slow={},handler=(task,{signal})=>new Promise((resolve,reject)=>{slow[task.kind]=resolve;signal.addEventListener('abort',()=>reject(signal.reason),{once:true});});
+    const runner=createRunner({tasks,pollMs:10,graceMs:method==='release'?0:5_000,settleMs:30,beforeClaim:()=>{if(armed&&method==='beforeClaim')throw broken;},handlers:{search_intent:handler,company_resolution:handler}});
+    const running=runner.run({signal:s.shutdown.signal}),thrown=assert.rejects(running,broken);
+    while(!slow.search_intent||!slow.company_resolution)await new Promise(resolve=>setTimeout(resolve,1));
+    if(method==='release'){s.shutdown.abort();await thrown;assert.deepEqual([s.state(0).status,s.state(1).status],['running','pending']);return;}
+    armed=true;slow.search_intent({status:'succeeded'});await new Promise(resolve=>setTimeout(resolve,40));
+    const before=claims;assert.equal(s.state(1).status,'running');slow.company_resolution({status:'succeeded',output:{answer:'kept'}});await thrown;
+    assert.deepEqual([s.state(1).status,s.state(1).output,claims],['succeeded',{answer:'kept'},before]);
+  });
+});
+test('a task whose time runs out while the runner stops is still waited for, and what billing recorded stands',async t=>{
+  let ended=false;const late=result=>(_,{signal})=>new Promise(resolve=>signal.addEventListener('abort',()=>setTimeout(()=>{ended=true;resolve(result);},40),{once:true}));
+  for(const [kind,result,expected] of [['billing_checkout',{status:'succeeded',output:{operationId:'o'}},['succeeded',null]],['billing_checkout',{status:'failed',errorCode:'provider_unavailable'},['failed','provider_unavailable']],['search_intent',{status:'failed',errorCode:'provider_unavailable'},['failed','task_timeout']]]) {
+    ended=false;const s=stopping(t,{kinds:[kind],graceMs:5_000,settleMs:5_000,taskTimeoutMs:60,handlers:{[kind]:late(result)}}),running=s.run();
+    while(s.state().status!=='running')await new Promise(resolve=>setTimeout(resolve,1));
+    s.shutdown.abort();await running;assert.equal(ended,true);assert.deepEqual([s.state().status,s.state().errorCode],expected);
+  }
+});
 test('a runner process ends in time after SIGTERM and pays an answer once',async t=>{
   const root=realpathSync(await mkdtemp(join(tmpdir(),'justup-runner-')));t.after(()=>rm(root,{recursive:true,force:true}));
   const preload=join(root,'preload.mjs'),module=name=>JSON.stringify(new URL(name,import.meta.url).href);

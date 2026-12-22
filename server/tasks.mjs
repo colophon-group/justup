@@ -23,7 +23,7 @@ export const QUEUE_BUSY_MESSAGES = Object.freeze({
   billing_queue_busy: 'Many billing requests are waiting.',
 });
 const busyCode = (kind) => kind === 'company_resolution' ? 'company_queue_busy' : kind.startsWith('billing_') ? 'billing_queue_busy' : 'queue_busy';
-const RETRYABLE_TASK_ERRORS = new Set(['dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', ...Object.keys(QUEUE_BUSY_MESSAGES)]);
+const RETRYABLE_TASK_ERRORS = new Set(['task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', ...Object.keys(QUEUE_BUSY_MESSAGES)]);
 const TERMINAL = new Set(['succeeded', 'warning', 'failed', 'cancelled']);
 const KIND = /^[a-z][a-z0-9_.-]{0,63}$/;
 const WIRE_KIND = 'hiring_wire', WIRE_OWNER = '__hiring_wire__';

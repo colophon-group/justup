@@ -110,7 +110,7 @@ export async function startLocalRuntime({ root = LOCAL_ROOT, port = LOCAL_API_PO
     if (!latest || Date.now() - latest.newest_source_at >= config.api.sweepTtlMs) log('The seeded postings are more than a day old and are paused. Run `npm run seed:local` to refresh them.');
     queue = await openLocalRunner(config, { log });
     await new Promise((resolveListen, reject) => { application.server.once('error', reject); application.server.listen(port, '127.0.0.1', resolveListen); });
-  } catch (error) { queue?.deps.close(); await application.close(); throw error; }
+  } catch (error) { await queue?.deps.close(); await application.close(); throw error; }
   const stop = new AbortController(), running = queue.runner.run({ signal: stop.signal });
   let closing;
   return {
@@ -118,7 +118,7 @@ export async function startLocalRuntime({ root = LOCAL_ROOT, port = LOCAL_API_PO
     close: () => closing ??= (async () => {
       stop.abort(); queue.runner.stop();
       await running.catch(() => {});
-      queue.deps.close();
+      await queue.deps.close();
       application.server.closeAllConnections();
       await application.close();
     })(),

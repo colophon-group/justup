@@ -250,7 +250,7 @@ export async function seedLocalStore({ root = LOCAL_ROOT, now = Date.now } = {})
       accounts: LOCAL_ACCOUNTS,
     };
   } finally {
-    queue?.deps.close();
+    await queue?.deps.close();
     application.server.closeAllConnections();
     await application.close();
   }

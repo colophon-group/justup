@@ -81,7 +81,7 @@ test('a Plus search with a mentioning condition gets verdicts from the fake JEV 
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'justup-local-ai-')));
   let application, deps; const mail = [];
   t.after(async () => {
-    try { deps?.close(); application?.server.closeAllConnections(); await application?.close(); }
+    try { await deps?.close(); application?.server.closeAllConnections(); await application?.close(); }
     finally { rmSync(root, { recursive: true, force: true }); }
   });
   await seedLocalStore({ root });

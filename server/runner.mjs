@@ -39,14 +39,17 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
       const controller=new AbortController();
       let rejectBoundary;
       const boundary=new Promise((_,reject)=>{rejectBoundary=reject;});
-      const stop=(code)=>{const reason=Object.assign(new Error('Task boundary ended.'),{code});controller.abort(reason);rejectBoundary(reason);};
-      // Once halted, a handler has `settleMs` to end its model process and record the spend.
+      // An aborted handler has `settleMs` to end its request and record what it spent.
       let abandon;const abandoned=new Promise(resolve=>{abandon=resolve;});
-      halts.set(place,()=>{if(settling)return;settling=setTimeout(abandon,settleMs);if(!controller.signal.aborted)stop('runner_stopping');});
+      const stop=(code)=>{
+        if(controller.signal.aborted)return;
+        settling=setTimeout(abandon,settleMs);
+        const reason=Object.assign(new Error('Task boundary ended.'),{code});controller.abort(reason);rejectBoundary(reason);
+      };
+      halts.set(place,()=>stop('runner_stopping'));
       signal?.addEventListener('abort',drain,{once:true});
       timer=setTimeout(()=>stop('task_timeout'),taskTimeoutMs);
       heartbeat=setInterval(()=>{try{if(!tasks.heartbeat(task.id,task.leaseToken,leaseMs))stop('revision_conflict');}catch{stop('task_interrupted');}},Math.max(250,Math.floor(leaseMs/3)));
-      controller.signal.addEventListener('abort',()=>rejectBoundary(controller.signal.reason??Object.assign(new Error('Task aborted.'),{code:'task_timeout'})),{once:true});
       // Preemptable work (Hiring Wire) yields to waiting work ahead of it in its place; started company lookups finish.
       const preemptable=PREEMPTABLE_KINDS.includes(task.kind)&&typeof tasks.waitingAhead==='function'&&typeof tasks.pauseBackground==='function';
       if(preemptable) {
@@ -57,27 +60,22 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
       const handling=Promise.resolve().then(()=>handlers[task.kind](task,{signal:controller.signal}));
       try {result=await Promise.race([handling,boundary]);}
       catch(error){
-        const stopping=error.code==='runner_stopping';
-        // A background task may hold a model call, and a billing task a Stripe request: their place starts
-        // nothing else until the cancelled handler has settled.
-        if(place!=='reader'||stopping) {
-          const settled=await Promise.race([handling.then(value=>({value}),cause=>({cause})),abandoned]);
-          if(settled?.cause)error=settled.cause;
-          if(stopping){
-            // Without an end its spend may still change: the lease runs out, as after a crash.
-            if(!settled)return true;
-            result=settled.value;
-            // A billing task has noted at its operation how far it came, and is not repeated.
-            const ended=result?.committed===true||['succeeded','warning'].includes(result?.status)||task.kind.startsWith('billing_');
-            if(!ended)return giveBack(task);
-          }
+        const stopping=error.code==='runner_stopping',preempted=preemptable&&error.code==='task_preempted';
+        // The place starts nothing else until the aborted request has settled:
+        // it may hold a model call, or a call to Stripe that is not recorded yet.
+        const settled=await Promise.race([handling.then(value=>({value}),cause=>({cause})),abandoned]);
+        // Without an end its spend may still change: the lease runs out, as after a crash.
+        if((stopping||preempted)&&!settled)return true;
+        const value=settled?.value;
+        // What the handler has finished stands. A billing task has noted at its operation how far it came, and is not repeated.
+        if(value?.committed===true||['succeeded','warning'].includes(value?.status)||value&&task.kind.startsWith('billing_'))result=value;
+        else if(preempted){
+          const paused=tasks.pauseBackground(task.id,task.leaseToken);
+          try{onMetric({kind:task.kind,code:paused?'task_preempted':'lease_lost'});}catch{}
+          return true;
         }
-        result??={status:'failed',errorCode:['task_timeout','revision_conflict','task_interrupted'].includes(error.code)?error.code:'task_failed'};
-      }
-      if(preemptable&&controller.signal.reason?.code==='task_preempted') {
-        const paused=tasks.pauseBackground(task.id,task.leaseToken);
-        try{onMetric({kind:task.kind,code:paused?'task_preempted':'lease_lost'});}catch{}
-        return true;
+        else if(stopping&&!task.kind.startsWith('billing_'))return giveBack(task);
+        else {const {code}=settled?.cause??error;result={status:'failed',errorCode:['task_timeout','revision_conflict','task_interrupted'].includes(code)?code:code==='runner_stopping'?'task_interrupted':'task_failed'};}
       }
       if(!result||!['succeeded','warning','failed'].includes(result.status))result={status:'failed',errorCode:'invalid_output'};
       const terminal=result.committed===true?tasks.get(task.ownerId,task.id):null;
@@ -94,11 +92,16 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
     for(const place of PLACES)if(await runPlace(place,{signal}))return true;
     return false;
   }
+  // An error of the queue in one place stops the others like a signal, so that
+  // their tasks can end, and then rejects.
   async function run({signal}={}) {
     tasks.recover();
+    const failure=new AbortController(),ending=signal?AbortSignal.any([signal,failure.signal]):failure.signal;
     await Promise.all(PLACES.map(async place=>{
-      while(!signal?.aborted){const worked=await runPlace(place,{signal});if(!worked)try{await delay(pollMs,undefined,{signal});}catch{break;}}
+      try{while(!ending.aborted)if(!await runPlace(place,{signal:ending}))await delay(pollMs,undefined,{signal:ending}).catch(()=>{});}
+      catch(error){failure.abort(error);}
     }));
+    if(failure.signal.aborted)throw failure.signal.reason;
   }
   // Ends the grace of the running tasks at once.
   const stop=()=>{for(const halt of halts.values())halt();};
@@ -113,7 +116,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   for(const name of ['SIGTERM','SIGINT'])process.on(name,()=>{if(shutdown.signal.aborted)runner?.stop();else shutdown.abort();});
   try{const module=await import('./runner-adapter.mjs');deps=await module.createRunnerDependencies();runner=createRunner(deps);await runner.run({signal:shutdown.signal});}
   // Of the startup errors only the AI filter's fixed refusals are printed; others can hold configuration.
-  catch(error){if(!reportRefusal(error))console.error(error?.code==='jev_not_qualified'?`Runner could not start. ${error.message}`:'Runner could not start.');process.exitCode=1;}
+  catch(error){if(!reportRefusal(error))console.error(runner?'Runner stopped after an error of its queue.':error?.code==='jev_not_qualified'?`Runner could not start. ${error.message}`:'Runner could not start.');process.exitCode=1;}
   // A handler that did not settle must not keep the process alive.
   finally{await deps?.close?.();process.exit();}
 }
