@@ -122,11 +122,25 @@ test('a place and its country may stand apart in the words of the reader',()=>{
   for(const [text,value] of [['Jobs in London','London, Canada'],['Jobs in Georgia','Georgia, US']])
     assert.ok(inPlace(text,[value]).diagnostics.some(d=>d.code==='unimplemented_primary_requirement'),text);
 });
+test('words that may not mean the place are searched and asked about once',()=>{
+  for(const [text,value,id] of [['German-speaking sales manager','Germany','2921044'],['polish the UI','Poland','798544'],['Jobs in London or in Canada','London, Canada','6058560'],['Canadian jobs, London only','London, Canada','6058560']]){
+    const {value:compiled}=inPlace(text,[value]);assert.deepEqual(compiled.configuration.filters.locations,[id]);
+    assert.deepEqual(compiled.warnings.map(({code,places,total,requirementIds})=>({code,places,total,requirementIds})),[{code:'ambiguous_place',places:[id],total:1,requirementIds:['where']}],text);
+    assert.deepEqual(inPlace(text,[value],{prior:compiled}).value.warnings,[],'already answered');
+  }
+  for(const [text,value] of [['Jobs in London in Canada','London, Canada'],['Canadian jobs','Canada'],['Jobs in Germany','Germany']])assert.deepEqual(inPlace(text,[value]).value.warnings,[],text);
+});
 test('anywhere is no limit, so the search has no filter on places',()=>{
   for(const value of ['anywhere','Worldwide'])assert.deepEqual(inPlace('Jobs anywhere in the world',[value]).value.configuration.filters,{});
   const remote=compileIntent(output({locations:['worldwide'],workplaces:['remote']}),intentCapabilities([job('a',{locations:[{id:'2657896',workplace:'remote'}]})]));
   assert.deepEqual(remote.value.configuration.filters,{workplaces:['remote']});
   assert.equal(inPlace('Jobs in Berlin',['worldwide']).ok,false,'nobody asked for it');
+  // "Anywhere in Switzerland" is Switzerland, also when only the query names it.
+  for(const lost of [inPlace('anywhere in Switzerland',['anywhere']),inPlace('anywhere',['anywhere'],{query:'Data engineer anywhere in Switzerland'})])
+    assert.deepEqual(lost.diagnostics,[{path:'$.configuration.filters.locations',code:'place_left_out',value:'anywhere',alternatives:['Switzerland']}]);
+  assert.deepEqual(inPlace('anywhere in Switzerland',['Switzerland'],{query:'anywhere in Switzerland'}).value.configuration.filters.locations,['2658434']);
+  const without=compileIntent(output({locations:['anywhere']},[{id:'where',text:'anywhere',handling:'primary',reason:'Named place.'},{id:'not',text:'not in India',handling:'unsatisfied',reason:'Places cannot be excluded.',bindings:[]}]),intentCapabilities([job('a')]),{query:'Anywhere but not in India'});
+  assert.equal(without.ok,true);assert.deepEqual(without.value.configuration.filters,{});
 });
 test('a name with several meanings searches all of them and asks once',()=>{
   const {value}=inPlace('Quebec'),[warning]=value.warnings;

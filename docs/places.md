@@ -34,7 +34,7 @@ first look-up by name, so a process that needs only parents and codes does not p
 | `label(id, locale)` | "Zurich, Switzerland". The region stands between them only if the country has another city of that name. A region that shares its name with its country or a city there is "New York (region), United States". `find` understands a label in each language. |
 | `find(text)` | `{ids, total}`: the places a name can mean, at most six of `total`. |
 | `mentioned(text)` | The runs of one to five words in a text that name a place, at most 24, as `{name, places: [{id, label, type}]}`. |
-| `states(text, value, id)` | Whether a text names the place that a value such as "London, Canada" means, also with its parts apart ("London in Canada") or the country as an adjective ("Canadian jobs, London only"). `server/data/country-adjectives.json` holds how the adjectives of the larger countries begin. |
+| `states(text, value, id)` | How surely a text names the place that a value such as "London, Canada" means: 2, 1 or 0. The parts may stand apart ("London in Canada"), and a country may be an adjective ("Canadian jobs"). It is 1, and the reader is asked, when the adjective is also a language or an ordinary word ("German jobs"), or when the name alone means another place and nothing joins it to the country ("London or in Canada"). `server/data/country-adjectives.json` holds how the adjectives of the larger countries begin. |
 | `expand(ids)` | The IDs a search for these places covers: members and their members are added, an area is replaced by its members, and a `sent:` name brings the places it can mean. |
 
 The import calls only `has` and `parents`. A posting's place is searched by its ID, or by `sent:` and the folded name the source sent
@@ -70,7 +70,7 @@ A town whose name rule 5 gives to one much larger place is found only with its r
 or "en", and comes after all other names. A name of one or two letters needs capitals, except "uk" and "eu". A mention is
 only a hint, never a filter by itself.
 
-Worldwide has no members. A search for jobs anywhere or worldwide has no filter on places; beside another place, Worldwide adds only the postings that say so.
+Worldwide has no members. A search for jobs anywhere or worldwide has no filter on places, and "anywhere in Switzerland" is a search for Switzerland; beside another place, Worldwide adds only the postings that say so.
 
 ## What areas and districts cover
 
@@ -106,7 +106,7 @@ The search tables hold the region and the country of each place. A changed paren
 stored, not even for new postings, until the search tables are rebuilt. No import rebuilds them, so do not ship a table that
 changes the parent of a place.
 
-Between a release and its first import, a place that is new in the table shows its label but is not found under it. After a
+Between a release and its first import, a place that is new in the table shows its label and is found by its name, but not under its region or country. After a
 rollback to a smaller table, a newer place shows no name until the next import.
 
 ```sh

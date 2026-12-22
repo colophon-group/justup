@@ -252,19 +252,32 @@ test('names compare without case, accents and punctuation',()=>{
   assert.equal(foldPlaceName(' Saint-Étienne '),foldPlaceName('saint etienne'));assert.equal(foldPlaceName('Malmø'),'malmo');assert.equal(foldPlaceName('東京'),'東京');
 });
 
-test('a text states a place and its country also apart, but never one that it does not name',()=>{
-  const states=(text,value)=>places.find(value).ids.length>0&&places.find(value).ids.every(id=>places.states(text,value,id));
-  for(const [text,value] of [['Jobs in London in Canada','London, Canada'],['Canadian jobs, London only','London, Canada'],['Jobs in Georgia in the US','Georgia, US'],
-    ['Jobs in Canada: London or Toronto','Toronto, Canada'],['Canadian jobs','Canada'],['Kanadische Stellen, nur London','London, Canada'],['Emplois canadiens à London','London, Canada'],
-    ['Portland jobs, in Oregon, USA','Portland, Oregon, US']])
-    assert.equal(states(text,value),true,`${text}: ${value}`);
-  for(const [text,value] of [['Jobs in London','London, Canada'],['Jobs in Canada','London, Canada'],['Contact us about Georgia','Georgia, US'],['Indiana jobs, London','London, India'],
-    ['Nigerian jobs, Dosso','Dosso, Niger'],['Australian jobs, Vienna','Vienna, Austria'],['Jobs in Quebec','Canada'],['American jobs, London','London, Canada'],
-    ['Empleos estadounidenses en Portland','Portland, Oregon, United States']])
-    assert.equal(states(text,value),false,`${text}: ${value}`);
+test('a text states a place and its country also apart, surely, perhaps or not at all',()=>{
+  const states=(text,value)=>{const {ids}=places.find(value);assert.ok(ids.length,value);return Math.min(...ids.map(id=>places.states(text,value,id)));};
+  for(const [sure,cases] of [
+    [2,[['Jobs in London in Canada','London, Canada'],['Jobs in Georgia in the US','Georgia, US'],['Jobs in Canada: London or Toronto','Toronto, Canada'],['Canadian jobs','Canada'],['Swiss jobs','Switzerland'],
+      ['American startups','United States'],['Emplois à Londres au Royaume-Uni','London, United Kingdom'],['Zurich office of a Swiss bank','Zurich, Switzerland']]],
+    [1,[['Canadian jobs, London only','London, Canada'],['Jobs in London or in Canada','London, Canada'],['Jobs in Canada: London or Toronto','London, Canada'],['Canadian city of London','London, Canada'],
+      ['Kanadische Stellen, nur London','London, Canada'],['German-speaking sales manager','Germany'],['German jobs','Germany'],['French teacher','France'],['Turkish coffee','Turkey'],['polish the UI','Poland'],
+      ['Swiss German speaker','Switzerland'],['Holländisch von Vorteil','Netherlands']]],
+    [0,[['Jobs in London','London, Canada'],['Jobs in Canada','London, Canada'],['Contact us about Georgia','Georgia, US'],['Indiana jobs, Salem','Salem, India'],['Nigerian jobs, Dosso','Dosso, Niger'],
+      ['Australian jobs, Vienna','Vienna, Austria'],['Jobs in Quebec','Canada'],['American jobs, London','London, Canada'],['Empleos estadounidenses en Portland','Portland, Oregon, United States']]],
+  ])for(const [text,value] of cases)assert.equal(states(text,value),sure,`${text}: ${value}`);
 });
 
-test('every country with adjectives is in the table, and no adjective is the name of another place',()=>{
-  const adjectives=JSON.parse(readFileSync(new URL('./data/country-adjectives.json',import.meta.url),'utf8')),codes=new Map(table().filter(row=>row[2]==='country').map(row=>[places.countryCode(row[0]),places.label(row[0])]));
-  for(const [code,stems] of Object.entries(adjectives)){assert.ok(codes.has(code),code);for(const stem of stems)assert.match(stem,/^[a-z]+(?: [a-z]+)?$/u);}
+test('an adjective that is also a language, an ordinary word or another place never proves its country alone',()=>{
+  const read=name=>JSON.parse(readFileSync(new URL(`./data/${name}.json`,import.meta.url),'utf8')),ordinary=new Set(read('ordinary-words'));
+  const countries=new Map(table().filter(row=>row[2]==='country').map(row=>[places.countryCode(row[0]),row[0]])),certain=[];
+  const spoken=['en','de','fr','it','es'].flatMap(locale=>{const names=new Intl.DisplayNames([locale],{type:'language'});return ['de','fr','it','es','pt','nl','pl','tr','ru','zh','ja','ko','sv','da','no','fi','el','cs','uk','ga'].map(code=>names.of(code).normalize('NFKD').toLowerCase().replace(/\p{M}+/gu,''));});
+  for(const [code,stems] of Object.entries(read('country-adjectives'))){
+    const id=countries.get(code);assert.ok(id,code);
+    for(const stem of stems){
+      assert.match(stem,/^[a-z]+(?: [a-z]+)?$/u);
+      const sure=places.states(`${stem} jobs`,places.label(id),id),found=ids(stem);assert.ok(sure>0,stem);
+      if(sure<2)continue;
+      certain.push(code);assert.ok(!ordinary.has(stem)&&(!found.length||found.includes(id)),stem);
+    }
+  }
+  for(const word of spoken)for(const [code,id] of countries)assert.notEqual(places.states(`${word} required`,places.label(id),id),2,`${word}: ${code}`);
+  assert.deepEqual([...new Set(certain)].sort(),['AE','AR','AT','AU','BE','BR','CA','CH','CL','CO','EG','GB','IL','IN','KE','MX','MY','NG','NZ','PK','SA','SG','US','ZA']);
 });
