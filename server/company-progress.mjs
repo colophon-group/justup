@@ -1,6 +1,6 @@
 // Shared company setup milestones and the bounded private operator handoff.
 import {initializeCompanyMonitoring, monitoringStatus} from './company-monitoring.mjs';
-import {publishRequestedCompany} from './requested-companies.mjs';
+import {publishRequestedCompany,requestedCompanyId} from './requested-companies.mjs';
 
 const problem=(code,status=400)=>Object.assign(new Error('Company setup could not be updated.'),{code,status});
 const iso=value=>value==null?null:new Date(value).toISOString();
@@ -19,9 +19,12 @@ export function initializeCompanyProgress(db) {
   initializeCompanyMonitoring(db);
 }
 
-export function createCompanyProgress({db,canonicalCompanyId=id=>id,now=Date.now,accessForAccount=()=>null}={}) {
-  if(!db||typeof canonicalCompanyId!=='function'||typeof now!=='function'||typeof accessForAccount!=='function')throw new TypeError('Invalid company setup dependencies.');
+export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,now=Date.now,accessForAccount=()=>null}={}) {
+  if(!db||typeof catalogueId!=='function'||typeof now!=='function'||typeof accessForAccount!=='function')throw new TypeError('Invalid company setup dependencies.');
   const exists=name=>Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
+  // Requests hold their account's handle; setup and monitoring belong to the entry that the handles share.
+  const handles=exists('justup_requested_company_handles');
+  const canonicalCompanyId=id=>catalogueId(handles?requestedCompanyId(db,id):id);
   const row=id=>exists('justup_company_setups')?db.prepare('SELECT * FROM justup_company_setups WHERE company_id=?').get(canonicalCompanyId(id)):null;
   const safe=value=>value?{state:value.state,reason:value.reason,nextAction:value.next_action,updatedAt:iso(value.updated_at)}:{...DEFAULT};
   const sources = id => exists('justup_company_monitoring')

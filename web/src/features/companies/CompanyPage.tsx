@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { FollowButton, FollowNotice } from "./FollowButton.tsx";
 import type { FollowControl } from "./useFollows.ts";
-import { pageHref } from '../../app/useRoute.ts';
+import { pageHref, replaceLocation } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { ApiError, type ApiClient, errorText, isAbortError } from '../../api/client';
 import type { PublicDocumentState } from '../../public/metadata.ts';
@@ -74,9 +74,13 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   useEffect(() => {
     if (initialCompany?.id === id && retry === 0) return;
     const controller = new AbortController(); setCompany(null); setError(null);
-    client.getCompany(id, controller.signal).then(result => { if (!controller.signal.aborted) setCompany(result); }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setError({ message: errorText(failure), missing: failure instanceof ApiError && failure.status === 404 }); });
+    client.getCompany(id, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      if (result.id === id) setCompany(result);
+      else replaceLocation(pageHref('company', locale, result.id) + location.hash);
+    }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setError({ message: errorText(failure), missing: failure instanceof ApiError && failure.status === 404 }); });
     return () => controller.abort();
-  }, [client, id, retry, initialCompany]);
+  }, [client, id, retry, initialCompany, locale]);
   useEffect(() => {
     onDocumentState?.(id, { outcome: error ? error.missing ? 'not-found' : 'unavailable' : company ? 'ready' : 'pending', company: company ?? undefined });
   }, [id, company, error, onDocumentState]);

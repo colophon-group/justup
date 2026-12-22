@@ -418,13 +418,14 @@ export class ApiClient {
       method: 'POST', body: { requestKey }, signal,
     });
   }
+  /** The company at this ID. An earlier ID of it answers with the current one, which the caller goes on to. */
   getCompany(companyId: string, signal?: AbortSignal) {
     return this.request(
       `/companies/${id(companyId)}`,
       (value) => {
         const o = record(value);
         const company = decodeCompany(o.company ?? o);
-        if (company.id !== companyId) throw new TypeError('The company directory could not be verified. Please try again shortly.');
+        if (company.id !== companyId && o.movedFrom !== companyId) throw new TypeError('The company directory could not be verified. Please try again shortly.');
         return company;
       },
       { signal },

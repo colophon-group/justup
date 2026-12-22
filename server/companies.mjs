@@ -8,6 +8,8 @@ const KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const COMPANY_EVIDENCE_MAX_BYTES = 384 * 1024;
 const ATS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayjobs.com', 'smartrecruiters.com', 'ashbyhq.com', 'bamboohr.com', 'recruitee.com', 'personio.com', 'personio.de', 'teamtailor.com', 'icims.com', 'jobvite.com', 'successfactors.com', 'oraclecloud.com'];
 const problem = (code, status = 400, message = 'Invalid request.') => Object.assign(new Error(message), { code, status });
+// Control, line-separator and text-direction characters: they could disguise what an operator reads in a terminal.
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
 const fold = (value) => value.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en');
 const plain = (value) => value != null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 // Why a request ended unresolved without a model answer.
@@ -18,7 +20,7 @@ function exactKeys(value, required, optional = []) {
 }
 function text(value, max, optional = false) {
   if (optional && (value == null || value === '')) return null;
-  if (typeof value !== 'string' || !value.trim() || value.length > max || /[\u0000-\u001f\u007f]/u.test(value)) throw problem('invalid_input');
+  if (typeof value !== 'string' || !value.trim() || value.length > max || UNPRINTABLE.test(value)) throw problem('invalid_input');
   return value.trim().replace(/\s+/gu, ' ');
 }
 function publicHost(host) {
@@ -167,6 +169,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     const beingAdded=found.status==='accepted'&&companyId!==null&&feed.beingAdded?.(companyId)===true;
     const setup=beingAdded?{companyId,revision:1,state:'queued',reason:'operator_handoff_pending',nextAction:'await_setup',updatedAt:new Date(found.created_at).toISOString()}
       :found.status==='accepted'&&companyId&&feed.companySetup?feed.companySetup(companyId,found):null;
+    // Shared progress from before this request would tell its requester that someone else asked first.
+    if(setup?.updatedAt&&Date.parse(setup.updatedAt)<found.created_at)setup.updatedAt=new Date(found.created_at).toISOString();
     return { id: found.id, input: found.input_text, scope: found.scope, status: found.status,
       companyId,setup:setup&&{...setup,priority:found.acceptance_priority},
       ...(found.monitoring_started_at == null ? {} : {monitoringStartedAt:new Date(found.monitoring_started_at).toISOString()}),

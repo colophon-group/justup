@@ -62,6 +62,12 @@ test('a company the API shows only to its requester is a missing page in server 
   assert.equal(response.status, 404); assert.match(html, /Page not found/); assert.doesNotMatch(html, /Public &amp; Co|Being added/);
   assert.match(response.headers.get('X-Robots-Tag'), /noindex/);
 });
+test('an earlier ID of a company redirects to its current address and another ID in the answer is refused', async () => {
+  const handle = createPublicHandler(() => json({ ...company, movedFrom: 'earlier' }));
+  const moved = await handle(request('/de/companies/earlier'), environment('production'));
+  assert.equal(moved.status, 308); assert.equal(moved.headers.get('Location'), `${origin}/de/companies/public-corp`);
+  assert.equal((await handle(request('/companies/other'), environment('production'))).status, 503);
+});
 test('public redirects discard private query strings and English aliases; policies work without API', async () => {
   const handle = createPublicHandler(() => { throw new Error('Must not fetch'); });
   for (const [path, target] of [['/en/companies', '/companies'], ['/companies/?private=PRIVATE_QUERY', '/companies'], ['/fr', '/fr/']]) {
