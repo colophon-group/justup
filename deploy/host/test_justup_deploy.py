@@ -103,6 +103,7 @@ class DeployTest(unittest.TestCase):
 
     def run_command(self, *command, stdin="", seconds=180):
         self.commands.append(command)
+        self.stdin = stdin
         if command[0] == "ip":
             return json.dumps([{"ifname": name, "addr_info": [{"local": address} for address in addresses]} for name, addresses in self.addresses.items()])
         if any(word.endswith("network-probe.mjs") for word in command):
@@ -799,6 +800,58 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "Not a Justup unit"):
             tool.check_unit("cloudflared.service", api)
 
+    def test_a_finished_restore_sent_again_keeps_what_was_written_since(self):
+        self.with_backup()
+        self.assertIsNone(self.ask("status")["lastRestore"])
+        self.answer = {"set": SET, "journal": "one"}
+        with self.assertRaisesRegex(tool.Refused, "belongs only to a repeated restore"):
+            self.ask(f"restore {SET} {SET} {SET}")
+        self.ask(f"restore {SET} {SET}")
+        last = self.ask("status")["lastRestore"]
+        ended = last.pop("endedAt")
+        self.assertEqual(last, {"set": SET, "journal": "one"})
+        database = self.volume / "state/preview.sqlite"
+        database.write_text("new accounts")
+        self.commands.clear()
+        for words in (f"restore {SET} {SET}", f"restore {SET} {SET} 20200101T000000Z"):
+            with self.subTest(words), self.assertRaisesRegex(tool.Refused, f"already, at {ended}.*send restore {SET} {SET} {ended}"):
+                self.ask(words)
+        self.assertEqual((database.read_text(), self.commands), ("new accounts", []))
+        self.ask(f"restore {SET} {SET} {ended}")
+        self.assertEqual(database.read_text(), "prepared")
+
+    def test_a_restore_that_failed_or_is_still_open_can_be_sent_again(self):
+        self.failed_comparison()
+        self.assertIsNone(self.ask("status")["lastRestore"])
+        self.ask(f"restore {SET} {SET}")
+        self.assertEqual(self.ask("status")["lastRestore"]["set"], SET)
+
+    def test_the_queue_of_requested_companies_takes_exact_words(self):
+        self.install()
+        self.deploy(0)
+        self.answer, one, other = {"items": []}, "a" * 8 + "-1111-1111-1111-" + "b" * 12, "acme-1"
+        for words, program in ((("pending", ""), ("pending", "--limit", "20")), (("published 5", ""), ("published", "--limit", "5")),
+                               ((f"monitoring-requests {other} {one}", ""), ("monitoring-requests", "--company", other, "--after-request", one)),
+                               ((f"record-monitoring {other} {one}", '{"company":"Zürich AG"}'), ("record-monitoring", other, one)),
+                               ((f"make-private {other} {one} 3", ""), ("make-private", other, one, "3")),
+                               ((f"update {other} 2 in_progress source_validation_pending", ""), ("update", "--company", other, "--revision", "2", "--state", "in_progress", "--reason", "source_validation_pending"))):
+            with self.subTest(words[0]):
+                self.assertEqual(tool.handle(self.host, [], f"company {words[0]}", io.BytesIO(words[1].encode())), self.answer)
+                command = self.commands[-1]
+                self.assertEqual(command[-len(program) - 1:], ("scripts/company-requests/setup.mjs", *program))
+                self.assertIn("--property=PrivateNetwork=yes", command)
+                self.assertEqual(self.stdin, words[1])
+        for words in ("", "pending 51", "pending --limit 5", "published acme", "record-monitoring acme", f"record-monitoring --company {one}", "make-private acme acme 0",
+                      "update acme 1 state", "update acme 1 done reason; id", "monitoring-requests acme other"):
+            with self.subTest(words), self.assertRaisesRegex(tool.Refused, "Send one of"):
+                self.ask(f"company {words}")
+        for content in (b"x" * (tool.APPROVAL_LIMIT + 1), b"\xff"):
+            with self.assertRaisesRegex(tool.Refused, "Standard input is"):
+                tool.handle(self.host, [], f"company record-monitoring {other} {one}", io.BytesIO(content))
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output="", stderr="Company setup could not be read or updated: revision_conflict\n")
+        with self.assertRaisesRegex(tool.Refused, "^company make-private failed: revision_conflict$"):
+            self.ask(f"company make-private {other} {one} 3")
+
     def test_a_restore_works_on_copies_and_keeps_what_it_replaces(self):
         self.with_backup()
         (self.volume / ".backups-started").touch()
@@ -958,7 +1011,7 @@ class DeployTest(unittest.TestCase):
         self.host.set_activating(True)
         self.broken = {RELEASES[1][1]}
         with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} {self.host.last_restore()['endedAt']}")
         self.assertEqual((self.host.link("current"), self.ask("status")["restoreUnfinished"]), (proven, False))
 
     def test_no_release_that_a_restore_needs_makes_room_for_another(self):

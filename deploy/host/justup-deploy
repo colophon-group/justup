@@ -72,6 +72,8 @@ MOUNT = "srv-justup_preview.mount"
 # healthy. `billing` says what may end the restore, and a later restore never makes it easier: "compare" with Stripe only;
 # "unknown", also an operator who knows that nobody ever paid; "none", nobody can have paid.
 RESTORING = ".restoring"
+# The set and the journal of the last restore that has ended, and when.
+RESTORED = ".restored"
 # The codes of restored-billing.mjs.
 BILLING_FAILURES = {"stripe_key_missing": "the runner has no Stripe key", "stripe_refused": "Stripe refused the request, so the key is wrong or lacks a right",
                     "provider_account_mismatch": "the key belongs to another Stripe account", "provider_mode_mismatch": "the key is of the wrong mode",
@@ -96,6 +98,9 @@ PUBLIC_ONLY = {"RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6", "IPAddress
                "IPAddressDeny": "localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7"}
 AUDIT, AUDIT_READ = f"{VOLUME}/audit.log", 1024**2
 SET = re.compile(r"[0-9]{8}T[0-9]{6}Z")
+# A company and a request in the queue, and the size that scripts/company-requests/setup.mjs reads of an approval.
+COMPANY, REQUEST = r"[A-Za-z0-9][A-Za-z0-9-]{0,127}", r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+APPROVAL_LIMIT = 128 * 1024
 # The files of a backup, whose format is in backup-set.mjs, with the largest size of each.
 DATABASE, JOURNAL = "preview.sqlite", "deletion-journal.jsonl"
 SET_FILES = {"manifest.json": 64 * 1024, "manifest.sig": 1024, f"{DATABASE}.gz": 2304 * 1024**2, JOURNAL: 64 * 1024**2}
@@ -755,6 +760,22 @@ class Host:
         mark = self.volume / RESTORING
         return json.loads(mark.read_text()) if mark.exists() else {}
 
+    def last_restore(self) -> dict | None:
+        """The backup that the live database was restored from last, and when that ended."""
+        path = self.volume / RESTORED
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def check_repeated(self, name: str, ended: str) -> None:
+        """The same request can arrive again, after a lost answer or from a second operator, and would take away what was written since."""
+        last = self.last_restore()
+        live = (self.volume / "state" / DATABASE).is_file()
+        same = last is not None and live and not self.restoring() and last["set"] == name
+        if same and ended != last["endedAt"]:
+            raise Refused(f"The live database was restored from {name} already, at {last['endedAt']}. To do it again and lose everything written since, "
+                          f"send restore {name} {name} {last['endedAt']}")
+        if ended and not same:
+            raise Refused("The time belongs only to a repeated restore; status shows the last one. Nothing was done")
+
     def restoring(self) -> str:
         """The release that ran before a restore that has not ended, or nothing."""
         return self.restore_mark().get("proven", "")
@@ -905,7 +926,7 @@ class Host:
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
                 # True from before a restore stops anything until everything runs again, also after one that was cut off.
-                "restoreUnfinished": bool(self.restoring()),
+                "restoreUnfinished": bool(self.restoring()), "lastRestore": self.last_restore(),
                 "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0], *ALERT, *BACKUP)},
                 "backups": sorted(path.name for path in (self.volume / "backups").glob("*Z") if SET.fullmatch(path.name)),
                 "rootFreeBytes": self.free(self.root), "volumeFreeBytes": self.free(self.volume)}
@@ -1119,6 +1140,9 @@ class Host:
         slot, proven = self.link("current"), self.restoring()
         if not proven:
             return
+        # Before anything starts, so that no write comes between the restore and its record.
+        if restored := self.restore_mark().get("restored"):
+            self.write(self.volume / RESTORED, json.dumps({**restored, "endedAt": f"{self.clock():%Y%m%dT%H%M%SZ}"}).encode(), 0o600)
         if slot.name == proven:
             self.start_all(slot)
             if self.link("previous") == slot:
@@ -1183,8 +1207,20 @@ class Host:
         self.open_release()
         return self.application("clear-halt", provider, reason)
 
-    def restore_backup(self, name: str) -> dict:
+    def company(self, words: tuple, stdin="") -> dict:
+        """The commands of the queue of requested companies, as the API's user and without a network."""
+        self.open_release()
+        try:
+            return json.loads(self.transient(("scripts/company-requests/setup.mjs", *words), user="justup-preview-api", temporary=f"{VOLUME}/tmp/api", seconds=120, stdin=stdin, more={
+                "PrivateNetwork": "yes", "Environment": f"JUSTUP_DB_PATH={VOLUME}/state/{DATABASE} JUSTUP_SHARED_STATE=true"}))
+        except subprocess.CalledProcessError as error:
+            code = re.search(r"updated: ([a-z_]{1,64})\s*\Z", error.stderr or "")
+            raise Refused(f"company {words[0]} failed: {code[1] if code else 'the command could not run'}") from None
+
+    def restore_backup(self, name: str, ended="") -> dict:
         """Replace the database with a set of this host, and its live journal or the latest signed copy of it."""
+        self.check_mounted()
+        self.check_repeated(name, ended)
         return self.replace_database(name, self.volume / "backups" / name, self.volume / "backups/journal", self.signing_key)
 
     def restore_opened(self, public_key: str) -> dict:
@@ -1227,7 +1263,7 @@ class Host:
             sold = (mark or stripe == "unknown") and previous is not None and self.sells(previous)
             billing = "compare" if sells or sold or mark.get("billing") == "compare" else "unknown" if mark or stripe == "unknown" else "none"
             try:
-                self.write(self.volume / RESTORING, json.dumps({"proven": mark.get("proven") or good.name, "billing": billing}).encode(), 0o600)
+                self.write(self.volume / RESTORING, json.dumps({**mark, "proven": mark.get("proven") or good.name, "billing": billing}).encode(), 0o600)
                 self.sync(self.volume)
                 # Disabled too, so that a restart of the host starts nothing before the restore has ended or was undone.
                 self.systemctl("disable", *SERVICES, *STARTED)
@@ -1235,6 +1271,8 @@ class Host:
                 self.systemctl("stop", *STARTED, INGEST[1], ACCEPT_DROP, BACKUP[1], *reversed(SERVICES))
                 result = self.application("restore", name, key, **place)
                 self.swap_database(work / "ready")
+                # The set's own name: root chooses the directory of another host's backup.
+                self.write(self.volume / RESTORING, json.dumps({**self.restore_mark(), "restored": {"set": result.get("set") or name, "journal": result.get("journal")}}).encode(), 0o600)
             except BaseException as error:
                 # Once the database is replaced it stays closed until it was compared, whatever ended this. So does an earlier
                 # restored database that was never compared.
@@ -1555,16 +1593,46 @@ def remote_work(host: Host, request: str, stream):
     if match := re.fullmatch(r"rollback ([0-9]{8}T[0-9]{6}Z-[a-f0-9]{12})", request):
         return lambda: host.rollback(match[1])
     # What can lose data names its target twice.
-    if match := re.fullmatch(r"restore ([0-9]{8}T[0-9]{6}Z) ([0-9]{8}T[0-9]{6}Z)", request):
+    if match := re.fullmatch(r"restore ([0-9]{8}T[0-9]{6}Z) ([0-9]{8}T[0-9]{6}Z)(?: ([0-9]{8}T[0-9]{6}Z))?", request):
         if match[1] != match[2]:
             raise Refused("The two names differ; nothing was done")
-        return lambda: host.restore_backup(match[1])
+        return lambda: host.restore_backup(match[1], match[3] or "")
     if match := re.fullmatch(r"accept-drop ([0-9]{1,9}) ([0-9]{1,9})", request):
         return lambda: host.accept_drop(int(match[1]), int(match[2]))
     if match := re.fullmatch(r"clear-halt ([a-z]{1,40}) ([a-z_]{1,40})", request):
         return lambda: host.clear_halt(match[1], match[2])
-    raise Refused("Send one of: deploy <build-id>, rollback <release>, status, logs <service> [<lines>], restore <set> <set>, "
-                  "check-billing, skip-billing, accept-drop <stored> <received>, clear-halt <provider> <reason>")
+    if request.startswith("company "):
+        return company_work(host, request[8:], stream)
+    raise Refused("Send one of: deploy <build-id>, rollback <release>, status, logs <service> [<lines>], restore <set> <set> [<time of the last restore>], "
+                  "check-billing, skip-billing, accept-drop <stored> <received>, clear-halt <provider> <reason>, company <command>")
+
+
+def company_work(host: Host, request: str, stream):
+    if match := re.fullmatch(r"(pending|published)(?: ([1-9]|[1-4][0-9]|50))?", request):
+        return lambda: host.company((match[1], "--limit", match[2] or "20"))
+    if match := re.fullmatch(rf"monitoring-requests ({COMPANY})(?: ({REQUEST}))?", request):
+        return lambda: host.company(("monitoring-requests", "--company", match[1], *(("--after-request", match[2]) if match[2] else ())))
+    if match := re.fullmatch(rf"record-monitoring ({COMPANY}) ({COMPANY})", request):
+        return lambda: host.company(("record-monitoring", match[1], match[2]), stdin=read_text(stream, APPROVAL_LIMIT))
+    if match := re.fullmatch(rf"make-private ({COMPANY}) ({COMPANY}) ([1-9][0-9]{{0,8}})", request):
+        return lambda: host.company(("make-private", *match.groups()))
+    if match := re.fullmatch(rf"update ({COMPANY}) ([1-9][0-9]{{0,8}}) ([a-z_]{{1,40}}) ([a-z_]{{1,40}})", request):
+        return lambda: host.company(("update", "--company", match[1], "--revision", match[2], "--state", match[3], "--reason", match[4]))
+    raise Refused("Send one of: company pending [<limit>], company published [<limit>], company monitoring-requests <company> [<after-request>], "
+                  "company record-monitoring <company> <source-company>, company make-private <company> <source-company> <revision>, "
+                  "company update <company> <revision> <state> <reason>")
+
+
+def read_text(stream, limit: int) -> str:
+    content = b""
+    while piece := stream.read(limit + 1 - len(content)):
+        content += piece
+        if len(content) > limit:
+            raise Refused("Standard input is too long")
+    try:
+        return content.decode()
+    except UnicodeDecodeError:
+        raise Refused("Standard input is not text") from None
 
 
 def main() -> int:
