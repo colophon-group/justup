@@ -1413,6 +1413,30 @@ export const messages = {
     "Ricerca in pausa. Potrebbero esserci altre offerte.",
     "Búsqueda en pausa. Puede haber más resultados."
   ],
+  "Not every position is checked yet. Checking continues tomorrow.": [
+    "Noch sind nicht alle Stellen geprüft. Die Prüfung geht morgen weiter.",
+    "Toutes les offres ne sont pas encore vérifiées. La vérification reprend demain.",
+    "Non tutte le offerte sono state verificate. La verifica riprende domani.",
+    "Aún no se han comprobado todas las ofertas. La comprobación continúa mañana."
+  ],
+  "These are the matches so far. Newer positions are still being checked.": [
+    "Das sind die bisherigen Treffer. Neuere Stellen werden noch geprüft.",
+    "Voici les résultats trouvés jusqu’ici. Des offres plus récentes sont en cours de vérification.",
+    "Questi sono i risultati trovati finora. Le offerte più recenti sono ancora in fase di verifica.",
+    "Estas son las coincidencias encontradas hasta ahora. Aún se están comprobando ofertas más recientes."
+  ],
+  "These are the matches so far. Newer positions are not all checked yet.": [
+    "Das sind die bisherigen Treffer. Neuere Stellen sind noch nicht alle geprüft.",
+    "Voici les résultats trouvés jusqu’ici. Les offres plus récentes ne sont pas encore toutes vérifiées.",
+    "Questi sono i risultati trovati finora. Non tutte le offerte più recenti sono state verificate.",
+    "Estas son las coincidencias encontradas hasta ahora. Aún no se han comprobado todas las ofertas más recientes."
+  ],
+  "These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow.": [
+    "Das sind die bisherigen Treffer. Neuere Stellen sind noch nicht alle geprüft. Die Prüfung geht morgen weiter.",
+    "Voici les résultats trouvés jusqu’ici. Les offres plus récentes ne sont pas encore toutes vérifiées. La vérification reprend demain.",
+    "Questi sono i risultati trovati finora. Non tutte le offerte più recenti sono state verificate. La verifica riprende domani.",
+    "Estas son las coincidencias encontradas hasta ahora. Aún no se han comprobado todas las ofertas más recientes. La comprobación continúa mañana."
+  ],
   "Some positions lacked enough evidence to confirm a match.": [
     "Bei einigen Stellen reichten die Angaben nicht aus, um einen Treffer zu bestätigen.",
     "Pour certains postes, les informations disponibles n’ont pas permis de confirmer une correspondance.",

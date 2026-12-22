@@ -12,7 +12,7 @@ const fingerprintOf = (basis, { asOf, ...search }) => hash({ basis, search });
 const REFRESH_MS = 60_000;
 
 export function createLiveResultsService({ db, feed, intent, now = Date.now, config = {} } = {}) {
-  if (!db || typeof intent?.snapshot !== 'function' || typeof intent.snapshotKey !== 'function' || typeof feed?.generation !== 'function') throw new TypeError('Canonical search snapshots are required.');
+  if (!db || typeof intent?.snapshot !== 'function' || typeof intent.snapshotKey !== 'function' || typeof feed?.generation !== 'function' || typeof feed.newestVisible !== 'function') throw new TypeError('Canonical search snapshots are required.');
   const options = { pollMs: 1000, heartbeatMs: 15_000, lifetimeMs: 300_000, drainMs: 5000,
     maxConnections: 128, maxAiConnections: 16, maxVisitorConnections: 96, maxVisitorConnectionsPerNetwork: 16,
     maxVisitorAiConnections: 8, maxVisitorAiConnectionsPerNetwork: 4, maxConnectionsPerOwner: 2, maxEventBytes: 1_048_576, ...config.liveResults };
@@ -77,12 +77,12 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
     const key = intent.snapshotKey(request);
     if (!saved || saved.access !== access || saved.refreshAt <= at || saved.key !== key) {
       const generation = feed.generation();
-      const search = await intent.snapshot(request);
+      const newest = feed.newestVisible(viewer), search = await intent.snapshot(request);
       if (!connections.has(connection) || closed) return;
       // Hides the import and the access from the client and tells it when either changed.
       const basis = hash({ generation, access });
       const retry = search.continuation.state === 'paused' ? search.continuation.retryAfterMs ?? REFRESH_MS : REFRESH_MS;
-      saved = { search, basis, generation, access, fingerprint: fingerprintOf(basis, search), key,
+      saved = { search, basis, newestVisible: newest === null ? null : new Date(newest).toISOString(), generation, access, fingerprint: fingerprintOf(basis, search), key,
         refreshAt: at + Math.max(1, Math.min(REFRESH_MS, retry)) };
       cache.set(cacheKey(connection), saved);
     }
@@ -98,7 +98,7 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
         ? connection.lastEventId == null ? 'initial' : prior?.scope === scope && prior.until > at ? 'resumed' : 'recovery' : 'changed';
       const id = remember(scope);
       const data = JSON.stringify({ schemaVersion: 1, scope: 'active_search', searchId: connection.searchId,
-        revision: connection.revision, asOf: new Date(at).toISOString(), reason, basis: saved.basis, access: saved.access, searches: [saved.search] });
+        revision: connection.revision, asOf: new Date(at).toISOString(), reason, basis: saved.basis, access: saved.access, newestVisible: saved.newestVisible, searches: [saved.search] });
       const frame = `id: ${id}\nevent: snapshot\ndata: ${data}\n\n`;
       if (Buffer.byteLength(frame) > options.maxEventBytes) return unavailable(connection, 'dependency_unavailable');
       if (write(connection, frame)) {
@@ -130,7 +130,7 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
     const accepted = db.prepare("SELECT revision,json_extract(accepted_json,'$.configuration.residualAi') IS NOT NULL AS ai FROM justup_searches WHERE owner_id=? AND id=? AND accepted_json IS NOT NULL").get(ownerId, searchId);
     if (!accepted) throw problem('not_found',404);
     if (accepted.revision !== revision) throw problem('revision_conflict',409);
-    // A snapshot of an AI search reads the whole window, so few of them run at once. Signed-out readers
+    // The first snapshot of an AI search after a sweep walks the whole window, so few of them run at once. Signed-out readers
     // leave places for accounts, and no owner and no network of signed-out readers takes all of theirs.
     // Both hold for all places and again for those of AI searches.
     const visitor = Boolean(viewer.visitor), ai = accepted.ai === 1, others = [...connections];

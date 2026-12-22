@@ -296,6 +296,8 @@ export interface ResultPage {
   };
   ai: {
     status: string;
+    /** Positions above the end of this page are not checked yet. */
+    newerUnchecked?: boolean;
     pending?: number;
     failed?: number;
     insufficientEvidence?: number;
