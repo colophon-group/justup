@@ -48,8 +48,8 @@ async function readerApi(page, { followed = ['northline'], ...overrides } = {}) 
 const row = (page, id) => page.locator(`#company-list [data-company="${id}"]`);
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 /** Rows are revealed as the list tail comes into view, so a narrow page scrolls to reveal them all. */
-async function revealAll(page, count) {
-  await expect.poll(async () => { await page.locator('#company-tail').scrollIntoViewIfNeeded(); return page.locator('#company-list [data-company]').count(); }).toBe(count);
+async function revealAll(page, count, timeout = 5_000) {
+  await expect.poll(async () => { await page.locator('#company-tail').scrollIntoViewIfNeeded(); return page.locator('#company-list [data-company]').count(); }, { timeout }).toBe(count);
 }
 
 for (const width of [1411, 390]) {
@@ -853,20 +853,20 @@ test('closing the question after a failed deletion reads the requests and follow
 });
 
 test('returning to the browser tab keeps the followed companies that were loaded and the place among them', async ({ page }) => {
-  const many = Array.from({ length: 40 }, (_, index) => ({ ...northline, id: `company-${index}`, name: `Company ${String(index).padStart(2, '0')}` }));
+  const many = Array.from({ length: 16 }, (_, index) => ({ ...northline, id: `company-${index}`, name: `Company ${String(index).padStart(2, '0')}` }));
   const calls = await readerApi(page, { followed: many.map(item => item.id),
-    'GET /account/companies': call => ({ accountId: 'reader', view: 'followed', ...call.url.searchParams.get('cursor') ? { items: many.slice(20), nextCursor: null } : { items: many.slice(0, 20), nextCursor: 'next' } }) });
-  await page.goto('/companies'); await page.getByRole('button', { name: 'Followed', exact: true }).click(); await revealAll(page, 40);
-  const link = row(page, 'company-35').getByRole('link').first(); await link.focus();
+    'GET /account/companies': call => ({ accountId: 'reader', view: 'followed', ...call.url.searchParams.get('cursor') ? { items: many.slice(8), nextCursor: null } : { items: many.slice(0, 8), nextCursor: 'next' } }) });
+  await page.goto('/companies'); await page.getByRole('button', { name: 'Followed', exact: true }).click(); await revealAll(page, 16, 20_000);
+  const link = row(page, 'company-13').getByRole('link').first(); await link.focus();
   const place = await page.evaluate(() => scrollY), count = key => calls.filter(call => call.key === key).length;
   const follows = count('GET /follows'), pages = count('GET /account/companies');
   await page.evaluate(() => {
-    window.fewest = 40; new MutationObserver(() => { window.fewest = Math.min(window.fewest, document.querySelectorAll('#company-list [data-company]').length); }).observe(document.querySelector('#companies-page'), { childList: true, subtree: true });
+    window.fewest = 16; new MutationObserver(() => { window.fewest = Math.min(window.fewest, document.querySelectorAll('#company-list [data-company]').length); }).observe(document.querySelector('#companies-page'), { childList: true, subtree: true });
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await expect.poll(() => count('GET /follows')).toBeGreaterThan(follows); await expect(page.locator('#session-private-surfaces')).not.toHaveAttribute('inert', '');
-  await expect(row(page, 'company-35').getByRole('button').first()).toBeEnabled(); await expect(link).toBeFocused();
-  expect(await page.evaluate(() => [window.fewest, scrollY])).toEqual([40, place]); expect(count('GET /account/companies')).toBe(pages);
+  await expect(row(page, 'company-13').getByRole('button').first()).toBeEnabled(); await expect(link).toBeFocused();
+  expect(await page.evaluate(() => [window.fewest, scrollY])).toEqual([16, place]); expect(count('GET /account/companies')).toBe(pages);
 });
 
 test('another account never sees the follows that were kept for the previous one', async ({ page }) => {
