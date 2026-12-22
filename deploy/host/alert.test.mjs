@@ -1,10 +1,12 @@
 // The operator's mails with synthetic units, health answers and a fake sender; nothing is sent.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BILLING_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, safeLogLine } from './alert.mjs';
+import { BILLING_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
 const refusal = { event: 'ingest', status: 'failed', error: 'sweep_incomplete', found: 900, refused: { stored: 1000, received: 700, malformed: 0, withdrawn: 300 }, durationMs: 1200, hosts: { 'example.org': 1 } };
@@ -32,8 +34,14 @@ async function host(t) {
         if (self.silent) throw new Error('no answer');
         if (args.includes('--show-cursor')) {
           if (self.unreadable) throw new Error('too long');
-          const after = Number(args.find(arg => arg.startsWith('--after-cursor='))?.split('=')[1] ?? 0);
-          return self.events.length > after ? `${self.events.slice(after).map(value => typeof value === 'string' ? value : JSON.stringify(value)).join('\n')}\n-- cursor: ${self.events.length}\n` : '';
+          // As journalctl does: a search that finds nothing ends with 1 and need not say where it ended.
+          const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3), lines = self.events.map(value => typeof value === 'string' ? value : JSON.stringify(value));
+          assert.ok(!option('grep') || !option('lines'), 'Together they reverse the order');
+          const found = lines.slice(Number(option('after-cursor') ?? 0)).filter(line => new RegExp(option('grep') ?? '', 'u').test(line)).slice(-(option('lines') ?? Infinity));
+          if (option('grep') && !found.length) throw Object.assign(new Error('Nothing matches'), { status: 1, stdout: '-- No entries --\n', stderr: '' });
+          const output = found.length ? `${found.join('\n')}\n-- cursor: ${lines.length}\n` : '-- No entries --\n';
+          if (output.length > 4 * 1024 * 1024) throw Object.assign(new Error('ENOBUFS'), { code: 'ENOBUFS', status: null, stderr: '' });
+          return output;
         }
         if (program.endsWith('journalctl')) return args.some(arg => arg.startsWith('--since=')) ? self.runnerLog : self.log;
         return Object.entries(self.units).map(([id, unit]) => `Id=${id}\nActiveState=${unit.active}\nSubState=${unit.sub}\nNRestarts=${unit.restarts}\nResult=${unit.result ?? (unit.active === 'failed' ? 'exit-code' : 'success')}\nExecMainStatus=${unit.status ?? 0}\nExecMainExitTimestampMonotonic=${unit.ended ?? 0}`).join('\n\n');
@@ -396,7 +404,64 @@ test('a refund that is owed is told on a day without mails left, on the next one
   assert.match(site.mails.at(-1).text, /2 since .*: sub_Two, sub_Three\./u);
 });
 
-test('the server still writes the Stripe events of the list under these names', async () => {
-  const text = await readFile(new URL('../../server/stripe-billing.mjs', import.meta.url), 'utf8');
-  for (const name of ['stripe_customer_unknown', 'restored_subscription_unresolved']) assert.ok(Object.hasOwn(BILLING_EVENTS, name) && text.includes(`event:'${name}'`), name);
+test('a long break without looks hides no refund, and neither does a lost state', async t => {
+  const site = await host(t), paid = id => ({ event: 'payment_during_deletion', subscriptionId: id }), ordinary = JSON.stringify({ event: 'request', path: '/api/v1/jobs', padding: 'x'.repeat(80) });
+  const wait = () => site.events.push(...Array.from({ length: 40_000 }, () => ordinary));
+  site.fresh = true;
+  await site.look();
+  site.events.push(paid('sub_One')); wait();
+  assert.match((await site.look())[0].text, /: sub_One\.\n$/u);
+  wait();
+  assert.deepEqual(await site.look(), []);
+  assert.equal(JSON.parse(await readFile(join(site.volume, 'alert/state.json'), 'utf8')).billing.cursor, `${site.events.length}`, 'A look that finds nothing is not repeated');
+  await rm(join(site.volume, 'alert/state.json'));
+  assert.match((await site.look())[0].text, /: sub_One\.\n$/u, 'The whole log is read');
+});
+
+test('an event that is written twice is one thing to settle', async t => {
+  const site = await host(t);
+  site.events = Array.from({ length: 2 }, () => ({ event: 'payment_during_deletion', subscriptionId: 'sub_One' }));
+  assert.match((await site.look())[0].text, /\n1 since [^:]*:\d\d UTC: sub_One\.\n$/u);
+});
+
+test('every event that the billing code writes to the log is mailed', async () => {
+  const server = new URL('../../server/', import.meta.url), written = new Set();
+  for (const name of await readdir(server)) if (/stripe|billing/u.test(name) && name.endsWith('.mjs') && !name.includes('.test.')) {
+    for (const [, event] of (await readFile(new URL(name, server), 'utf8')).matchAll(/\bevent:\s*['"`]([a-z_]+)/gu)) written.add(event);
+  }
+  assert.ok(written.has('restored_subscription_unresolved'));
+  assert.deepEqual([...written].filter(event => !Object.hasOwn(BILLING_EVENTS, event)), [], 'Add it to BILLING_EVENTS, or nobody reads it');
+});
+
+// Real entries of this machine's own log, under a name that only this test uses.
+const tag = `justup-alert-test-${randomUUID()}`, write = text => spawnSync('systemd-cat', ['--identifier', tag], { input: text });
+// A user who may not read the whole log gets a hint on standard error, which counts as a failure here.
+function readable() {
+  const { stdout, stderr } = spawnSync('journalctl', [`--identifier=${tag}`, '--output=cat'], { encoding: 'utf8' });
+  return stderr === '' && stdout.includes('ready');
+}
+async function loggingWorks() {
+  if (write('ready\n').status !== 0) return false;
+  for (let attempt = 0; attempt < 20; attempt++) { if (readable()) return true; await new Promise(resolve => setTimeout(resolve, 100)); }
+  return false;
+}
+test('journalctl finds the events between ordinary lines, in order and once', { skip: await loggingWorks() ? false : 'the system log is not available' }, async t => {
+  const site = await host(t), paid = id => `${JSON.stringify({ event: 'payment_during_deletion', subscriptionId: id })}\n`;
+  const settled = async () => { spawnSync('journalctl', ['--sync']); await new Promise(resolve => setTimeout(resolve, 500)); };
+  const look = async () => {
+    await settled();
+    const mails = [];
+    await check({ volume: site.volume, now: site.now += 5 * MINUTE, maxDaily: 50, free: () => 20e9, signIn: async () => site.signIn, health: async () => site.health, send: async mail => mails.push(mail),
+      command: (program, ...args) => program.endsWith('systemctl') ? Object.entries(site.units).map(([id, unit]) => `Id=${id}\nActiveState=${unit.active}\nSubState=${unit.sub}\nNRestarts=0`).join('\n\n')
+        : run('journalctl', `--identifier=${tag}`, ...args.filter(arg => !/^--(?:unit|namespace)=/u.test(arg))) });
+    return mails.map(({ text }) => text);
+  };
+  assert.deepEqual(await look(), [], 'Nothing matches');
+  write(`one\n${paid('sub_One')}two\n${paid('sub_Two')}three\n`);
+  assert.match((await look()).join(), /\n2 since [^:]*:\d\d UTC: sub_One, sub_Two\.\n$/u);
+  write('four\n');
+  assert.deepEqual(await look(), []);
+  write(`${paid('sub_Three')}five\n`);
+  assert.match((await look()).join(), /\n1 since [^:]*:\d\d UTC: sub_Three\.\n$/u);
+  assert.deepEqual(await look(), []);
 });
