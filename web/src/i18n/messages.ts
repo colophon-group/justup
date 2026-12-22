@@ -1070,11 +1070,11 @@ export const messages = {
     "Il tuo abbonamento termina subito. L’accesso pagato fino al giorno {date} va perso.",
     "Tu suscripción termina de inmediato. El acceso pagado hasta el {date} se pierde."
   ],
-  "This requests deletion of your account and saved data. Read the": [
-    "Damit beantragst du die Löschung deines Kontos und deiner gespeicherten Daten. Lies die",
-    "Cela demande la suppression de votre compte et de vos données enregistrées. Consultez la",
-    "Questa azione richiede l’eliminazione dell’account e dei dati salvati. Leggi la",
-    "Esto solicita la eliminación de tu cuenta y tus datos guardados. Lee el"
+  "This deletes your account and saved data. Read the": [
+    "Damit löschst du dein Konto und deine gespeicherten Daten. Lies die",
+    "Cette action supprime votre compte et vos données enregistrées. Consultez la",
+    "Questa azione elimina il tuo account e i dati salvati. Leggi la",
+    "Esto elimina tu cuenta y tus datos guardados. Lee el"
   ],
   "This search needs your decision.": [
     "Diese Suche braucht deine Entscheidung.",
