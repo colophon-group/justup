@@ -148,6 +148,14 @@ test('a failure inside the SQLite transaction rolls the whole run back', async (
   assert.equal(f.feed.coverage().stale, true);
 });
 
+test('a failed title index merge is logged and leaves the run and its postings in place', async (t) => {
+  const f = setup(t, { count: 4 });
+  t.mock.method(f.store, 'compactSearch', () => { throw Object.assign(new Error('disk full'), { code: 'ERR_SQLITE_ERROR' }); });
+  const summary = await f.run();
+  assert.equal(summary.status, 'succeeded'); assert.equal(summary.new, 4); assert.equal(summary.compacted, 'failed'); assert.deepEqual(f.lines, [summary]);
+  assert.equal(f.store.latestRun().status, 'succeeded'); assert.equal(f.feed.coverage().stale, false); assert.equal(f.visible().length, 4);
+});
+
 test('rate limits and timeouts retry within a bound; a renewed key replaces a rejected one', async (t) => {
   const f = setup(t, { count: 2 });
   f.source.fail = (kind, call) => kind === 'search' && call === 1 ? new Response('slow down', { status: 429, headers: { 'Retry-After': '2' } })

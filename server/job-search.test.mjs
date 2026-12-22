@@ -156,6 +156,20 @@ test('a refused sweep leaves the search tables unchanged', (t) => {
   assert.deepEqual(searchState(store.db), before);
 });
 
+test('a failure after the search rows are written rolls them back with the postings', (t) => {
+  const store = openWindowStore({ count: 300 }); t.after(() => store.close());
+  const at = WINDOW_AT + HOUR, listed = generatedJobs(300, 40, seededRandom(7)).filter((job) => Date.parse(job.firstObserved) >= at - 14 * DAY_MS);
+  // New, changed and withdrawn postings in one sweep.
+  const next = [...listed.slice(5).map((job, index) => index % 9 ? job : { ...job, title: 'Renamed' }), { ...listed[5], id: 'added' }];
+  const state = () => ({ search: searchState(store.db), jobs: store.db.prepare('SELECT * FROM justup_jobs ORDER BY id').all() }), before = state();
+  // The run record is written last.
+  store.db.exec("CREATE TRIGGER fail_run BEFORE INSERT ON justup_ingest_runs BEGIN SELECT RAISE(ABORT,(SELECT count(*) FROM justup_job_feed WHERE title_fold='renamed')||' renamed rows written'); END");
+  assert.throws(() => sweepWindow(store, next, at), /^Error: [1-9]\d* renamed rows written$/u);
+  assert.deepEqual(state(), before);
+  store.db.exec('DROP TRIGGER fail_run');
+  sweepWindow(store, next, at); assert.notDeepEqual(state(), before);
+});
+
 test('the title index is merged once a UTC day and answers the same', (t) => {
   const store = openStore(); t.after(() => store.close());
   assert.equal(store.compactSearch(), false);
