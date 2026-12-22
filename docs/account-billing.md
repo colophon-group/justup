@@ -16,7 +16,7 @@ email, return URL, account override or arbitrary Stripe fields.
 | Route | Body and result |
 | --- | --- |
 | `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from approved test configuration, in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. |
-| `POST /api/v1/account/billing/checkout` | Exactly `{plan:"weekly"|"monthly",requestKey}`; returns `202 {operation}`. The queue checks the actual approved test price before creating one hosted subscription checkout. |
+| `POST /api/v1/account/billing/checkout` | Exactly `{plan:"weekly"|"monthly",requestKey}`; returns `202 {operation}`, or 409 `plus_not_on_sale` while [Plus is not on sale](#open-and-close-the-sale). The queue checks the actual approved test price before creating one hosted subscription checkout. |
 | `POST /api/v1/account/billing/manage` | Exactly `{requestKey}`; returns `202 {operation}` for the approved isolated hosted portal. The portal configuration must forbid subscription/price changes and allow cancellation at period end. |
 | `POST /api/v1/account/billing/reconcile` | Exactly `{requestKey}`; returns `202 {operation}`. Use after returning from hosted payment/management or when payment status needs a fresh check. Then reread `/session`. A redirect alone grants no access. |
 | `GET /api/v1/account/billing/operations/:id` | Only the current owner's operation. Unknown/other-owner IDs return 404. |
@@ -182,10 +182,48 @@ previous subscription. An ended or replaced subscription keeps the time it was
 paid through. One that never settled a payment has none, and counts neither as
 ended paid access nor against the free period.
 
+## Open and close the sale
+
+`JUSTUP_PLUS_ON_SALE` says whether Plus can be bought. `JUSTUP_PLUS_OPENED_AT` is the instant at which it first goes on
+sale, in UTC. Both belong to the API and are absent until then.
+
+| Billing | On sale | Opening date | Result |
+| --- | --- | --- | --- |
+| off or on | no | none, or planned | Not opened. Free access has no end, also when a planned date passes. |
+| on | yes | at most a day ahead, or opened | On sale. |
+| on | no | opened | Closed. Nobody can start to buy; subscribers keep access, portal, checks and cancellation. |
+| off | no | opened | Closed, only while no billing account is stored. |
+
+The API refuses to start when Plus is on sale without billing or without such a date, and when billing accounts are stored
+but billing is off: to stop selling, keep billing on and set the switch to `false`. Billing is therefore switched on one
+deployment before the sale, so that the release before the opening can serve subscribers too.
+
+The database keeps the opening date in `justup_plus_opening`, and `plus-sales.mjs` owns it. Only the API writes it, in one
+transaction at startup; API and runner read it whenever they decide access.
+
+- Plus has opened when the date has passed with Plus on sale, or when somebody has begun to buy. From then on the date stays.
+- Before that, a coming date in the setting replaces the stored one, and removing the setting removes it.
+- A date that is already past never replaces a stored one, and is refused while none is stored.
+- When a planned date passes with Plus not on sale, the API reports `plus_opening_missed` at every start. The sale then needs a later
+  date: the API refuses to begin it with the passed one, which would end everybody's access at once.
+- A backup can be older than the opening or its last change. Its [preparation](schema.md#prepare-a-restored-database) asks when Plus opened.
+
+When the stored date overrides the setting, the API starts and reports `plus_opening_differs` with both dates. Reports go to stderr. An older
+release can therefore be deployed again: without the setting, or with the date from before it was moved, it follows the stored one.
+Correct the setting afterwards.
+
+`createAccessReader` in `entitlements.mjs` holds the rule, for the API, the runner and the billing ledger. Paid access comes
+first, then free access, then a payment that is due. Until Plus goes on sale the free access of an account has no end
+(`until: null`). Then it ends at the later of the account's own free week and seven days after the opening date. The switch is
+not part of the rule, so closing the sale gives nobody access back.
+
+`GET /session` carries `plusOnSale`. While it is false, a checkout is refused with 409 `plus_not_on_sale` before anything is
+written, and `canCheckout` is false. A checkout started before is finished.
+
 ## The free week
 
 The first sign-in with an address creates the account and its free week in one transaction. The week gives full
-access for seven days. Nothing else starts one, and paid access neither stops nor extends it.
+access for seven days, or longer around the [opening of the sale](#open-and-close-the-sale). Nothing else starts one, and paid access neither stops nor extends it.
 
 An address gets one week. When a week starts, `free-week.mjs` writes an HMAC-SHA-256 of the address and the date the
 week ends (the next 00:00 UTC) to `access_free_week_uses`, without a link to the account. Deleting the account leaves that row. An account created

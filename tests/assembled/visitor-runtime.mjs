@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { createPublicHandler } from '../../web/worker-dist/worker.mjs';
 /** Where the journeys of this Playwright worker serve the app. Each worker has its own port. */
 export const assembledOrigin = `https://127.0.0.1:${Number(process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204) + Number(process.env.TEST_PARALLEL_INDEX || 0)}`;
-export async function startVisitorRuntime({ now = Date.now, interpretIntent, classify, knownCompanyRequests = false } = {}) {
+export async function startVisitorRuntime({ now = Date.now, interpretIntent, classify, knownCompanyRequests = false, plusOpenedAt } = {}) {
   const ingressSecret = 'A'.repeat(43);
   const dir = mkdtempSync(join(tmpdir(), 'justup-assembled-visitor-')), ref = process.env.JUSTUP_ASSEMBLED_API_REF;
   let app, server, heartbeatTimer, queue, closing = false, closePromise;
@@ -82,7 +82,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   app = await createConfiguredApplication({ now, config: { dbPath: join(dir, 'state.sqlite'),
     servicesEnabled: true, sourceCommit: API_COMMIT, buildIdentity: 'assembled-local', runnerStatusPath: status,
     allowedOrigin: origin, trustedIngressSecret: ingressSecret, policiesReviewed: true, policyVersion: 'synthetic-reviewed', privacyUrl: origin + '/privacy.html', usageUrl: origin + '/usage.html',
-    policyLocales, policyAssetProof, freeWeekKey: SIGN_IN_CONFIG.freeWeekKey, signInCodeKey: SIGN_IN_CONFIG.signInCodeKey,
+    policyLocales, policyAssetProof, freeWeekKey: SIGN_IN_CONFIG.freeWeekKey, plusOpenedAt, signInCodeKey: SIGN_IN_CONFIG.signInCodeKey,
   } });
   trackSockets(app.server, apiSockets);
   const db = app.store.db, records = app.services.find(service => typeof service.onModelMetric === 'function'), identity = app.services.find(service => service.identity)?.identity;

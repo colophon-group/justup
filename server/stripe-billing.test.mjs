@@ -25,7 +25,7 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 async function fixture(t,{storage={},hooks={}}={}) {
   let at=Date.parse('2026-11-01T15:00:00.000Z');const now=()=>at;
   const base={enabled:true,accountId:'acct_Sandbox',offers,portalConfigurationId:'bpc_Justup',origin:ORIGIN};
-  const config={...FREE_WEEK_CONFIG,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
+  const config={...FREE_WEEK_CONFIG,plusOnSale:true,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
     allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),
     stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
   const events=[],report=event=>events.push(event);let app=await createApplication({config,now,report});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
@@ -752,7 +752,7 @@ const billingRow=f=>({...f.app.store.db.prepare('SELECT customer_id,subscription
 test('a customer who paid after the backup is linked again and gets paid access',async t=>{
   const f=await durableFixture(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite'),access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;
   f.start();f.app.store.db.prepare('VACUUM INTO ?').run(restored);await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();assert.equal(access(),'paid');
-  await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});
+  await prepareRestoredDatabase({plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});
   await assert.rejects(createApplication({config:{...f.config,dbPath:restored},now:f.now}),/Compare the restored database with Stripe/);
   const store=openStore(restored);let result;
   try{
@@ -896,7 +896,7 @@ async function renewal(f,failed){f.advance(f.end()-f.now()+60_000);f.renew('draf
 for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['refunded','expired']])test(`a restored paid subscription waits for Stripe and follows it when ${outcome}`,async t=>{
   const f=await subscriber(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');
   f.app.store.db.prepare('VACUUM INTO ?').run(restored);if(outcome==='refunded')Object.assign(f.state.charge,{amount_refunded:100,refunded:true});else f.state.subscription.status=outcome;
-  const prepared=await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});assert.equal(prepared.subscriptionsPaused,1);
+  const prepared=await prepareRestoredDatabase({plusOpenedAt:FREE_WEEK_CONFIG.plusOpenedAt,dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});assert.equal(prepared.subscriptionsPaused,1);
   settleRestored(restored);f.config.dbPath=restored;await f.reopen();assert.equal(f.access().kind,'pending');assert.equal(f.access().fullAccess,false);
   assert.equal(await f.settle(),1);assert.equal(f.access().kind,expected);
   // The restored database also keeps the paid model providers off, which the log says once each, and nothing else.
@@ -953,14 +953,14 @@ test('an account deleted while its renewal is a draft leaves nothing that can be
 test('a restore repeats the deletion of an account the backup knows as a subscriber',async t=>{
   const f=await subscriber(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');f.app.store.db.prepare('VACUUM INTO ?').run(restored);
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});await f.work();assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token),{deleted:true});
-  assert.equal((await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).deletionsRepeated,1);
+  assert.equal((await prepareRestoredDatabase({plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).deletionsRepeated,1);
   settleRestored(restored);f.config.dbPath=restored;await f.reopen();for(const table of ['auth_accounts','justup_billing_accounts','justup_billing_charges'])assert.equal(f.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
 });
 
 test('a deletion the backup had begun is finished after the restore, and ends a subscription bought since',async t=>{
   const f=await durableFixture(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');f.start();await f.settle();
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});f.app.store.db.prepare('VACUUM INTO ?').run(restored);f.paid();
-  await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});const store=openStore(restored);
+  await prepareRestoredDatabase({plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});const store=openStore(restored);
   // The comparison has nothing for the operator to do about it.
   try{assert.deepEqual(await checkRestoredBilling({db:store.db,client:f.client,now:f.now}),{customersLinked:0,subscriptionsLinked:0,unmatchedSubscriptions:[],unmatchedCustomers:[]});}finally{store.close();}
   f.config.dbPath=restored;await f.reopen();f.state.calls.length=0;for(let minute=0;minute<5;minute++){await f.settle();f.api.cleanup();f.advance(60_000);}
@@ -1115,4 +1115,20 @@ test('a first payment left open is owed instead of offered again, and a paid che
   const f=await fixture(t);f.start();await f.settle();f.paid();f.state.subscription.status='incomplete';Object.assign(f.state.invoice,{status:'open',attempt_count:1});f.api.handleWebhook(f.notification());await f.settle();
   assert.equal(f.access().kind,'past_due');assert.throws(()=>f.start('again'),{code:'billing_payment_due'});
   f.state.invoice.status='paid';f.state.subscription.status='active';f.state.calls.length=0;f.api.handleWebhook(f.notification('evt_Paid'));await f.settle();assert.equal(f.access().kind,'paid');assert.equal(f.state.calls.includes('checkout-read'),false);
+});
+
+test('while Plus is not on sale no purchase starts, and everything else about a subscription goes on',async t=>{
+  const f=await fixture(t),count=table=>f.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,view=()=>f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing;
+  assert.equal(view().canCheckout,true);
+  f.config.plusOnSale=false;
+  assert.equal(view().canCheckout,false);
+  assert.throws(()=>f.start(),{code:'plus_not_on_sale',status:409});
+  assert.equal(count('justup_billing_accounts'),0);assert.equal(count('justup_billing_operations'),0);assert.equal(count('justup_tasks'),0);
+  // A checkout begun before the sale closed is finished, and the portal and the check stay open.
+  f.config.plusOnSale=true;f.start();f.config.plusOnSale=false;assert.equal((await f.work()).result.status,'succeeded');
+  assert.throws(()=>f.start(),{code:'plus_not_on_sale'});
+  f.paid();
+  assert.equal(f.api.handleBilling(f.ctx({requestKey:'check'},'/account/billing/reconcile')).status,202);assert.equal((await f.work()).result.status,'succeeded');
+  assert.equal(f.app.auth.accessForAccount(f.owner.account.id).kind,'paid');assert.equal(view().canManage,true);
+  assert.equal(f.api.handleBilling(f.ctx({requestKey:'manage'},'/account/billing/manage')).status,202);
 });

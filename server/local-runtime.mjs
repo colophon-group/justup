@@ -64,15 +64,15 @@ async function localPolicies(origin, commit) {
   };
 }
 
-// Built from fixed values and the two local ports: local mode reads no provider key or
+// Built from fixed values, the two local ports and an opening date of Plus: local mode reads no provider key or
 // deployment variable from the environment.
-export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, keys } = {}) {
+export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, keys, plusOpenedAt = process.env.JUSTUP_LOCAL_PLUS_OPENED_AT } = {}) {
   const paths = localPaths(root), commit = sourceCommit(root);
   keys ??= JSON.parse(readFileSync(paths.keysPath, 'utf8'));
   // A seeded store stays fresh for a day; the seed is re-run after that.
   const freshness = { sweepTtlMs: DAY_MS, sourceTtlMs: 7 * DAY_MS };
   const identity = { dbPath: paths.dbPath, runnerStatusPath: paths.runnerStatusPath, sourceCommit: commit, buildIdentity: BUILD_IDENTITY };
-  const api = { ...identity, ...freshness, ...await localPolicies(origin, commit), servicesEnabled: true,
+  const api = { ...identity, plusOpenedAt, acceptPastOpening: true, ...freshness, ...await localPolicies(origin, commit), servicesEnabled: true,
     allowedOrigin: origin, allowInsecureLocalhost: true,
     csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, signInCodeKey: keys.signInCodeKey, freeWeekKey: keys.freeWeekKey,
     // Every local browser shares one loopback address; the deployed per-client limits would block a reviewer switching accounts.

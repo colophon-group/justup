@@ -10,7 +10,7 @@ import { skipRestoredBilling } from './restored-billing.mjs';
 import { openStore } from './store.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { createAuth } from './auth.mjs';
-import { createCodeMailbox,deleteAccountWithCode,endFreeWeek,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
+import { createCodeMailbox, FREE_WEEK_CONFIG,deleteAccountWithCode,endFreeWeek,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createMatchingService } from './matching.mjs';
@@ -625,7 +625,7 @@ test('cleanup erases every expired visitor and old cookie hash without scanning 
 test('a restored database reaches no visitor from its backup and the first cleanup erases them',async t=>{
   const runtime=diskRuntime(t),s=await setup(t,{runtime}),c=s.client(),restored=join(dirname(runtime.dbPath),'restored.sqlite');await c.session();await s.create(c);
   const cookies=c.snapshot();s.app.store.db.prepare('VACUUM INTO ?').run(restored);
-  await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(runtime.dbPath),now:s.time});
+  await prepareRestoredDatabase({plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath:restored,journalPath:deletionJournalPath(runtime.dbPath),now:s.time});
   const store=openStore(restored);skipRestoredBilling({db:store.db});store.close();
   const next=await setup(t,{runtime:{...runtime,dbPath:restored,csrfSecret:s.config.csrfSecret}}),count=table=>next.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
   for(const table of ['justup_visitors','justup_searches','justup_workspaces','justup_tasks'])assert.equal(count(table),0,table);

@@ -17,7 +17,8 @@ const SAFE_ERRORS = new Map([
   ['policy_unavailable', 'This is unavailable right now. Try again later.'],
   ['deletion_unavailable', 'Deletion is temporarily unavailable.'],
   ['forbidden', 'This request is not allowed.'], ['invalid_json', 'Send a bounded JSON object.'],
-  ['access_denied','Active free or paid access is required for company priority.'],
+  ['access_denied','Your access does not include priority for companies.'],
+  ['plus_not_on_sale','Plus is not on sale. Nothing was charged.'],
   ['email_invalid','Check the email address.'],
   ['codes_paused','We can’t send more codes right now.'],
   ['code_invalid','That code didn’t work. Check it and try again.'],
@@ -125,7 +126,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   function sessionBody(viewer, token, guestToken, visitor=null,locale='en',codeToken=null) {
     const features=capabilities(locale);
     return { serverTime: new Date(now()).toISOString(), user: viewer?.account ?? null, expiresAt: viewer ? new Date(viewer.expiresAt).toISOString() : null,
-      access: viewer?{...viewer.access,billingEnabled:features.billing===true}:GUEST_ACCESS, visitor:visitorService?.publicVisitor(visitor)??null, csrfToken: csrf(token, guestToken), capabilities: features,
+      access: viewer?{...viewer.access,billingEnabled:features.billing===true}:GUEST_ACCESS, visitor:visitorService?.publicVisitor(visitor)??null, csrfToken: csrf(token, guestToken), capabilities: features, plusOnSale: config.plusOnSale===true,
       policies:policies(locale), authentication: authentication(locale,signInCodes?.pending({token:codeToken,accountId:viewer?.account.id??null})??null) };
   }
   return async function handler(req, res) {

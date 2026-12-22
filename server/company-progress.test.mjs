@@ -20,13 +20,13 @@ import {readMonitoringApproval} from './company-monitoring.mjs';
 import {companySetupCommand} from '../scripts/company-requests/setup.mjs';
 import {createHandler} from './http.mjs';
 import { createFreeWeekRecords } from './free-week.mjs';
-import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
+import { FREE_WEEK_CONFIG, openPlus } from './sign-in-test-helper.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z');
 function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   const store=openStore(path,{sharedState});let clock=at;const db=store.db;t.after(()=>{if(db.isOpen)store.close();});
   db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY) STRICT; INSERT INTO auth_accounts VALUES('alice'),('bob');");
-  const entitlements=createEntitlements({db,now:()=>clock,freeWeeks:createFreeWeekRecords({db,config:FREE_WEEK_CONFIG})}),access=createAccessReader({db,now:()=>clock});
+  openPlus(db);const entitlements=createEntitlements({db,now:()=>clock,freeWeeks:createFreeWeekRecords({db,config:FREE_WEEK_CONFIG})}),access=createAccessReader({db,now:()=>clock});
   let policy=true;
   const authority=(id,{allowUnavailable=false,locale}={})=>{const current=access(id);return current&&(allowUnavailable||policy&&locale==='fr')?{account:{id},access:current}:null;};
   const feed=createFeed({db,now:()=>clock}),tasks=createTasks({db,now:()=>clock}),reading=createReadingPreferencesService({db,feed,ownerAuthority:authority,now:()=>clock});
@@ -111,7 +111,7 @@ test('stored grants survive reopening storage after access expiry',async t=>{
   const path=join(directory,'application.sqlite'),f=fixture(t,{path});f.free('bob');
   const accepted=await f.accept();f.store.close();
   const store=openStore(path);t.after(()=>store.close());const db=store.db,now=()=>AT+31*86_400_000;
-  const access=createAccessReader({db,now}),feed=createFeed({db,now}),tasks=createTasks({db,now});
+  openPlus(db);const access=createAccessReader({db,now}),feed=createFeed({db,now}),tasks=createTasks({db,now});
   const companies=createCompanyService({db,feed,tasks,now}),progress=createCompanyProgress({db,now,accessForAccount:access});
   assert.equal(access('bob').fullAccess,false);
   assert.equal((await companies.route(f.ctx('GET','/company-requests',undefined,'bob'))).body.items[0].setup.priority,'premium');

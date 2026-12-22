@@ -56,18 +56,21 @@ Session example:
 {
   "serverTime":"2026-10-31T16:00:00Z",
   "user":{"id":"account-id","email":"tester@example.test"},
-  "expiresAt":"2026-11-07T16:00:00Z",
-  "access":{"kind":"account","fullAccess":true,"legacy":false,"billingEnabled":false,"until":null},
+  "expiresAt":"2026-11-30T16:00:00Z",
+  "access":{"kind":"free","fullAccess":true,"legacy":false,"billingEnabled":false,"until":null},
   "authentication":{"method":"email_code","loginEnabled":true,"codesEnabled":true,"codesResumeAt":null,"reason":null,"pendingCode":null},
   "csrfToken":"opaque-token",
   "capabilities":{"search":true,"aiMatching":true,"companyRequests":true,"sse":false,"follows":true,"viewed":true,"preferences":true,"hiddenMatchCounts":true},
+  "plusOnSale":false,
   "policies":{"privacyUrl":"https://justup.work/privacy.html","usageUrl":"https://justup.work/usage.html","version":"reviewed-version","reviewed":true,"locale":"en","reviewedLocale":"en","fallback":false}
 }
 ```
 
 The URLs and enabled flags above are illustrative; the response reports the actual configuration and provider availability. A visitor has `user:null`, `access.kind:"guest"` and `fullAccess:false`. With reviewed policies and the composed visitor service, signed-out visitors can submit and refine cookie-owned searches through `/visitor/searches`, read only eligible older matches and confirmed hidden counts, and persist unsent drafts through `/visitor/workspace`. The public `/jobs` feed remains separate. See the [visitor-search contract](visitor-search.md) for temporary retention, Origin/CSRF checks, exact workspace compare-and-set, viewed actions, durable draft recovery and atomic sign-in handoff. Account routes retain their existing account requirement.
 
-An account's `access.kind` is `paid`, `cancelled` or `past_due` while a subscription's paid period runs (`until` is its end). A renewal that is still being billed stays `paid` for at most three hours past that end, and `until` is then this limit. `past_due` with `fullAccess:false` means that a renewal payment failed and the paid period is over: the subscription exists and waits for a payment on its invoice's own page. It is `free` with `fullAccess:true` during a free week or, with `legacy:true`, a welcome month; `paymentDue:true` then says that a subscription exists too and waits for a payment. Once every grant has ended it is `expired`, with `ended` naming the grant that ended last: `free_period` or `paid`, by end time, where a subscription that never settled a payment does not count. `description` follows `ended` ("Your free period has ended." or "Paid access has ended."). It is `pending` while a payment or the account's deletion is being settled and nothing else gives access. `subscribed:true` is present while a subscription exists that deleting the account would end, also when its payment is late or being checked.
+`plusOnSale` says whether Plus can be bought ([sale](account-billing.md#open-and-close-the-sale)); `capabilities.billing` says whether a Stripe action can run now.
+
+An account's `access.kind` is `paid`, `cancelled` or `past_due` while a subscription's paid period runs (`until` is its end). A renewal that is still being billed stays `paid` for at most three hours past that end, and `until` is then this limit. `past_due` with `fullAccess:false` means that a renewal payment failed and the paid period is over: the subscription exists and waits for a payment on its invoice's own page. It is `free` with `fullAccess:true` before Plus first went on sale (`until` is then null), during a free week or, with `legacy:true`, a welcome month; `paymentDue:true` then says that a subscription exists too and waits for a payment. Once every grant has ended it is `expired`, with `ended` naming the grant that ended last: `free_period` or `paid`, by end time, where a subscription that never settled a payment does not count. `description` follows `ended` ("Your free period has ended." or "Paid access has ended."). It is `pending` while a payment or the account's deletion is being settled and nothing else gives access. `subscribed:true` is present while a subscription exists that deleting the account would end, also when its payment is late or being checked.
 
 Choose signed-out workspace scope from `user:null` plus `capabilities.visitorSearch:true`, even while `visitor:null`. Session and fresh workspace/search hydration remain stateless. A valid current ownership hint reads the empty revision-zero workspace and `{items:[]}` without allocating. The first meaningful `PATCH /visitor/workspace` atomically saves a `drafts.new` string and temporary owner, without a model or task. Empty bootstrap writes allocate nothing; ordinary compare-and-set recovery handles a lost save response. Storage admission is independent of `capabilities.search`. See the visitor contract for exact bootstrap, clearing and cookie-revocation behavior.
 

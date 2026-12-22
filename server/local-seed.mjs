@@ -17,8 +17,8 @@ import { LOCAL_ORIGIN, LOCAL_ROOT, localConfig, localPaths, newLocalKeys, openLo
 import { companySetupCommand } from '../scripts/company-requests/setup.mjs';
 
 export const LOCAL_ACCOUNTS = Object.freeze([
-  { email: 'free-period-ended@example.test', access: 'expired', description: 'Free week over.' },
-  { email: 'free-week@example.test', access: 'free', description: 'Free week active; one saved search.' },
+  { email: 'free-period-ended@example.test', access: 'expired', description: 'Free week over; full access while no opening date is set.' },
+  { email: 'free-week@example.test', access: 'free', description: 'Free week active, or full access without an end; one saved search.' },
   { email: 'plus@example.test', access: 'paid', description: 'Plus (paid access) active; one saved search and six company requests.' },
 ]);
 const POSTINGS = 600;

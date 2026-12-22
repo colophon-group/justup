@@ -1,9 +1,10 @@
 // Code sign-in for tests: a mailbox that captures what the runner would send.
+import { statePlusOpening } from './plus-sales.mjs';
 import { createSignInMailer } from './sign-in-codes.mjs';
 
 const CODE_KEY = 'synthetic-sign-in-code-key-0123456789';
-// Creating an account needs this key.
-export const FREE_WEEK_CONFIG = Object.freeze({ freeWeekKey: 'synthetic-free-week-key-0123456789012' });
+// Creating an account needs this key. Free access ends only after sales opened, here long before every test's clock.
+export const FREE_WEEK_CONFIG = Object.freeze({ acceptPastOpening: true, freeWeekKey: 'synthetic-free-week-key-0123456789012', plusOpenedAt: '2026-01-01T00:00:00Z' });
 // Application settings that let codes be requested without a runner process.
 export const SIGN_IN_CONFIG = Object.freeze({ ...FREE_WEEK_CONFIG, signInCodeKey: CODE_KEY,
   readiness: () => ({ ready: true, runner: { ready: true, identity: 'synthetic-runner' }, capabilities: { signInCodes: true } }) });
@@ -19,6 +20,9 @@ export function createCodeMailbox({ db, now = Date.now, client, logger, maxDaily
     // The newest code sent to an address, or to anyone.
     async codeFor(email) { await mailer.sendPending(); return mails.findLast(mail => email === undefined || mail.email === email)?.code; } };
 }
+
+// For a database that no application has opened.
+export const openPlus = db => statePlusOpening({ db, plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt });
 
 // A new account has full access for a week. This ends it, for a test that needs an account without access.
 export function endFreeWeek(db, accountId) {

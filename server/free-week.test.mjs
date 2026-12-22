@@ -12,7 +12,7 @@ import { deletionJournalPath } from './deletion-journal.mjs';
 import { createFreeWeekRecords, FREE_WEEK_RECORD_DAYS } from './free-week.mjs';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { skipRestoredBilling } from './restored-billing.mjs';
-import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
+import { FREE_WEEK_CONFIG, openPlus } from './sign-in-test-helper.mjs';
 import { openStore } from './store.mjs';
 
 const START = Date.UTC(2026, 9, 31, 12), DAY = 86_400_000, WEEK = 7 * DAY;
@@ -23,7 +23,7 @@ const iso = at => new Date(at).toISOString();
 
 function fixture(t, { path = ':memory:', config = FREE_WEEK_CONFIG } = {}) {
   const db = new DatabaseSync(path); t.after(() => { if (db.isOpen) db.close(); });
-  const events = []; let at = START;
+  openPlus(db); const events = []; let at = START;
   const open = (config, connection = db) => createAuth({ db: connection, config, now: () => at, billingEventVerifier: event => event, onAccessTransition: event => events.push(event.event) });
   const auth = open(config), rows = () => db.prepare('SELECT * FROM access_free_week_uses').all();
   return { db, auth, events, open, rows, now: () => at, setTime: value => { at = value; }, count: table => db.prepare(`SELECT count(*) n FROM ${table}`).get().n,
@@ -124,7 +124,7 @@ test('a refused or failed first sign-in leaves no account and no record', t => {
 test('a changed key still finds used weeks while the old one is the previous key', async t => {
   const f = fixture(t); await f.deleted();
   const old = f.rows()[0].key_id, reports = [], report = event => reports.push(event);
-  const changed = { freeWeekKey: OTHER_KEY, freeWeekPreviousKey: FREE_WEEK_CONFIG.freeWeekKey };
+  const changed = { ...FREE_WEEK_CONFIG, freeWeekKey: OTHER_KEY, freeWeekPreviousKey: FREE_WEEK_CONFIG.freeWeekKey };
   f.setTime(START + DAY);
   const rotated = f.open(changed), again = rotated.signIn({ email: EMAIL });
   assert.equal(rotated.accessForAccount(again.account.id).until, iso(DATE)); assert.equal(f.rows().length, 1);
@@ -164,7 +164,7 @@ test('preparing a restored database needs no key, repeats the deletion and keeps
   live.store.db.prepare('VACUUM INTO ?').run(backup);
   await live.auth.deleteAccount(token); await live.close();
   at = START + 2 * DAY;
-  const prepared = await prepareRestoredDatabase({ dbPath: backup, journalPath: deletionJournalPath(path), now: () => at });
+  const prepared = await prepareRestoredDatabase({ plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath: backup, journalPath: deletionJournalPath(path), now: () => at });
   assert.equal(prepared.deletionsRepeated, 1);
   const store = openStore(backup); skipRestoredBilling({ db: store.db }); store.close();
   const restored = await createApplication({ config: { ...config, dbPath: backup }, now: () => at }); t.after(() => restored.close());

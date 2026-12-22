@@ -20,6 +20,7 @@ import { assertRestoredBillingSettled } from './restored-billing.mjs';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createSignInCodes } from './sign-in-codes.mjs';
 import { createFreeWeekRecords, validateFreeWeekConfig } from './free-week.mjs';
+import { settlePlusSale, statePlusOpening, validatePlusConfig } from './plus-sales.mjs';
 import { expireRestoredVisitors } from './visitor.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
 
@@ -67,6 +68,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     let maintenance = null;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenance?.accountsClean() === true, report });
+    settlePlusSale({ db: store.db, config, now, report });
     const ledger = createSpendLedger({ db: store.db, now });
     maintenance = createMaintenance({ auth, services, journal, db: store.db, halts: ledger.halts, truncateLog: store.truncateLog, now, report });
     maintenance.start();
@@ -100,11 +102,13 @@ export async function createConfiguredApplication({ config = {}, ...options } = 
 }
 // Makes a restored backup safe to serve: repeats the deletions made since it was
 // taken, revokes sessions and visitors, pauses paid access until the provider
-// confirms it, and clears short-lived private rows.
-export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.now } = {}) {
+// confirms it, records when Plus opened, which the backup may not know, and clears
+// short-lived private rows. `plusOpenedAt` is null when Plus has never opened.
+export async function prepareRestoredDatabase({ dbPath, journalPath, plusOpenedAt, now = Date.now } = {}) {
   if (typeof dbPath !== 'string' || dbPath === ':memory:' || !lstatSync(dbPath).isFile() || lstatSync(dbPath).isSymbolicLink()) throw new Error('Use an existing restored application database file.');
   const store = openStore(dbPath);
   try {
+    const plusOpening = statePlusOpening({ db: store.db, plusOpenedAt });
     const { deletions, lastEntryAt } = deletionsToReplay({ db: store.db, path: journalPath });
     const { createApiServices } = await import('./composition.mjs');
     // The live account's subscription was ended before its deletion was recorded.
@@ -122,7 +126,7 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database');
     for (const service of services) service.cleanup?.();
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
-      spendHalted: [...PAID_PROVIDERS] };
+      spendHalted: [...PAID_PROVIDERS], plusOpening };
   } finally { store.close(); }
 }
 export function configFromEnv(env = process.env) {
@@ -140,17 +144,18 @@ export function configFromEnv(env = process.env) {
     sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'), sourceTtlMs: integerEnv(env, 'SOURCE_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
     trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
-    stripeBilling:stripeBillingFromEnv(env),
+    stripeBilling:stripeBillingFromEnv(env), plusOnSale: booleanEnv(env, 'PLUS_ON_SALE'), plusOpenedAt: runtimeEnv(env, 'PLUS_OPENED_AT'),
     // The same limits the runner enforces, so a search it would refuse fails at submission.
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),
   }, { secretRequired: true })));
   // Whoever can sign in for the first time gets a free week, so its record must be kept from then on.
   if (config.signInCodeKey !== undefined && config.freeWeekKey === undefined) throw new TypeError('Signing in needs a free-week key.');
+  validatePlusConfig(config);
   return config;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const args = process.argv.slice(2);
-  if (args[0] === '--prepare-restored-db' && args.length === 2) {
+  if (args[0] === '--prepare-restored-db' && args.length === 4 && args[2] === '--plus-opened-at') {
     // Preparation reads only the live path (to refuse it and to find the deletion journal
     // beside it) and the state mode, never the serving configuration or its secrets.
     const livePath = runtimeEnv(process.env, 'DB_PATH');
@@ -158,7 +163,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     if (!livePath) throw new Error('Set explicit JUSTUP_DB_PATH.');
     const restored = resolve(args[1]);
     if (restored === resolve(livePath) || !lstatSync(restored).isFile() || lstatSync(restored).isSymbolicLink()) throw new Error('Use a separate restored application database file.');
-    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(livePath) })));
+    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(livePath),
+      plusOpenedAt: args[3] === 'never' ? null : args[3] })));
   } else if (args[0] === '--new-deletion-journal' && args.length === 1) {
     const livePath = runtimeEnv(process.env, 'DB_PATH'), sharedState = booleanEnv(process.env, 'SHARED_STATE') === true;
     process.umask(sharedState ? 0o007 : 0o077);
@@ -176,5 +182,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid application port.');
     application.server.listen(port, '127.0.0.1');
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { application.close().then(() => process.exit(0)); });
-  } else throw new Error('Usage: node server/main.mjs [--prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
+  } else throw new Error('Usage: node server/main.mjs [--prepare-restored-db /private/restored.sqlite --plus-opened-at 2027-01-15T08:00:00Z|never | --new-deletion-journal]');
 }
