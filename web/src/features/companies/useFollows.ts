@@ -8,7 +8,7 @@ export interface FollowControl {
   busy: boolean;
   error: string;
   items: ReadonlySet<string>;
-  /** False while the account's follows are unread, when an empty `items` says nothing. */
+  /** False until the account's follows were read once, when an empty `items` says nothing. */
   loaded: boolean;
   /** Resolves true only when the server acknowledged the change. */
   change: (companyId: string, followed: boolean) => Promise<boolean>;

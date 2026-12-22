@@ -1,6 +1,7 @@
 import type { FollowControl } from "../companies/useFollows.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import { errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
@@ -14,11 +15,12 @@ import { PostingLanguages } from "./PostingLanguages.tsx";
 import { SearchWarning } from "./SearchWarning.tsx";
 import { useWorkspace } from "./useWorkspace.ts";
 import { draftKey, hasUnsavedTab } from "./workspace.ts";
-/** What the page around the workspace may ask of it, about saving and about a visitor this workspace may have retired. */
+/** What the page around the workspace may ask of it, about saving, opened positions and about a visitor this workspace may have retired. */
 export interface WorkspaceBridge {
   flush: (signal?: AbortSignal) => Promise<void>;
   /** Texts on this page that are missing from the stored copy. */
   unsavedTexts: () => string[];
+  markViewed: (jobId: string) => void;
   mayRetireVisitor: () => boolean;
   visitorRefused: () => boolean;
   visitorRetired: () => void;
@@ -37,6 +39,9 @@ interface Props {
   onSignIn: (reason?: string) => void;
   dialogOpen: boolean;
   onCompanyRequest: (prefill: CompanyRequestPrefill) => void;
+  viewed: ReadonlySet<string>;
+  onViewedChange: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  unsentViewed: Set<string>;
   onPersistenceReady: (bridge: WorkspaceBridge | null) => void;
   /** Read once, when the workspace starts. */
   ended?: EndedSearches | null;
@@ -53,13 +58,16 @@ export function SearchWorkspace({
   onSignIn,
   dialogOpen,
   onCompanyRequest,
+  viewed,
+  onViewedChange,
+  unsentViewed,
   onPersistenceReady,
   ended = null,
   onVisitorRebootstrap,
   onLiveInvalidated,
 }: Props) {
   const { t, notice, locale } = useInterfaceLocale();
-  const workspace = useWorkspace(client, session, active, onVisitorRebootstrap, ended);
+  const workspace = useWorkspace(client, session, active, onVisitorRebootstrap, viewed, onViewedChange, unsentViewed, ended);
   const { state, search, query } = workspace;
   const keepFocus = useFocusAfterRemoval();
   const followedOnlyBox = useRef<HTMLInputElement>(null);
@@ -71,9 +79,9 @@ export function SearchWorkspace({
     return () => controller.abort();
   }, [followInvalidation, followRefresh, workspace.refreshFollowedSearches]);
   useLayoutEffect(() => {
-    onPersistenceReady({ flush: workspace.flush, unsavedTexts: workspace.unsavedTexts, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired, typedText: workspace.typedText });
+    onPersistenceReady({ flush: workspace.flush, unsavedTexts: workspace.unsavedTexts, markViewed: workspace.markViewed, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired, typedText: workspace.typedText });
     return () => onPersistenceReady(null);
-  }, [onPersistenceReady, workspace.flush, workspace.unsavedTexts, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired, workspace.typedText]);
+  }, [onPersistenceReady, workspace.flush, workspace.unsavedTexts, workspace.markViewed, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired, workspace.typedText]);
   const [focused, setFocused] = useState(false),
     [pendingDelete, setPendingDelete] = useState<string | null>(null),
     [pendingDiscard, setPendingDiscard] = useState<string | null>(null),
@@ -400,7 +408,7 @@ export function SearchWorkspace({
             if (reason === 'search_changed') workspace.invalidateAcceptedSearch(search.id, search.revision);
             onLiveInvalidated(reason);
           }}
-          viewed={workspace.viewed}
+          viewed={viewed}
           onViewed={session?.capabilities.viewed ? workspace.markViewed : undefined}
         />
       ) : null}
