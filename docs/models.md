@@ -125,6 +125,11 @@ again against the current catalogue. A cached answer costs nothing and counts ag
 visitor's rows move to the account at sign-in, and they are deleted with that owner. The runner's cleanup cycle
 removes expired rows every minute.
 
+Places reach the model as names only: what the query can name, with what each can mean (`mentioned`), and the places of an
+earlier search as English labels. The model writes each place as the query does, and the compiler looks it up in the
+[table of places](places.md), whether or not a posting is there. A name with several meanings searches all of them and
+needs the reader's confirmation.
+
 The full catalogue compiler remains authoritative even when the prompt carries a partial relevance projection. A
 known company with no eligible jobs is still a known identity. An unsatisfied positive company requirement can offer
 a bounded company-request prefill, which requires the user's form action and never starts monitoring.

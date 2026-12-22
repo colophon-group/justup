@@ -204,7 +204,7 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     }
     const size=({rows})=>types[rows[0]]===GROUP||types[rows[0]]===AREA?Infinity:populations[rows[0]];
     return [...found.values()].sort((one,other)=>one.ordinary-other.ordinary||(size(other)>size(one)?1:size(other)<size(one)?-1:0)).slice(0,MAX_MENTIONS)
-      .map(({name,rows})=>({name,places:rows.slice(0,MAX_MEANINGS).map(row=>({label:label(idOf(row)),type:PLACE_TYPES[types[row]]}))}));
+      .map(({name,rows})=>({name,places:rows.slice(0,MAX_MEANINGS).map(row=>({id:idOf(row),label:label(idOf(row)),type:PLACE_TYPES[types[row]]}))}));
   }
   /** What postings of these places can carry: groups, areas and cities with listed districts also give their members. */
   function expand(ids) {
@@ -224,9 +224,10 @@ export const places=()=>shared??=openPlaces();
 const SENT='sent:';
 /** What a posting's place is searched by: the ID of a known one, or else the name the source sent. */
 export function placeValue({id,name}) {
-  if(id&&places().has(id))return id;
-  const sent=name?foldPlaceName(name):'';return sent?SENT+sent:null;
+  return id&&places().has(id)?id:name?sentName(name):null;
 }
+/** The value of a name that the table does not have, null when it holds no letter or digit. */
+export function sentName(name) {const folded=foldPlaceName(name);return folded?SENT+folded:null;}
 export const isSentName=value=>value.startsWith(SENT);
 /** The region and country that a place value also matches. */
 export const widerPlaces=value=>isSentName(value)?[]:places().parents(value);

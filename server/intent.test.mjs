@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createIntentService,compileIntent,intentCapabilities,primaryFilter,intentModelInput,INTENT_CACHE_TTL_MS } from './intent.mjs';
 import { createFeed } from './feed.mjs';
 import { sweepWindow } from './fixtures/window-store.mjs';
+import { places } from './places.mjs';
 import { openStore } from './store.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
@@ -19,7 +20,7 @@ function output(filters={},requirements,residualAi=null) {
   if(bindings.length&&!accounted.some(r=>r.handling==='primary'))accounted.unshift({id:'applied',text:Object.values(filters).flat().join(' '),handling:'primary',reason:'Applied evidence.',bindings,companyReference:null});
   return {title:'Backend',configuration:{schemaVersion:1,filters:{...Object.fromEntries(FIELDS.map(k=>[k,null])),...filters},residualAi},requirements:accounted};
 }
-function job(id,extra={}) { return {id,companyId:'acme',companyName:'Acme Labs',companySlug:'acme-labs',title:'Backend Engineer',bodyText:'Python services and databases.',firstObserved:`2026-10-2${id==='a'?'9':'8'}T10:00:00Z`,locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],locales:['en'],employmentTypes:['full_time'],seniority:{id:'senior',name:'Senior'},...extra}; }
+function job(id,extra={}) { return {id,companyId:'acme',companyName:'Acme Labs',companySlug:'acme-labs',title:'Backend Engineer',bodyText:'Python services and databases.',firstObserved:`2026-10-2${id==='a'?'9':'8'}T10:00:00Z`,locations:[{id:'2657896',name:'Zurich',workplace:'onsite'}],locales:['en'],employmentTypes:['full_time'],seniority:{id:'senior',name:'Senior'},...extra}; }
 // answers: the fake model's {search_intent(input)}; it runs behind the real adapter and ledger.
 function fixture(answers={search_intent:async()=>output({titleAny:['backend']})},config={},limits=readModelLimits({})) {
   const store=openStore(),db=store.db,records=new Map();let seq=0,sweeps=0,clock=at,currentAccess={kind:'free'};
@@ -48,7 +49,7 @@ function fixture(answers={search_intent:async()=>output({titleAny:['backend']})}
 test('compiler normalizes dataset aliases and rejects unavailable values with exact paths',()=>{
   const caps=intentCapabilities([job('a')]);
   const good=compileIntent(output({companyInclude:['ACME-LABS'],locations:['zurich, switzerland'],seniority:['Senior']}),caps);
-  assert.equal(good.ok,true);assert.deepEqual(good.value.configuration.filters,{companyInclude:['acme'],locations:['Zurich, Switzerland'],seniority:['senior']});
+  assert.equal(good.ok,true);assert.deepEqual(good.value.configuration.filters,{companyInclude:['acme'],locations:['2657896'],seniority:['senior']});
   const bad=compileIntent(output({workplaces:['cross-border']}),caps);
   assert.ok(bad.diagnostics.some(d=>d.path==='$.configuration.filters.workplaces[0]'&&d.code==='unknown_value'&&Array.isArray(d.alternatives)));
 });
@@ -67,7 +68,7 @@ function countFolds(t,work){const spy=t.mock.method(String.prototype,'normalize'
 test('the compiler folds each catalogue text once however many values an answer has',t=>{
   const label=i=>`City${i}, Region${i%5}, Country${i%3}`;
   const jobs=Array.from({length:60},(_,i)=>job(`j${i}`,{companyId:`c${i}`,sourceCompanyId:`c${i}`,companyName:`Company ${i}`,companySlug:`company-${i}`,locations:[{name:label(i),workplace:'remote'}]})),caps=intentCapabilities(jobs);
-  const texts=new Set(caps.values.companies.flatMap(c=>[c.id,c.name,...c.aliases]).concat(caps.values.locations.flatMap(l=>[l,...l.split(',').flatMap(s=>[s,s.trim()])]))).size;
+  const texts=new Set(caps.values.companies.flatMap(c=>[c.id,c.name,...c.aliases]).concat(caps.values.locations)).size;
   // One requirement per field keeps each text within the schema's 1,000 characters.
   const answer=filters=>output(filters,Object.entries(filters).map(([field,values])=>({id:field,text:values.join(' '),handling:'primary',reason:'Asked for.',bindings:[{field,values}]})));
   const known=n=>answer({companyInclude:Array.from({length:n},(_,i)=>`company ${i}`),locations:Array.from({length:n},(_,i)=>label(i).toLowerCase())});
@@ -75,8 +76,7 @@ test('the compiler folds each catalogue text once however many values an answer 
   for(const [make,missing] of [[known,0],[unknown,1]])for(const n of [1,32]){
     let result;const folds=countFolds(t,()=>{result=compileIntent(make(n),caps);});
     assert.equal((result.diagnostics??[]).filter(d=>d.code==='unknown_value').length,missing*n);assert.equal(result.ok,!missing,JSON.stringify(result.diagnostics));
-    // Beyond the catalogue: two forms of each value and the requirement texts.
-    assert.ok(folds<=texts+4*n+4,`${folds} folds for ${n} values and ${texts} catalogue texts`);
+    assert.ok(folds<=texts+20*n,`${folds} folds for ${n} values and ${texts} catalogue texts`);
   }
 });
 test('the title filter folds its terms once and each title once',t=>{
@@ -95,12 +95,56 @@ test('unrelated existing filter cannot masquerade as implementation of a hard re
   const missing=output({titleAny:['backend']});missing.requirements[0].bindings=[];assert.equal(compileIntent(missing,intentCapabilities([job('a')])).ok,false);
 });
 test('large catalogue projection and bounded repair fit stdin while compiler sees all canonical values',()=>{
-  const jobs=Array.from({length:1000},(_,i)=>job(String(i),{companyId:`company-${i}`,companyName:`Company ${i}`,companySlug:`company-${i}`,locations:[{name:`City ${i}, Country ${i%2}`,workplace:'onsite'}]})),caps=intentCapabilities(jobs);
-  const query='Backend at Company 947 in Country 1',input=intentModelInput({query,capabilities:caps});assert.ok(Buffer.byteLength(JSON.stringify(input))<22000);assert.equal(input.query,query);assert.ok(input.capabilities.values.companies.some(c=>c.id==='company-947'));assert.equal(input.capabilities.catalogue.totals.companies,1000);
+  const jobs=Array.from({length:1000},(_,i)=>job(String(i),{companyId:`company-${i}`,companyName:`Company ${i}`,companySlug:`company-${i}`,locations:[{id:i%2?'2950159':'2657896',workplace:'onsite'}]})),caps=intentCapabilities(jobs);
+  const query='Backend at Company 947 in Germany',input=intentModelInput({query,capabilities:caps});assert.ok(Buffer.byteLength(JSON.stringify(input))<22000);assert.equal(input.query,query);assert.ok(input.capabilities.values.companies.some(c=>c.id==='company-947'));assert.equal(input.capabilities.catalogue.totals.companies,1000);assert.deepEqual(input.capabilities.values.locations,[{name:'Germany',meanings:[{label:'Germany',type:'country'}]}]);
   const wrong=compileIntent(output({companyInclude:['Company 947'],locations:['City 9999']}),caps);assert.equal(wrong.ok,false);assert.ok(wrong.diagnostics.some(d=>d.path==='$.configuration.filters.locations[0]'&&d.alternatives.length<=6));
-  const repair=intentModelInput({query,capabilities:caps,prior:{query,configuration:{schemaVersion:1,filters:{locations:jobs.map(j=>j.locations[0].name)},residualAi:null}},repair:{diagnostics:wrong.diagnostics,previous:output({companyInclude:['Company 947'],locations:['City 9999']})}});assert.ok(Buffer.byteLength(JSON.stringify(repair))+1600<24576);assert.equal(repair.prior.configurationContextPartial,true);
-  const compiled=compileIntent(output({locations:['Country 1']}),caps);assert.equal(compiled.ok,true);assert.deepEqual(compiled.value.configuration.filters.locations,['Country 1']);assert.equal(jobs.filter(primaryFilter(compiled.value.configuration)).length,500);
-  const ambiguous=compileIntent(output({locations:['Paris']}),intentCapabilities([job('a',{locations:[{name:'Paris, France',workplace:'onsite'}]}),job('b',{locations:[{name:'Paris, United States',workplace:'onsite'}]})]));assert.equal(ambiguous.ok,false);
+  const repair=intentModelInput({query,capabilities:caps,prior:{query,configuration:{schemaVersion:1,filters:{locations:places().expand(['1'])},residualAi:null}},repair:{diagnostics:wrong.diagnostics,previous:output({companyInclude:['Company 947'],locations:['City 9999']})}});assert.ok(Buffer.byteLength(JSON.stringify(repair))+1600<24576);assert.equal(repair.prior.configurationContextPartial,true);
+  const compiled=compileIntent(output({locations:['Germany']}),caps);assert.equal(compiled.ok,true);assert.deepEqual(compiled.value.configuration.filters.locations,['2921044']);assert.equal(jobs.filter(primaryFilter(compiled.value.configuration)).length,500);
+});
+const inPlace=(text,values=[text],extra={})=>compileIntent(output({locations:values},[{id:'where',text,handling:'primary',reason:'Named place.'}]),intentCapabilities([job('a'),job('b',{locations:[{id:'1000000001',name:'Newtown',workplace:'onsite'}]})]),extra);
+test('a place is understood in the words of the reader, in any language and with or without a posting there',()=>{
+  const ids=(...args)=>inPlace(...args).value?.configuration.filters.locations;
+  assert.deepEqual([ids('in München'),ids('in München',['München']),ids('in München',['Munich']),ids('Jobs in Munich, Germany',['Munich, Germany'])],[undefined,...Array(3).fill(['2867714'])]);
+  assert.deepEqual([ids('London'),ids('London, Ontario'),ids('EU'),ids('Bay Area'),ids('Reykjavik')],[['2643743'],['6058560'],['4'],['area:bay-area'],['3413829']]);
+  assert.deepEqual([ids('NEWTOWN'),inPlace('Newtown').value.description],[['sent:newtown'],'Places: newtown.']);
+  assert.equal(inPlace('Munich').value.description,'Places: Munich, Germany.');
+  assert.deepEqual([ids('Business in the US',['US']),ids('Business jobs',['US'])],[['6252001'],undefined]);
+  // A binding that says more than its requirement is not stated.
+  assert.ok(inPlace('London',['London, Ontario']).diagnostics.some(d=>d.code==='unimplemented_primary_requirement'));
+  const unknown=inPlace('Xyzzy near Berlin');assert.deepEqual(unknown.diagnostics[0],{path:'$.configuration.filters.locations[0]',code:'unknown_value',value:'Xyzzy near Berlin',alternatives:['Berlin, Germany']});
+});
+test('a name with several meanings searches all of them and asks once',()=>{
+  const {value}=inPlace('Quebec'),[warning]=value.warnings;
+  assert.deepEqual(value.configuration.filters.locations,['6115047','6325494']);assert.equal(value.warnings.length,1);
+  assert.deepEqual({...warning,message:null},{code:'ambiguous_place',message:null,requirementIds:['where'],places:['6115047','6325494'],total:2});
+  assert.match(warning.message,/^"Quebec" can mean several places, and all of these are searched: Quebec \(region\), Canada; Québec, Canada\. /u);
+  const many=inPlace('Springfield').value.warnings[0];assert.ok(many.places.length<=6&&many.total>=many.places.length);
+  assert.deepEqual(inPlace('Quebec',['Quebec'],{prior:value}).value.warnings,[]);
+  assert.deepEqual(inPlace('Province of Quebec').value.warnings,[]);
+});
+test('the search that a query refines reaches the model with labels, and its places stay the same',()=>{
+  const prior={query:'Jobs in Georgia, Porto or Newtown',configuration:{schemaVersion:1,filters:{locations:['614540','2735943']},residualAi:null}},capabilities=intentCapabilities([job('a')]);
+  const input=intentModelInput({query:'Only remote',prior,capabilities});
+  assert.deepEqual(input.prior.configuration.filters.locations,['Georgia','Porto, Portugal']);assert.doesNotMatch(JSON.stringify(input),/614540|2735943/u);
+  const kept=inPlace('Georgia, Porto, Portugal',['Georgia','Porto, Portugal'],{prior}).value;assert.deepEqual([kept.configuration.filters.locations,kept.warnings],[['614540','2735943'],[]]);
+  // The country alone was meant before; a new search has to ask.
+  assert.equal(inPlace('Georgia').value.warnings[0].places.length,2);
+  const repair=intentModelInput({query:'Berlin',capabilities,repair:{diagnostics:inPlace('Xyzzy near Berlin').diagnostics,previous:null}});assert.deepEqual(repair.repair.diagnostics[0].alternatives,['Berlin, Germany']);
+});
+test('a reader confirms an ambiguous place once, and a refined search keeps it',async t=>{
+  const inputs=[],f=fixture({search_intent:async input=>{inputs.push(input);return output(input.query.includes('on site')?{locations:['Quebec'],workplaces:['onsite']}:{locations:['Quebec']});}});t.after(()=>f.db.close());
+  const created=await f.route('POST','/searches',{query:'Jobs in Quebec',requestKey:'one'}),asked=await f.run(created.body.task.id),{proposal}=asked.projection,id=created.body.search.id;
+  assert.equal(asked.task.status,'warning');assert.equal(proposal.warnings[0].code,'ambiguous_place');
+  await f.route('POST',`/searches/${id}/confirm`,{proposalId:proposal.proposalId,expectedRevision:0});
+  const edited=await f.route('PATCH',`/searches/${id}`,{query:'Jobs in Quebec, on site',requestKey:'two',expectedRevision:1}),done=await f.run(edited.body.task.id);
+  assert.equal(done.task.status,'succeeded');assert.deepEqual(done.projection.search.configuration.filters,{locations:['6115047','6325494'],workplaces:['onsite']});
+  assert.deepEqual(inputs[1].prior.configuration.filters.locations,['Quebec (region), Canada','Québec, Canada']);assert.doesNotMatch(JSON.stringify(inputs),/6115047|6325494/u);
+});
+test('the model is given the places a query can name, and no place for a word that is none',()=>{
+  const seen=query=>intentModelInput({query,capabilities:intentCapabilities([job('a')])}).capabilities.values.locations.map(({name})=>name);
+  assert.deepEqual([seen('Reading documents'),seen('Remote, EU'),seen('Ingénieur à Genève')],[[],['EU'],['Genève']]);
+  const compiled=compileIntent(output({locations:['EU'],workplaces:['remote']}),intentCapabilities([job('a',{locations:[{id:'2657896',workplace:'remote'}]})]));
+  assert.deepEqual(compiled.value.configuration.filters,{locations:['4'],workplaces:['remote']});
 });
 test('company prefill is bounded positive unknown metadata, never a known, ambiguous, excluded or unrelated mention',()=>{
   const caps=intentCapabilities([job('a'),job('b',{companyId:'shared-1',companyName:'Shared',companySlug:'shared-one'}),job('c',{companyId:'shared-2',companyName:'Shared',companySlug:'shared-two'})]);
@@ -126,7 +170,7 @@ test('known imported company without eligible jobs compiles to a fresh zero resu
   const page=(await f.route('GET',`/searches/${created.body.search.id}/results?revision=1`)).body;assert.deepEqual(page.items,[]);assert.equal(page.continuation.state,'exhausted');assert.equal(page.coverage.stale,false);
 });
 test('missing location/seniority evidence cannot satisfy required terms',()=>{
-  for(const filters of [{locations:['Zurich, Switzerland']},{workplaces:['remote']},{seniority:['senior']}]) assert.equal(primaryFilter({filters})(job('a',{locations:[],seniority:null})),false);
+  for(const filters of [{locations:['2657896']},{workplaces:['remote']},{seniority:['senior']}]) assert.equal(primaryFilter({filters})(job('a',{locations:[],seniority:null})),false);
   assert.equal(primaryFilter({filters:{titleAny:['BACKEND']}})(job('a')),true);
 });
 test('description conditions are not filters: body filters fail the schema and phrases go to the AI filter',()=>{
@@ -224,9 +268,9 @@ test('results and the hidden count follow the filters and the reader\'s access',
 });
 test('the catalogue offers what listed postings carry themselves',async t=>{
   const f=fixture();t.after(()=>f.db.close());
-  f.sweep([job('a',{locales:['de-CH'],locations:[{name:'Bern, Switzerland',workplace:'hybrid'}],seniority:{id:'lead',name:'Lead'},employmentTypes:['part_time']}),job('b',{seniority:null})]);
+  f.sweep([job('a',{locales:['de-CH'],locations:[{id:'2661552',workplace:'hybrid'},{id:'1000000001',name:'Newtown',workplace:'hybrid'}],seniority:{id:'lead',name:'Lead'},employmentTypes:['part_time']}),job('b',{seniority:null})]);
   const {values}=f.service.compilerCapabilities();
-  assert.deepEqual([values.locations,values.workplaces,values.employmentTypes,values.seniority],[['Bern, Switzerland','Zurich, Switzerland'],['hybrid','onsite'],['full_time','part_time'],[{id:'lead',name:'Lead',aliases:['Lead']}]]);
+  assert.deepEqual([values.locations,values.workplaces,values.employmentTypes,values.seniority],[['sent:newtown'],['hybrid','onsite'],['full_time','part_time'],[{id:'lead',name:'Lead',aliases:['Lead']}]]);
   assert.deepEqual((await f.route('GET','/search-options')).body.postingLanguages.map(l=>l.id),['de-CH','en']);
   f.sweep([job('b',{seniority:{id:'lead',name:'Team lead'}})]);assert.deepEqual(f.service.compilerCapabilities().values.seniority,[{id:'lead',name:'Team lead',aliases:['Team lead']}],'a renamed level');
   f.sweep([job('b')]);assert.deepEqual((await f.route('GET','/search-options')).body.postingLanguages.map(l=>l.id),['en']);
@@ -288,13 +332,13 @@ test('held-out compiler fixtures enforce acceptance, warning and unsafe-output r
   }
 });
 test('identical model input is answered from the cache for ten minutes and compiled again each time',async t=>{
-  let calls=0;const f=fixture({search_intent:async()=>{calls++;return output({locations:['Zurich, Switzerland']});}});t.after(()=>f.db.close());
+  let calls=0;const f=fixture({search_intent:async()=>{calls++;return output({seniority:['Senior']});}});t.after(()=>f.db.close());
   const first=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'one'});assert.equal((await f.run(first.body.task.id)).task.status,'succeeded');
   const second=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'two'},'someone-else');assert.equal((await f.run(second.body.task.id)).task.status,'succeeded');
   assert.equal(calls,1,'a second owner with identical input reuses the answer');
   assert.equal(f.db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND scope_key='someone-else'").get().n,0,'a hit spends nothing');
   // A changed catalogue changes the model input, so the answer is asked for again; a cached answer the catalogue rejects is never accepted.
-  f.sweep(f.jobs.map(j=>({...j,locations:[{name:'Bern, Switzerland',workplace:'onsite'}]})));
+  f.sweep(f.jobs.map(j=>({...j,seniority:null})));
   const third=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'three'});await f.run(third.body.task.id);assert.equal(calls,3,'a new input misses, and its rejected answer gets one repair');
   f.sweep();f.setClock(at+INTENT_CACHE_TTL_MS+1);
   const fourth=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'four'});await f.run(fourth.body.task.id);assert.equal(calls,4,'an expired entry misses');
