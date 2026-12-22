@@ -221,7 +221,7 @@ async function verifyFeedArrival(page, { opening, search, sourceUrl, baselineGen
 test.use({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 1100 } });
 let runtime, initial, clock;
 const DAY = 86400000;
-test.beforeEach(async () => { initial = Date.now(); clock = initial; runtime = await startVisitorRuntime({ now: () => clock }); });
+test.beforeEach(async () => { initial = Date.now(); clock = initial; runtime = await startVisitorRuntime({ now: () => clock, plusOpenedAt: '2026-01-01T00:00:00Z' }); });
 test.afterEach(async () => { await runtime?.close(); });
 
 function job(id, firstObserved, changes = {}) {

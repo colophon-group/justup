@@ -9,7 +9,7 @@ import { createTasks } from './tasks.mjs';
 import { createAccessReader } from './entitlements.mjs';
 import { createFeed } from './feed.mjs';
 import { openStore } from './store.mjs';
-import { FREE_WEEK_CONFIG, endFreeWeek } from './sign-in-test-helper.mjs';
+import { FREE_WEEK_CONFIG, endFreeWeek, openPlus } from './sign-in-test-helper.mjs';
 
 const START = Date.UTC(2026, 9, 31, 12);
 const DAY = 86_400_000;
@@ -18,7 +18,7 @@ const DAY = 86_400_000;
 function fixture(t, options = {}) {
   const db = new DatabaseSync(':memory:');
   let at = START,records;
-  const auth = createAuth({ db, now: () => at, config: FREE_WEEK_CONFIG,
+  openPlus(db); const auth = createAuth({ db, now: () => at, config: FREE_WEEK_CONFIG,
     billingEventVerifier: options.billingEventVerifier ?? (async (event) => event),
     onAccessTransition:data=>records?.observe(data),deleteAccountData:id=>records?.deleteAccountData(id) });
   if(options.measurement)records=createProductRecords({db,tasks:createTasks({db,now:()=>at}),now:()=>at,ownerAuthority:id=>{const access=auth.accessForAccount(id);return access?{account:{id},access}:null;}});
@@ -253,7 +253,7 @@ test('grants survive restore and a failed deletion, and erasure removes them', a
 
 test('a read-only lookup without entitlement tables grants no access', t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  db.exec("CREATE TABLE auth_accounts (id TEXT PRIMARY KEY) STRICT; INSERT INTO auth_accounts VALUES ('reader')");
+  db.exec("CREATE TABLE auth_accounts (id TEXT PRIMARY KEY) STRICT; INSERT INTO auth_accounts VALUES ('reader')"); openPlus(db);
   const read = createAccessReader({ db, now: () => START });
   assert.equal(read('reader').fullAccess, false);
   assert.equal(read('missing'), null);
@@ -261,7 +261,7 @@ test('a read-only lookup without entitlement tables grants no access', t => {
 
 test('without a billing adapter no event grants access', async t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const auth = createAuth({ db, config: FREE_WEEK_CONFIG, now: () => START });
+  openPlus(db); const auth = createAuth({ db, config: FREE_WEEK_CONFIG, now: () => START });
   const { account, token } = auth.signIn({ email: 'tester@example.test' }); endFreeWeek(db, account.id);
   await assert.rejects(auth.applyBillingEvent({ accountId: account.id }), { code: 'billing_unavailable', status: 503 });
   assert.equal(auth.session(token).access.fullAccess, false);
@@ -278,7 +278,7 @@ test('the same feed shows fresh jobs during the free week and withholds them aft
       bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false } });
   store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at),
     jobs: [job('fresh', 1), job('older', 3)], observations: [] });
-  const auth = createAuth({ db: store.db, config: FREE_WEEK_CONFIG, now: () => at });
+  openPlus(store.db); const auth = createAuth({ db: store.db, config: FREE_WEEK_CONFIG, now: () => at });
   const feed = createFeed({ db: store.db, now: () => at, cursorSecret: 'x'.repeat(32) });
   const { account, token } = auth.signIn({ email: 'tester@example.test' });
   assert.deepEqual(feed.list({ viewer: auth.session(token) }).items.map((row) => row.id), ['fresh', 'older']);

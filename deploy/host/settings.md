@@ -33,6 +33,8 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The customer portal configuration (`bpc_…`). |
 | `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET` | api.env | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The signing secret of the webhook endpoint (`whsec_…`). |
 | `JUSTUP_STRIPE_TEST_API_KEY` | runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The restricted Stripe key (`rk_test_…`). |
+| `JUSTUP_PLUS_ON_SALE` | api.env | No: false |  | Whether Plus can be bought. Needs billing and `JUSTUP_PLUS_OPENED_AT`. Subscribers keep everything when it is `false` ([states](../../docs/account-billing.md#open-and-close-the-sale)). |
+| `JUSTUP_PLUS_OPENED_AT` | api.env | No: none |  | When Plus first went or goes on sale, as `2027-01-15T08:00:00Z`. It can be moved or removed until it has passed with Plus on sale; then the date stored in the database decides. |
 | `JUSTUP_CLAUDE_ENABLED` | runner.json | Yes |  | Whether Claude reads searches. Without it search is closed. |
 | `JUSTUP_COMPANY_RESEARCH_ENABLED` | runner.json | Yes |  | Whether Claude Code looks up requested companies. |
 | `JUSTUP_HIRING_WIRE_ENABLED` | runner.json | Yes |  | Whether the weekly Hiring Wire is written. |

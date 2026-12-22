@@ -204,3 +204,10 @@ test('no route starts a free week',async t=>{
   const s=await setup(t),login=await s.login(),headers={Origin:ORIGIN,'X-CSRF-Token':login.body.csrfToken,Cookie:login.cookie,'Content-Type':'application/json'};
   const result=await s.request('/access/activate',{method:'POST',headers,body:'{}'});assert.equal(result.res.status,404);assert.equal(result.body.error.code,'not_found');
 });
+
+test('the session says whether Plus is on sale, to visitors and accounts alike',async t=>{
+  for(const plusOnSale of [undefined,false,true]){
+    const s=await setup(t,{config:{plusOnSale}});assert.equal(s.guest.body.plusOnSale,plusOnSale===true);
+    assert.equal((await s.login()).body.plusOnSale,plusOnSale===true);
+  }
+});
