@@ -151,7 +151,7 @@ test('a failed restored task can be retried explicitly without repeatedly pollin
   expect(calls.filter(call => call.key === 'PATCH /visitor/searches/search-1')).toHaveLength(1);
 });
 
-test('hidden refresh preserves loaded rows and pagination, pauses for dialogs and stops at its retry budget', async ({ page }) => {
+test('hidden refresh preserves loaded rows and pagination, pauses for dialogs and stops after 30 checks without a change', async ({ page }) => {
   await freezeClock(page); let reads = 0, release;
   const held = new Promise(resolve => { release = resolve; });
   const title = count => count === 1 ? 'At least 1 recent match hidden' : `At least ${count} recent matches hidden`;
@@ -160,7 +160,7 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
     'GET /visitor/searches/search-1/results': async () => {
       const read = ++reads;
       if (read === 3) await held;
-      return { ...completed([visibleJob(read === 1 ? 1 : 2)]), hiddenMatches: { status: 'lower_bound', count: read - 1 } };
+      return { ...completed([visibleJob(read === 1 ? 1 : 2)]), hiddenMatches: { status: 'lower_bound', count: Math.min(read - 1, 4) } };
     },
   });
   try {
@@ -170,7 +170,7 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
     expect(reads).toBe(1); await page.keyboard.press('Escape');
     await page.locator('#posting-languages').click(); await expect(page.locator('#posting-language-dialog')).toBeVisible();
     await page.clock.runFor(10_000); expect(reads).toBe(1); await page.keyboard.press('Escape');
-    for (let count = 2; count <= 31; count++) {
+    for (let count = 2; count <= 5; count++) {
       const response = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
       await page.clock.runFor(2000); await expect.poll(() => reads).toBe(count);
       if (count === 3) {
@@ -185,19 +185,38 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
       // including its in-flight cleanup, before advancing the next timer tick.
       await expect(page.locator('#hidden-matches-title')).toHaveText(title(count - 1));
     }
-    await page.clock.runFor(10_000); expect(reads).toBe(31);
+    // The fifth read brought the last change; 30 more follow. A tick during a read in flight is skipped.
+    await expect.poll(async () => { await page.clock.runFor(2000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(35);
+    await page.waitForTimeout(200); await page.clock.runFor(10_000); expect(reads).toBe(35);
     await expect(page.locator('[data-job="job-2"]')).toHaveCount(0);
     expect(await page.locator('[data-job="job-1"]').evaluate(row => window.originalHiddenRow === row)).toBe(true);
     await page.locator('#query').fill('Exact unsent text  '); await expect(page.locator('#query')).toHaveValue('Exact unsent text  ');
     expect(calls.filter(call => /^(POST|PATCH) \/visitor\/searches/.test(call.key))).toHaveLength(0);
     const refresh = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
     await page.locator('#refresh-results').click(); await (await refresh).finished();
-    await page.clock.runFor(120); await expect(page.locator('#hidden-matches-title')).toHaveText(title(31));
-    await expect(page.locator('#refresh-results')).toBeEnabled(); expect(reads).toBe(32);
+    await page.clock.runFor(120); await expect(page.locator('#hidden-matches-title')).toHaveText(title(4));
+    await expect(page.locator('#refresh-results')).toBeEnabled(); expect(reads).toBe(36);
     const resumed = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
     await page.clock.runFor(2000); await (await resumed).finished();
-    await expect(page.locator('#hidden-matches-title')).toHaveText(title(32)); expect(reads).toBe(33);
+    await expect(page.locator('#hidden-matches-title')).toHaveText(title(4)); expect(reads).toBe(37);
   } finally { release(); }
+});
+
+test('the page says that hidden matches are being checked only while it keeps asking', async ({ page }) => {
+  await freezeClock(page); let reads = 0, state = 'open';
+  await mockApi(page, {
+    'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': () => { reads++; return { ...completed([visibleJob(1)]), hiddenMatches: { status: 'pending', count: null },
+      continuation: state === 'open' ? { state: 'paused', cursor: 'page-2', retryAfterMs: 60_000 } : { state: 'exhausted', cursor: null, retryAfterMs: null } }; },
+  });
+  const notice = page.locator('#hidden-matches-status'), resting = 'No recent hidden matches confirmed yet.', checking = 'Checking recent hidden matches…';
+  // Hidden postings wait until the visible ones are checked.
+  await page.goto('/'); await expect(notice).toHaveText(resting); await page.clock.runFor(10_000); expect(reads).toBe(1);
+  state = 'exhausted'; await page.reload(); await expect(notice).toHaveText(checking);
+  await expect.poll(async () => { await page.clock.runFor(2000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(32);
+  await expect.poll(async () => { await page.clock.runFor(2000); return notice.textContent(); }, { timeout: 10_000, intervals: [100] }).toBe(resting);
+  await page.clock.runFor(10_000); expect(reads).toBe(32);
+  await page.locator('#refresh-results').click(); await page.clock.runFor(120); await expect(notice).toHaveText(checking);
 });
 
 test('a failed hidden metadata read keeps rows, reports unavailable and waits for explicit recovery', async ({ page }) => {
@@ -269,6 +288,70 @@ test('keyboard opening the language picker stages an in-flight hidden reply unti
     await expect(page.locator('#hidden-matches-status')).toHaveCount(0);
     await expect(page.locator('[data-job="job-1"]')).toBeVisible(); expect(reads).toBe(2);
   } finally { release(); }
+});
+
+test('a page that pauses with its own cursor keeps the rows and resumes from the same place', async ({ page }) => {
+  let paused = true; const cursors = [];
+  await mockApi(page, {
+    'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': call => {
+      const cursor = call.url.searchParams.get('cursor'); cursors.push(cursor);
+      const hiddenMatches = { status: 'exact', count: 0 };
+      if (!cursor) return { ...completed(Array.from({ length: 12 }, (_, index) => visibleJob(index + 1))), hiddenMatches, continuation: { state: 'open', cursor: 'page-2', retryAfterMs: null } };
+      if (paused) return { ...completed([]), hiddenMatches, continuation: { state: 'paused', cursor: 'page-2', retryAfterMs: 5000 } };
+      return { ...completed([visibleJob(13)]), hiddenMatches };
+    },
+  });
+  await page.goto('/'); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect(page.locator('#feed-status')).toContainText('Search paused. There may be more matches.');
+  await expect(page.locator('[data-job]')).toHaveCount(12);
+  paused = false; await page.locator('#resume-results').click();
+  await expect(page.locator('[data-job="job-13"]')).toBeVisible(); await expect(page.locator('[data-job]')).toHaveCount(13);
+  expect(cursors).toEqual([null, 'page-2', 'page-2']);
+});
+
+test('known matches stay on the page while newer positions are unchecked, and the line says how checking goes on', async ({ page }) => {
+  let ai = { status: 'matching', newerUnchecked: true }, state = 'pending';
+  await mockApi(page, {
+    'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': () => ({ ...completed([visibleJob(1), visibleJob(2)]), ai, hiddenMatches: { status: 'lower_bound', count: 3 },
+      continuation: { state, cursor: state === 'exhausted' ? null : 'page-2', retryAfterMs: state === 'exhausted' ? null : 60_000 } }),
+  });
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(2);
+  await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are still being checked.');
+  await expect(page.locator('#hidden-matches-title')).toHaveText('At least 3 recent matches hidden');
+  ai = { status: 'waiting', newerUnchecked: true }; await page.reload();
+  await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are not all checked yet.');
+  ai = { status: 'budget_exhausted', newerUnchecked: true }; state = 'paused'; await page.reload();
+  await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow.');
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('#feed-status')).toContainText('Not every position is checked yet. Checking continues tomorrow.');
+  await expect(page.locator('#feed-status')).not.toContainText('No older matches');
+  ai = { status: 'complete', newerUnchecked: false }; state = 'exhausted'; await page.reload();
+  await expect(page.locator('[data-job]')).toHaveCount(2); await expect(page.locator('#newer-unchecked')).toHaveCount(0);
+});
+
+test('the footer keeps saying that the limit is used up while the page asks again', async ({ page }) => {
+  let reads = 0, release; const held = new Promise(resolve => { release = resolve; });
+  await mockApi(page, {
+    'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': async () => {
+      if (++reads === 3) await held;
+      return { ...completed([visibleJob(1)]), ai: { status: 'budget_exhausted', newerUnchecked: true }, hiddenMatches: { status: 'lower_bound', count: 3 },
+        continuation: { state: reads === 1 ? 'pending' : 'paused', cursor: 'page-2', retryAfterMs: reads === 1 ? 300 : 60_000 } };
+    },
+  });
+  await page.addInitScript(() => {
+    window.footerTexts = [];
+    new MutationObserver(() => { const text = document.querySelector('#feed-status')?.textContent; if (text && window.footerTexts.at(-1) !== text) window.footerTexts.push(text); })
+      .observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  const footer = page.locator('#feed-status'), said = 'Not every position is checked yet. Checking continues tomorrow.';
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect.poll(() => reads).toBe(2); await expect(footer).toContainText(said);
+  await page.locator('#resume-results').click(); await expect.poll(() => reads).toBe(3); await expect(footer).toContainText(said);
+  release(); await expect(footer).toContainText(said);
+  const texts = await page.evaluate(() => window.footerTexts), first = texts.findIndex(text => text.includes(said));
+  expect(first).toBeGreaterThanOrEqual(0); expect(texts.slice(first).filter(text => !text.includes(said))).toEqual([]);
 });
 
 test('same-owner resume keeps interrupted hidden reads metadata-only and within the original budget after multiple pages', async ({ page }) => {

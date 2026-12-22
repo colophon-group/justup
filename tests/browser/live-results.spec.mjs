@@ -468,6 +468,16 @@ test('more arrivals than one snapshot holds are all reachable without a reload',
   await reveal(page, arrivals.length + fixture.jobs.length);
   for (const arrival of arrivals) await expect(page.locator(`[data-job="${arrival.id}"]`)).toHaveCount(1);
 });
+test('a match accepted above a reader below the snapshot comes by paging once checks stop, and is not New', async ({ page }) => {
+  const known = fixture.jobs.filter(item => item.id !== 'job-4'); fixture.setJobs(known, 'matching');
+  await page.goto(fixture.origin); await expect(page.locator('[data-job="job-1"]')).toBeVisible(); await expect.poll(() => fixture.streams.length).toBe(1);
+  fixture.snapshot({ items: known.slice(0, 2), reason: 'initial' }); await reveal(page, 14);
+  fixture.checkJobs(fixture.jobs, 'matching'); fixture.snapshot({ items: known.slice(0, 2) });
+  await page.waitForTimeout(500); await expect(page.locator('[data-job="job-4"]')).toHaveCount(0);
+  fixture.checkJobs(fixture.jobs, 'complete'); fixture.snapshot({ items: known.slice(0, 2) });
+  await reveal(page, fixture.jobs.length); await expect(page.locator('[data-job="job-4"]')).toHaveCount(1);
+  await expect(page.locator('.is-new')).toHaveCount(0);
+});
 test('a manual check shows new rows after the stream was lost', async ({ page }) => {
   await open(page); fixture.rejectStreams(403); fixture.disconnect();
   await expect(page.locator('#live-status')).toContainText('Live results paused.');
@@ -589,4 +599,27 @@ test('a page without a free place keeps asking once a minute and turns live by i
   await expect.poll(async () => { await page.clock.runFor(10_000); return fixture.streams.length; }, { timeout: 30_000, intervals: [100] }).toBe(1);
   fixture.snapshot({ reason: 'initial' }); await page.clock.runFor(1000);
   await expect(page.locator('#live-status')).toContainText('Live results connected.');
+});
+test('a connected stream leaves the page asking for the hidden count until the first hidden posting is checked', async ({ page }) => {
+  await page.clock.install(); fixture.setSession(session({ access: { kind: 'expired', fullAccess: false, billingEnabled: false }, capabilities: { ...session().capabilities, sse: true } }));
+  fixture.setJobs(fixture.jobs.slice(0, 2)); fixture.setHidden({ status: 'pending', count: null }); await open(page);
+  const reads = () => fixture.calls.filter(call => call.path.endsWith('/results')).length, notice = page.locator('#hidden-matches-status');
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const before = reads(); await expect.poll(async () => { await page.clock.runFor(2000); return reads(); }, { timeout: 20_000, intervals: [100] }).toBeGreaterThanOrEqual(before + 3);
+  await expect(page.locator('#live-status')).toContainText('Live results connected.'); await expect(notice).toHaveText('Checking recent hidden matches…');
+  // A verdict without a match: the page reads the changed count at most once more and leaves the rest to the stream.
+  fixture.setHidden({ status: 'lower_bound', count: 0 });
+  await expect.poll(async () => { await page.clock.runFor(2000); return notice.textContent(); }, { timeout: 20_000, intervals: [100] }).toBe('No recent hidden matches confirmed yet.');
+  const answered = reads(); for (let tick = 0; tick < 5; tick++) { await page.clock.runFor(2000); await page.waitForTimeout(100); }
+  expect(reads()).toBeLessThanOrEqual(answered + 1); await expect(page.locator('#live-status')).toContainText('Live results connected.');
+});
+test('refusals for a full service do not use up the retries after lost connections', async ({ page }) => {
+  await page.clock.install(); fixture.rejectStreams(429, 6); await page.goto(fixture.origin);
+  await expect(page.locator('[data-job="job-1"]')).toBeVisible();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const attempts = () => fixture.calls.filter(call => call.path.endsWith('/workspace/events')).length;
+  await expect.poll(async () => { await page.clock.runFor(500); return attempts(); }, { timeout: 30_000, intervals: [50] }).toBe(6);
+  fixture.rejectStreams(503, 4);
+  await expect.poll(async () => { await page.clock.runFor(1000); return fixture.streams.length; }, { timeout: 30_000, intervals: [100] }).toBe(1);
+  expect(attempts()).toBe(11);
 });

@@ -80,14 +80,14 @@ export function canonicalCondition(value) {
   return value.normalize('NFC').replace(/\r\n?/gu, '\n').trim();
 }
 
-// Whether a posting can be judged at all, before its description is read.
-export function listingEligible(job) {
+// Whether a posting can be judged. The import's own limits keep every stored ID, title and company name inside these.
+// `bodyText` is the visible text of the description. Under 200 characters it says too little to judge.
+export function evidenceEligible(job) {
   return typeof job?.id === 'string' && job.id.length > 0 && job.id.length <= 128
     && typeof job.title === 'string' && Buffer.byteLength(job.title) <= 4000
-    && typeof job.companyName === 'string' && Buffer.byteLength(job.companyName) <= 2000;
+    && typeof job.companyName === 'string' && Buffer.byteLength(job.companyName) <= 2000
+    && typeof job.bodyText === 'string' && [...job.bodyText].length >= 200;
 }
-// `bodyText` is the visible text of the description. Under 200 characters it says too little to judge.
-export const evidenceEligible = (job) => listingEligible(job) && typeof job.bodyText === 'string' && [...job.bodyText].length >= 200;
 
 /** The version of a posting a verdict belongs to: a hash of its ID, title and company name. Its description is
  * read only for the check, so a change of the text alone is not seen until the verdict expires. */
