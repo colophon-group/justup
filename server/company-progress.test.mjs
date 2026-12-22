@@ -13,6 +13,7 @@ import {createFeed} from './feed.mjs';
 import {createTasks} from './tasks.mjs';
 import {createEntitlements,createAccessReader} from './entitlements.mjs';
 import {createCompanyService} from './companies.mjs';
+import {listRequestedCompany} from './company-test-fixtures.mjs';
 import {createReadingPreferencesService} from './reading-preferences.mjs';
 import {createCompanyProgress} from './company-progress.mjs';
 import {readMonitoringApproval} from './company-monitoring.mjs';
@@ -29,8 +30,8 @@ function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   const feed=createFeed({db,now:()=>clock}),tasks=createTasks({db,now:()=>clock}),reading=createReadingPreferencesService({db,feed,ownerAuthority:authority,now:()=>clock});
   const companies=createCompanyService({db,feed,tasks,ownerAuthority:authority,readingPreferences:reading,now:()=>clock,recordDeletion:()=>{},model:{resolveCompany(){assert.fail('Published-company priority never invokes a model.');}}});
   const progress=createCompanyProgress({db,now:()=>clock,canonicalCompanyId:feed.canonicalCompanyId,accessForAccount:access});
-  const id=feed.publishCompany({name:'Shared Company',domain:'shared.example.org',websiteUrl:'https://shared.example.org/',evidenceUrls:['https://shared.example.org/about']});
-  const otherId=feed.publishCompany({name:'Other Company',domain:'other.example.org',websiteUrl:'https://other.example.org/',evidenceUrls:['https://other.example.org/about']});
+  const id=listRequestedCompany({db,feed},{name:'Shared Company',domain:'shared.example.org',websiteUrl:'https://shared.example.org/',evidenceUrls:['https://shared.example.org/about']});
+  const otherId=listRequestedCompany({db,feed},{name:'Other Company',domain:'other.example.org',websiteUrl:'https://other.example.org/',evidenceUrls:['https://other.example.org/about']});
   const ctx=(method,path,body,owner='alice',extra={})=>({method,path,url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:{account:{id:owner},access:{fullAccess:false,premium:true}},interfaceLocale:'fr',...extra});
   const priority=(key='priority',owner='alice',companyId=id)=>companies.route(ctx('POST',`/account/companies/${companyId}/priority`,{requestKey:key},owner));
   function paid(owner,until=clock+60_000) {db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'cancelled','monthly',?,0) ON CONFLICT(subscription_hash) DO UPDATE SET paid_through_at=excluded.paid_through_at").run(`subscription-${owner}`,owner,until);}
