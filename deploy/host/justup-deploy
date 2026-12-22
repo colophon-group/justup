@@ -519,6 +519,8 @@ class Host:
                 return (error.stdout or "unknown").strip()
 
         return {"current": describe(self.link("current")), "previous": describe(self.link("previous")),
+                # True while `current` has not proved healthy: during an activation, or after one that was cut off.
+                "activating": self.activating(),
                 "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0])},
                 "rootFreeBytes": self.free(self.root), "volumeFreeBytes": self.free(self.volume)}
 
