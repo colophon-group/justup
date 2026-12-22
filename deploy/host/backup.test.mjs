@@ -19,15 +19,16 @@ function host(t) {
   const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-backup-test-'))), state = join(volume, 'state'), backups = join(volume, 'backups');
   mkdirSync(state); mkdirSync(backups);
   const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE));
+  // The journal reads the clock as soon as it opens, so it joins last.
   const self = {
     volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, free: 2 ** 40,
-    journal: openDeletionJournal({ db: store.db, path: journalPath, now: () => self.now }),
     remove: id => transaction(store.db, () => self.journal.record('account', id)),
     run: () => backUp({ volume, now: self.now, free: () => self.free,
       seal: async (directory, names, output) => writeFileSync(output, JSON.stringify(Object.fromEntries(names.map(name => [name, createHash('sha256').update(readFileSync(join(directory, name))).digest('hex')])))),
       put: async (key, file) => { if (self.offline) throw new Error('offline'); self.bucket.set(key, JSON.parse(readFileSync(file, 'utf8'))); } }),
     sets: () => readdirSync(backups).filter(name => name.endsWith('Z')).sort(),
   };
+  self.journal = openDeletionJournal({ db: store.db, path: journalPath, now: () => self.now });
   t.after(() => { store.close(); rmSync(volume, { recursive: true, force: true }); });
   return self;
 }
