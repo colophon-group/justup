@@ -16,7 +16,7 @@ test('a real first visitor search accepts its owned task and displays real impor
   const boot = runtime.calls.find(call => call.path === '/api/v1/session').session;
   expect(boot.visitor).toBeNull(); expect(boot.capabilities.visitorSearch).toBe(true);
   const version = await (await page.request.get(runtime.origin + '/api/v1/version')).json();
-  expect(version.sourceCommit).toBe(runtime.sourceCommit); expect(version.schemaVersion).toBe(2);
+  expect(version.sourceCommit).toBe(runtime.sourceCommit); expect(version.schemaVersion).toBe(3);
   await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
   await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toBeVisible();
   await expect(page.locator('[data-job="assembled-engineer"]')).toBeVisible();

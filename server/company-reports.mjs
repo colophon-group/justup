@@ -3,6 +3,7 @@
 import { DAY_MS, problem } from './store.mjs';
 import { compileWireSnapshot, digest } from './hiring-wire-facts.mjs';
 import { postingCountryCode } from './geonames-country-codes.mjs';
+import { occupationDomain } from './occupation-domains.mjs';
 
 const iso = value => new Date(value).toISOString();
 const WEEK = 7 * DAY_MS;
@@ -10,7 +11,7 @@ const METHODOLOGY = Object.freeze({
   version: 'company-hiring-report-v1',
   activity: 'Distinct newly observed listings on the recorded career-page scopes. Missing or interrupted coverage is unknown; listing activity does not measure hires or headcount.',
   monitoring: 'Earliest tracked-since evidence among the scopes in this historical snapshot; this does not establish uninterrupted company-wide monitoring.',
-  roles: 'Source occupation labels among currently eligible public sample listings; unlabelled listings remain unknown.',
+  roles: 'Jobseek occupation domains of the source occupation labels among currently eligible public sample listings; listings without a known occupation remain unknown.',
   salaries: 'Reported numeric salary bounds among currently eligible public sample listings, grouped by currency and period without conversion or annualization. Crossed aggregate bounds remain unknown. These are listing values, not employee pay.',
   experience: 'Reported experience bounds in years among currently eligible public sample listings. Missing or inconsistent bounds remain unknown.',
   workplace: 'Reported workplace labels among currently eligible public sample listings. Count a mode once per listing, and allow multiple modes per listing.',
@@ -41,11 +42,12 @@ function roles(jobs) {
   const found = new Map();
   let labelledSampleSize = 0;
   for (const job of jobs) {
-    if (!job.occupation?.id || !job.occupation.name) continue;
+    const domain = occupationDomain(job.occupation?.id);
+    if (!domain) continue;
     labelledSampleSize++;
-    const previous = found.get(job.occupation.id);
+    const previous = found.get(domain.id);
     if (previous) previous.count++;
-    else found.set(job.occupation.id, { ...job.occupation, count: 1 });
+    else found.set(domain.id, { ...domain, count: 1 });
   }
   return { sampleSize: jobs.length, labelledSampleSize, unknownSampleSize: jobs.length - labelledSampleSize,
     items: [...found.values()].sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)) };
@@ -139,7 +141,7 @@ function point(snapshot, scopes, start, end) {
 }
 
 export function createCompanyReports({ db, feed, now = Date.now } = {}) {
-  if (!db || !feed?.eligibleJobs || !feed?.company || typeof now !== 'function') throw new TypeError('Invalid company report configuration.');
+  if (!db || !feed?.companyJobs || !feed?.company || typeof now !== 'function') throw new TypeError('Invalid company report configuration.');
   function history(companyId, at) {
     const unavailable = { monitoringSince: null, provenance: null, freshness: 'unavailable',
       sourceChecks: { state: 'unavailable', items: [] },
@@ -175,12 +177,12 @@ export function createCompanyReports({ db, feed, now = Date.now } = {}) {
   }
   function report(id) {
     const company = feed.company(id), at = now();
-    const coverage = feed.coverage(), jobs = feed.eligibleJobs().filter(job => job.companyId === company.id), recorded = history(company.id, at);
-    const observations = jobs.map(job => Date.parse(job.verifiedAt));
+    const coverage = feed.coverage(), jobs = feed.companyJobs(company.id), recorded = history(company.id, at);
+    // Every eligible job was returned by the last successful sweep.
+    const sweep = jobs.length ? feed.ingestStatus().lastSuccess : null;
     return { companyId: company.id, asOf: iso(at),
       provenance: { source: 'jobseek_public', importVerifiedAt: coverage.verifiedAt, importGeneration: feed.generation(),
-        sampleObservedFrom: observations.length ? iso(Math.min(...observations)) : null,
-        sampleObservedThrough: observations.length ? iso(Math.max(...observations)) : null, history: recorded.provenance },
+        sampleObservedFrom: sweep?.startedAt ?? null, sampleObservedThrough: sweep?.finishedAt ?? null, history: recorded.provenance },
       scope: { kind: 'eligible_public_listing_sample', firstObservedFrom: iso(at - 14 * DAY_MS), firstObservedThrough: iso(at - 2 * DAY_MS), completeCompanyCoverage: false },
       freshness: { listings: coverage.stale ? 'unavailable' : 'fresh', history: recorded.freshness },
       monitoringSince: recorded.monitoringSince, sourceChecks: recorded.sourceChecks, hiringHistory: recorded.hiringHistory,
