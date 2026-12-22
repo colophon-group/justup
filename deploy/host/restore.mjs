@@ -33,6 +33,7 @@ export const soldIn = path => reading(path, db => ['justup_billing_accounts WHER
 // Somebody has begun to buy, so Plus has opened.
 const openedIn = path => reading(path, db => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get()
   && db.prepare('SELECT 1 FROM justup_billing_accounts LIMIT 1').get()));
+const openedNow = path => { try { return openedIn(path); } catch { return false; } };
 
 // Asked before anything stops, on a host without a Stripe key: 'found', 'none', or 'unknown' when the present database is
 // not the later state of the backup or cannot be read, so that nothing shows who paid after the backup.
@@ -57,12 +58,13 @@ export async function restore({ state, live, work, name, publicKey, plusOpenedAt
   if (!manifest.copied[PACKED]) refuse('set_without_database');
   await unpack(set);
   const database = join(set, DATABASE), wanted = journalIdentity(database);
+  const present = presentIdentity(join(state, DATABASE));
 
-  if (plusOpenedAt === null && openedIn(database)) refuse('plus_has_opened');
+  // A backup from before the opening does not know it, but the present database may.
+  if (plusOpenedAt === null && (openedIn(database) || present !== null && present === wanted && openedNow(join(state, DATABASE)))) refuse('plus_has_opened');
 
   // The present database may know a deletion that a journal lacks, also the live one when somebody put an older copy there. The
   // restore would bring that record back. A present database that cannot be read says nothing about the journal.
-  const present = presentIdentity(join(state, DATABASE));
   const lacksKnown = path => {
     if (present !== wanted) return false;
     try { return reading(join(state, DATABASE), db => lacksNotedDeletion({ db, path })); } catch { return false; }
