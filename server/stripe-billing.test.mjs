@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import {createHash,createHmac} from 'node:crypto';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {createApplication} from './main.mjs';
+import {dirname,join} from 'node:path';
+import {createApplication,prepareRestoredDatabase} from './main.mjs';
+import {deletionJournalPath} from './deletion-journal.mjs';
 import {createAuth} from './auth.mjs';
 import {createRunner} from './runner.mjs';
 import {createBillingRunnerHooks} from './runner-adapter.mjs';
@@ -490,6 +491,33 @@ async function durableFixture(t,options={}){
   const f=await fixture(t,{...options,storage:{...options.storage,dbPath:join(directory,'billing.sqlite')}});t.after(()=>rmSync(directory,{recursive:true,force:true}));
   return f;
 }
+
+for(const outcome of ['active','canceled'])test(`a restored paid subscription waits for Stripe and follows it when ${outcome}`,async t=>{
+  const f=await durableFixture(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');
+  f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();
+  const access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;assert.equal(access(),'paid');
+  f.app.store.db.prepare('VACUUM INTO ?').run(restored);f.state.subscription.status=outcome;
+  assert.equal((await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).subscriptionsPaused,1);
+  f.config.dbPath=restored;await f.reopen();assert.equal(access(),'pending');
+  f.api.cleanup();f.api.cleanup();const waiting=()=>f.app.store.db.prepare("SELECT count(*) n FROM justup_billing_operations WHERE request_key LIKE 'restored:%'").get().n;assert.equal(waiting(),1);
+  assert.equal((await f.work()).result.status,'succeeded');assert.equal(access(),outcome==='active'?'paid':'expired');
+  f.api.cleanup();assert.equal(waiting(),0);assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM justup_billing_restored').get().n,0);
+});
+
+test('restored subscriptions enter the queue in bounded batches and closing accounts are left alone',async t=>{
+  const f=await fixture(t),db=f.app.store.db;
+  for(let index=0;index<40;index++){
+    const id=`restored-${String(index).padStart(2,'0')}`;db.prepare('INSERT INTO auth_accounts(id,username,password_salt,password_hash,created_at) VALUES(?,?,?,?,?)').run(id,id,Buffer.alloc(16),Buffer.alloc(32),f.now());
+    db.prepare('INSERT INTO justup_billing_accounts(account_id,billing_reference,customer_id,subscription_id,locale,policy_key,closing_revision) VALUES(?,?,?,?,?,?,?)').run(id,id,`cus_${index}`,`sub_${index}`,'en','policy before the restore',index===0?1:0);
+    db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,?,'weekly',?,0)").run(id,id,index===1?'ended':'active',f.now()+1000);
+  }
+  assert.equal(f.api.pauseRestoredSubscriptions(),39);
+  const count=table=>db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
+  f.api.cleanup();assert.equal(count('justup_billing_operations'),31);assert.equal(count('justup_billing_restored'),7);
+  f.api.cleanup();assert.equal(count('justup_billing_operations'),32);assert.equal(count('justup_billing_restored'),6);
+  db.exec("UPDATE justup_billing_operations SET status='ready'");f.api.cleanup();assert.equal(count('justup_billing_operations'),6);assert.equal(count('justup_billing_restored'),0);
+  assert.equal(count('justup_tasks'),6);
+});
 
 for(const recovery of ['startup','beforeClaim','observed','committed'])test(`terminal completion ${recovery} is released only by protected API cleanup`,async t=>{
   const observed=['observed','committed'].includes(recovery);

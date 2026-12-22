@@ -290,7 +290,8 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
         const state=current.state;
         if(ctx.body.action==='use'){
           const previous=state.drafts.new;state.drafts.new=draft.text;state.activeSearchId=null;
-          if(previous&&previous!==draft.text)db.prepare('UPDATE justup_recovered_drafts SET text=?,created_at=? WHERE owner_id=? AND id=?').run(previous,now(),owner,id);
+          // The swapped-out text is another record: a deletion entry for it must not match the text used here.
+          if(previous&&previous!==draft.text)db.prepare('UPDATE justup_recovered_drafts SET id=?,text=?,created_at=? WHERE owner_id=? AND id=?').run(randomUUID(),previous,now(),owner,id);
           else db.prepare('DELETE FROM justup_recovered_drafts WHERE owner_id=? AND id=?').run(owner,id);
         }else {
           if(!ctx.viewer.visitor)recordDeletion('recovered_draft',id);

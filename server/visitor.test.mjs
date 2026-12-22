@@ -342,8 +342,9 @@ test('workspace CAS preserves concurrent edits and durable sign-in draft recover
   accountWorkspace=(await c.request('/workspace')).body;assert.equal(accountWorkspace.state.drafts.new,'Member draft');assert.deepEqual(accountWorkspace.recoveredDrafts.map(d=>d.text),['Visitor draft']);
   const saved=await c.request('/workspace',{method:'PATCH',body:{expectedRevision:accountWorkspace.revision,activeSearchId:null,drafts:{new:'Member autosave'}}});assert.equal(saved.body.recoveredDrafts.length,1);
   const recovered=saved.body.recoveredDrafts[0],used=await c.request(`/workspace/recovered-drafts/${recovered.id}`,{method:'POST',body:{expectedRevision:saved.body.revision,action:'use'}});assert.equal(used.status,200);assert.equal(used.body.state.drafts.new,'Visitor draft');assert.equal(used.body.recoveredDrafts[0].text,'Member autosave');
-  const other=s.client();await other.session();await other.login('two');const otherRevision=(await other.request('/workspace')).body.revision;assert.equal((await other.request(`/workspace/recovered-drafts/${recovered.id}`,{method:'POST',body:{expectedRevision:otherRevision,action:'discard'}})).status,404);
-  const discarded=await c.request(`/workspace/recovered-drafts/${recovered.id}`,{method:'POST',body:{expectedRevision:used.body.revision,action:'discard'}});assert.equal(discarded.body.recoveredDrafts.length,0);
+  const swapped=used.body.recoveredDrafts[0];assert.notEqual(swapped.id,recovered.id);assert.equal((await c.request(`/workspace/recovered-drafts/${recovered.id}`,{method:'POST',body:{expectedRevision:used.body.revision,action:'discard'}})).status,404);
+  const other=s.client();await other.session();await other.login('two');const otherRevision=(await other.request('/workspace')).body.revision;assert.equal((await other.request(`/workspace/recovered-drafts/${swapped.id}`,{method:'POST',body:{expectedRevision:otherRevision,action:'discard'}})).status,404);
+  const discarded=await c.request(`/workspace/recovered-drafts/${swapped.id}`,{method:'POST',body:{expectedRevision:used.body.revision,action:'discard'}});assert.equal(discarded.body.recoveredDrafts.length,0);
 });
 
 test('a handoff failure rolls back visitor movement, task cancellation, workspace and session insertion',async t=>{

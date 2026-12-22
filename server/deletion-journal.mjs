@@ -7,7 +7,10 @@ import { problem, transaction } from './store.mjs';
 
 // Backups expire at this age, and so does an entry: every backup older than it is gone.
 export const DELETION_RETENTION_MS = 7 * 86_400_000;
-// What an entry can name. Each table has a random, never reused `id`.
+// The database notes every minute that it saw the journal, so an entry written much
+// later than that note was not made against this copy of the database.
+const SEEN_WINDOW_MS = 3 * 60_000;
+// What an entry can name. Each table has a random `id` that stands for one record for good.
 const TABLES = { account: 'auth_accounts', search: 'justup_searches', company_request: 'justup_company_requests', recovered_draft: 'justup_recovered_drafts' };
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const unavailable = () => problem('deletion_unavailable', 503, 'Deletion is temporarily unavailable.');
@@ -75,11 +78,22 @@ function exists(path) {
 
 // Opens the live database's journal. Every write holds the SQLite write
 // reservation, so API processes sharing the database never interleave.
-export function openDeletionJournal({ db, path, now = Date.now }) {
+export function openDeletionJournal({ db, path, now = Date.now, logger = () => {} }) {
   if (path === null) return { record() {}, settle() {}, maintain() {} };
   // The latest recorded deletion, until its transaction is known to have committed.
-  let unsettled = null;
-  const markSeen = journal => db.prepare('INSERT INTO justup_deletion_journal VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET journal_id=excluded.journal_id,seen_at=excluded.seen_at').run(journal, now());
+  let unsettled = null, clockReported = false;
+  const lastSeen = () => db.prepare('SELECT journal_id,seen_at FROM justup_deletion_journal WHERE id=1').get();
+  // Times never run backwards. A note from the future means that the clock had
+  // jumped forward, which can drop entries too early; their backups are then refused.
+  function currentTime() {
+    const at = now(), seenAt = lastSeen()?.seen_at ?? at;
+    if (seenAt - at > SEEN_WINDOW_MS && !clockReported) {
+      clockReported = true;
+      try { logger({ event: 'deletion_journal_clock_behind', aheadMs: seenAt - at }); } catch { /* Logging cannot stop a deletion. */ }
+    }
+    return Math.max(at, seenAt);
+  }
+  const markSeen = journal => db.prepare('INSERT INTO justup_deletion_journal VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET journal_id=excluded.journal_id,seen_at=excluded.seen_at').run(journal, currentTime());
 
   // A rolled-back deletion leaves its record stored; a replay must not remove it.
   function settle() {
@@ -98,7 +112,7 @@ export function openDeletionJournal({ db, path, now = Date.now }) {
     try {
       settle();
       unsettled = { kind, id };
-      append(path, { at: now(), kind, id });
+      append(path, { at: currentTime(), kind, id });
     } catch { throw unavailable(); }
     // Transactions are synchronous: this one has ended when the callback runs.
     setImmediate(() => { try { settle(); } catch { /* The next deletion, maintenance or startup settles it. */ } });
@@ -116,12 +130,17 @@ export function openDeletionJournal({ db, path, now = Date.now }) {
 
   transaction(db, () => {
     db.exec('CREATE TABLE IF NOT EXISTS justup_deletion_journal(id INTEGER PRIMARY KEY CHECK(id=1),journal_id TEXT NOT NULL,seen_at INTEGER NOT NULL) STRICT');
-    if (!exists(path)) replace(path, { journal: randomUUID(), since: now(), entries: [] });
+    const seen = lastSeen();
+    if (!exists(path)) {
+      if (seen) throw new Error('The deletion journal of this database is missing. Put its latest copy back.');
+      replace(path, { journal: randomUUID(), since: now(), entries: [] });
+    }
     const { journal, entries } = read(path), last = entries.at(-1);
+    if (seen && seen.journal_id !== journal) throw new Error('The deletion journal belongs to another database.');
     const kept = entries.filter(entry => !entry.kept && stored(db, entry));
-    // A crash before the SQL commit can leave only the last deletion undone.
-    // Anything earlier means an older copy of the database was put in place.
-    if (kept.some(entry => entry !== last)) throw new Error('The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.');
+    // A crash before the SQL commit can leave only the last deletion undone, moments
+    // after the database last saw the journal. Anything else is an older copy.
+    if (kept.some(entry => entry !== last || !seen || entry.at > seen.seen_at + SEEN_WINDOW_MS)) throw new Error('The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.');
     if (kept.length) append(path, { kept: last.id });
     markSeen(journal);
   });

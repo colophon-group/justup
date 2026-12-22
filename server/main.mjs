@@ -59,7 +59,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   if (path !== ':memory:' && !config.sharedState) mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
   const store = openStore(path, { sharedState: config.sharedState === true });
   try {
-    const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now });
+    const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now, logger });
     let maintenanceReady=false;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenanceReady });
@@ -101,7 +101,8 @@ export async function createConfiguredApplication({ config = {}, ...options } = 
     serviceFactories: [createApiServices] });
 }
 // Makes a restored backup safe to serve: repeats the deletions made since it was
-// taken, revokes sessions and visitors, and clears short-lived private rows.
+// taken, revokes sessions and visitors, pauses paid access until the provider
+// confirms it, and clears short-lived private rows.
 export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.now } = {}) {
   if (typeof dbPath !== 'string' || dbPath === ':memory:' || !lstatSync(dbPath).isFile() || lstatSync(dbPath).isSymbolicLink()) throw new Error('Use an existing restored application database file.');
   const store = openStore(dbPath);
@@ -115,12 +116,13 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     store.transaction(() => { for (const { kind, id } of deletions) replay[kind](id); });
     const { sessionsDeleted } = auth.invalidateAllSessions();
     expireRestoredVisitors(store.db);
+    const subscriptionsPaused = services.reduce((sum, service) => sum + (service.pauseRestoredSubscriptions?.() ?? 0), 0);
     for (const service of services) service.cleanup?.();
     // The spend ledger is now as old as the backup. Paid providers stay off until an
     // operator has compared each provider's console with the ledger and cleared the halt.
     const ledger = createSpendLedger({ db: store.db });
     for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database');
-    return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
+    return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
       spendHalted: [...PAID_PROVIDERS] };
   } finally { store.close(); }
 }

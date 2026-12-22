@@ -80,16 +80,30 @@ A deletion calls `recordDeletion(kind, id)` once, inside its write transaction a
 
 Everything that ends by itself needs no entry: preparation expires every visitor, revokes every session and runs each service's `cleanup()`, which clears email challenges, checkout links, finished billing operations and rows past their age or count limit.
 
+Preparation also pauses every subscription that has not ended, because the provider may have ended or refunded it since. The serving API then queues one reconciliation per account, at most 32 at a time, and paid access returns when the provider confirms it.
+
 Entries are dropped after seven days, once every backup older than them has expired. The database stores the journal's ID and the last minute it was seen. Preparation refuses a backup taken before the time the journal covers or bound to another journal, and a damaged journal.
+
+The API does not start when the journal is damaged, is missing although the database knows one, or belongs to another database, or when the database still holds a record whose deletion was recorded more than three minutes after the database last saw the journal. That database is an older copy and must be prepared. A journal damaged while the API runs stops deletions, and the next start fails.
+
+Entry times never run backwards. The API logs `deletion_journal_clock_behind` once when the clock is more than three minutes behind the last time the database saw, which means that the clock had jumped forward. Entries may then have been dropped too early; preparation refuses the backups they covered.
 
 ### Operate backups
 
 - Delete each backup, on and off the host, seven days after it was taken.
 - Copy the journal off the host more often than the backups. A restore after losing the host repeats only the deletions in the latest copy.
-- After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH` before preparing a backup. Without a journal that covers it, a backup cannot be restored.
-- Prepare every restored file before it becomes the live database. Startup refuses a database that still holds rows from two or more later deletions, but it cannot tell a single one from a crash before the commit, and keeps that row.
 
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:2,deletionsRepeated,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
+Restore in this order:
+
+1. Stop the API and the queue runner, so that no deletion follows the journal copy.
+2. After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH`. It must be a regular file with one link, owned by the API user, with mode `0600`. On the same host, keep the journal that is there. Without a journal that covers it, a backup cannot be restored.
+3. Copy the backup to a separate file and prepare it as the API user with the command below.
+4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
+5. Start the API and the queue runner.
+
+Never start the API on a file that was not prepared. Startup refuses most of them, but a backup taken within three minutes before a single later deletion looks like a crash before the commit, and the deleted record stays.
+
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:2,deletionsRepeated,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
 
 ## Storage compatibility
 

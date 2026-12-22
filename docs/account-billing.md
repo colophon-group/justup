@@ -111,6 +111,15 @@ event for a canceled subscription cannot reclaim ownership from its replacement.
 The previous subscription remains bound until current provider evidence proves
 the replacement, and a new checkout fences earlier entitlement reservations.
 
+## Check subscriptions after a restore
+
+Preparing a restored database pauses every subscription that has not ended and
+lists its account. API maintenance queues one reconciliation per listed account,
+at most 32 at a time, with the current policy and configuration. Paid access
+returns only from the provider's current state. A finished check leaves the
+operation history at once. An account that is closing or has no customer is not
+checked.
+
 ## Delete only after provider termination
 
 Correct password verification occurs before billing closure. The API durably

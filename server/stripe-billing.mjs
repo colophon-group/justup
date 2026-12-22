@@ -59,7 +59,8 @@ function initialize(db) {
     locale TEXT NOT NULL,policy_key TEXT NOT NULL,session_hash TEXT,
     configuration_hash TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,expires_at INTEGER,
     status TEXT NOT NULL,resource_kind TEXT,resource_id TEXT,event_id TEXT,url TEXT,error_code TEXT,
-    task_id TEXT,attempt INTEGER NOT NULL DEFAULT 0,UNIQUE(account_id,kind,request_key)) STRICT;`);
+    task_id TEXT,attempt INTEGER NOT NULL DEFAULT 0,UNIQUE(account_id,kind,request_key)) STRICT;
+    CREATE TABLE IF NOT EXISTS justup_billing_restored(account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id) ON DELETE CASCADE) STRICT;`);
   const anchored=()=>db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='current_checkout_operation_id');
   // Older rows have no durable generation pointer. One checkout can be
   // provider-confirmed; competing or missing history requires reconciliation.
@@ -137,6 +138,11 @@ function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,pol
   return operationRow(db,owner,identifier);
 }
 
+// Reconciliations of restored subscriptions that may wait in the queue together.
+const RESTORED_BATCH=32;
+// A reconciliation asked for by neither a reader nor a provider event.
+const RESTORED="kind='reconcile' AND session_hash IS NULL AND event_id IS NULL";
+
 export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,availability=()=>false,processingAvailability}={}) {
   initialize(db);const settings=validateStripeBillingConfig(config.stripeBilling,{role:'api'}),configured=settings?.enabled===true;
   if(configured&&settings.origin!==config.allowedOrigin)fail();
@@ -173,6 +179,36 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
       }
       for(const row of expired)db.prepare('UPDATE justup_billing_operations SET url=NULL WHERE id=?').run(row.id);
       for(const row of old){const operation=db.prepare('SELECT * FROM justup_billing_operations WHERE id=?').get(row.id);if(operation.task_id)tasks.delete(operation.account_id,operation.task_id);db.prepare('DELETE FROM justup_billing_operations WHERE id=?').run(row.id);}});
+  }
+  // A backup can hold a subscription that has since ended or been refunded. Its access
+  // waits until the provider's current state is read; the serving API queues that.
+  function pauseRestoredSubscriptions() {
+    return transaction(db,()=>{
+      const paused=db.prepare("UPDATE access_subscriptions SET state_version=state_version+1,reconcile_pending=1 WHERE status<>'ended'").run().changes;
+      db.exec("INSERT OR IGNORE INTO justup_billing_restored SELECT account_id FROM access_subscriptions WHERE status<>'ended'");
+      return paused;
+    });
+  }
+  function reconcileRestored() {
+    if(!db.prepare(`SELECT 1 FROM justup_billing_restored UNION ALL SELECT 1 FROM justup_billing_operations WHERE ${RESTORED} LIMIT 1`).get()||!enabled())return;
+    transaction(db,()=>{
+      // A finished check frees its place in the bounded operation history at once.
+      for(const row of db.prepare(`SELECT id,account_id,task_id FROM justup_billing_operations WHERE ${RESTORED} AND status='ready'`).all()){
+        if(row.task_id)tasks.delete(row.account_id,row.task_id);db.prepare('DELETE FROM justup_billing_operations WHERE id=?').run(row.id);}
+      const room=RESTORED_BATCH-db.prepare(`SELECT count(*) n FROM justup_billing_operations WHERE ${RESTORED} AND status IN ('pending','running')`).get().n;
+      for(const {account_id:owner} of db.prepare('SELECT account_id FROM justup_billing_restored ORDER BY account_id LIMIT ?').all(Math.max(0,room))){
+        const binding=accountRow(db,owner);
+        if(binding?.customer_id&&binding.closing_revision===0&&liveOwner(db,owner,now)){
+          const policy=admission.processingPolicy(binding.locale);if(!policy)continue;
+          db.exec('SAVEPOINT restored_subscription');
+          try{insertOperation(db,tasks,{owner,kind:'reconcile',key:`restored:${randomUUID()}`,inputHash:hash('restored'),locale:binding.locale,policyKey:policy.key,
+            configHash:configurationHash(settings),resourceKind:binding.subscription_id?'subscription':'customer',resourceId:binding.subscription_id??binding.customer_id},now);
+            db.exec('RELEASE restored_subscription');
+          }catch(error){db.exec('ROLLBACK TO restored_subscription; RELEASE restored_subscription');if(!['rate_limit','task_limit'].includes(error.code))throw error;continue;}
+        }
+        db.prepare('DELETE FROM justup_billing_restored WHERE account_id=?').run(owner);
+      }
+    });
   }
   function start(ctx,kind) {
     const owner=current(ctx);if(!enabled())fail();
@@ -278,7 +314,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
     if(ctx.method==='POST'&&ctx.path==='/account/billing/reconcile')return {status:202,body:{operation:view(start(ctx,'reconcile'))}};
     fail('not_found',404);
   }
-  return {stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,assertDeletionReady,deleteAccountData,cleanup,
+  return {stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,assertDeletionReady,deleteAccountData,pauseRestoredSubscriptions,cleanup:()=>{cleanup();reconcileRestored();},
     capabilities:()=>({billing:enabled()}),refreshAvailability:admission.refreshAvailability};
 }
 
