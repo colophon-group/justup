@@ -14,7 +14,9 @@ import { DATABASE, JOURNAL, MANIFEST, SIGNATURE, checkDatabase, checkSet, journa
 const VOLUME = '/srv/justup_preview', BUCKET = 'justup-backups';
 export const KEPT_SETS = 7;
 // A copy leaves before it is seven days old; the next run may be an hour away.
-const HOUR_MS = 3_600_000, KEPT_MS = DELETION_RETENTION_MS - 2 * HOUR_MS, SENT = 'sent', JOURNAL_DIRECTORY = 'journal', RESERVE_BYTES = 256 * 1024 ** 2;
+const HOUR_MS = 3_600_000, KEPT_MS = DELETION_RETENTION_MS - 2 * HOUR_MS, SENT = 'sent', JOURNAL_DIRECTORY = 'journal', RESERVE_BYTES = 256 * 1024 ** 2, GROWTH = 1.25;
+// What a new set needs: the copy, its encrypted archive, and the staging file of an import, which is smaller than the database.
+const COPIES = 3;
 const SET = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/u;
 export const setName = at => new Date(at).toISOString().replace(/[-:]|\.\d{3}/gu, '');
 const takenAt = name => Date.parse(name.replace(SET, '$1-$2-$3T$4:$5:$6Z'));
@@ -82,6 +84,15 @@ function addJournal({ backups, name, privateKey }) {
   });
 }
 
+const databaseBytes = state => ['', '-wal'].reduce((sum, suffix) => sum + (statSync(join(state, DATABASE + suffix), { throwIfNoEntry: false })?.size ?? 0), 0);
+// Whether seven sets and the work on the next one would no longer fit once the database has grown by a quarter. It turns
+// true while backups still work.
+function roomRunsOut({ state, backups, free }) {
+  const now = databaseBytes(state), kept = listSets(backups).reduce((sum, set) => sum + statSync(join(backups, set, DATABASE)).size, 0);
+  // The live database, the kept sets, and what a new one needs.
+  return now + kept + free(backups) < now * GROWTH * (1 + KEPT_SETS + COPIES) + RESERVE_BYTES;
+}
+
 const freeBytes = path => { const { bavail, bsize } = statfsSync(path); return bavail * bsize; };
 
 // `connect()` reads the settings and returns `seal(directory, names, output)`, which writes an encrypted archive,
@@ -109,8 +120,8 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, free 
   const due = !newest;
   if (due) {
     const taken = await attempt('backup_copy_failed', () => {
-      // For the copy, for its encrypted archive, and for the staging file of an import, which is smaller than the database.
-      needRoom(3 * ['', '-wal'].reduce((sum, suffix) => sum + (statSync(join(state, DATABASE + suffix), { throwIfNoEntry: false })?.size ?? 0), 0));
+      // Before anything is read or written, so that the live database never loses the room it needs.
+      needRoom(COPIES * databaseBytes(state));
       copyDatabase({ state, backups, name, clock, privateKey });
     });
     if (taken) newest = name;
@@ -134,8 +145,9 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, free 
   // What the operator has left while backups fail: the newest set that can be restored, and when it is deleted.
   const good = listSets(backups).findLast(set => existsSync(join(backups, set, JOURNAL)));
   const lastSetExpiresAt = good ? new Date(takenAt(good) + KEPT_MS).toISOString() : null;
-  if (failures.length) throw Object.assign(new Error('The backup failed.', { cause: failures[0] }), { code: failures[0].code, codes: [...new Set(failures.map(({ code }) => code))], lastSetExpiresAt });
-  return { event: 'backup', status: 'succeeded', set: newest, taken: due, lastSetExpiresAt };
+  const roomLow = roomRunsOut({ state, backups, free });
+  if (failures.length) throw Object.assign(new Error('The backup failed.', { cause: failures[0] }), { code: failures[0].code, codes: [...new Set(failures.map(({ code }) => code))], lastSetExpiresAt, roomLow });
+  return { event: 'backup', status: 'succeeded', set: newest, taken: due, lastSetExpiresAt, roomLow };
 }
 
 // Packs files and encrypts them to the owner's public key, whose private half is never on the host. Neither program gets
@@ -195,7 +207,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   try {
     console.log(JSON.stringify({ ...await backUp({ connect }), durationMs: Date.now() - started }));
   } catch (error) {
-    console.error(JSON.stringify({ event: 'backup', status: 'failed', error: error.code ?? 'internal_error', errors: error.codes, lastSetExpiresAt: error.lastSetExpiresAt, durationMs: Date.now() - started }));
+    console.error(JSON.stringify({ event: 'backup', status: 'failed', error: error.code ?? 'internal_error', errors: error.codes, lastSetExpiresAt: error.lastSetExpiresAt, roomLow: error.roomLow, durationMs: Date.now() - started }));
     process.exitCode = 1;
   }
 }

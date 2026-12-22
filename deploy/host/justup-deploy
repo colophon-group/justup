@@ -33,6 +33,8 @@ import zlib
 
 VOLUME = "/srv/justup_preview"
 ROOT_DISK_FLOOR = 5 * 1000**3
+# A file on the host's own root disk. srv-justup_preview.mount names it.
+IMAGE, IMAGE_BYTES = "/var/lib/justup-preview.disk", 8 * 1024**3
 VOLUME_RESERVE = 256 * 1024**2
 CONFIG_LIMIT = 64 * 1024
 MANIFEST_LIMIT = 1024**2
@@ -204,7 +206,7 @@ class Host:
 
     def path(self, absolute: str) -> Path:
         """Map a path this program may write; every other path belongs to someone else."""
-        own = absolute == VOLUME or absolute.startswith(f"{VOLUME}/") or absolute in {SIGNING_KEY, *(target for target, _ in INSTALLED.values())}
+        own = absolute == VOLUME or absolute.startswith(f"{VOLUME}/") or absolute in {SIGNING_KEY, IMAGE, f"{IMAGE}.new", *(target for target, _ in INSTALLED.values())}
         unit = re.fullmatch(r"/etc/systemd/system/([^/]+)", absolute)
         if not own and not (unit and unit[1] in UNITS) or ".." in absolute.split("/"):
             raise Refused(f"Not a Justup path: {absolute}")
@@ -564,13 +566,13 @@ class Host:
         leftover = sorted(path.name for path in system.iterdir() if path.name.startswith(("justup", "srv-justup")) and path.name not in UNITS)
         if leftover:
             raise Refused(f"Remove the earlier Justup installation first: {', '.join(leftover)}")
-        if not (self.root / "var/lib/justup-preview.disk").is_file():
-            raise Refused("Create the Justup volume image /var/lib/justup-preview.disk first")
+        self.check_image()
         self._run("visudo", "-cf", "-", stdin=contents["host/justup-deploy.sudoers"].decode())
         for name, (target, mode) in wanted.items():
             path = self.path(target)
             path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
             self.write(path, contents[name], mode)
+        self.create_image()
         self._run("systemd-sysusers", str(self.path(INSTALLED["host/justup.sysusers.conf"][0])))
         self.systemctl("daemon-reload")
         self.systemctl("try-restart", LOGGING)
@@ -581,6 +583,31 @@ class Host:
         self.prepare_volume()
         self.systemctl("enable", MOUNT, *SERVICES, INGEST[0], ALERT[0], *self.backup_timer())
         return {"installed": sorted(target for target, _ in wanted.values()), "backupPublicKey": self.signing_key()}
+
+    def check_image(self) -> None:
+        """Runs before anything is written, because the other services of the host share this disk."""
+        image = self.path(IMAGE)
+        if image.exists():
+            if image.stat().st_size != IMAGE_BYTES:
+                raise Refused(f"{IMAGE} is not {IMAGE_BYTES // 1024**3} GiB; it belongs to an earlier installation, so an operator decides about it")
+            return
+        free = self.free(self.root)
+        if free < IMAGE_BYTES + ROOT_DISK_FLOOR:
+            raise Refused(f"The root disk has {free / 1000**3:.1f} GB free; the Justup volume needs {(IMAGE_BYTES + ROOT_DISK_FLOOR) / 1000**3:.1f} GB")
+
+    def create_image(self) -> None:
+        image, incoming = self.path(IMAGE), self.path(f"{IMAGE}.new")
+        if image.exists():
+            return
+        incoming.unlink(missing_ok=True)
+        try:
+            os.close(os.open(incoming, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+            # All blocks are taken now, so the volume cannot run out of disk later.
+            self._run("fallocate", "-l", str(IMAGE_BYTES), str(incoming))
+            self._run("mkfs.ext4", "-q", "-F", str(incoming))
+            os.replace(incoming, image)
+        finally:
+            incoming.unlink(missing_ok=True)
 
     def signing_key(self) -> str:
         """Create the key that signs backups unless it exists, and return its public half as 64 hexadecimal digits."""

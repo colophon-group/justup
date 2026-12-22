@@ -71,7 +71,9 @@ integrity check and can be restored with its journal.
 
 A backup needs free space for three times the database, which covers the copy, its archive and the staging file of an
 import, and 256 MB more. With two releases and Claude Code on the 8 GiB volume, seven sets stop fitting when the
-database reaches about 600 MiB.
+database reaches about 600 MiB. A set that does not fit is not begun. A mail says that room is running out when
+seven sets would no longer fit after the database has grown by another quarter, while backups still work.
+That mail asks for a decision: a larger volume or fewer sets.
 
 Backups run only after root has said once which database the host holds:
 
@@ -295,17 +297,13 @@ Two releases stay on the volume. When there is no room for the new one beside bo
 ## Install as root
 
 Installing puts the units, users, login rule and `justup-deploy` in place and starts only the volume. It refuses
-to run beside units of another Justup installation. Repeat steps 2 and 3 when units or host files change.
+to run beside units of another Justup installation. Repeat steps 1 and 2 when units or host files change.
 
-1. Create the volume image once:
+The first installation creates the volume, the file `/var/lib/justup-preview.disk` of 8 GiB on the host's root disk. It is
+refused, before anything is written, when that would leave less than 5 GB of the disk free, or when a file of another
+size is there from an earlier installation.
 
-   ```sh
-   fallocate -l 8G /var/lib/justup-preview.disk
-   chmod 600 /var/lib/justup-preview.disk
-   mkfs.ext4 -q /var/lib/justup-preview.disk
-   ```
-
-2. Copy the archive to the host and compare it with the SHA-256 the [release build](../release/README.md) printed
+1. Copy the archive to the host and compare it with the SHA-256 the [release build](../release/README.md) printed
    on the operator's machine. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
    archive as root.
 
@@ -315,7 +313,7 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    echo '<archive-sha256>  /root/justup-release.tar.gz' | sha256sum -c
    ```
 
-3. In the same root session, extract it into a new directory and run its installer with the build ID:
+2. In the same root session, extract it into a new directory and run its installer with the build ID:
 
    ```sh
    umask 022
@@ -325,7 +323,7 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    rm -r /root/justup-release /root/justup-release.tar.gz
    ```
 
-4. Install Claude Code, which the runner starts for company research. Its terms do not allow redistribution, so it
+3. Install Claude Code, which the runner starts for company research. Its terms do not allow redistribution, so it
    is not in the release archive. `justup-deploy` accepts only the version, size and SHA-256 in its `CLAUDE`
    constant:
 
@@ -340,7 +338,7 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    When `runner.json` has `harness` and the program is missing or older than 2.1.286, the runner does not start and
    the deployment is rejected.
 
-5. Give the deployment key one forced command, in `/home/justup-deploy/.ssh/authorized_keys`. Root owns the
+4. Give the deployment key one forced command, in `/home/justup-deploy/.ssh/authorized_keys`. Root owns the
    file and its directories; `justup-deploy` can read them.
 
    ```text
@@ -349,7 +347,7 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
 
 To change the Claude Code version, verify the signature of that version's `manifest.json` as its
 [setup guide](https://code.claude.com/docs/en/setup) describes, copy the `linux-arm64` checksum and size into
-`CLAUDE` and the version into step 4, install the release, then repeat step 4.
+`CLAUDE` and the version into step 3, install the release, then repeat step 3.
 
 After the first deployment, check on the host as root:
 

@@ -91,6 +91,18 @@ test('a failed backup gives one mail until a run succeeds, across attempts and a
   assert.match((await site.look())[0].text, /^justup-backup\.timer is not running/u);
 });
 
+test('room for backups that runs out is told once while they still work', async t => {
+  const site = await host(t), backup = site.units['justup-backup.service'], done = roomLow => JSON.stringify({ event: 'backup', status: 'succeeded', roomLow });
+  site.log = done(false); backup.ended = 5;
+  assert.deepEqual(await site.look(), []);
+  site.log = done(true);
+  assert.match((await site.look())[0].text, /^room for backups is running out/u);
+  site.log = '';
+  assert.deepEqual(await site.look(), []);
+  site.log = done(false);
+  assert.deepEqual((await site.look()).map(({ subject }) => subject), ['Justup: a problem ended']);
+});
+
 test('another backup failure is told, and a lasting one every day with the time the last set expires', async t => {
   const site = await host(t), backup = site.units['justup-backup.service'];
   const failed = (errors, lastSetExpiresAt) => JSON.stringify({ event: 'backup', status: 'failed', error: errors[0], errors, lastSetExpiresAt });

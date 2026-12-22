@@ -53,7 +53,6 @@ class DeployTest(unittest.TestCase):
         self.old_logs, self.dead_units, self.version_error = "", set(), None
         (self.root / "etc/systemd/system").mkdir(parents=True)
         (self.root / "var/lib").mkdir(parents=True)
-        (self.root / "var/lib/justup-preview.disk").touch()
         self.host = self.make_host()
 
     def make_host(self, **options):
@@ -69,6 +68,9 @@ class DeployTest(unittest.TestCase):
 
     def run_command(self, *command, stdin=""):
         self.commands.append(command)
+        if command[0] == "fallocate":
+            os.truncate(command[3], int(command[2]))
+            return ""
         if command[0] == "openssl":
             return subprocess.run(command, check=True, capture_output=True, text=True).stdout
         if command[0] == "journalctl":
@@ -110,6 +112,22 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((volume / "state").stat().st_mode & 0o777, 0o770)
         self.assertEqual((volume / "backups").stat().st_mode & 0o777, 0o700)
         self.assertEqual([command[2:] for command in self.commands if command[:2] == ("systemctl", "start")], [(tool.MOUNT,)])
+
+    def test_the_volume_is_created_once_and_only_when_the_disk_has_room(self):
+        self.free = 13 * 1000**3
+        with self.assertRaisesRegex(tool.Refused, "13.0 GB free; the Justup volume needs 13.6 GB"):
+            self.install()
+        self.assertEqual((self.commands, list((self.root / "var/lib").iterdir()), list((self.root / "etc/systemd/system").iterdir())), ([], [], []))
+        self.free = 20 * 1000**3
+        self.install()
+        self.free = 6 * 1000**3
+        self.install()
+        image = self.root / "var/lib/justup-preview.disk"
+        self.assertEqual([command[0] for command in self.commands if command[0] in ("fallocate", "mkfs.ext4")], ["fallocate", "mkfs.ext4"])
+        self.assertEqual((image.stat().st_size, image.stat().st_mode & 0o777), (tool.IMAGE_BYTES, 0o600))
+        os.truncate(image, 2 * 1024**3)
+        with self.assertRaisesRegex(tool.Refused, "earlier installation"):
+            self.install()
 
     def test_the_key_that_signs_backups_is_created_once(self):
         first, again = self.install()["backupPublicKey"], self.install()["backupPublicKey"]
@@ -170,7 +188,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(used)
         for command in used:
             self.assertLessEqual(set(command[2:]), tool.MANAGED)
-        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "visudo", "systemd-sysusers", "journalctl", "openssl"})
+        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4"})
 
     def test_rollback_returns_to_the_previous_release(self):
         self.install()

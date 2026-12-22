@@ -54,7 +54,7 @@ function host(t) {
 
 test('the first run of a day takes a set and every run sends the journal, each under its own name', async t => {
   const site = host(t);
-  assert.deepEqual(await site.run(), { event: 'backup', status: 'succeeded', set: '20260110T002000Z', taken: true, lastSetExpiresAt: '2026-01-16T22:20:00.000Z' });
+  assert.deepEqual(await site.run(), { event: 'backup', status: 'succeeded', set: '20260110T002000Z', taken: true, lastSetExpiresAt: '2026-01-16T22:20:00.000Z', roomLow: false });
   checkSet(join(site.backups, '20260110T002000Z'));
   assert.deepEqual([...site.bucket.keys()], ['sets', 'journals'].map(folder => `${site.identity()}/${folder}/20260110T002000Z.tar.gz.age`));
   assert.deepEqual(readManifest(site.open(site.keys('sets')[0]), { publicKey: HOST, now: site.now }), { set: '20260110T002000Z', copied: { [DATABASE]: start, [JOURNAL]: start } });
@@ -195,6 +195,18 @@ test('the journal is sent whatever else fails, and the run reports every failure
 
   site.now += DAY; site.offline = true;
   await assert.rejects(site.run(), { codes: ['backup_upload_failed', 'journal_upload_failed'] });
+});
+
+test('room that runs out is told while backups still fit, and a set that does not fit is never begun', async t => {
+  const site = host(t), bytes = () => statSync(join(site.state, DATABASE)).size + (statSync(join(site.state, `${DATABASE}-wal`), { throwIfNoEntry: false })?.size ?? 0), reserve = 256 * 1024 ** 2;
+  site.free = reserve + 5 * bytes();
+  assert.equal((await site.run()).roomLow, true);
+  site.now += DAY; site.free = reserve + 3 * bytes() - 1;
+  const before = readFileSync(join(site.state, DATABASE)), sets = site.sets();
+  await assert.rejects(site.run(), { code: 'backup_no_room', roomLow: true });
+  assert.deepEqual([site.sets(), readFileSync(join(site.state, DATABASE))], [sets, before]);
+  site.free = reserve + 100 * bytes();
+  assert.equal((await site.run()).roomLow, false);
 });
 
 test('after the clock jumped, the set just taken is the one that is sent', async t => {
