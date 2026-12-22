@@ -238,7 +238,7 @@ claim zero retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/
 
 ## Verification and remaining release work
 
-Run Node.js 24.22.2:
+Run Node.js 24.24.0:
 
 ```sh
 node --test server/spend-ledger.test.mjs server/jev.test.mjs server/matching.test.mjs

@@ -44,6 +44,7 @@ async function setup(t, options = {}) {
 test('session and auth set opaque host-only secure cookies and honest capabilities', async (t) => {
   const s = await setup(t); assert.equal(s.guest.body.user, null); assert.equal(s.guest.body.access.kind, 'guest');
   assert.equal(s.guest.body.capabilities.hiddenMatchCounts, false);
+  assert.equal(Object.hasOwn(s.guest.body, 'coverage'), false);
   const result = await s.login(); assert.equal(result.res.status, 200);
   const cookie = result.res.headers.getSetCookie()[0];
   assert.match(cookie, /^__Host-justup_session=[A-Za-z0-9_-]{43};/);

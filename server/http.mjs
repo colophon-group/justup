@@ -125,7 +125,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     const features=capabilities(locale);
     return { serverTime: new Date(now()).toISOString(), user: viewer?.account ?? null, expiresAt: viewer ? new Date(viewer.expiresAt).toISOString() : null,
       access: viewer?{...viewer.access,billingEnabled:features.billing===true}:GUEST_ACCESS, visitor:visitorService?.publicVisitor(visitor)??null, csrfToken: csrf(token, guestToken), capabilities: features,
-      policies:policies(locale), authentication: authentication(locale), coverage: feed.coverage() };
+      policies:policies(locale), authentication: authentication(locale) };
   }
   return async function handler(req, res) {
     const requestId = randomUUID(), started = now(); let category = 'unknown';
