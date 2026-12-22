@@ -9,6 +9,7 @@ const release = { sourceSha: 'a'.repeat(40), treeSha: 'b'.repeat(40), assetsSha2
 function environment() {
   return { DEPLOYMENT_MODE: 'preview', PUBLIC_ORIGIN: publicOrigin, API_INGRESS_SECRET: ingressSecret, API_ORIGIN: 'https://api.justup.test', RELEASE_JSON: JSON.stringify(release), RUNTIME_CONFIG_SHA256: 'f'.repeat(64), ASSETS: { fetch: async () => new Response('public policy', { headers: { 'Content-Type': 'text/html' } }) } };
 }
+const NOTICES = ['/privacy.html', '/usage.fr.html'];
 const request = (path, options = {}) => { const headers = new Headers(options.headers); if (!headers.has('CF-Connecting-IP')) headers.set('CF-Connecting-IP', clientAddress); return new Request(`${publicOrigin}${path}`, { ...options, headers }); };
 function privateHeaders(result) {
   assert.match(result.headers.get('Cache-Control'), /no-store/);
@@ -55,10 +56,10 @@ test('content-hashed assets are kept by the browser, stable names are revalidate
   assert.equal(missing.status, 404); assert.match(missing.headers.get('Cache-Control'), /no-store/); assert.equal(missing.headers.get('ETag'), null);
 });
 
-test('a revalidated production notice stays indexable like its first response', async () => {
+test('a revalidated notice of an indexed site stays indexable like its first response', async () => {
   const handle = createHandler(() => { throw new Error('Must not contact API'); });
   for (const status of [200, 304, 404]) {
-    const env = { ...environment(), DEPLOYMENT_MODE: 'production' };
+    const env = { ...environment(), INDEXING: 'allowed' };
     env.ASSETS.fetch = async () => new Response(status === 200 ? 'notice' : null, { status });
     const result = await handle(request('/privacy.html'), env);
     assert.equal(result.status, status);
@@ -193,32 +194,59 @@ test('source boundary fails closed without the compiled renderer while retained 
 });
 
 
-test('production indexing is an explicit runtime setting and never changes private boundaries', async () => {
-  const handle = createHandler(async () => new Response('{}', { headers: { 'Content-Type': 'application/json' } }));
+test('search engines stay out unless the switch says otherwise, and every page keeps a reason of its own', async () => {
+  const noindex = 'noindex, nofollow, noarchive', filtered = 'noindex, follow';
+  const handle = createHandler(async () => Response.json({ open: true }), async value => {
+    const { pathname } = new URL(value.url), status = { '/missing': 404, '/away': 503 }[pathname] ?? 200;
+    if (pathname === '/broken') throw new Error('private');
+    return new Response('document', { status, headers: { 'Content-Type': 'text/html', ...(pathname === '/filtered' ? { 'X-Robots-Tag': filtered } : {}) } });
+  });
+  const allowed = { '/': null, '/de/': null, '/companies': null, '/privacy.html': null, '/usage.fr.html': null, '/away': null, '/broken': null, '/robots.txt': null,
+    '/filtered': filtered, '/missing': noindex, '/assets/index-AbC123.js': noindex, '/api/v1/version': noindex, '/__release/version': noindex };
+  // Open or closed, in either mode: only the switch counts, and only its exact value.
+  for (const DEPLOYMENT_MODE of ['preview', 'production']) for (const INDEXING of [undefined, '', 'true', 'Allowed', 'allowed']) for (const [path, robots] of Object.entries(allowed)) {
+    const env = { ...environment(), DEPLOYMENT_MODE, INDEXING }; env.ASSETS.fetch = async () => new Response('asset', { headers: { ETag: '"v1"' } });
+    const result = await handle(request(path), env), on = INDEXING === 'allowed';
+    assert.equal(result.headers.get('X-Robots-Tag'), on || path === '/robots.txt' ? robots : noindex, `${path} with ${INDEXING}`);
+    if (path === '/robots.txt') assert.equal(await result.text(), 'User-agent: *\nDisallow: /api/\nDisallow: /__release/\n');
+    if (NOTICES.includes(path)) assert.equal(result.headers.get('ETag'), on ? '"v1"' : null, 'A 304 must not keep a stored noindex');
+  }
+});
+
+test('an earlier address leads to the same page and serves nothing itself', async () => {
+  const env = { ...environment(), FORMER_HOSTS: 'old.justup.test older.justup.test' }, { origin } = new URL(request('/').url), handle = createHandler(() => assert.fail('Must not fetch'), () => assert.fail('Must not render'));
+  const old = (path, options, scheme = 'https', host = 'old.justup.test') => handle(new Request(`${scheme}://${host}${path}`, options), env);
+  for (const path of ['/', '/de/companies?q=a%20b&cursor=x', '/?billing=return', '/privacy.html', '/robots.txt', '//foreign.example/']) for (const method of ['GET', 'HEAD']) for (const scheme of ['https', 'http']) {
+    const result = await old(path, { method }, scheme);
+    assert.deepEqual([result.status, result.headers.get('Location')], [301, `${origin}${path}`]);
+    assert.match(result.headers.get('Cache-Control'), /no-store/, 'The site can move back');
+  }
+  assert.equal((await old('/', {}, 'https', 'older.justup.test')).status, 301);
+  for (const [path, method] of [['/', 'POST'], ['/api/v1/session', 'GET'], ['/api/v1/billing/stripe/webhook', 'POST'], ['/api', 'GET'], ['/__release/version', 'GET']]) {
+    const result = await old(path, { method }); assert.equal(result.status, 403, path); assert.equal(result.headers.get('Location'), null);
+  }
+  assert.equal((await old('/', {}, 'https', 'foreign.justup.test')).status, 403);
+  assert.equal((await handle(new Request('https://old.justup.test/'), environment())).status, 403, 'Only a configured one');
+});
+
+test('the deployment mode is an explicit runtime setting', async () => {
+  const handle = createHandler(() => { throw new Error('Must not fetch'); });
   for (const mode of [undefined, '', 'prod', 'Preview']) {
     const result = await handle(request('/'), { ...environment(), DEPLOYMENT_MODE: mode });
     assert.equal(result.status, 503); privateHeaders(result);
     assert.equal((await result.json()).error.code, 'deployment_mode_unavailable');
   }
-  const env = { ...environment(), DEPLOYMENT_MODE: 'production' };
-  for (const path of ['/privacy.html', '/usage.html']) {
-    const result = await handle(request(path), env);
-    assert.equal(result.status, 200);
-    assert.equal(result.headers.get('X-Robots-Tag'), null);
-    assert.equal(await result.text(), 'public policy');
-    assert.match(result.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
+  const version = await handle(request('/__release/version'), { ...environment(), DEPLOYMENT_MODE: 'production' });
+  assert.equal((await version.json()).deploymentMode, 'production');
+});
+
+test('redirected, missing and failed answers stay private on an indexed site', async () => {
+  const env = { ...environment(), INDEXING: 'allowed' }, handle = createHandler(async () => { throw new Error('private'); });
+  for (const [path, status] of [['/redirect.html', 302], ['/missing.html', 404]]) {
+    const result = await handle(request(path), { ...env, ASSETS: { fetch: async () => new Response(null, { status, headers: { Location: '/' } }) } });
+    assert.equal(result.status, status); privateHeaders(result);
   }
-  const robots = await handle(request('/robots.txt'), env);
-  assert.equal(await robots.text(), 'User-agent: *\nDisallow: /api/\nDisallow: /__release/\n');
-  for (const path of ['/api/v1/session', '/__release/version']) {
-    const result = await handle(request(path), env); privateHeaders(result);
-    if (path.startsWith('/__release/')) assert.equal((await result.json()).deploymentMode, 'production');
-  }
-  const redirected = await handle(request('/redirect.html'), { ...env, ASSETS: { fetch: async () => new Response(null, { status: 302, headers: { Location: '/' } }) } });
-  assert.equal(redirected.status, 302); privateHeaders(redirected);
-  const failed = await handle(request('/missing.html'), { ...env, ASSETS: { fetch: async () => new Response('missing', { status: 404 }) } });
-  assert.equal(failed.status, 404); privateHeaders(failed);
-  const failure = await createHandler(async () => { throw new Error('private'); })(request('/api/v1/session'), env);
+  const failure = await handle(request('/api/v1/session'), env);
   assert.equal(failure.status, 503); privateHeaders(failure);
 });
 

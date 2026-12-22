@@ -61,7 +61,7 @@ Session example:
   "authentication":{"method":"email_code","loginEnabled":true,"codesEnabled":true,"codesResumeAt":null,"reason":null,"pendingCode":null},
   "csrfToken":"opaque-token",
   "capabilities":{"search":true,"aiMatching":true,"companyRequests":true,"sse":false,"follows":true,"viewed":true,"preferences":true,"hiddenMatchCounts":true},
-  "policies":{"privacyUrl":"https://justup.work/privacy.html","usageUrl":"https://justup.work/usage.html","version":"reviewed-version","reviewed":true,"locale":"en","reviewedLocale":"en","fallback":false}
+  "policies":{"privacyUrl":"https://site.example.test/privacy.html","usageUrl":"https://site.example.test/usage.html","version":"reviewed-version","reviewed":true,"locale":"en","reviewedLocale":"en","fallback":false}
 }
 ```
 
@@ -201,7 +201,7 @@ Imported companies have `coverage:{state:"imported_snapshot",verifiedAt}`, where
 
 ## Health and fixed build identity
 
-`GET /health` reports process readiness, `deletionJournal:{ok}` ([private deletion](../server/README.md#private-deletion-and-recovery)), coverage and `ingest:{lastRun,lastSuccess}` without secrets; each run has its status, start and end, error class and counts ([job data](job-data.md)). `GET /version` returns the API source commit, application database schema epoch `2`, build identity, runner identity and readiness, and import generation. The [schema guide](schema.md) defines migration and forward recovery. A missing dependency is an explicit capability or readiness state, never a fake successful result.
+`GET /health` reports process readiness, `deletionJournal:{ok}` ([private deletion](../server/README.md#private-deletion-and-recovery)), coverage and `ingest:{lastRun,lastSuccess}` without secrets; each run has its status, start and end, error class and counts ([job data](job-data.md)). `GET /version` returns the API source commit, application database [schema epoch](schema.md), build identity, runner identity and readiness, import generation, `origin`: the site's address the API was configured for, and `open`: whether search and sign-in are open in any language. The [schema guide](schema.md) defines migration and forward recovery. A missing dependency is an explicit capability or readiness state, never a fake successful result.
 
 ## Data flow and retention
 

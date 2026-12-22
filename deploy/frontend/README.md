@@ -27,50 +27,114 @@ The public-document suite imports the built Worker, so run `npm run build` first
 runtime configuration. Its `verifyArtifact` checks them against their source, tree and digest.
 
 `scripts/frontend-configure.mjs` writes runtime configuration for a web build. Its deployment mode
-(`preview` by default, or `production`) is bound into the configuration digest and selects the indexing rules
-for public documents and policies; private API and error responses stay protected in both modes.
+(`preview` by default, or `production`) and whether search engines may index the site are bound into the
+configuration digest. Only `preview` may run without an API or on `workers.dev`, and such a test deployment is never
+indexed.
+
+## Search engines
+
+`indexing` in `site.json` says whether search engines may index the site. It is off unless it is `true`, and it takes
+effect with the next `deploy`. It does not depend on whether search and sign-in are open.
+
+- While it is off, every page, file and API answer carries `X-Robots-Tag: noindex, nofollow, noarchive`, and the pages say it
+  in their head too.
+- While it is on, public pages and notices carry no such header. Pages with a reason of their own keep it: those that do not
+  exist, filtered lists, and views that belong to one reader. API answers and assets always carry it.
+- A page that is unavailable for the moment answers 503 without a reason of its own, so that an outage does not take it out of
+  an index.
+- `robots.txt` is the same in both states. A crawler that may not read a page does not see its `noindex`. There is no sitemap.
 
 ## Site
 
-`site.json` names the site: its Worker, its two hostnames and its mail records. `site.mjs` is the operator's
-command for it. It changes only that Worker and its public hostname, and refuses names outside `justup.work`.
+`site.json` describes the site; [Address](#address) says what each entry does. `site.mjs` is the operator's command for
+it. It changes only that Worker and its public hostname, and refuses names outside the site's own `zone`.
 
 ```sh
 node deploy/frontend/site.mjs check
-node deploy/frontend/site.mjs deploy <extracted-release> <build-id>
-node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
+node deploy/frontend/site.mjs deploy <extracted-release> <build-id> [--host-closed]
+node deploy/frontend/site.mjs smoke <extracted-release> <build-id> <open|closed>
+node deploy/frontend/site.mjs notices <extracted-release> <build-id>
 node deploy/frontend/site.mjs health
 node deploy/frontend/site.mjs rollback <version-id>
 ```
 
-- `check` needs no credential. It names every missing DNS record: the address of the API hostname, and SPF, MX,
+- `check` needs no credential. It compares the site's address with the one the host has, and names every missing DNS record: the address of the API hostname, and SPF, MX,
   DKIM and DMARC for sign-in mail. The API hostname is a public hostname of the Cloudflare tunnel, added in the
-  Cloudflare dashboard for `http://127.0.0.1:8787`. The command never changes a tunnel.
+  Cloudflare dashboard for `http://127.0.87.1:8787`. The command never changes a tunnel.
 - `deploy` runs the same check first. It verifies the [release](../release/README.md) against the build ID, which
   is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
-  record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
-- `smoke` compares every served file with the release.
+  record already serves, or a hostname the Worker has and `site.json` does not name. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
+  A release with other notices than the site serves is refused until the API says that sign-in is closed: the
+  [host](../host/README.md#justup-deploy) comes first and closes it. When the site cannot reach the API, for example after
+  a change of the ingress secret, look at `status` on the host, and add `--host-closed` only when it says `"open": false`.
+- `smoke` compares every served file with the release. It fails when search and sign-in are not in the state it is given, or
+  when a page's `X-Robots-Tag` does not follow `indexing`, and prints both as `open` and `indexing`.
+- `notices` needs no credential. It compares the served privacy and usage notices with the release in every language.
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
   [ingest sweep](../../docs/job-data.md) and exits with 1 when the last ingest run failed or was refused, the API no
-  longer calls the listings current or has paused them, or the API or runner is not ready.
+  longer calls the listings current or has paused them, the API or runner is not ready, or the host has another address
+  than the site.
 - `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
-  one that served before the active release, never one that was itself rolled back. It reads the last ten versions and
-  deployments; the Cloudflare dashboard lists older ones. Roll the host back as well when the release changed the API.
+  one that served before the active release at the same address, never one that was itself rolled back. It refuses a version
+  that was deployed for another address, or does not say for which. It reads the last ten versions and
+  deployments; the Cloudflare dashboard lists older ones. When the release changed the API or the
+  notices, roll the host back first. The command compares the served notices before and after; when they changed, or could
+  not be compared, and the API does not say that sign-in is closed, it exits with 1 after the rollback.
 
 A version keeps the ingress secret it was uploaded with. Rolling back past a change of that secret closes the API,
 unless the host is rolled back to the same secret; after a leaked secret, deploy again instead.
 
 `deploy` and `rollback` read `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the environment; `deploy`
 also reads `JUSTUP_TRUSTED_INGRESS_SECRET`, the value the API has. The token needs DNS and Workers Routes edit on
-`justup.work` and Workers Scripts edit on the account. Wrangler is pinned with its packages in `wrangler/`.
+the site's zone and Workers Scripts edit on the account. Wrangler is pinned with its packages in `wrangler/`.
+
+## Address
+
+No other file of the repository names an address of the site; `address.test.mjs` fails when one does, and builds the web
+files for a second, invented address to see that nothing of the first is left.
+
+| `site.json` | Used for |
+| --- | --- |
+| `zone` | The Cloudflare zone. Every name below is in it, and the DMARC record belongs to it. |
+| `publicOrigin` | The Worker's hostname, canonical and language links, and what every command and check asks. [`JUSTUP_ORIGIN`](../host/settings.md) of the host must be the same: from it come the origin check, the addresses of the notices, and Stripe's return addresses. |
+| `formerOrigins` | Earlier addresses in the same zone, `[]` without one. The Worker keeps their hostnames and sends `GET` and `HEAD` on to the same path and query at `publicOrigin`; it refuses everything else there, the API included. |
+| `apiOrigin` | The API's hostname, where the tunnel ends. |
+| `mailSender` | The sender of sign-in mail, which the notices name too. The SPF, MX and DKIM names follow from its domain. |
+
+Cookies belong to the exact hostname, and the content security policy and `robots.txt` name none. A new `mailSender` changes
+the text of the notices, so they need a new approval; a new hostname does not change them.
+
+### Moving the site
+
+`publicOrigin` can be a hostname or the bare domain. A move is a commit with its own [release](../release/README.md), because the
+host takes the address from the release too. The commit sets `publicOrigin` to the new address, puts the old one into
+`formerOrigins` and leaves `indexing` as it is. Moving back is another such commit, with the two exchanged. From its checkout:
+
+1. Write the [host configuration](../host/README.md#configuration) for the release, with the new `JUSTUP_ORIGIN` and notice
+   addresses in `JUSTUP_POLICY_LOCALES`, and deploy both on the host. Until step 2 is done, pages load and every change is
+   refused.
+2. `site.mjs check`, then `site.mjs deploy` with the same release. Both refuse when the host has another address than
+   `site.json`. The new hostname must have no DNS record of its own.
+3. Change the address of the existing Stripe webhook endpoint. Stripe follows no redirect, and repeats what failed meanwhile.
+4. `site.mjs smoke`, which also follows the old address, and `site.mjs health`.
+5. Later, and on its own: a commit with `indexing` set to `true`. From its checkout `deploy` and `smoke` the release that already
+   runs. The host is not involved.
+
+Readers are signed out, a sign-in code asked for before the move is void, and a visitor's search ends, because cookies stay
+with the old hostname. An address in another zone needs a redirect rule in Cloudflare instead of `formerOrigins`.
+
+A rollback cannot cross a move, because a version and a host release keep the address they were deployed with. `site.mjs
+rollback` refuses it and changes nothing. The host's `rollback` does not know: it brings the old address back, and
+every change is then refused until the release of the move is deployed on the host again. To run older code at the new address, revert
+it in a new commit, and deploy that release on the host and then on the site.
 
 ## Smoke test
 
 After a deployment, run the file comparison and the browser checks:
 
 ```sh
-node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
-JUSTUP_SMOKE_URL=https://preview.justup.work JUSTUP_SMOKE_COMMIT=<commit> npm run test:browser
+node deploy/frontend/site.mjs smoke <extracted-release> <build-id> <open|closed>
+JUSTUP_SMOKE_URL=<publicOrigin> JUSTUP_SMOKE_COMMIT=<commit> npm run test:browser
 ```
 
 The browser checks that the Worker, the API and the runner run that commit, and that one signed-out search shows

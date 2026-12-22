@@ -85,7 +85,7 @@ The runner reports `signInCodes` in its heartbeat while it can send. Its mail lo
 
 The runner logs JSON events without addresses: `sign_in_mail_limit_near` when 80% of the sign-in codes are used, `sign_in_mail_limit_reached` when all are, `sign_in_mail_quota_exhausted` when Resend refuses for its quota and `sign_in_mail_failed` for a mail that was given up. The limit events follow the state, so a lowered limit or a restart reports it again.
 
-Mail is plain text from `Justup <accounts@notify.justup.work>` in the request's language, with one fixed template per purpose. `npm run local` prints the code instead of sending it.
+Mail is plain text from Justup in the request's language, with one fixed template per purpose. Its sender is `mailSender` in [`site.json`](../deploy/frontend/README.md#address). `npm run local` prints the code instead of sending it.
 
 ## Sessions
 

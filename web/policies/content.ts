@@ -1,4 +1,6 @@
 // Aligned notice copy and common review facts. Read before changing any public policy language.
+import site from "../../deploy/frontend/site.json" with { type: "json" };
+
 export const POLICY_LOCALES = ["en", "de", "fr", "it", "es"] as const;
 export type PolicyLocale = typeof POLICY_LOCALES[number];
 export type PolicyKind = "privacy" | "usage";
@@ -13,7 +15,7 @@ export const FACTS = {
   operator: OPERATOR, email: CONTACT, address: "Route d'Oron 5, 1010 Lausanne, Switzerland", sessionDays: 7, csrfHours: 1,
   localRetentionDays: 7, backupCount: 2, backupAgeDays: 7,
   visitorDelayHours: 48, freshDays: 14,
-  verificationSender: "accounts@notify.justup.work", verificationMinutes: 10,
+  verificationSender: site.mailSender, verificationMinutes: 10,
   localeCookieName: "justup_interface_locale", localeCookieMaxAge: 31536000,
   localeHeaderName: "X-Justup-Locale", visitorCookieName: "__Host-justup_visitor", visitorHours: 24,
   recordRetentionDays: 7, journeyRowLimit: 10000, executionRowLimit: 5000,

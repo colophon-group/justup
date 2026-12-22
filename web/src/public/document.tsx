@@ -133,9 +133,10 @@ export async function renderPublicDocument(request: Request, env: Record<string,
   const bootstrap = publicLanding ? { ...publicLanding.initial, ...(explicitLocale ? { explicitLocale } : {}) } : initial;
   const status = initial.outcome === 'not-found' ? 404 : initial.outcome === 'unavailable' ? 503 : 200;
   const alternates = pageMetadata.alternates.map(({ locale, href }) => `<link rel="alternate" hreflang="${locale}" href="${escape(href)}">`).join('');
-  const robots = pageMetadata.noindex ? '<meta name="robots" content="noindex,follow">' : '';
+  // `data-site` marks the rule of the whole site, which the page's own metadata never removes in the browser.
+  const robots = env.INDEXING !== 'allowed' ? '<meta name="robots" data-site content="noindex,nofollow">' : pageMetadata.noindex ? '<meta name="robots" content="noindex,follow">' : '';
   const metadata = `<meta name="description" content="${escape(pageMetadata.description)}"><link rel="canonical" href="${escape(pageMetadata.canonical)}"><meta name="justup-public-document" content="v1"><meta name="justup-source" content="${release.sourceSha}">${alternates}${robots}<meta name="justup-runtime-config" content="${escape(env.RUNTIME_CONFIG_SHA256 || '')}">`;
   // Function replacements insert text as it is: in a replacement string, `$&` or `$'` from a query or a name would be a pattern.
   const html = template.replace('<html lang="en">', () => `<html lang="${route.locale}">`).replace(/<title>[^<]*<\/title>/, () => `<title>${escape(pageMetadata.title)}</title>`).replace(/<meta\s+name="description"[^>]*>/, () => '').replace('</head>', () => `${metadata}</head>`).replace('<div id="root"></div>', () => `<div id="root">${body}</div><template id="public-bootstrap" data-public="${escape(JSON.stringify(bootstrap))}"></template>`);
-  return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Language': route.locale, ...(robots ? { 'X-Robots-Tag': 'noindex, follow' } : {}), ...(status === 503 ? { 'Retry-After': '30' } : {}) } });
+  return new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Language': route.locale, ...(pageMetadata.noindex ? { 'X-Robots-Tag': 'noindex, follow' } : {}), ...(status === 503 ? { 'Retry-After': '30' } : {}) } });
 }

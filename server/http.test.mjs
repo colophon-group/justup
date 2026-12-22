@@ -42,6 +42,16 @@ async function setup(t, options = {}) {
   }
   return { request, guest, guestCookie, login, calls, logs, mutations: () => mutations };
 }
+test('the version tells whether sign-in is open in any language, without a rate limit', async (t) => {
+  const german = { reviewed: true, version: 'reviewed-1', privacyUrl: `${ORIGIN}/privacy.de.html`, usageUrl: `${ORIGIN}/usage.de.html` };
+  const onlyGerman = { privacyUrl: undefined, usageUrl: undefined, policyVersion: undefined, policyLocales: { de: german },
+    policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit: 'a'.repeat(40), version: 'reviewed-1', locales: ['de'] }) };
+  for (const [config, open] of [[{}, true], [onlyGerman, true], [{ ...onlyGerman, policiesReviewed: false }, false]]) {
+    const s = await setup(t, { config: { ...config, rateLimits: { read: 1 } } });
+    assert.equal(s.guest.body.policies.reviewed, config !== onlyGerman && open, 'The session answers for one language');
+    for (let i = 0; i < 3; i++) { const { res, body } = await s.request('/version'); assert.deepEqual([res.status, body.open, body.origin], [200, open, ORIGIN]); }
+  }
+});
 test('session and auth set opaque host-only secure cookies and honest capabilities', async (t) => {
   const s = await setup(t); assert.equal(s.guest.body.user, null); assert.equal(s.guest.body.access.kind, 'guest');
   assert.equal(s.guest.body.capabilities.hiddenMatchCounts, false);
