@@ -199,17 +199,18 @@ async function requestCompanies(account, runner, dbPath) {
     await drain(runner);
     const { items } = await account.request('/company-requests');
     const preview = items.find(item => item.id === created.request.id);
-    const { request } = await account.request(`/company-requests/${preview.id}/accept`, { method: 'POST', headers: { 'Idempotency-Key': randomUUID() },
+    await account.request(`/company-requests/${preview.id}/accept`, { method: 'POST', headers: { 'Idempotency-Key': randomUUID() },
       body: { candidateId: preview.candidate.id, previewRevision: preview.previewRevision } });
-    const revision = setup(['pending', '--limit', '50']).items.find(item => item.companyId === request.companyId).revision;
-    if (target === 'in_progress') setup(['update', '--company', request.companyId, '--revision', String(revision), '--state', 'in_progress', '--reason', 'source_validation_pending']);
-    if (target === 'blocked') setup(['update', '--company', request.companyId, '--revision', String(revision), '--state', 'blocked', '--reason', 'source_evidence_unavailable']);
+    // The account has its own handle for the company; the operator queue has the company's ID.
+    const { companyId, revision } = setup(['pending', '--limit', '50']).items.find(item => item.name === name);
+    if (target === 'in_progress') setup(['update', '--company', companyId, '--revision', String(revision), '--state', 'in_progress', '--reason', 'source_validation_pending']);
+    if (target === 'blocked') setup(['update', '--company', companyId, '--revision', String(revision), '--state', 'blocked', '--reason', 'source_evidence_unavailable']);
     if (target === 'monitoring') {
       const at = Date.now() - 60_000, boardId = randomUUID(), revisionId = randomUUID();
-      const receipt = Buffer.from(`${JSON.stringify({ schemaVersion: 1, sourceVersion: 'jobseek-monitoring-v1', companyId: request.companyId, boardId, revision: revisionId,
+      const receipt = Buffer.from(`${JSON.stringify({ schemaVersion: 1, sourceVersion: 'jobseek-monitoring-v1', companyId, boardId, revision: revisionId,
         observedAt: iso(at), state: 'current', reason: null, verifiedAt: iso(at), expiresAt: iso(at + DAY_MS) })}\n`);
-      const approval = { schemaVersion: 1, companyId: request.companyId, expectedRevision: revision, sourceCompanyId: request.companyId,
-        receipts: [{ boardId, revision: revisionId, sha256: sha256(receipt), receiptBase64: receipt.toString('base64') }], requests: [{ id: request.id, scope: null }] };
+      const approval = { schemaVersion: 1, companyId, expectedRevision: revision, sourceCompanyId: companyId,
+        receipts: [{ boardId, revision: revisionId, sha256: sha256(receipt), receiptBase64: receipt.toString('base64') }], requests: [{ id: preview.id, scope: null }] };
       companySetupCommand({ env: { JUSTUP_DB_PATH: dbPath }, args: ['apply-monitoring'], stdin: () => Buffer.from(JSON.stringify(approval)) });
     }
   }

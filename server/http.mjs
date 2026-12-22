@@ -284,7 +284,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           throw problem('invalid_query');
         return finish(200, feed.companyPositions(decodePath(positionsMatch[1]), {viewer, cursor:url.searchParams.get('cursor')}));
       }
-      if (method === 'GET' && /^\/companies\/[^/]+$/.test(path)) return finish(200, feed.company(decodePath(path.split('/')[2])));
+      if (method === 'GET' && /^\/companies\/[^/]+$/.test(path)) {
+        const id = decodePath(path.split('/')[2]), company = feed.company(id, {ownerId:viewer?.account?.id});
+        // An earlier ID of the company: the browser goes on to the current address.
+        return finish(200, company.id === id ? company : {...company, movedFrom:id});
+      }
       if (method === 'GET' && path === '/health') {
         const readiness = typeof config.readiness === 'function' ? config.readiness() : { ready: true, runner: { ready: false, identity: null } };
         return finish(readiness.ready ? 200 : 503, { ...readiness, deletionJournal: { ok: config.deletionJournalOk?.() !== false }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
