@@ -11,6 +11,7 @@ import { createHiringWireService } from './hiring-wire.mjs';
 import { fakeWireEditorial } from './hiring-wire-fixtures.mjs';
 import { createCompanyReports } from './company-reports.mjs';
 import { createHandler } from './http.mjs';
+import { listRequestedCompany } from './company-test-fixtures.mjs';
 import { digest } from './hiring-wire-facts.mjs';
 import { runIngest, createSourceClient } from './ingest.mjs';
 import { createFakeSource, sourceDocument, FAKE_SOURCE } from './fixtures/job-source.mjs';
@@ -46,7 +47,7 @@ function fixture(t, jobs = [job('visible')]) {
 }
 async function publish(f, value = snapshot()) {
   const now = () => Date.parse(END) + 2 * 3_600_000, tasks = createTasks({ db: f.db, now });
-  const editorial = await fakeWireEditorial(f.db, (context) => ({ snapshotId: context.snapshot.id, items: [{ factId: context.facts[0].id, angle: 'counts' }] }));
+  const editorial = await fakeWireEditorial(f.db);
   const wire = createHiringWireService({ db: f.db, tasks, now, source: { authoritative: true, version: value.sourceVersion, readSnapshot: async () => value }, editorial });
   wire.enqueuePeriod(END);
   const task = tasks.claim({ workerId: 'report-test', kinds: ['hiring_wire'] });
@@ -317,7 +318,7 @@ test('source hash, publication order, pending state and future observations fail
 });
 
 test('the scheduled ingest preserves source reports separately from a request sharing its official host', async t => {
-  const f = fixture(t, []), id = f.feed.publishCompany({ name: 'Example', domain: 'employer.example', websiteUrl: 'https://employer.example/', evidenceUrls: ['https://employer.example/about'] });
+  const f = fixture(t, []), id = listRequestedCompany(f, { name: 'Example', domain: 'employer.example', websiteUrl: 'https://employer.example/', evidenceUrls: ['https://employer.example/about'] });
   const reading = createReadingPreferencesService({ db: f.db, feed: f.feed, now: f.now, ownerAuthority: owner => ({ account: { id: owner }, access: { fullAccess: true } }) });
   reading.followAcceptedCompany('synthetic-owner', id);
   const source = createFakeSource({ jobs: [sourceDocument('posting-1', AT - 3 * DAY_MS, { last_seen_at: AT / 1000 })],

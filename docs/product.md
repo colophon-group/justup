@@ -79,8 +79,9 @@ searches, drafts and viewed postings into the account.
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
   plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
   of the paid period. An account that is not yet verified (`limited`) or whose payment or deletion is being
-  settled (`pending`) gets no button. The page waits for the server's operation and follows its URL; access
-  changes only when the server records the payment. While billing is off there is no button and no message
+  settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
+  back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
+  when the server records the payment. While billing is off there is no button and no message
   about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
   and Settings link here.
 - **Settings** (the top bar's settings button) has three sections. Account: sign in, or the username with
@@ -108,9 +109,15 @@ searches, drafts and viewed postings into the account.
 - **Follow** a company from the catalogue or its report, and limit any search to followed companies
   ([reading preferences](reading-preferences.md)).
 - **Request a company.** The user names a company; known companies resolve immediately, unknown ones go
-  through a model-assisted identity lookup and the user confirms or rejects the candidate. An accepted
-  company joins the catalogue at once, marked as requested; monitoring its career pages is a separate setup
-  step tracked as queued, in progress, blocked or monitoring ([company requests](../scripts/company-requests/README.md)).
+  through a model-assisted identity lookup and the user confirms or rejects the candidate. A company the
+  catalogue already has is not requested: its page opens, or its priority is requested while it is being set up.
+  An accepted
+  company the catalogue does not have is "Being added": only the people who requested it see it, in their
+  Requested and Followed views, their requests and its page. It is in no public list, search, filter, report or
+  Hiring Wire edition, and for everyone else its address is "Page not found". Someone who requests the same
+  company joins the request and is not told of an earlier one. The company joins the catalogue for everyone
+  when monitoring of its career pages is first recorded ([company requests](../scripts/company-requests/README.md)).
+  Deleting a request or an account removes the request, and an unmonitored company goes with its last request.
 
 ## Hiring Wire
 

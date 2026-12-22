@@ -1,8 +1,8 @@
 // Real public response contracts are fixtures here; no edition data ships in web assets.
 import { expect, test } from '@playwright/test';
 import { completed, job, mockApi, search } from './api-fixture.mjs';
-import { editorialWireEdition, serverWireEdition } from './hiring-wire-fixture.mjs';
-const published = serverWireEdition;
+import { variedWireEdition, wireEdition } from './hiring-wire-fixture.mjs';
+const published = wireEdition;
 const motion = page => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationPlayState);
 test.beforeEach(async ({ page }) => { await page.clock.install({ time: new Date('2026-10-27T12:00:00.000Z') }); });
 
@@ -18,8 +18,8 @@ test('published facts move past hover and click while company links stay interna
   await expect(first.locator('.wire-change')).toHaveText('↑ +50%');
   await expect(wire.getByRole('link').nth(1).locator('.wire-change')).toHaveText('0 → 3');
   await expect(first).toHaveAttribute('href', '/companies/library');
-  await expect(first.locator('.wire-headline')).toHaveText('6 newly observed listings, compared with 4 the previous week');
-  await expect(wire.locator('.wire-spark')).toHaveCount(0);
+  await expect(first.locator('.wire-headline')).toHaveText('More roles on the board');
+  await expect(wire.locator('.wire-items').first().locator('.wire-spark')).toHaveCount(2);
   await expect(wire).not.toContainText('WoW');
   await expect(wire.getByRole('button')).toHaveCount(0);
   const before = await page.locator('.wire-track').evaluate(node => getComputedStyle(node).transform);
@@ -76,7 +76,9 @@ test('dialogs and document visibility pause the tape without changing its height
   await expect.poll(() => motion(page)).toBe('running');
 });
 
-test('a late published response preserves the search position, focus and unsent text', async ({ page }) => {
+const top = locator => locator.evaluate(node => node.getBoundingClientRect().top);
+
+test('a late edition adds its band and keeps focus and unsent text', async ({ page }) => {
   let release;
   const pending = new Promise(resolve => { release = resolve; });
   const calls = await mockApi(page, { 'GET /hiring-wire': async () => { await pending; return published(); } });
@@ -84,17 +86,35 @@ test('a late published response preserves the search position, focus and unsent 
   const query = page.locator('#query');
   await query.fill('Museum jobs');
   await expect.poll(() => calls.some(call => call.key === 'GET /hiring-wire')).toBe(true);
-  const before = await query.boundingBox();
+  await expect(page.locator('.wire-band')).toHaveCount(0);
+  const before = await top(query);
   release();
   await expect(page.locator('#hiring-wire')).toBeVisible();
   await expect(query).toHaveValue('Museum jobs');
   await expect(query).toBeFocused();
-  expect((await query.boundingBox()).y).toBe(before.y);
+  expect(await top(query)).toBeCloseTo(before + 49, 1);
+});
+
+test('scroll anchoring holds the place of a reader who has scrolled when an edition arrives or expires', async ({ page }) => {
+  await page.clock.pauseAt(new Date('2026-11-08T23:59:59.000Z'));
+  await page.setViewportSize({ width: 1280, height: 550 });
+  let release, reads = 0;
+  const pending = new Promise(resolve => { release = resolve; });
+  await mockApi(page, { 'GET /hiring-wire': async () => { if (++reads > 1) return { state: 'unavailable', edition: null }; await pending; return published(); } });
+  await page.goto('/'); await expect.poll(() => reads).toBe(1);
+  await page.evaluate(() => scrollTo(0, 300));
+  const main = page.locator('#main'), before = await top(main);
+  release();
+  await expect(page.locator('#hiring-wire')).toHaveCount(1); await page.clock.runFor(100);
+  expect(await page.evaluate(() => scrollY)).toBeCloseTo(349, 0); expect(await top(main)).toBeCloseTo(before, 1);
+  await page.clock.runFor(1000);
+  await expect(page.locator('.wire-band')).toHaveCount(0); await page.clock.runFor(100);
+  expect(await page.evaluate(() => scrollY)).toBeCloseTo(300, 0); expect(await top(main)).toBeCloseTo(before, 1);
 });
 
 test('keyboard reading freezes the ordinary-motion tape and reveals the focused company', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 780 });
-  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition() });
+  await mockApi(page, { 'GET /hiring-wire': variedWireEdition() });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
   await expect.poll(() => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationName)).toBe('wire-ride');
   await page.locator('.brand').focus(); await page.keyboard.press('Tab');
@@ -105,22 +125,22 @@ test('keyboard reading freezes the ordinary-motion tape and reveals the focused 
   await expect.poll(() => page.locator('.wire-viewport').evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
 });
 
-test('the exact edition deadline hides news, refreshes once and preserves the search layout', async ({ page }) => {
-  await page.clock.pauseAt(new Date('2026-11-01T23:59:59.000Z'));
+test('the exact edition deadline hides news, refreshes once and removes its band', async ({ page }) => {
+  await page.clock.pauseAt(new Date('2026-11-08T23:59:59.000Z'));
   let reads = 0;
   await mockApi(page, { 'GET /hiring-wire': () => ++reads === 1 ? published() : { state: 'unavailable', edition: null } });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
-  const query = page.locator('#query'); await query.fill('Museum jobs'); const before = await query.boundingBox();
+  const query = page.locator('#query'); await query.fill('Museum jobs'); const before = await top(query);
   await page.clock.runFor(999); await expect(page.locator('#hiring-wire')).toBeVisible();
   await page.clock.runFor(1); await expect(page.locator('#hiring-wire')).toHaveCount(0);
   await expect.poll(() => reads).toBe(2);
   await expect(query).toBeFocused(); await expect(query).toHaveValue('Museum jobs');
-  expect((await query.boundingBox()).y).toBe(before.y);
+  await expect(page.locator('.wire-band')).toHaveCount(0); expect(await top(query)).toBeCloseTo(before - 49, 1);
   await page.clock.runFor(30_000); expect(reads).toBe(2);
 });
 
 test('an expired returned payload stays hidden without an immediate refetch loop', async ({ page }) => {
-  await page.clock.pauseAt(new Date('2026-11-02T00:00:01.000Z'));
+  await page.clock.pauseAt(new Date('2026-11-09T00:00:01.000Z'));
   let reads = 0;
   await mockApi(page, { 'GET /hiring-wire': () => { reads++; return published(); } });
   await page.goto('/'); await page.locator('#query').fill('Museum jobs');
@@ -134,7 +154,7 @@ test('an expired returned payload stays hidden without an immediate refetch loop
 });
 
 test('expiry moves only a removed news focus to the main landmark without scrolling', async ({ page }) => {
-  await page.clock.pauseAt(new Date('2026-11-01T23:59:59.000Z'));
+  await page.clock.pauseAt(new Date('2026-11-08T23:59:59.000Z'));
   let reads = 0;
   await mockApi(page, { 'GET /hiring-wire': () => ++reads === 1 ? published() : { state: 'unavailable', edition: null } });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
@@ -148,32 +168,34 @@ test('expiry moves only a removed news focus to the main landmark without scroll
 
 test('render-driven deadline removal recovers news focus before its DOM is removed', async ({ page }) => {
   await page.clock.pauseAt(new Date('2026-10-27T12:00:01.000Z'));
-  await page.setViewportSize({ width: 1280, height: 550 });
+  await page.setViewportSize({ width: 1280, height: 400 });
   await mockApi(page, { 'GET /hiring-wire': published() });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
   await page.locator('#query').fill('Museum jobs');
   await page.locator('.brand').focus(); await page.keyboard.press('Tab');
   await expect(page.locator('#hiring-wire').getByRole('link').first()).toBeFocused();
   // Advance wall time without running the queued expiry timer. Scrolling then rerenders App.
-  await page.clock.setSystemTime(new Date('2026-11-02T00:00:01.000Z'));
+  await page.clock.setSystemTime(new Date('2026-11-09T00:00:01.000Z'));
   const target = await page.evaluate(() => {
     const y = Math.min(600, document.documentElement.scrollHeight - innerHeight);
-    scrollTo(0, y); return y;
+    scrollTo(0, y); return { y, top: document.querySelector('#main').getBoundingClientRect().top };
   });
-  expect(target).toBeGreaterThan(500);
+  // Beyond the 500 pixels that show the control, with the band and without it.
+  expect(target.y).toBeGreaterThan(550);
   await expect(page.locator('#back-to-top')).toBeVisible();
   await expect(page.locator('#hiring-wire')).toHaveCount(0);
   await expect(page.locator('#main')).toBeFocused();
-  expect(await page.evaluate(() => scrollY)).toBe(target);
+  expect(await page.evaluate(() => scrollY)).toBeCloseTo(target.y - 49, 0);
+  expect(await top(page.locator('#main'))).toBeCloseTo(target.top, 1);
   await expect(page.locator('#query')).toHaveValue('Museum jobs');
 });
 
-test('visibility return rechecks a suspended deadline and can show the next published edition', async ({ page }) => {
+test('visibility return after the week ends shows the next published edition', async ({ page }) => {
   await page.clock.pauseAt(new Date('2026-11-01T23:59:59.000Z'));
   const next = published();
   Object.assign(next.edition, {
     id: '2026-11-02', period: { start: '2026-10-26T00:00:00.000Z', end: '2026-11-02T00:00:00.000Z', previousStart: '2026-10-19T00:00:00.000Z' },
-    snapshotAt: '2026-11-02T00:00:00.000Z', publishedAt: '2026-11-02T00:00:00.000Z', expiresAt: '2026-11-09T00:00:00.000Z',
+    snapshotAt: '2026-11-02T00:00:00.000Z', publishedAt: '2026-11-02T00:00:00.000Z', expiresAt: '2026-11-16T00:00:00.000Z',
   });
   let reads = 0;
   await mockApi(page, { 'GET /hiring-wire': () => ++reads === 1 ? published() : next });
@@ -190,7 +212,8 @@ for (const response of [{ state: 'unavailable', edition: null }, { abort: true }
   test(`unavailable or malformed company news leaves search usable: ${JSON.stringify(response).slice(0, 80)}`, async ({ page }) => {
     await mockApi(page, { 'GET /hiring-wire': response }); await page.goto('/');
     await expect(page.locator('#query')).toBeVisible();
-    await expect(page.locator('#hiring-wire')).toHaveCount(0);
+    await expect(page.locator('#hiring-wire')).toHaveCount(0); await expect(page.locator('.wire-band')).toHaveCount(0);
+    expect(await page.evaluate(() => document.querySelector('#main').getBoundingClientRect().top - document.querySelector('.masthead').getBoundingClientRect().bottom)).toBeCloseTo(0, 1);
     await page.locator('#query').fill('Museum jobs');
     await expect(page.locator('#query')).toHaveValue('Museum jobs');
   });
@@ -198,13 +221,13 @@ for (const response of [{ state: 'unavailable', edition: null }, { abort: true }
 
 test('an editorial edition shows the phrase, a seven-day sparkline and a whole-percent chip at desktop width', async ({ page }) => {
   await page.setViewportSize({ width: 1411, height: 900 });
-  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition() });
+  await mockApi(page, { 'GET /hiring-wire': variedWireEdition() });
   await page.goto('/');
   const links = page.locator('#hiring-wire').getByRole('link');
   await expect(links).toHaveCount(3);
   await expect(links.nth(0).locator('.wire-headline')).toHaveText('Listing activity picks up');
   await expect(links.nth(0).locator('.wire-change')).toHaveText('↑ +35%');
-  await expect(links.nth(0).locator('.wire-change')).toHaveAttribute('aria-label', 'Newly observed listings changed +35%; 23 previous week, 31 current week');
+  await expect(links.nth(0).locator('.wire-change')).toHaveAttribute('aria-label', /^Newly observed listings changed \+35%, October 19\s–\s25: 31; week before: 23$/u);
   await expect(links.nth(1).locator('.wire-change')).toHaveText('↓ −25%');
   await expect(links.nth(2).locator('.wire-change')).toHaveText('→ 0%');
   const points = (await links.nth(0).locator('.wire-spark polyline').getAttribute('points')).split(' ').map(point => point.split(',').map(Number));
@@ -221,7 +244,7 @@ test('an editorial edition shows the phrase, a seven-day sparkline and a whole-p
 
 test('the phrase follows the interface language and the headline column is hidden at 390px', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition() });
+  await mockApi(page, { 'GET /hiring-wire': variedWireEdition() });
   await page.goto('/de/');
   const first = page.locator('#hiring-wire').getByRole('link').first();
   await expect(first.locator('.wire-headline')).toHaveText('Stellenaktivität nimmt zu');
@@ -234,7 +257,7 @@ test('the phrase follows the interface language and the headline column is hidde
 
 test('Reduce motion in Settings survives a reload and keeps the tape static over the system preference', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition() });
+  await mockApi(page, { 'GET /hiring-wire': variedWireEdition() });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
   const animation = () => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationName);
   await expect.poll(animation).toBe('wire-ride');
@@ -268,7 +291,7 @@ test('with the Settings flag off, the system reduced-motion preference still hol
   });
   await page.setViewportSize({ width: 1280, height: 550 });
   const first = { ...completed(Array.from({ length: 6 }, (_, index) => job(index))), continuation: { state: 'open', cursor: 'next', retryAfterMs: null } };
-  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition(), 'GET /searches': { items: [search()] },
+  await mockApi(page, { 'GET /hiring-wire': variedWireEdition(), 'GET /searches': { items: [search()] },
     'GET /searches/search-1/results': call => call.url.searchParams.get('cursor') ? completed(Array.from({ length: 4 }, (_, index) => job(index + 6))) : first });
   const revealSecondPage = async () => {
     await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
@@ -297,7 +320,7 @@ test('the tape holds while the strip is scrolled off screen', async ({ page }) =
   await mockApi(page, { 'GET /hiring-wire': published(), 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed([]) });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
   await expect.poll(() => motion(page)).toBe('running');
-  await page.evaluate(() => document.querySelector('#hiring-wire').closest('.wire-slot').style.marginBottom = '3000px');
+  await page.evaluate(() => document.querySelector('.wire-band').style.marginBottom = '3000px');
   await page.evaluate(() => scrollTo(0, 2000));
   await expect.poll(() => motion(page)).toBe('paused');
   await page.evaluate(() => scrollTo(0, 0));

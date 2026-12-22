@@ -33,7 +33,7 @@ test('a full sweep pages the whole window, reads no description and commits one 
   const f = setup(t, { count: PAGE_SIZE * 2 + 7 });
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 507, seen: 507, new: 507,
-    updated: 0, closed: 0, withdrawn: 0, failed: 0, companiesUnread: 0, companyLookupError: null, durationMs: undefined, hosts: undefined });
+    updated: 0, closed: 0, withdrawn: 0, failed: 0, companiesUnread: 0, companyLookupError: null, compacted: true, durationMs: undefined, hosts: undefined });
   assert.deepEqual(f.lines, [summary]);
   // Request counts per host are in the log line; with a frozen clock every paced start is a recorded pause.
   // Three sweep pages and one company lookup, 500 ms apart at 120/min.
@@ -74,7 +74,7 @@ test('a later sweep adds, updates, closes and withdraws postings', async (t) => 
   const runStart = f.now();
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 4, seen: 4, new: 1,
-    updated: 1, closed: 2, withdrawn: 1, failed: 0, companiesUnread: 0, companyLookupError: null, durationMs: undefined, hosts: undefined });
+    updated: 1, closed: 2, withdrawn: 1, failed: 0, companiesUnread: 0, companyLookupError: null, compacted: false, durationMs: undefined, hosts: undefined });
   const lookups = f.source.calls.search.filter(({ search }) => search.collection === 'job_posting' && search.filter_by.startsWith('id:='));
   assert.equal(lookups.length, 1);
   assert.deepEqual(lookups[0].search.filter_by, 'id:=[`job-0001`,`job-0002`,`job-0003`,`job-0004`]');
@@ -141,6 +141,14 @@ test('a failure inside the SQLite transaction rolls the whole run back', async (
   for (const table of ['justup_jobs', 'justup_companies']) assert.equal(f.store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
   assert.equal(f.store.latestRun().error, 'internal_error');
   assert.equal(f.feed.coverage().stale, true);
+});
+
+test('a failed title index merge is logged and leaves the run and its postings in place', async (t) => {
+  const f = setup(t, { count: 4 });
+  t.mock.method(f.store, 'compactSearch', () => { throw Object.assign(new Error('disk full'), { code: 'ERR_SQLITE_ERROR' }); });
+  const summary = await f.run();
+  assert.equal(summary.status, 'succeeded'); assert.equal(summary.new, 4); assert.equal(summary.compacted, 'failed'); assert.deepEqual(f.lines, [summary]);
+  assert.equal(f.store.latestRun().status, 'succeeded'); assert.equal(f.feed.coverage().stale, false); assert.equal(f.visible().length, 4);
 });
 
 test('rate limits and timeouts retry within a bound; a renewed key replaces a rejected one', async (t) => {

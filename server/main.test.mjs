@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { SCHEMA_VERSION } from './schema.mjs';
 import { mkdtempSync, rmSync, statSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -9,7 +10,6 @@ import { tmpdir } from 'node:os';
 import { createApplication, prepareRestoredDatabase, configFromEnv } from './main.mjs';
 // configFromEnv is the deployed entry and requires the trusted ingress secret.
 const INGRESS = { JUSTUP_TRUSTED_INGRESS_SECRET: Buffer.alloc(32, 7).toString('base64url') };
-import { SCHEMA_VERSION } from './schema.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { readJevLimits } from './jev.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';

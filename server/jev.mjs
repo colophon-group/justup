@@ -88,6 +88,10 @@ export function listingEligible(job) {
 // `bodyText` is the visible text of the description. Under 200 characters it says too little to judge.
 export const evidenceEligible = (job) => listingEligible(job) && typeof job.bodyText === 'string' && [...job.bodyText].length >= 200;
 
+/** The version of a posting a verdict belongs to: a hash of its ID, title and company name. Its description is
+ * read only for the check, so a change of the text alone is not seen until the verdict expires. */
+export const fingerprint = (job) => createHash('sha256').update(JSON.stringify([job.id, job.title, job.companyName])).digest('hex');
+
 // The fixed rules live once in the shared state; each question carries one posting.
 const sharedState = (query) => ({ query, rules: RULES });
 function question(job) {

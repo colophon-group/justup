@@ -1,7 +1,7 @@
 // Residual-only matching over an already authorized, primary-filtered candidate
 // list. Read when changing durable scans, chronological delivery or private cleanup.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { canonicalCondition, CLASSIFIER_VERSION, listingEligible, planJevBatch } from './jev.mjs';
+import { canonicalCondition, CLASSIFIER_VERSION, fingerprint, listingEligible, planJevBatch } from './jev.mjs';
 
 const DAY = 86_400_000, CURSOR_TTL = 600_000, RETENTION = 7 * DAY;
 const sha = (v) => createHash('sha256').update(typeof v === 'string' ? v : canonical(v)).digest('hex');
@@ -10,9 +10,6 @@ function canonical(v) { return JSON.stringify(v && typeof v === 'object' && !Arr
   : Array.isArray(v) ? v.map((x) => JSON.parse(canonical(x))) : v); }
 const err = (code, status = 400) => Object.assign(new Error('Matching request could not finish.'), { code, status });
 const tx = (db, fn) => { db.exec('BEGIN IMMEDIATE'); try { const v = fn(); db.exec('COMMIT'); return v; } catch (e) { db.exec('ROLLBACK'); throw e; } };
-// The version of a posting a verdict belongs to. Its description is read only
-// for the check, so a change of the text alone is not seen until the verdict expires.
-export const fingerprint = (j) => sha({ id: j.id, title: j.title, companyName: j.companyName });
 // How long a posting whose description could not be read stays unchecked, and
 // how a check reads descriptions: this many at once, for at most this long.
 export const UNREAD_RETRY_MS = 3_600_000;
