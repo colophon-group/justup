@@ -14,7 +14,6 @@ Hiring Wire is a first-release feature. `server/hiring-wire.mjs` provides the co
 | Validate source history, compute facts or publish a public edition | This guide and [source coverage](source-coverage.md) |
 | Configure the existing API, queue and weekly schedule | [Hiring Wire integration](hiring-wire-integration.md) |
 | Choose the model, its price and spend limits | [Model tasks](models.md) |
-| Prove a complete deployed edition and failure paths | [Release verification](development-process.md#6-verify-a-release-before-it-goes-live) |
 
 `periodEnd` is Monday at 00:00 UTC. The current half-open week is `[periodEnd - 7 days, periodEnd)`; the preceding week is `[periodEnd - 14 days, periodEnd - 7 days)`. A task can publish within 48 hours after its period ends. The trusted configuration can set `publicationLagMs` between one and seven days and `retainedEditions` between eight and 52; defaults are 48 hours and 52 editions. A retry cannot silently switch snapshots, facts or previous editions. A newer published edition prevents an older pending period from publishing out of order.
 
