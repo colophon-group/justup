@@ -116,6 +116,22 @@ test('rate limits, sanitized errors and diagnostic metadata omit sensitive input
   const login = await broken.login(); const r = await broken.request('/searches', { headers: { Cookie: login.cookie } });
   assert.equal(r.res.status, 500); assert.equal(r.body.error.code, 'internal_error'); assert.ok(!JSON.stringify(r.body).includes('password'));
 });
+test('Retry-After states the refusal\'s own wait up to a day, a minute when none is known, and nothing when no wait helps', async (t) => {
+  let retryAfter;
+  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('limit'), { code: 'search_limit', status: 429, retryAfter }); } }] });
+  const login = await s.login();
+  for (const [wait, header] of [[50_000, '50000'], [100_000, '86400'], [0, '1'], [undefined, '60'], [null, null]]) {
+    retryAfter = wait;
+    const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
+    assert.equal(r.res.status, 429); assert.equal(r.res.headers.get('retry-after'), header);
+  }
+});
+test('a spent monthly budget answers 503 without Retry-After', async (t) => {
+  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('month'), { code: 'model_budget_exhausted', status: 503, retryAfter: null }); } }] });
+  const login = await s.login();
+  const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
+  assert.equal(r.res.status, 503); assert.equal(r.body.error.code, 'model_budget_exhausted'); assert.equal(r.res.headers.has('retry-after'), false);
+});
 test('logout and confirmed account deletion clear cookie and invalidate viewer', async (t) => {
   const s = await setup(t); let login = await s.login();
   const headers = () => ({ Origin: ORIGIN, 'X-CSRF-Token': login.body.csrfToken, Cookie: login.cookie, 'Content-Type': 'application/json' });
