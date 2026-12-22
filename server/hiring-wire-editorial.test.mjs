@@ -13,7 +13,7 @@ import { AT,END,wireFixture } from './hiring-wire-fixtures.mjs';
 function context(t) {
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
   const {period,facts}=compileWireSnapshot(wireFixture(),{periodEnd:END,now:AT});
-  return {db,input:{period,facts,previousEditions:[{id:'2026-10-26',items:[{company:{id:'private-id',name:'Earlier Works',url:'https://example.org/'},headlines:{en:'A quieter week'}}]}]}};
+  return {db,input:{period,facts,previousEditions:[{id:'2026-10-26',items:[{company:{id:'fixture-company',name:'Earlier Works',url:'https://example.org/'}}]}]}};
 }
 function editorialFor(db,answer,{onRequest}={}) {
   const ledger=createSpendLedger({db,limits:{anthropic:readModelLimits({})}});
@@ -26,9 +26,9 @@ test('one call reads aggregates only and returns a metric and five phrases per i
   assert.equal(requests.length,1);assert.equal(execution.model,FAKE_MODEL);
   assert.deepEqual(data.items.map(item=>[item.factId,item.metric,Object.keys(item.headlines)]),[[input.facts[0].id,'increase',['en','de','fr','it','es']]]);
   const sent=JSON.parse(requests[0].messages[0].content[0].text);
-  assert.deepEqual(sent.candidates,[{factId:input.facts[0].id,company:'Fixture Engineering',metrics:['increase','most_listings'],current:3,previous:2,change:1,percentageChange:50,daily:[1,0,1,0,0,0,1]}]);
-  assert.deepEqual(sent.previousEditions,[{week:'2026-10-26',items:[{company:'Earlier Works',phrase:'A quieter week'}]}]);
-  for(const restricted of ['restricted-','internal-board','private-id','fixture-company','https://'])assert.equal(JSON.stringify(sent).includes(restricted),false,restricted);
+  assert.deepEqual(sent.candidates,[{factId:input.facts[0].id,metrics:['increase','most_listings'],current:3,previous:2,change:1,percentageChange:50,daily:[1,0,1,0,0,0,1],featuredRecently:true}]);
+  assert.deepEqual(Object.keys(sent).sort(),['candidates','metrics','week']);
+  for(const restricted of ['restricted-','internal-board','Earlier','Fixture','fixture-company','https://'])assert.equal(JSON.stringify(sent).includes(restricted),false,restricted);
 });
 test('figures, the company name, a false metric, unknown candidates and extra fields are rejected',async t=>{
   const answers={
@@ -47,9 +47,17 @@ test('figures, the company name, a false metric, unknown candidates and extra fi
   const {db,input}=context(t),{editorial}=editorialFor(db,({candidates})=>({items:[fakeWireItem(candidates[0]),fakeWireItem(candidates[0],'most_listings')]}));
   await assert.rejects(editorial.generateHiringWire(input),{code:'invalid_output'},'one item per company');
 });
+test('an item with a rejected phrase is left out while three others stand',async t=>{
+  const {db,input}=context(t),[fact]=input.facts;
+  const facts=['a','b','c','d'].map((id,i)=>({...fact,id:String(i).repeat(32),company:{...fact.company,id,name:`Company ${id}`}}));
+  const answering=rejected=>editorialFor(db,({candidates})=>({items:candidates.map((candidate,i)=>{
+    const item=fakeWireItem(candidate,'increase');return i<rejected?{...item,headlines:{...item.headlines,en:'Mass layoffs begin'}}:item;})})).editorial;
+  assert.equal((await answering(1).generateHiringWire({...input,facts})).data.items.length,3);
+  await assert.rejects(answering(2).generateHiringWire({...input,facts}),{code:'invalid_output'});
+});
 test('phrases are published with typographic apostrophes',async t=>{
-  const {db,input}=context(t),{editorial}=editorialFor(db,({candidates})=>{const item=fakeWireItem(candidates[0]);return {items:[{...item,headlines:{...item.headlines,fr:"Plus d'annonces qu'avant"}}]};});
-  assert.equal((await editorial.generateHiringWire(input)).data.items[0].headlines.fr,'Plus d’annonces qu’avant');
+  const {db,input}=context(t),{editorial}=editorialFor(db,({candidates})=>{const item=fakeWireItem(candidates[0]);return {items:[{...item,headlines:{...item.headlines,fr:"Plus d'annonces à l'affiche"}}]};});
+  assert.equal((await editorial.generateHiringWire(input)).data.items[0].headlines.fr,'Plus d’annonces à l’affiche');
 });
 test('an unavailable client and an aborted task make no request',async t=>{
   const {db,input}=context(t);let called=0;

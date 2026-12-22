@@ -2,6 +2,7 @@
 // can establish comparable coverage; a current listing snapshot cannot do so.
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
+import { claimsHold, namesCompany } from './hiring-wire-claims.mjs';
 import { WIRE_LOCALES, isWireHeadlines } from './hiring-wire-phrase.mjs';
 
 export const WIRE_FACT_VERSION = 'hiring-wire-facts-v2';
@@ -95,7 +96,10 @@ export function compileWireSnapshot(input, {periodEnd, now = Date.now()} = {}) {
       cursor = b;
     }
     if (cursor !== end) reason ??= 'insufficient_history';
-    scopes.set(scope.id, {...scope, eligible:reason===null});
+    // Whether the current week alone was observed in full.
+    const weekObserved = verified!==null && tracked <= end-WEEK && verified >= end && cursor === end
+      && scope.coverage.every(interval=>interval.state==='complete' || iso(interval.end)<=end-WEEK);
+    scopes.set(scope.id, {...scope, eligible:reason===null, weekObserved});
     if (reason) suppressed.push({scopeId:scope.id,reason});
   }
   const identities = new Map(), observations = new Map();
@@ -106,20 +110,26 @@ export function compileWireSnapshot(input, {periodEnd, now = Date.now()} = {}) {
     const identity=identities.get(posting.id);
     if (identity && (identity.firstObserved!==posting.firstObserved || identity.companyId!==scope.companyId)) throw wireError('invalid_output');
     identities.set(posting.id,{firstObserved:posting.firstObserved,companyId:scope.companyId});
-    if (scope.eligible) observations.set(posting.id,{companyId:scope.companyId,first});
+    observations.set(posting.id,{companyId:scope.companyId,first,eligible:scope.eligible||observations.get(posting.id)?.eligible===true});
   }
   const counts = new Map();
   for (const scope of scopes.values()) if (scope.eligible) {
     const count = counts.get(scope.companyId) ?? {daily:Array(7).fill(0),previous:0,scopeCount:0};
     count.scopeCount++; counts.set(scope.companyId,count);
   }
-  const week = end-WEEK;
+  const week = end-WEEK, observed = new Map();
   for (const posting of observations.values()) {
+    if (posting.first >= week) observed.set(posting.companyId,(observed.get(posting.companyId)??0)+1);
+    if (!posting.eligible) continue;
     const count = counts.get(posting.companyId);
     if (posting.first >= week) count.daily[Math.floor((posting.first-week)/DAY)]++; else count.previous++;
   }
+  // The most listings any company can have had, over all its scopes: unknown
+  // (infinite) where a scope missed part of the week.
+  const most = new Map([...companies.keys()].map(id=>[id,observed.get(id)??0]));
+  for (const scope of scopes.values()) if (!scope.weekObserved) most.set(scope.companyId,Infinity);
   return {period,snapshot:value,snapshotSha256:digest(value),factsVersion:WIRE_FACT_VERSION,
-    facts:wireFacts([...counts].map(([id,count])=>({company:companies.get(id),...count})),periodEnd),suppressed};
+    facts:wireFacts([...counts].map(([id,count])=>({company:companies.get(id),...count})),periodEnd,most),suppressed};
 }
 
 // What can make a company interesting in a week. The descriptions are the
@@ -127,29 +137,32 @@ export function compileWireSnapshot(input, {periodEnd, now = Date.now()} = {}) {
 export const WIRE_METRICS = Object.freeze({
   increase: 'More newly observed listings than the week before.',
   decrease: 'Fewer newly observed listings than the week before.',
-  steady: 'As many newly observed listings as the week before.',
+  steady: 'About as many newly observed listings as the week before: the change rounds to 0%.',
   new_activity: 'Newly observed listings after a week with none.',
-  most_listings: 'The most newly observed listings of all companies this week.',
+  most_listings: 'More newly observed listings than any other company this week.',
   one_day: 'Most of the week\'s newly observed listings appeared on a single day.',
   every_day: 'Newly observed listings appeared on every day of the week.'
 });
-function metricsOf({daily,current,previous,change}, most) {
-  const metrics = [previous === 0 ? 'new_activity' : change > 0 ? 'increase' : change < 0 ? 'decrease' : 'steady'];
-  if (current > 0 && current === most) metrics.push('most_listings');
+// 1, 0 or -1, as the strip shows it: 0 when the change rounds to 0%.
+const directionOf = ({previous,change}) => previous > 0 && Math.round(Math.abs(change)/previous*100) === 0 ? 0 : Math.sign(change);
+function metricsOf(fact, leads) {
+  const {daily,current,previous} = fact, metrics = [previous === 0 ? 'new_activity' : {1:'increase',0:'steady','-1':'decrease'}[directionOf(fact)]];
+  if (current > 0 && leads) metrics.push('most_listings');
   if (current >= 4 && Math.max(...daily)*2 > current) metrics.push('one_day');
   if (daily.every(count => count > 0)) metrics.push('every_day');
   return metrics;
 }
 // companies: [{company, daily, previous, scopeCount}], where daily counts the
 // week's observations per UTC day. The week's total is their sum, so the two agree.
-function wireFacts(companies, periodEnd) {
+// most: the highest possible count per company of the snapshot.
+function wireFacts(companies, periodEnd, most) {
   const facts = companies.map(({company,daily,previous,scopeCount})=>{
     const current = daily.reduce((sum,count)=>sum+count,0), change = current-previous;
     return {id:digest({periodEnd,companyId:company.id,version:WIRE_FACT_VERSION}).slice(0,32),company,current,previous,scopeCount,daily,change,
       percentageChange:previous===0?null:Math.round(change/previous*1000)/10};
   }).sort((a,b)=>a.company.id.localeCompare(b.company.id));
-  const most = Math.max(0,...facts.map(fact=>fact.current));
-  return facts.map(fact=>({...fact,metrics:fact.current+fact.previous===0?[]:metricsOf(fact,most)}));
+  const leads = fact => [...most].every(([id,count])=>id===fact.company.id || count < fact.current);
+  return facts.map(fact=>({...fact,metrics:fact.current+fact.previous===0?[]:metricsOf(fact,leads(fact))}));
 }
 
 // The candidates the editorial chooses from: the largest changes, then the
@@ -161,23 +174,25 @@ export function wireCandidates(facts) {
   return [...new Set([...changed,...busiest])];
 }
 
-// The phrase stands beside the company name, so it must not repeat it.
-const names = (phrase, company) => new RegExp(`(?<![\\p{L}\\p{N}])${company.replace(/[\\^$.*+?()[\]{}|\/-]/gu,'\\$&')}(?![\\p{L}\\p{N}])`,'u').test(phrase);
-// Accepts a selection of known candidates, each with a metric true for it and
-// a phrase per language. Throws on anything else; the model supplies no figure.
+// Accepts a selection of known candidates, each with a metric true for it. An
+// item whose phrases break a rule is left out; the edition stands while at least
+// three items remain, or all of a smaller selection. Throws on anything else; the
+// model supplies no figure.
 export function validateWireSelection(data, facts) {
   bounded(data,16_384); exact(data,['items']);
   if (!Array.isArray(data.items) || data.items.length < 1 || data.items.length > WIRE_PUBLIC_BOUNDS.items) throw wireError('invalid_output');
-  const seen=new Set();
-  return {items:data.items.map(item=>{
+  const seen=new Set(), names=wireCandidates(facts).map(fact=>fact.company.name);
+  const items=data.items.map(item=>{
     exact(item,['factId','metric','headlines']);
     const fact=facts.find(f=>f.id===item.factId);
-    if (!fact || seen.has(fact.id) || !fact.metrics.includes(item.metric) || !isWireHeadlines(item.headlines)
-      || WIRE_LOCALES.some(locale=>names(item.headlines[locale],fact.company.name))) throw wireError('invalid_output');
+    if (!fact || seen.has(fact.id) || !fact.metrics.includes(item.metric)) throw wireError('invalid_output');
     seen.add(fact.id);
-    // Typographic apostrophes, as in the rest of the interface.
-    return {factId:item.factId,metric:item.metric,headlines:Object.fromEntries(WIRE_LOCALES.map(locale=>[locale,item.headlines[locale].replaceAll('\'','’')]))};
-  })};
+    return {item,claim:{direction:directionOf(fact),metrics:fact.metrics}};
+  }).filter(({item,claim})=>isWireHeadlines(item.headlines) && WIRE_LOCALES.every(locale=>
+    claimsHold(item.headlines[locale],locale,claim) && !names.some(name=>namesCompany(item.headlines[locale],name))));
+  if (items.length < Math.min(3,data.items.length)) throw wireError('invalid_output');
+  // Typographic apostrophes, as in the rest of the interface.
+  return {items:items.map(({item})=>({factId:item.factId,metric:item.metric,headlines:Object.fromEntries(WIRE_LOCALES.map(locale=>[locale,item.headlines[locale].replaceAll('\'','’')]))}))};
 }
 
 // The public items: phrases from the selection, every figure from the facts.

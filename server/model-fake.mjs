@@ -17,7 +17,7 @@ const WIRE_PHRASES = Object.freeze({
   decrease: ['A quieter week at the source', 'Ruhigere Woche an der Quelle', 'Une semaine plus calme à la source', 'Una settimana più tranquilla alla fonte', 'Una semana más tranquila en origen'],
   steady: ['New listings hold steady', 'Neue Stellen bleiben stabil', 'Les nouvelles annonces restent stables', 'I nuovi annunci restano stabili', 'Las nuevas ofertas se mantienen'],
   new_activity: ['New listings after a quiet week', 'Neue Stellen nach ruhiger Woche', 'De nouvelles annonces après une semaine calme', 'Nuovi annunci dopo una settimana tranquilla', 'Nuevas ofertas tras una semana tranquila'],
-  most_listings: ['The busiest board this week', 'Die meisten neuen Stellen der Woche', 'Le plus d’annonces cette semaine', 'La bacheca più attiva della settimana', 'El tablón más activo de la semana'],
+  most_listings: ['The busiest board of the week', 'Die meisten neuen Stellen der Woche', 'Le plus d’annonces de la semaine', 'La bacheca più attiva della settimana', 'El tablón más activo de la semana'],
   one_day: ['New listings arrive all at once', 'Neue Stellen auf einen Schlag', 'Les annonces arrivent d’un coup', 'Annunci arrivati tutti insieme', 'Ofertas publicadas de golpe'],
   every_day: ['New listings every day', 'Jeden Tag neue Stellen', 'De nouvelles annonces chaque jour', 'Nuovi annunci ogni giorno', 'Nuevas ofertas cada día'],
 });

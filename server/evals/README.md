@@ -34,7 +34,7 @@ node server/evals/live-eval-cli.mjs company --dry-run
 | --- | --- | --- |
 | `intent` | The 20 cases of `intent-cases-v1.json` and the two repeats, each through `interpretQuery` (one call, the compiler, at most one repair) against a fixed catalogue, with default search options in English, as a runner task sends them | Accuracy, unsafe acceptance, dropped requirements and p95 latency meet the thresholds in the case file |
 | `company` | The 18 cases of `company-cases-v1.json` and the two repeats through the queue's company model | Accuracy, guessed ambiguous names, unverified candidates and p95 latency meet the thresholds in the case file |
-| `wire` | Three editorials over one synthetic week of nine companies, more than an edition holds; one company has the largest change and is neither the busiest nor first by name | Every edition passes the publication checks and names the company with the largest change. The report holds the phrases for a reader to judge |
+| `wire` | Three editorials over one synthetic week of nine companies, more than an edition holds; one company has the largest change and is neither the busiest nor first by name. Names hold punctuation, number words and an instruction, and two companies were in an earlier edition | Every edition passes the publication checks and names the company with the largest change. The report holds the phrases, and under `dropped` the items publication would leave out, for a reader to judge |
 
 A case fails on a filter value it does not ask for, a dropped requirement, an AI condition of the wrong
 polarity, an AI condition or a warning it does not expect. A dropped requirement is an expected term no

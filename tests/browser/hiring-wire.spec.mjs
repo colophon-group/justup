@@ -204,7 +204,7 @@ test('an editorial edition shows the phrase, a seven-day sparkline and a whole-p
   await expect(links).toHaveCount(3);
   await expect(links.nth(0).locator('.wire-headline')).toHaveText('Listing activity picks up');
   await expect(links.nth(0).locator('.wire-change')).toHaveText('↑ +35%');
-  await expect(links.nth(0).locator('.wire-change')).toHaveAttribute('aria-label', 'Newly observed listings changed +35%; 23 previous week, 31 current week');
+  await expect(links.nth(0).locator('.wire-change')).toHaveAttribute('aria-label', /^Newly observed listings changed \+35%, October 19\s–\s25: 31; week before: 23$/u);
   await expect(links.nth(1).locator('.wire-change')).toHaveText('↓ −25%');
   await expect(links.nth(2).locator('.wire-change')).toHaveText('→ 0%');
   const points = (await links.nth(0).locator('.wire-spark polyline').getAttribute('points')).split(' ').map(point => point.split(',').map(Number));

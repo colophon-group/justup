@@ -67,6 +67,7 @@ test("editorial phrases carry no figures or markup and daily counts must add up 
     v => { v.edition.items[0]!.activity.daily = null; },
     v => { delete v.edition.items[0]!.activity.daily; },
     v => { delete v.edition.items[0]!.headlines; },
+    v => { v.edition.items[0]!.headlines.de = "Fünfzig neue Stellen"; },
     v => { v.edition.items[0]!.headlines = "Listing activity picks up"; },
     v => { v.edition.items[0]!.headlines = null; },
     v => { delete v.edition.items[0]!.headlines.it; },

@@ -1,12 +1,16 @@
 // Published Hiring Wire reads and system-owned weekly tasks. Read before wiring
 // source history, the editorial model, publication or retention into the runner.
 import { randomUUID } from 'node:crypto';
-import { DAY, METHOD, WEEK, bounded, canonical, compileWireSnapshot, digest, exact, iso, periodFor, renderWireItems, token, validateWireSelection, wireCandidates, wireError } from './hiring-wire-facts.mjs';
+import { DAY, METHOD, WEEK, bounded, canonical, compileWireSnapshot, exact, iso, periodFor, renderWireItems, validateWireSelection, wireCandidates, wireError } from './hiring-wire-facts.mjs';
 import { validateEditorialExecution } from './hiring-wire-editorial.mjs';
 
 export const WIRE_OWNER='__hiring_wire__';
 // An edition stays up for its week and one more, so a failed week keeps the last one.
 const EDITION_LIFETIME=2*WEEK;
+// Paid editorial calls for one edition, over all its tasks and preemptions.
+const MAX_EDITORIAL_CALLS=5;
+// Companies of this many earlier editions count as featured recently.
+const RECENT_EDITIONS=2;
 const tx=(db,fn)=>{
   db.exec('SAVEPOINT hiring_wire_write');
   try {const result=fn();db.exec('RELEASE hiring_wire_write');return result;}
@@ -20,7 +24,8 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
   db.exec(`CREATE TABLE IF NOT EXISTS hiring_wire_editions (
     period_id TEXT PRIMARY KEY, period_end TEXT NOT NULL UNIQUE, status TEXT NOT NULL CHECK(status IN ('pending','published')),
     created_at INTEGER NOT NULL, published_at INTEGER, snapshot_json TEXT, snapshot_sha256 TEXT, facts_json TEXT,
-    prior_json TEXT, selection_json TEXT, execution_json TEXT, public_json TEXT, publication_outcome TEXT NOT NULL
+    prior_json TEXT, selection_json TEXT, execution_json TEXT, public_json TEXT, publication_outcome TEXT NOT NULL,
+    editorial_calls INTEGER NOT NULL DEFAULT 0
   ) STRICT;
   CREATE TABLE IF NOT EXISTS hiring_wire_executions (
     id TEXT PRIMARY KEY,period_id TEXT NOT NULL,task_id TEXT NOT NULL,started_at INTEGER NOT NULL,finished_at INTEGER,
@@ -53,7 +58,26 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
     if(current?.kind!=='hiring_wire' || current.status!=='running' || current.leaseToken!==task.leaseToken || current.leaseUntil<=now())throw wireError('revision_conflict');
   }
   function previousEditions(periodEnd) {
-    return db.prepare("SELECT public_json FROM hiring_wire_editions WHERE status='published' AND period_end<? ORDER BY period_end DESC LIMIT 8").all(periodEnd).map(item=>parse(item.public_json));
+    return db.prepare("SELECT public_json FROM hiring_wire_editions WHERE status='published' AND period_end<? ORDER BY period_end DESC LIMIT ?").all(periodEnd,RECENT_EDITIONS).map(item=>parse(item.public_json));
+  }
+  // The answer an earlier attempt paid for but could not publish. One the current
+  // checks, model or instructions no longer accept is asked for again.
+  function savedAnswer(edition,facts) {
+    if(edition.selection_json===null)return null;
+    try {return {selection:validateWireSelection(parse(edition.selection_json),facts),execution:validateEditorialExecution(parse(edition.execution_json),editorial?.model?.())};}
+    catch(error) {if(error.code!=='invalid_output')throw error;return null;}
+  }
+  // Counts the call before it is sent, and keeps its answer before anything can
+  // stop publication, so neither a preemption nor a failed commit pays without bound.
+  async function askEditorial(task,period,facts,previousEditions,signal) {
+    if(editorial?.available?.('hiring_wire')!==true || typeof editorial.generateHiringWire!=='function')throw wireError('dependency_unavailable');
+    const counted=tx(db,()=>{liveTask(task);return db.prepare("UPDATE hiring_wire_editions SET editorial_calls=editorial_calls+1 WHERE period_id=? AND status='pending' AND editorial_calls<?").run(period.id,MAX_EDITORIAL_CALLS).changes===1;});
+    if(!counted)throw wireError('dependency_unavailable');
+    const result=bounded(await editorial.generateHiringWire({period,facts:wireCandidates(facts),previousEditions},{signal}),65_536);
+    exact(result,['data','execution']);
+    const selection=validateWireSelection(result.data,facts),execution=validateEditorialExecution(result.execution,editorial.model?.());
+    db.prepare("UPDATE hiring_wire_editions SET selection_json=?,execution_json=? WHERE period_id=? AND status='pending'").run(canonical(selection),canonical(execution),period.id);
+    return {selection,execution};
   }
   async function runTask(task,{signal}={}) {
     if(task?.kind!=='hiring_wire' || task.ownerId!==WIRE_OWNER)return {status:'failed',errorCode:'invalid_output'};
@@ -89,10 +113,7 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
       }
       const factSet=parse(edition.facts_json),previous=parse(edition.prior_json);
       if(!factSet.facts.some(f=>f.current+f.previous>0))throw wireError('dependency_unavailable');
-      if(editorial?.available?.('hiring_wire')!==true || typeof editorial.generateHiringWire!=='function')throw wireError('dependency_unavailable');
-      const result=bounded(await editorial.generateHiringWire({period,facts:wireCandidates(factSet.facts),previousEditions:previous},{signal}),65_536);
-      if(signal?.aborted)throw wireError('task_timeout');
-      exact(result,['data','execution']);const selection=validateWireSelection(result.data,factSet.facts),execution=validateEditorialExecution(result.execution,editorial.model?.());
+      const {selection,execution}=savedAnswer(edition,factSet.facts)??await askEditorial(task,period,factSet.facts,previous,signal);
       return tx(db,()=>{
         liveTask(task);
         if(signal?.aborted)throw wireError('task_timeout');

@@ -56,19 +56,35 @@ test('a failed editorial attempt retries frozen facts despite a changed source',
   assert.deepEqual(db.prepare('SELECT outcome FROM hiring_wire_executions ORDER BY started_at,id').all().map(x=>x.outcome).sort(),['failed','published']);
 });
 test('a publication failure rolls back queue success and can retry the same edition',async t=>{
-  const {service,runner,tasks,db}=await setup(t);const original=tasks.complete;let fail=true;
+  const {service,runner,tasks,db,calls}=await setup(t);const original=tasks.complete;let fail=true;
   tasks.complete=(...args)=>fail?false:original(...args);
   const first=service.enqueuePeriod(END);await runner.runOnce();
   assert.equal(read(service).state,'unavailable');assert.equal(db.prepare('SELECT status FROM hiring_wire_editions').get().status,'pending');
   // Simulate the runner's expired-lease recovery after the failed final commit.
   fail=false;tasks.complete(first.id,tasks.get(WIRE_OWNER,first.id).leaseToken,{status:'failed',errorCode:'task_interrupted'});
   service.enqueuePeriod(END);await runner.runOnce();assert.equal(read(service).state,'published');
+  assert.equal(calls(),1,'the paid answer is kept');
 });
 test('lease cancellation before completion cannot publish late model output',async t=>{
   let taskId,tasks;const setupResult=await setup(t,{decide:context=>{
     tasks.cancel(WIRE_OWNER,taskId);return first(context);
   }});tasks=setupResult.tasks;const {service,runner}=setupResult;
   taskId=service.enqueuePeriod(END).id;await runner.runOnce();assert.equal(read(service).edition,null);assert.equal(tasks.get(WIRE_OWNER,taskId).status,'cancelled');
+});
+test('a preempted edition stops paying after five calls, and an answer that beat the preemption is kept',async t=>{
+  const preempt=()=>Object.assign(new Error('preempted'),{code:'task_preempted'});
+  for(const answered of [false,true])await t.test(String(answered),async t=>{
+    let abort;
+    const {service,tasks,calls}=await setup(t,{decide:context=>{if(!answered){abort.abort(preempt());throw preempt();}return first(context);}});
+    service.enqueuePeriod(END);const task=tasks.claim({workerId:'preempted'});
+    const complete=tasks.complete;let outcome;
+    if(answered)tasks.complete=()=>{throw Object.assign(new Error('late'),{code:'revision_conflict'});};
+    for(let i=0;i<8;i++){abort=new AbortController();outcome=await service.runTask(task,{signal:abort.signal});}
+    assert.equal(calls(),answered?1:5);assert.equal(read(service).state,'unavailable');
+    if(!answered){assert.deepEqual(outcome,{status:'failed',errorCode:'dependency_unavailable'});return;}
+    tasks.complete=complete;abort=new AbortController();
+    assert.equal((await service.runTask(task,{signal:abort.signal})).status,'succeeded');assert.equal(calls(),1);
+  });
 });
 test('missing history, an unavailable model and unapproved outputs keep publication closed',async t=>{
   for(const mode of ['no-history','sparse','no-model','fabricated','figure']) {
@@ -116,7 +132,7 @@ test('an edition stays up through one failed week and gives way to the next one'
   assert.equal(service.publicRoute({method:'GET',path:'/hiring-wire/editions/2026-11-09'}).body.edition.expiresAt,'2026-11-23T00:00:00.000Z');
 });
 test('weekly continuity reads prior editions and retains the configured complete history budget',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=AT,priorCounts=[];
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=AT,featured=[];
   const tasks=createTasks({db,now:()=>at});
   const source={authoritative:true,version:'wire-history-v1',readSnapshot:async({periodEnd})=>{
     const snapshot=wireFixture(),offset=Date.parse(periodEnd)-Date.parse(END),shift=value=>new Date(Date.parse(value)+offset).toISOString();
@@ -125,11 +141,11 @@ test('weekly continuity reads prior editions and retains the configured complete
     snapshot.postings=snapshot.postings.map(posting=>({...posting,id:`${posting.id}-${periodEnd.slice(0,10)}`,firstObserved:shift(posting.firstObserved)}));return snapshot;
   }};
   const editorial=await fakeWireEditorial(db,context=>{
-    priorCounts.push(context.previousEditions.length);if(context.previousEditions.length)assert.deepEqual(context.previousEditions[0].items,[{company:'Fixture Engineering',phrase:'Listing activity picks up'}]);return first(context);
+    featured.push(context.candidates[0].featuredRecently);return first(context);
   });
   const service=createHiringWireService({db,tasks,source,editorial,now:()=>at,config:{retainedEditions:8}}),runner=createRunner({tasks,handlers:{hiring_wire:service.runTask},workerId:'history'});
   for(let i=0;i<9;i++){at=AT+i*7*86_400_000;service.enqueuePeriod(new Date(Date.parse(END)+i*7*86_400_000).toISOString());await runner.runOnce();}
-  assert.deepEqual(priorCounts,[0,1,2,3,4,5,6,7,8]);assert.equal(db.prepare("SELECT count(*) n FROM hiring_wire_editions WHERE status='published'").get().n,8);
+  assert.deepEqual(featured,[false,...Array(8).fill(true)]);assert.equal(db.prepare("SELECT count(*) n FROM hiring_wire_editions WHERE status='published'").get().n,8);
   assert.equal(service.publicRoute({method:'GET',path:'/hiring-wire/editions/2026-11-02'}).body.state,'unavailable');
   assert.equal(read(service).edition.id,'2026-12-28');
 });

@@ -65,35 +65,54 @@ Each fact lists the metrics that are true for it (`WIRE_METRICS`):
 
 | Metric | True when |
 | --- | --- |
-| `increase`, `decrease`, `steady` | The current week is above, below or equal to a preceding week with listings |
+| `increase`, `decrease` | The current week is above or below a preceding week with listings, by a change that does not round to 0% |
+| `steady` | The change from a preceding week with listings rounds to 0% |
 | `new_activity` | The preceding week had no listings |
-| `most_listings` | No company has more this week |
+| `most_listings` | Every other company certainly has fewer this week |
 | `one_day` | One day brought more than half of at least four listings |
 | `every_day` | Every day of the week had a listing |
+
+`most_listings` compares against every company in the snapshot, suppressed scopes included. A tie withholds it, and so
+does any other company with a scope that was not observed for the whole current week, because its count is unknown.
 
 `wireCandidates` offers the editorial at most 64 companies: the 48 largest changes and the 16 busiest companies.
 
 ## The editorial call
 
 `createHiringWireEditorial({client})` makes one call through the model client's `hiring_wire` workload. The model
-reads the week, the metric definitions, the candidates (fact ID, company name, metrics and counts) and the company
-names and English phrases of up to eight earlier editions. It receives no company identity, link, posting or
-account data. It answers `{items:[{factId,metric,headlines}]}`: one to six distinct companies, for each one of its
-own metrics, and a phrase in every interface language.
+reads the week, the metric definitions and the candidates: fact ID, metrics, counts and `featuredRecently`, which is
+true when one of the last two editions had the company. It receives no company name, identity or link, and no posting
+or account data, so a company's name cannot steer the text. It answers `{items:[{factId,metric,headlines}]}`: one to
+six distinct companies, for each one of its own metrics, and a phrase in every interface language.
 
-`validateWireSelection` accepts the answer or rejects all of it. A phrase follows the rule in
-`server/hiring-wire-phrase.mjs`, which the browser decoder applies too: 1 to 80 characters, no leading or trailing
-space, no control or format character (`\p{Cc}`, `\p{Cf}`: bidi controls, zero-width characters), no `<` or `>`,
-and no digit or other number character. It also may not contain the company's name. An unknown candidate, a metric
-that is not true for it, a missing language or any other field rejects the answer, so a model never supplies a
-figure or a link: `renderWireItems` takes every number from the facts. Number words and the truth of the wording
-are asked for in the instructions and read in the [live evaluation](../server/evals/README.md); no code checks them.
+`validateWireSelection` rejects the whole answer for an unknown or repeated candidate, a metric that is not true for
+it, or any other field, so a model never supplies a figure or a link: `renderWireItems` takes every number from the
+facts. An item with a missing or rejected phrase is left out. The answer stands while at least three items remain, or
+all of a smaller selection. A phrase must pass three checks in its language:
+
+- **No figure** (`server/hiring-wire-phrase.mjs`, which the browser decoder applies too): 1 to 80 characters, only
+  Latin letters, spaces, apostrophes, commas and hyphens, and no number, ordinal, multiple, fraction or percentage in
+  words. Articles that also mean "one" are allowed.
+- **No claim the figures contradict** (`server/hiring-wire-claims.mjs`): no hires, staff, layoffs, company growth or
+  records; no time relative to the reader ("this week", a weekday), because an edition can stay up for a second week;
+  words for up, down and steady only when the strip shows that direction; and "the most", "every day" and "a single
+  day" only for companies with that metric.
+- **No company name**: not that of any candidate, compared as whole words without regard to case or punctuation. A
+  candidate named with an ordinary word therefore rules that word out of every phrase.
+
+The checks are word lists. They catch known wording and cannot prove a phrase true; the
+[live evaluation](../server/evals/README.md) prints the phrases for a reader to judge.
 
 The execution receipt stored with the edition holds `executionId`, `model`, `promptVersion` (a hash of the
 instructions, the schema and the metric definitions) and `elapsedMs`. The adapter rejects a reply from a model it
 did not ask for, and the editorial and the service each reject a receipt that does not name the configured Wire
 model. A provider failure, spend refusal or halt is `dependency_unavailable`, a timeout is `task_timeout`, and a
 rejected answer is `invalid_output`. An aborted request settles before the runner releases the shared slot.
+
+An edition makes at most five editorial calls over all its tasks, retries and preemptions; the call is counted before
+it is sent. After the fifth, further attempts end as `dependency_unavailable` without a call. An accepted answer is
+stored with the pending edition before publication, and a later attempt publishes it without another call, as long as
+the current checks, model and instructions still accept it.
 
 ## Public reads, persistence and retention
 
@@ -114,7 +133,7 @@ retained edition as historical content even after expiry. The public edition has
 Company names are at most 200 characters and company URLs at most 2,048. The browser hides an edition at its
 expiry, and when the page becomes visible again more than a week after the edition's period it reads the next one. There is no generation, draft, raw fact or execution HTTP endpoint. Internal task output contains only `{editionId}` and is not exposed through account task polling.
 
-The service creates two strict SQLite tables, `hiring_wire_editions` and `hiring_wire_executions`. An edition stores its period, immutable as-of projection/hash, compiler version/facts/suppression evidence, prior-edition continuity, selection with its metrics, execution receipt and publication outcome. Database triggers reject updates to a frozen snapshot and to a published edition. Publication and task completion share one transaction; an expired/cancelled lease cannot publish. A partial editorial or publication failure leaves the frozen evidence available for an explicit same-period retry.
+The service creates two strict SQLite tables, `hiring_wire_editions` and `hiring_wire_executions`. An edition stores its period, immutable as-of projection/hash, compiler version/facts/suppression evidence, prior-edition continuity, selection with its metrics, execution receipt, number of editorial calls and publication outcome. Database triggers reject updates to a frozen snapshot and to a published edition. Publication and task completion share one transaction; an expired/cancelled lease cannot publish. A partial editorial or publication failure leaves the frozen evidence available for an explicit same-period retry.
 
 The newest 52 published editions and their immutable evidence remain by default. Older complete editions are removed only by retention after a new publication; the configured minimum is eight. Pending rows and execution attempts expire after 30 days, and attempts are additionally capped at 256. Public content is at most 16 KiB per edition. Wire stores no account-owned state, so account deletion neither deletes public news nor leaves private account references in it. Ordinary application backup/deletion barriers still govern the shared database.
 
@@ -125,7 +144,8 @@ Rollback stops new enqueueing/dispatch while retaining already published reads. 
 `web/src/features/news/HiringWire.tsx` renders each item as the company name, the phrase in the
 interface language, a seven-point sparkline of `daily`, and a chip with the direction and the change in
 whole percent (`↑ +35%`, `↓ −25%`, `→ 0%`), worked out from `current` and `previous`. A zero previous week
-shows the two counts (`0 → 3`). The strip appears only while a current edition decodes.
+shows the two counts (`0 → 3`). The chip's accessible label gives the edition's dates and both counts, so an edition that
+stays up for a second week does not claim to describe the current one. The strip appears only while a current edition decodes.
 
 The decoder (`web/src/api/decode.ts`) requires every field, five phrases and daily counts that add up to `current`.
 

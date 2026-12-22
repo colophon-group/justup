@@ -32,10 +32,15 @@ function Sparkline({ daily }: { daily: readonly number[] }) {
     `${2 + index * 5},${maximum === minimum ? 8 : 13 - (value - minimum) / (maximum - minimum) * 11}`).join(" ");
   return <svg className="wire-spark" viewBox="0 0 34 16" aria-hidden="true"><polyline points={points} /></svg>;
 }
-function Story({ item, duplicate }: { item: HiringWireItem; duplicate: boolean }) {
+/** The edition's seven days, in UTC; its period ends at midnight after the last one. */
+function periodDays(edition: HiringWireEdition, locale: InterfaceLocale): string {
+  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", timeZone: "UTC" })
+    .formatRange(Date.parse(edition.period.start), Date.parse(edition.period.end) - 1);
+}
+function Story({ item, period, duplicate }: { item: HiringWireItem; period: string; duplicate: boolean }) {
   const { t, locale } = useInterfaceLocale();
   const { previous, current, daily } = item.activity;
-  const counts = { current: current.toLocaleString(locale), previous: previous.toLocaleString(locale) };
+  const facts = { period, current: current.toLocaleString(locale), previous: previous.toLocaleString(locale) };
   const { chip, change } = comparison(item, locale);
   return <li>
     <a className="wire-item" href={pageHref("company", locale, item.company.id)} tabIndex={duplicate ? -1 : undefined}
@@ -44,8 +49,8 @@ function Story({ item, duplicate }: { item: HiringWireItem; duplicate: boolean }
       <span className="wire-headline">{item.headlines[locale]}</span>
       <Sparkline daily={daily} />
       <span className="wire-change" aria-label={change === null
-        ? t("Newly observed listings: {previous} previous week, {current} current week", counts)
-        : t("Newly observed listings changed {change}; {previous} previous week, {current} current week", { change, ...counts })}>{chip}</span>
+        ? t("Newly observed listings, {period}: {current}; week before: {previous}", facts)
+        : t("Newly observed listings changed {change}, {period}: {current}; week before: {previous}", { change, ...facts })}>{chip}</span>
     </a>
   </li>;
 }
@@ -53,6 +58,7 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
   edition: HiringWireEdition; reducedMotion: boolean; dialogOpen: boolean; onFocusExit: () => void;
 }) {
   const { t, locale } = useInterfaceLocale();
+  const period = periodDays(edition, locale);
   const host = useRef<HTMLElement>(null), viewport = useRef<HTMLDivElement>(null), items = useRef<HTMLUListElement>(null);
   const [measurements, setMeasurements] = useState({ width: 0, repeats: 1 }), [keyboardReading, setKeyboardReading] = useState(false);
   const [away, setAway] = useState(() => typeof document !== "undefined" && document.hidden);
@@ -111,10 +117,10 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
     <div ref={viewport} className="wire-viewport">
       <div className="wire-track" style={style}>
         <div className="wire-group">
-          <ul ref={items} className="wire-items">{edition.items.map(item => <Story key={item.company.id} item={item} duplicate={false} />)}</ul>
-          {Array.from({ length: measurements.repeats - 1 }, (_, index) => <ul key={index} className="wire-items wire-visual-copy" aria-hidden="true">{edition.items.map(item => <Story key={item.company.id} item={item} duplicate />)}</ul>)}
+          <ul ref={items} className="wire-items">{edition.items.map(item => <Story key={item.company.id} item={item} period={period} duplicate={false} />)}</ul>
+          {Array.from({ length: measurements.repeats - 1 }, (_, index) => <ul key={index} className="wire-items wire-visual-copy" aria-hidden="true">{edition.items.map(item => <Story key={item.company.id} item={item} period={period} duplicate />)}</ul>)}
         </div>
-        <div className="wire-group wire-duplicate" aria-hidden="true">{Array.from({ length: measurements.repeats }, (_, index) => <ul key={index} className="wire-items">{edition.items.map(item => <Story key={item.company.id} item={item} duplicate />)}</ul>)}</div>
+        <div className="wire-group wire-duplicate" aria-hidden="true">{Array.from({ length: measurements.repeats }, (_, index) => <ul key={index} className="wire-items">{edition.items.map(item => <Story key={item.company.id} item={item} period={period} duplicate />)}</ul>)}</div>
       </div>
     </div>
   </section>;

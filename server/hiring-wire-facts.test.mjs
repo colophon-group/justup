@@ -92,14 +92,32 @@ test('daily counts come from the observations behind the weekly count, and metri
     snapshot.postings=counts.flatMap((count,day)=>Array.from({length:count},(_,i)=>({id:`day-${day}-${i}`,scopeId:'internal-board',firstObserved:at(day,i?23:0)})))
       .concat(Array.from({length:previous},(_,i)=>({id:`old-${i}`,scopeId:'internal-board',firstObserved:at(-1,23)})));
     // An observation from a scope without comparable history counts in neither.
-    snapshot.scopes.push({...snapshot.scopes[0],id:'new-board',trackedSince:'2026-10-30T00:00:00.000Z'});
+    snapshot.scopes.push({...snapshot.scopes[0],id:'new-board',trackedSince:'2026-10-25T00:00:00.000Z'});
     snapshot.postings.push({id:'uncounted',scopeId:'new-board',firstObserved:at(6,1)});
     return compile(snapshot).facts[0];
   };
   for(const [counts,previous,metrics] of [
     [[1,2,1,1,2,1,1],3,['increase','most_listings','every_day']],[[0,0,5,0,1,0,0],6,['steady','most_listings','one_day']],
-    [[0,0,2,0,2,0,0],0,['new_activity','most_listings']],[[0,0,0,0,0,0,0],2,['decrease']],[[0,0,0,0,0,0,0],0,[]]
+    [[0,0,2,0,2,0,0],0,['new_activity','most_listings']],[[0,0,0,0,0,0,0],2,['decrease']],[[29,29,29,29,29,29,28],201,['steady','most_listings','every_day']],[[29,29,29,29,28,28,29],202,['steady','most_listings','every_day']],[[0,0,0,0,0,0,0],0,[]]
   ]) {const fact=week(counts,previous);assert.deepEqual(fact.daily,counts);assert.equal(fact.current,counts.reduce((a,b)=>a+b));assert.deepEqual(fact.metrics,metrics);}
+});
+test('most_listings needs one leader that no other company, suppressed or not, could match',()=>{
+  const leads=alter=>{
+    const snapshot=wireFixture(),scope=snapshot.scopes[0];
+    snapshot.companies.push({id:'other',name:'Other',url:'https://other.example.com/'});
+    snapshot.scopes.push({...structuredClone(scope),id:'other-board',companyId:'other'});
+    const listings=count=>{for(let i=0;i<count;i++)snapshot.postings.push({id:`other-${i}`,scopeId:'other-board',firstObserved:'2026-10-30T00:00:00.000Z'});};
+    alter(snapshot.scopes[1],listings);
+    return compile(snapshot).facts.find(fact=>fact.company.id==='fixture-company').metrics.includes('most_listings');
+  };
+  assert.equal(leads((_,listings)=>listings(2)),true);
+  assert.equal(leads((_,listings)=>listings(3)),false,'a tie');
+  // Suppressed for the comparison, but observed throughout the current week.
+  const newBoard=scope=>{scope.trackedSince='2026-10-22T00:00:00.000Z';};
+  assert.equal(leads((scope,listings)=>{newBoard(scope);listings(2);}),true);
+  assert.equal(leads((scope,listings)=>{newBoard(scope);listings(4);}),false);
+  // Not observed for part of the week: its count is unknown.
+  for(const alter of [scope=>{scope.trackedSince='2026-10-28T00:00:00.000Z';},scope=>{scope.lastVerifiedAt=null;},scope=>{scope.coverage[0].state='interrupted';},scope=>{scope.coverage=[];}])assert.equal(leads(alter),false);
 });
 test('candidates hold the largest changes and the busiest steady companies, never an inactive one',()=>{
   const fact=(id,current,change)=>({company:{id},current,change,metrics:current||change?['steady']:[]});

@@ -11,7 +11,7 @@ export function wireFixture() {
 }
 
 // A Wire editorial on the real model client over the fake Messages API. decide
-// receives the model's input ({week, metrics, candidates, previousEditions}) and
+// receives the model's input ({week, metrics, candidates}) and
 // the 1-based editorial attempt, and returns the selection or throws
 // providerError(...). The default picks the first candidate.
 export async function fakeWireEditorial(db,decide,{available=true}={}) {
