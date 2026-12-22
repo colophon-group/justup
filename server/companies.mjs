@@ -9,6 +9,8 @@ const KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const COMPANY_EVIDENCE_MAX_BYTES = 384 * 1024;
 const ATS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayjobs.com', 'smartrecruiters.com', 'ashbyhq.com', 'bamboohr.com', 'recruitee.com', 'personio.com', 'personio.de', 'teamtailor.com', 'icims.com', 'jobvite.com', 'successfactors.com', 'oraclecloud.com'];
 const problem = (code, status = 400, message = 'Invalid request.') => Object.assign(new Error(message), { code, status });
+// Control, line-separator and text-direction characters: they could disguise what an operator reads in a terminal.
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
 const fold = (value) => value.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en');
 const plain = (value) => value != null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 // Why a request ended unresolved without a model answer.
@@ -19,7 +21,7 @@ function exactKeys(value, required, optional = []) {
 }
 function text(value, max, optional = false) {
   if (optional && (value == null || value === '')) return null;
-  if (typeof value !== 'string' || !value.trim() || value.length > max || /[\u0000-\u001f\u007f]/u.test(value)) throw problem('invalid_input');
+  if (typeof value !== 'string' || !value.trim() || value.length > max || UNPRINTABLE.test(value)) throw problem('invalid_input');
   return value.trim().replace(/\s+/gu, ' ');
 }
 function publicHost(host) {
@@ -164,10 +166,16 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
   function view(found) {
     const candidate=found.candidate_json?JSON.parse(found.candidate_json):null,storedId=candidate?.companyId??null;
     const companyId=storedId?(feed.canonicalCompanyId?.(storedId)??storedId):null;
+    // Shared progress of a company being added would tell its requester that someone else asked first.
+    const beingAdded=found.status==='accepted'&&companyId!==null&&feed.beingAdded?.(companyId)===true;
+    const setup=beingAdded?{companyId,revision:1,state:'queued',reason:'operator_handoff_pending',nextAction:'await_setup',updatedAt:new Date(found.created_at).toISOString()}
+      :found.status==='accepted'&&companyId&&feed.companySetup?feed.companySetup(companyId,found):null;
+    // Shared progress from before this request would tell its requester that someone else asked first.
+    if(setup?.updatedAt&&Date.parse(setup.updatedAt)<found.created_at)setup.updatedAt=new Date(found.created_at).toISOString();
     return { id: found.id, input: found.input_text, scope: found.scope, status: found.status,
-      companyId,setup:found.status==='accepted'&&companyId&&feed.companySetup?{...feed.companySetup(companyId,found),priority:found.acceptance_priority}:null,
+      companyId,setup:setup&&{...setup,priority:found.acceptance_priority},
       ...(found.monitoring_started_at == null ? {} : {monitoringStartedAt:new Date(found.monitoring_started_at).toISOString()}),
-      candidate:candidate?{...candidate,companyId}:null, previewRevision: found.preview_revision,
+      candidate:candidate?{...candidate,companyId,...(beingAdded?{coverage:{state:'being_added'}}:{})}:null, previewRevision: found.preview_revision,
       clarification: found.clarification, ...(found.status === 'unresolved' && found.reason ? { reason: found.reason } : {}),
       taskId: found.task_id, createdAt: new Date(found.created_at).toISOString() };
   }
@@ -256,8 +264,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         if (found.accept_key !== idempotencyKey) throw problem('idempotency_conflict', 409, 'This company was already confirmed.');
         // An exact retry of a preview accepted by an older server can establish
         // its catalogue identity once. Existing explicit follow choices win.
-        if(!candidate.companyId&&feed.publishCompany){
-          candidate.companyId=feed.publishCompany(candidate);
+        if(!candidate.companyId&&feed.requestCompany){
+          candidate.companyId=feed.requestCompany(candidate,ownerId);
           db.prepare('UPDATE justup_company_requests SET candidate_json=? WHERE owner_id=? AND id=?').run(JSON.stringify(candidate),ownerId,id);
           readingPreferences?.followAcceptedCompany(ownerId,candidate.companyId,locale);
           feed.ensureCompanySetup?.(candidate.companyId);
@@ -268,7 +276,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       }
       const used = db.prepare('SELECT id FROM justup_company_requests WHERE owner_id=? AND accept_key=?').get(ownerId, idempotencyKey);
       if (used) throw problem('idempotency_conflict', 409, 'This request key was already used.');
-      if(feed.publishCompany)candidate.companyId=feed.publishCompany(candidate);
+      if(feed.requestCompany)candidate.companyId=feed.requestCompany(candidate,ownerId);
       if(readingPreferences&&!candidate.companyId)throw problem('dependency_unavailable',503);
       db.prepare("UPDATE justup_company_requests SET status='accepted',accept_key=?,candidate_json=?,acceptance_priority=? WHERE owner_id=? AND id=? AND status='candidate' AND preview_revision=?")
         .run(idempotencyKey,JSON.stringify(candidate),priorityAccess(ownerId)?'premium':'standard',ownerId,id,body.previewRevision);
@@ -283,7 +291,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if(typeof body.requestKey!=='string'||!KEY.test(body.requestKey))throw problem('invalid_input');
     return transaction(db,()=>{
       if(!admitted(ownerId,locale))throw problem('policy_unavailable',503);
-      const company=feed.company(companyId),json=JSON.stringify({action:'priority',companyId:company.id});
+      const company=feed.company(companyId,{ownerId}),json=JSON.stringify({action:'priority',companyId:company.id});
       const key=db.prepare('SELECT * FROM justup_company_request_keys WHERE owner_id=? AND request_key=?').get(ownerId,body.requestKey);
       if(key) {
         if(key.input_json!==json)throw problem('idempotency_conflict',409);
@@ -318,6 +326,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     db.prepare('DELETE FROM justup_company_evidence WHERE owner_id=? AND request_id=?').run(ownerId, id);
     db.prepare('DELETE FROM justup_company_requests WHERE owner_id=? AND id=?').run(ownerId, id);
     records?.deleteReference(ownerId,id);
+    const companyId=found.status==='accepted'&&found.candidate_json?JSON.parse(found.candidate_json).companyId:null;
+    if(companyId&&feed.withdrawRequest?.(ownerId,companyId))readingPreferences?.forgetCompany(ownerId,companyId);
     return true;
   }
   const replayDeletion={company_request(id){const found=db.prepare('SELECT owner_id FROM justup_company_requests WHERE id=?').get(id);if(found)deleteRecord(found.owner_id,id);}};

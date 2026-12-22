@@ -16,6 +16,7 @@ const shown = (item: Company, at: number | null = AT) => {
 
 test('a shared setup record decides the status, and the note never claims what the company lacks', () => {
   assert.deepEqual(shown(company('imported_snapshot', monitoring)), ['monitoring', 'Monitoring', 'Company career pages']);
+  assert.deepEqual(shown(company('being_added')), ['configuring', 'Being added', 'Jobs not available yet']);
   assert.deepEqual(shown(company('requested', monitoring)), ['monitoring', 'Monitoring', 'Company career pages']);
   assert.deepEqual(shown(company('requested', { state: 'queued', updatedAt: '2026-12-01T00:00:00.000Z' })), ['configuring', 'Monitoring setup pending', 'Jobs not available yet']);
   assert.deepEqual(shown(company('requested', { state: 'in_progress', updatedAt: '2026-12-01T00:00:00.000Z' })), ['configuring', 'Setting up monitoring', 'Jobs not available yet']);
