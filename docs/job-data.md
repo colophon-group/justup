@@ -87,8 +87,8 @@ The log line of a refused run has `refused`: the listed postings `stored`, the n
 is accepted without an operator; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
 
 The first two rules are checked before the lookups, so postings that really closed count as missing there; they are checked
-again before the first write. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop`
-([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The flag lifts neither the rule for malformed hits nor the two codes for a changed source. A run that needed the flag is marked in the run
+again before the first write. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop <postings>`
+([units](../deploy/ingest/README.md#accept-a-genuine-drop)). Both rules then leave that many postings out of the loss and of the total, so a larger loss is still refused. The flag lifts neither the rule for malformed hits nor the two codes for a changed source. A run that needed the flag is marked in the run
 record (`drop_accepted`), and later runs count the loss of a day from that run on. That includes a loss whose closures an earlier run wrote before it ended early.
 It does not relist redated postings either: each stays hidden until its stored row is deleted, up to 16 days later.
 

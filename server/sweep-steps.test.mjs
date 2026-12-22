@@ -108,9 +108,9 @@ function importer(t, jobs, start) {
   const store = openStore(); t.after(() => store.close());
   let at = start; const source = createFakeSource({ jobs }), lines = [];
   const client = createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, sleep: async (ms) => { at += ms; }, now: () => at, timeoutMs: 1000 });
-  async function run({ ends = Infinity, acceptDrop = false } = {}) {
+  async function run({ ends = Infinity, acceptedDrop = 0 } = {}) {
     let pauses = 0;
-    const result = await runIngest({ store, client, acceptDrop, now: () => at, log: (line) => lines.push(line), sleep: async () => { if (++pauses >= ends) throw Object.assign(new Error('ended'), { code: 'ended_early' }); } })
+    const result = await runIngest({ store, client, acceptedDrop, now: () => at, log: (line) => lines.push(line), sleep: async () => { if (++pauses >= ends) throw Object.assign(new Error('ended'), { code: 'ended_early' }); } })
       .then((summary) => summary.seen, (error) => error.code);
     return { result, pauses };
   }
@@ -160,9 +160,9 @@ test('an accepted loss whose run ends early is recorded by the repeat with the f
     assert.equal((await f.run()).result, 1000);
     assert.equal((await next(left)).result, 'sweep_incomplete');
     // Some or all of its closures are written; the record is not.
-    assert.equal((await next(left, { acceptDrop: true, ends })).result, 'ended_early');
+    assert.equal((await next(left, { acceptedDrop: 1000 - left, ends })).result, 'ended_early');
     assert.ok(f.store.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE active=0').get().n >= 200);
-    assert.equal((await next(left, { acceptDrop: true })).result, left);
+    assert.equal((await next(left, { acceptedDrop: 1000 - left })).result, left);
     assert.equal(f.store.latestSweep().drop_accepted, 1, `${left} left, ended after step ${ends}`);
     // Both are within the limits of a day that starts at the accepted run.
     for (const later of [left - 10, Math.round(left * 0.85)]) assert.equal((await next(later)).result, later);
@@ -179,6 +179,9 @@ test('the number a guard expects counts every posting once, whatever unfinished 
   const expected = (now, returned) => { const sweep = store.beginSweep(now); sweep.stage(returned.map((one) => ({ ...one, evidence: { ...one.evidence, metadataFetchedAt: iso(now) } }))); const { expected } = sweep.absence(); sweep.discard(); return expected; };
   const end = (now, returned) => { const steps = sweepOf(store, returned, now); let last = steps.next(); for (;;) { const kinds = store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n; last = steps.next(); if (last.done) throw new Error('completed'); if (store.db.prepare("SELECT count(*) AS n FROM justup_jobs WHERE id LIKE 'extra%'").get().n && kinds) break; } };
   assert.equal(expected(at + DAY_MS, young), 300, 'aged');
+  // Ten of the old ones close while they are in the window, in a sweep that ends; a day later they have left it like the others.
+  end(at + HOUR / 2, [...old.slice(10), ...young, job('extra-0', 0)]);
+  assert.equal(expected(at + DAY_MS, young), 300, 'closed first and aged later counts once');
   // Closes 20, adds one, and ends. Another ends three days later, after it deleted the old ones.
   end(at + DAY_MS, [...young.slice(20), job('extra-1', 0)]);
   assert.equal(expected(at + DAY_MS + HOUR, young.slice(20)), 280, 'closed by an unfinished sweep');

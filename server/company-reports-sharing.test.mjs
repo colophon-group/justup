@@ -26,7 +26,7 @@ function setup(t, options) {
     const sweep = store.beginSweep(at);
     try {
       sweep.stage(rows);
-      sweep.commit({ verifiedAt: at, found: rows.length, acceptDrop: true });
+      sweep.commit({ verifiedAt: at, found: rows.length, acceptedDrop: 1e6 });
     } finally { sweep.discard(); }
   };
   return { store, feed, reports, postingReads, guestJobs, commitSweep, now, advance: (ms) => { at += ms; } };

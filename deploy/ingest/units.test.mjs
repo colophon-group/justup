@@ -26,7 +26,7 @@ test('the timer starts the one-shot service that runs the ingest module', () => 
   assert.match(command, / --max-semi-space-size=4 server\/ingest\.mjs$/u);
   // The guide's command for one run by hand starts the same program with the same memory.
   const guide = readFileSync(new URL('README.md', import.meta.url), 'utf8');
-  assert.ok(guide.includes(`${command} --accept-drop`));
+  assert.ok(guide.includes(`${command} --accept-drop <postings>`));
   assert.ok(guide.includes(`-p MemoryMax=${service.get('MemoryMax')[0]} `));
   assert.ok(existsSync(new URL('../../server/ingest.mjs', import.meta.url)));
   assert.ok(service.get('Environment').includes('JUSTUP_SHARED_STATE=true'));

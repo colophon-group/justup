@@ -258,11 +258,12 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // run of the 24 hours up to the last one listed, less those of its postings that have grown too old or
     // that a sweep since the last one found closed, before it ended early. It does
     // not fade while runs are refused. `large` tells whether a sweep needs an operator: against the last run, or
-    // against `expected`, which a slow loss cannot lower. Closures staged by a lookup explain a loss.
+    // against `expected`, which a slow loss cannot lower. Closures staged by a lookup explain a loss, and so do the
+    // `accepted` postings an operator lets go: they count neither as lost nor in the total.
     // An accepted sweep that ended early has already closed what it lost. For the run record that loss still counts:
     // later sweeps are compared with runs that listed those postings, unless this one is marked.
     let dropNeeded = false;
-    function absence() {
+    function absence(accepted = 0) {
       const counts = db.prepare(`SELECT count(*) AS listed,
       count(*) FILTER (WHERE s.id IS NULL AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id)) AS missing,
       count(*) FILTER (WHERE s.first_seen_at<>j.first_seen_at) AS redated
@@ -277,12 +278,11 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         FROM justup_ingest_runs r WHERE r.status='succeeded' AND r.finished_at>=$last-${DAY_MS}
         AND r.id>=(SELECT coalesce(max(id),0) FROM justup_ingest_runs WHERE drop_accepted=1))`).get({ windowStart, last }), expected = day.expected ?? 0;
       const closed = db.prepare('SELECT count(*) AS n FROM swept_closures').get().n;
-      const tooMany = (from, closedBefore) => largeShare(counts.missing + counts.redated + closedBefore, counts.listed + closedBefore)
-        || largeShare(from - (staged - counts.redated) - closed, from, DAY_LOSS_SHARE);
-      const large = tooMany(expected, 0);
-      // Remembered for the run record: after the lookups, their closures may explain the whole loss.
-      dropNeeded ||= large || tooMany(day.before ?? 0, day.closed ?? 0);
-      return { ...counts, expected, large };
+      const tooMany = (from, closedBefore, accepted) => largeShare(counts.missing + counts.redated + closedBefore - accepted, counts.listed + closedBefore - accepted)
+        || largeShare(from - (staged - counts.redated) - closed - accepted, from - accepted, DAY_LOSS_SHARE);
+      // Remembered for the run record, without the accepted number: after the lookups, their closures may explain the whole loss.
+      dropNeeded ||= tooMany(expected, 0, 0) || tooMany(day.before ?? 0, day.closed ?? 0, 0);
+      return { ...counts, expected, large: tooMany(expected, 0, accepted) };
     }
     // The IDs of the staged companies without a recorded official host.
     const unidentifiedCompanies = () => db.prepare(`SELECT DISTINCT company_id AS id FROM swept_jobs s
@@ -292,15 +292,15 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // yields the milliseconds a step held the write lock, for the caller to let other writers in. A sweep that ends early
     // leaves its finished steps, and the next one writes what is still different.
     // A source that answers with a fraction of its postings must not hide the rest, so a large absence is refused
-    // before the first write unless `acceptDrop` is set.
-    function* write({ verifiedAt, found = null, answerMs = null, companyIdentities: identities = [], companiesUnread = 0, malformed = 0, acceptDrop = false }) {
+    // before the first write, beyond the `acceptedDrop` postings an operator lets go.
+    function* write({ verifiedAt, found = null, answerMs = null, companyIdentities: identities = [], companiesUnread = 0, malformed = 0, acceptedDrop = 0 }) {
       if (!Number.isSafeInteger(verifiedAt) || verifiedAt < observedThrough || verifiedAt > Date.now() + 60_000
           || (found != null && (!Number.isSafeInteger(found) || found < 0))
-          || !Number.isSafeInteger(companiesUnread) || companiesUnread < 0
-          || !Number.isSafeInteger(malformed) || malformed < 0) throw problem('invalid_import');
+          || !Number.isSafeInteger(companiesUnread) || companiesUnread < 0 || !Number.isSafeInteger(malformed) || malformed < 0
+          || !Number.isSafeInteger(acceptedDrop) || acceptedDrop < 0) throw problem('invalid_import');
       const companyIdentities = validateCompanyIdentities(identities);
-      const { missing, redated, large } = absence(), withdrawn = missing + redated;
-      if (!acceptDrop && large) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
+      const { missing, redated, large } = absence(acceptedDrop), withdrawn = missing + redated;
+      if (large) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
       checkCompanyIdentities(db, companyIdentities);
       // Taken before the comparison, so that nobody changes the stored window after it.
       const token = randomUUID(), last = latestSweep()?.finished_at ?? 0;
@@ -391,7 +391,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       step(() => {
         db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,answer_ms_median,answer_ms_max,drop_accepted,baseline)
           VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
-          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, answerMs?.median ?? null, answerMs?.max ?? null, acceptDrop && dropNeeded ? 1 : 0, baseline ? 1 : 0);
+          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, answerMs?.median ?? null, answerMs?.max ?? null, acceptedDrop && dropNeeded ? 1 : 0, baseline ? 1 : 0);
         db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RUN_RETENTION_MS);
       });
       return { generation, ...counts, withdrawn };
