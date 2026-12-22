@@ -89,8 +89,8 @@ a search is submitted, using a typical search reservation, and refuses early:
 | A visitor's daily limit | `task_limit` (429) | The task limit has been reached. |
 | Halted provider | `dependency_unavailable` (503) | This feature is temporarily unavailable. |
 
-A daily refusal carries `Retry-After` until the next UTC day, capped at an hour; a monthly refusal carries none. The browser translates these messages in
-all five languages.
+A daily refusal carries `Retry-After` until the next UTC day; a monthly refusal carries none. The browser translates these messages in
+all five languages and states a wait of more than an hour in hours.
 
 ## Configure the runner
 

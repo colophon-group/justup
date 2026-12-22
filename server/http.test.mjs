@@ -116,6 +116,16 @@ test('rate limits, sanitized errors and diagnostic metadata omit sensitive input
   const login = await broken.login(); const r = await broken.request('/searches', { headers: { Cookie: login.cookie } });
   assert.equal(r.res.status, 500); assert.equal(r.body.error.code, 'internal_error'); assert.ok(!JSON.stringify(r.body).includes('password'));
 });
+test('a refusal that lasts until tomorrow keeps its Retry-After, up to a day', async (t) => {
+  let retryAfter;
+  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('limit'), { code: 'search_limit', status: 429, retryAfter }); } }] });
+  const login = await s.login();
+  for (const [wait, header] of [[50_000, '50000'], [100_000, '86400'], [0, '1'], [undefined, '60']]) {
+    retryAfter = wait;
+    const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
+    assert.equal(r.res.status, 429); assert.equal(r.res.headers.get('retry-after'), header);
+  }
+});
 test('logout and confirmed account deletion clear cookie and invalidate viewer', async (t) => {
   const s = await setup(t); let login = await s.login();
   const headers = () => ({ Origin: ORIGIN, 'X-CSRF-Token': login.body.csrfToken, Cookie: login.cookie, 'Content-Type': 'application/json' });

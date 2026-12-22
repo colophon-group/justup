@@ -46,6 +46,15 @@ test('compiler normalizes dataset aliases and rejects unavailable values with ex
   const bad=compileIntent(output({workplaces:['cross-border']}),caps);
   assert.ok(bad.diagnostics.some(d=>d.path==='$.configuration.filters.workplaces[0]'&&d.code==='unknown_value'&&Array.isArray(d.alternatives)));
 });
+test('compiler knows the base language and macrolanguage of the tags postings carry',()=>{
+  const caps=intentCapabilities([job('a',{locales:['de-CH','nb-NO']})]);
+  assert.deepEqual(caps.values.postingLanguages,['de','de-CH','nb','nb-NO','no']);
+  const compiled=(value,text)=>compileIntent(output({postingLanguages:[value]},[{id:'r1',text,handling:'primary',reason:'Posting language.'}]),caps);
+  assert.deepEqual(compiled('de','jobs in German').value.configuration.filters.postingLanguages,['de']);
+  assert.deepEqual(compiled('German','jobs in German').value.configuration.filters.postingLanguages,['de']);
+  assert.deepEqual(compiled('Norwegian','jobs in Norwegian').value.configuration.filters.postingLanguages,['no']);
+  assert.ok(compiled('fr','jobs in French').diagnostics.some(d=>d.code==='unknown_value'));
+});
 test('compiler rejects conflicts, unknown keys, blank terms and AI without availability',()=>{
   const caps=intentCapabilities([job('a')]);
   for(const raw of [output({companyInclude:['acme'],companyExclude:['acme']}),output({salary:['100000']}),output({titleAny:['  ']}),output({},[{id:'r1',text:'Visa',handling:'ai',reason:'No primary field.'}],{condition:'Visa sponsorship',requirementIds:['r1']})]) assert.equal(compileIntent(raw,caps).ok,false);
@@ -105,7 +114,7 @@ test('create is owner-only and request-key retries preserve one revision-zero dr
   const f=fixture();t.after(()=>f.db.close());
   await assert.rejects(()=>f.route('POST','/searches',{query:'backend',requestKey:'one'},null),{status:401});
   const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'}),b=await f.route('POST','/searches',{query:'backend',requestKey:'one'});
-  assert.equal(a.status,202);assert.equal(a.body.search.revision,0);assert.equal(a.body.search.draft.query,'backend');assert.deepEqual(b,a);assert.equal(f.records.size,1);
+  assert.equal(a.status,202);assert.equal(a.body.search.revision,0);assert.equal(a.body.search.title,'');assert.equal(a.body.search.draft.query,'backend');assert.deepEqual(b,a);assert.equal(f.records.size,1);
   await assert.rejects(()=>f.route('POST','/searches',{query:'designer',requestKey:'one'}),{status:409});
   assert.deepEqual((await f.route('GET','/searches',undefined,'another')).body,{items:[]});
 });
