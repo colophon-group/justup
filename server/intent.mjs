@@ -265,9 +265,8 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     CREATE INDEX IF NOT EXISTS justup_searches_owner ON justup_searches(owner_id);
     CREATE TABLE IF NOT EXISTS justup_search_submissions(owner_id TEXT NOT NULL,request_key TEXT NOT NULL,search_id TEXT NOT NULL,input_hash TEXT NOT NULL,task_id TEXT NOT NULL,PRIMARY KEY(owner_id,request_key)) STRICT;
     CREATE TABLE IF NOT EXISTS justup_search_proposals(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,expected_revision INTEGER NOT NULL,task_id TEXT NOT NULL,proposal_json TEXT NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_search_delegate_cursors(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,revision INTEGER NOT NULL,generation TEXT,access_hash TEXT NOT NULL,delegate_cursor TEXT,created_at INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_search_proposals_owner ON justup_search_proposals(owner_id,search_id);
-    CREATE INDEX IF NOT EXISTS justup_search_delegate_cursors_owner ON justup_search_delegate_cursors(owner_id,search_id);
+    DROP TABLE IF EXISTS justup_search_delegate_cursors; -- cursors are signed and not stored
     CREATE TABLE IF NOT EXISTS justup_intent_cache(key TEXT PRIMARY KEY,output_json TEXT NOT NULL,created_at INTEGER NOT NULL,first_owner_id TEXT NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_intent_cache_owner ON justup_intent_cache(first_owner_id);`);
   const ownerOf=ctx=>ctx.viewer?.visitor?.id??ctx.accountId;
@@ -327,8 +326,8 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     const accepted=current.accepted_json?{...JSON.parse(current.accepted_json),revision:current.revision+1}:null;
     const draft=current.draft_json?{...JSON.parse(current.draft_json),taskId:null,status:'interrupted'}:null;
     db.prepare('UPDATE justup_searches SET revision=revision+1,accepted_json=?,draft_json=?,task_id=NULL,updated_at=? WHERE owner_id=? AND id=?').run(accepted?JSON.stringify(accepted):null,draft?JSON.stringify(draft):null,now(),owner,id);
-    for(const table of ['justup_search_proposals','justup_search_delegate_cursors'])db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
-    matching?.deleteSearchData?.(owner,id);
+    db.prepare('DELETE FROM justup_search_proposals WHERE owner_id=? AND search_id=?').run(owner,id);
+    matching?.resetSearch?.(owner,id);
   }
   readingPreferences?.setFollowInvalidator(owner=>{
     const ids=db.prepare('SELECT id FROM justup_searches WHERE owner_id=?').all(owner).filter(r=>searchOptions(owner,r.id).followedOnly).map(r=>r.id);
@@ -336,7 +335,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
   });
   function purgeSearch(owner,id) {
     for(const s of db.prepare('SELECT task_id FROM justup_search_submissions WHERE owner_id=? AND search_id=?').all(owner,id)) tasks.delete(owner,s.task_id);
-    for(const table of ['justup_search_proposals','justup_search_delegate_cursors','justup_search_submissions']) db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
+    for(const table of ['justup_search_proposals','justup_search_submissions']) db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
     db.prepare('DELETE FROM justup_searches WHERE owner_id=? AND id=?').run(owner,id);
     matching?.deleteSearchData?.(owner,id);
     readingPreferences?.deleteSearchData(owner,id);
@@ -393,44 +392,33 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
       return complete({status:'succeeded',output:{searchId:r.id,revision:search.revision}});
     });
   }
-  async function results(r,ctx,{snapshot=false}={}) {
-    const current=authority(ownerOf(ctx),false,ctx.interfaceLocale);if(!current)throw err('unauthenticated',401);ctx={...ctx,viewer:current};
+  async function results(r,ctx) {
+    const viewer=authority(ownerOf(ctx),false,ctx.interfaceLocale);if(!viewer)throw err('unauthenticated',401);ctx={...ctx,viewer};
     const requested=Number(ctx.url.searchParams.get('revision'));
     if(!r.accepted_json||!ctx.url.searchParams.has('revision')||requested!==r.revision) throw err('revision_conflict',409,'This search changed. Reload it and try again.');
-    const search=JSON.parse(r.accepted_json),configuration=configurationFor(ownerOf(ctx),search),limit=Number(ctx.url.searchParams.get('limit')??12),cursor=ctx.url.searchParams.get('cursor');
-    if(!Number.isInteger(limit)||limit<1||limit>(snapshot?1000:50)) throw err('invalid_limit');
-    const filters=configuration.filters,hiddenAllowed=ctx.viewer.access?.fullAccess!==true;
-    if(!search.configuration.residualAi)return ordinaryResults(r,filters,ctx.viewer,{cursor,limit});
-    const generation=feed.generation?.()??null,accessHash=hash({accountId:ownerOf(ctx),access:ctx.viewer?.access??null});
-    function assertGeneration() {
-      if(!snapshot&&(feed.generation?.()??null)!==generation)throw err('stale_cursor',409);
-    }
-    const coverage=feed.coverage();
-    db.prepare('DELETE FROM justup_search_delegate_cursors WHERE created_at<=?').run(now()-600_000);
-    let delegateCursor=null;
-    if(cursor){
-      if(cursor.length>128)throw err('invalid_cursor');
-      const c=db.prepare('SELECT * FROM justup_search_delegate_cursors WHERE id=? AND owner_id=? AND search_id=?').get(cursor,ownerOf(ctx),r.id);
-      if(!c||c.revision!==r.revision||c.generation!==generation||c.access_hash!==accessHash||c.created_at>now())throw err('stale_cursor',409,'This search changed. Reload it and try again.');
-      delegateCursor=c.delegate_cursor;
-    }
-    function continuationToken(value){if(snapshot)return null;const id=randomUUID();db.prepare('INSERT INTO justup_search_delegate_cursors VALUES(?,?,?,?,?,?,?,?)').run(id,ownerOf(ctx),r.id,r.revision,generation,accessHash,value,now());return id;}
-    const base={searchId:r.id,revision:r.revision,asOf:new Date(now()).toISOString(),coverage,hiddenMatches:coverage.stale?{status:'unavailable',count:null}:{status:'pending',count:null}};
-    const paused=()=>({...base,items:[],continuation:{cursor:cursor??continuationToken(delegateCursor),state:'paused',retryAfterMs:5000},ai:{status:'dependency_unavailable'}});
-    if(coverage.stale){assertGeneration();return paused();}
-    const matchingPage=snapshot?matching?.snapshot:matching?.page;if(!matchingPage)return paused();
-    const matches=primaryFilter(configuration),jobs=feed.eligibleJobs({viewer:ctx.viewer}).filter(matches),hiddenJobs=hiddenAllowed?feed.restrictedLatestJobs().filter(matches):[];
-    assertGeneration();
-    const page=await matchingPage({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs,viewer:ctx.viewer,cursor:delegateCursor,limit,coverage,generation,now});
-    const currentAuthority=authority(ownerOf(ctx),false,ctx.interfaceLocale);
-    if(!currentAuthority||hash({accountId:ownerOf(ctx),access:currentAuthority.access??null})!==accessHash)throw err('stale_cursor',409);
-    if(row(ownerOf(ctx),r.id)?.revision!==r.revision)throw err('revision_conflict',409);
-    const next=page.continuation?.cursor;
-    if(next!=null&&(typeof next!=='string'||next.length>2048))throw err('invalid_output',503,'Matching is temporarily unavailable.');
-    const count=snapshot?matching.snapshotHiddenCount:matching.hiddenCount;
-    const confirmed=count?.({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs:hiddenJobs,viewer:ctx.viewer,coverage,generation});
-    assertGeneration();
-    return {...base,...page,hiddenMatches:confirmed??{status:'unavailable',count:null},continuation:{...page.continuation,cursor:next==null?null:continuationToken(next)}};
+    const search=JSON.parse(r.accepted_json),limit=Number(ctx.url.searchParams.get('limit')??12),cursor=ctx.url.searchParams.get('cursor');
+    if(!Number.isInteger(limit)||limit<1||limit>50) throw err('invalid_limit');
+    if(search.configuration.residualAi)return aiResults(r,ctx,{cursor,limit});
+    return ordinaryResults(r,configurationFor(ownerOf(ctx),search).filters,viewer,{cursor,limit});
+  }
+
+  // With an AI requirement the matching service reads the page. Its cursor holds
+  // the last row served, so it continues after a sweep.
+  async function aiResults(r,ctx,{snapshot=false,cursor=null,limit}) {
+    const owner=ownerOf(ctx),coverage=feed.coverage(),full=ctx.viewer.access?.fullAccess===true,scope={owner,search:r.id,revision:r.revision,full};
+    const position=cursor==null?null:feed.cursors.read(cursor,'ai_results',scope);
+    const base={searchId:r.id,revision:r.revision,asOf:new Date(now()).toISOString(),coverage,hiddenMatches:{status:'unavailable',count:null}};
+    // An empty page returns the cursor it was given.
+    const paused={...base,items:[],continuation:{cursor,state:'paused',retryAfterMs:5000},ai:{status:'dependency_unavailable'}};
+    if(coverage.stale||!matching?.page)return paused;
+    const request={ownerId:owner,searchId:r.id,revision:r.revision,viewer:ctx.viewer,snapshot};
+    const {continuation,...page}=await matching.page({...request,position,limit});
+    const current=authority(owner,false,ctx.interfaceLocale);
+    if(!current||(current.access?.fullAccess===true)!==full)throw err('stale_cursor',409);
+    if(row(owner,r.id)?.revision!==r.revision)throw err('revision_conflict',409);
+    const hiddenMatches=matching.hiddenCount?.(request)??base.hiddenMatches,next=continuation.position;
+    const nextCursor=snapshot||next==null?null:page.items.length?feed.cursors.issue('ai_results',scope,next):cursor;
+    return {...base,...page,hiddenMatches,continuation:{state:continuation.state,retryAfterMs:continuation.retryAfterMs,cursor:nextCursor}};
   }
 
   // One page of a search without an AI condition.
@@ -461,7 +449,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
   async function snapshot(request) {
     const {r,viewer,search}=liveSearch(request);
     const page=search.configuration.residualAi
-      ?await results(r,{accountId:viewer.account?.id??null,viewer,interfaceLocale:viewer.interfaceLocale,url:new URL(`https://snapshot.invalid/?revision=${r.revision}&limit=${SNAPSHOT_ROWS}`)},{snapshot:true})
+      ?await aiResults(r,{accountId:viewer.account?.id??null,viewer,interfaceLocale:viewer.interfaceLocale},{snapshot:true,limit:SNAPSHOT_ROWS})
       :firstPage(r,configurationFor(request.ownerId,search),viewer);
     if(hash(liveSearch(request).viewer.access??null)!==hash(viewer.access??null))throw err('unauthenticated',401);
     return page;
@@ -583,7 +571,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     db.prepare('UPDATE justup_search_proposals SET owner_id=? WHERE owner_id=?').run(to,from);
     // A visitor's cached answers move with its searches, so the account's deletion removes them.
     db.prepare('UPDATE justup_intent_cache SET first_owner_id=? WHERE first_owner_id=?').run(to,from);
-    for(const table of ['justup_search_delegate_cursors','justup_search_submissions'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(from);
+    db.prepare('DELETE FROM justup_search_submissions WHERE owner_id=?').run(from);
   }
   function admitVisitorCreation(body){
     bodyKeys(body,['query','requestKey','options','presentationLocale']);text(body.query);key(body.requestKey);

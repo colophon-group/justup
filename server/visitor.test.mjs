@@ -341,12 +341,12 @@ test('temporary deletion and expiry invalidate old cookies and late queued work'
   await c.session();await s.create(c,'second');s.advance(DAY+1);assert.equal((await c.request('/visitor/searches')).status,401);await c.session();assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_searches').get().n,0);
 });
 
-test('paid queued matching uses current full access and discards a downgrade during provider wait',async t=>{
+test('paid queued matching uses current full access and shows a downgraded reader none of the newest postings checked meanwhile',async t=>{
   let release,seen;const s=await setup(t,{residual:true,provider:args=>{seen=args.jobs.map(j=>j.id);return new Promise(resolve=>release=()=>resolve({decisions:args.jobs.map(j=>({id:j.id,decision:'accepted'}))}));}}),c=s.client();await c.session();await c.login('one');
   const created=await c.request('/searches',{method:'POST',body:{query:'Engineer four day week',requestKey:'paid'}});await s.work('search_intent');const id=created.body.search.id,path=`/searches/${id}/results?revision=1`;
   const pending=await c.request(path);const work=s.work('ai_match');await new Promise(setImmediate);assert(seen.includes('hidden-accepted'),'the live paid authority includes latest candidates');
-  s.accounts.get('one').access={...s.accounts.get('one').access,kind:'expired',fullAccess:false};release();const discarded=await work;assert.equal(discarded.committed,undefined);assert.equal(s.app.store.db.prepare("SELECT count(*) n FROM justup_match_jobs WHERE decision='accepted'").get().n,0);
-  assert.equal((await c.request(`${path}&cursor=${pending.body.continuation.cursor}`)).status,409);const downgraded=await c.request(path);assert.equal(downgraded.body.items.length,0);assert.equal(JSON.stringify(downgraded.body).includes('hidden-accepted'),false);
+  s.accounts.get('one').access={...s.accounts.get('one').access,kind:'expired',fullAccess:false};release();await work;assert.deepEqual(pending.body.items,[]);
+  const downgraded=await c.request(path);assert.deepEqual(downgraded.body.items.map(j=>j.id),['visible-accepted','visible-rejected']);assert.equal(JSON.stringify(downgraded.body).includes('hidden-accepted'),false);
 });
 
 test('workspace CAS preserves concurrent edits and durable sign-in draft recovery survives a lost response',async t=>{
@@ -397,7 +397,7 @@ test('the independent queue reader honors persisted paid and free periods and re
     const queueIdentity=createVisitorIdentity({db,now:s.time,config:s.config,accessForAccount:createAccessReader({db,now:s.time})});let release,selected;
     const queue=createMatchingService({db,feed:s.app.feed,tasks:s.app.tasks,now:s.time,ownerAuthority:queueIdentity.principal,taskAdmission:queueIdentity.admitMatching,descriptions:DESCRIPTIONS,provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:args=>{selected=args.jobs.map(j=>j.id);return new Promise(resolve=>release=()=>resolve({decisions:args.jobs.map(j=>({id:j.id,decision:'accepted'}))}));}}});
     const task=s.app.tasks.claim({workerId:'independent-queue',kinds:['ai_match']}),work=queue.runTask(task);await new Promise(setImmediate);assert(selected.includes('hidden-accepted'));
-    s.advance(1001);release();const result=await work;assert.equal(result.committed,undefined);assert.equal(db.prepare("SELECT count(*) n FROM justup_match_jobs WHERE decision='accepted'").get().n,0);assert.equal((await c.request(`${path}&cursor=${initial.body.continuation.cursor}`)).status,409);
+    s.advance(1001);release();const result=await work;assert.equal(result.committed,true);assert.deepEqual(initial.body.items,[]);const ended=await c.request(path);assert.deepEqual(ended.body.items.map(j=>j.id),['visible-accepted','visible-rejected']);assert.equal(JSON.stringify(ended.body).includes('hidden-accepted'),false);
     assert.equal((await c.request('/workspace')).body.viewed.some(j=>j.jobId==='hidden-accepted'),false);
   });
 });
@@ -608,7 +608,7 @@ test('evicting a visitor whose search is running discards the late answer',async
 test('cleanup erases every expired visitor and old cookie hash without scanning a table per visitor',async t=>{
   const s=await setup(t,{measurement:true,residual:true}),db=s.app.store.db,staying=s.client();
   // More than one batch, one of them with a search, scans and shared verdicts.
-  const c=s.client();await c.session();const id=await s.create(c);await s.results(c,id);await s.work('ai_match');assert(db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n>0);
+  const c=s.client();await c.session();const id=await s.create(c);await s.results(c,id);await s.work('ai_match');assert(db.prepare('SELECT count(*) n FROM justup_match_decisions').get().n>0);
   for(let index=0;index<250;index++)s.identity.open(randomBytes(32).toString('base64url'));
   s.advance(60_000);await staying.session();await s.results(staying,await s.create(staying,'staying'));s.advance(DAY-60_000);
   const prepare=db.prepare,statements=new Set();db.prepare=sql=>{statements.add(sql);return prepare.call(db,sql);};
@@ -616,11 +616,11 @@ test('cleanup erases every expired visitor and old cookie hash without scanning 
   assert.equal(db.prepare('SELECT count(*) n FROM justup_visitors').get().n,1);assert.equal(db.prepare('SELECT count(*) n FROM justup_retired_visitor_tokens').get().n,251);
   assert.equal(db.prepare('SELECT count(*) n FROM justup_searches').get().n,1);
   // The remaining visitor's search has the same condition and keeps its verdicts.
-  assert(db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n>0);assert.equal((await staying.request('/visitor/workspace')).status,200);
+  assert(db.prepare('SELECT count(*) n FROM justup_match_decisions').get().n>0);assert.equal((await staying.request('/visitor/workspace')).status,200);
   const scans=[...statements].filter(sql=>/^\s*(SELECT|DELETE|UPDATE)/.test(sql)).flatMap(sql=>db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().filter(step=>/^SCAN /.test(step.detail)&&!step.detail.includes('sqlite_schema')).map(step=>`${step.detail}: ${sql}`));
   assert.deepEqual(scans,[]);
   s.advance(DAY);s.visitor.cleanup();
-  for(const [table,left] of [['justup_visitors',0],['justup_match_verdicts',0],['justup_retired_visitor_tokens',1]])assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n,left,table);
+  for(const [table,left] of [['justup_visitors',0],['justup_match_decisions',0],['justup_retired_visitor_tokens',1]])assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n,left,table);
 });
 
 test('a restored database reaches no visitor from its backup and the first cleanup erases them',async t=>{
@@ -791,7 +791,7 @@ test('policy revocation during interpretation or classification discards account
     const created=await c.request(prefix+'/searches',{method:'POST',body:{query:'Engineer four day week',requestKey:'waiting'}});assert.equal(created.status,202);const work=s.work('search_intent');await Promise.resolve();s.config.policiesReviewed=false;s.identity.refreshAvailability();release();assert.equal((await work).committed,undefined);
     assert.equal(s.app.store.db.prepare('SELECT accepted_json FROM justup_searches WHERE id=?').get(created.body.search.id).accepted_json,null);
     let finish;const m=await setup(t,{residual:true,provider:({jobs})=>new Promise(resolve=>finish=()=>resolve({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))}))}),d=m.client();await d.session();if(account)await d.login('one');const id=account?(await d.request('/searches',{method:'POST',body:{query:'Engineer four day week',requestKey:'matching'}})).body.search.id:await m.create(d);if(account)await m.work('search_intent');await d.request(`${prefix}/searches/${id}/results?revision=1`);
-    const matching=m.work('ai_match');await new Promise(setImmediate);m.config.policiesReviewed=false;m.identity.refreshAvailability();finish();assert.equal((await matching).committed,undefined);assert.equal(m.app.store.db.prepare("SELECT count(*) n FROM justup_match_jobs WHERE decision='accepted'").get().n,0);assert.equal(m.app.store.db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n,0);
+    const matching=m.work('ai_match');await new Promise(setImmediate);m.config.policiesReviewed=false;m.identity.refreshAvailability();finish();assert.equal((await matching).committed,undefined);assert.equal(m.app.store.db.prepare('SELECT count(*) n FROM justup_match_decisions').get().n,0);
   }
 });
 
