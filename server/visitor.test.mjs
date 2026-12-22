@@ -531,6 +531,16 @@ test('new visitors are limited per network; existing visitors, empty saves and o
   assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,3);
 });
 
+test('visitors at one address have their own allowance, which others there cannot use up',async t=>{
+  const s=await setup(t,{runtime:{rateLimits:{mutation:2,mutationGuest:3}}}),[one,two,third]=Array.from({length:3},()=>s.client());
+  const save=(c,revision,text)=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:revision,activeSearchId:null,drafts:{new:text}}});
+  for(const c of [one,two]){await c.session();assert.equal((await save(c,0,'Engineer')).status,200);}
+  // The first save made each of them a visitor; from here on they are counted by their own ID.
+  assert.equal((await save(one,1,'Designer')).status,200);assert.equal((await save(one,2,'Nurse')).status,200);assert.equal((await save(one,3,'Cook')).status,429);
+  assert.equal((await save(two,1,'Designer')).status,200);
+  await third.session();assert.equal((await save(third,0,'Engineer')).status,200);
+});
+
 test('new visitors are limited per IPv6 /48 across its networks',async t=>{
   const secret=Buffer.alloc(32,7).toString('base64url'),s=await setup(t,{runtime:{trustedIngressSecret:secret,rateLimits:{visitor:1,visitorSite:2}}});
   const save=async ip=>{const c=s.client(),headers={'X-Justup-Ingress':secret,'X-Justup-Client-IP':ip};await c.request('/session',{headers});return (await c.request('/visitor/workspace',{method:'PATCH',headers,body:{expectedRevision:0,activeSearchId:null,drafts:{new:'Engineer'}}})).status;};

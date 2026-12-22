@@ -134,13 +134,14 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       res.end(serialized);
     };
     try {
-      const network = ingressNetwork(req);
+      // The key under which everything of one client site is counted; no address leaves this function.
+      const network = ingressNetwork(req), networkKey = digest(`network:${clientSite(network)}`);
       const url = new URL(req.url, origin.origin);
       if (!url.pathname.startsWith('/api/v1/')) throw problem('not_found', 404);
       const path = url.pathname.slice('/api/v1'.length), method = req.method;
       if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) throw problem('not_found', 404);
       if(path==='/billing/stripe/webhook'){
-        category='mutation';limit(network,category);
+        category='mutation';limit.request(category,{network,site:networkKey});
         if(method!=='POST'||[...url.searchParams].length)throw problem('not_found',404);
         if(req.headers.origin!==undefined||(req.headersDistinct?.['stripe-signature']?.length??1)!==1)throw problem('invalid_provider_signature',400);
         if(!billing)throw problem('billing_unavailable',503);
@@ -156,12 +157,12 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const readingPreferences=services.find(s=>typeof s.preferences==='function');
       const interfaceLocale=requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:viewer?readingPreferences?.preferences(viewer.account.id).interfaceLocale??null:undefined});
       let guestToken = parsedCookies[csrfCookie] ?? randomBytes(32).toString('base64url');
-      const visitorToken=parsedCookies[visitorCookie]??null;
+      const visitorToken=parsedCookies[visitorCookie]??null,visitorId=viewer?null:visitorService?.readerId(visitorToken)??null;
       const visitorRoute=Boolean(visitorService)&&/^\/visitor\/(?:searches(?:\/[^/]+(?:\/(?:confirm|results|options))?)?|search-options|tasks\/[^/]+|workspace(?:\/recovered-drafts\/[^/]+)?|viewed|session)$/.test(path);
       const authRoute = method === 'POST' && ['/auth/code', '/auth/session'].includes(path);
       const mutation = method !== 'GET';
       category = authRoute ? 'auth' : mutation ? 'mutation' : path === '/health' || path === '/version' ? 'health' : 'read';
-      if (category !== 'health') limit(network, category);
+      if (category !== 'health') limit.request(category, { network, site: networkKey, accountId: viewer?.account.id, visitorId });
       let body;
       if (mutation) {
         if (req.headers.origin !== origin.origin) throw problem('forbidden', 403);
@@ -180,7 +181,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         let visitor=null;
         if (!viewer) {
           if(visitorService&&policies(interfaceLocale).reviewed)visitor=visitorService.currentSession(visitorToken,{locale:interfaceLocale});
-          const liveOwner=visitorService?.sessionExists(visitorToken)??false;
+          const liveOwner=visitorId!==null;
           const validHint=Boolean(visitorService)&&visitorToken===visitorHint(guestToken)&&!visitorService.tokenRetired(visitorToken);
           // A stale cookie pair must not deterministically bootstrap the same
           // future owner in two browsers. Only a live owner or valid current
@@ -338,7 +339,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         }
         let ownerToken=visitorToken,opened;
         const mayAllocate=hint=>hint===visitorHint(guestToken)&&!visitorService.tokenRetired(hint);
-        const allocation={locale:interfaceLocale,beforeAllocate:()=>{limit(network,'visitor');limit(clientSite(network),'visitorSite');}};
+        const allocation={locale:interfaceLocale,beforeAllocate:()=>{limit(network,'visitor');limit(networkKey,'visitorSite');}};
         if((path==='/visitor/workspace'&&['GET','PATCH'].includes(method)||path==='/visitor/searches'&&method==='GET')&&!viewer&&!visitorService.currentSession(ownerToken,{locale:interfaceLocale})){
           if(!mayAllocate(ownerToken))throw problem('unauthenticated',401);
           if(method==='GET')return finish(200,path==='/visitor/searches'?{items:[]}:visitorService.emptyWorkspace());

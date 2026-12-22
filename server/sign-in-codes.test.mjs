@@ -22,7 +22,7 @@ async function setup(t, { config = {}, mailbox: mailboxOptions = {} } = {}) {
   const app = await createApplication({ now, logger: event => logs.push(event), config: { dbPath: ':memory:', allowedOrigin: ORIGIN, sourceCommit: 'a'.repeat(40), buildIdentity: 'b'.repeat(64),
     policiesReviewed: true, policyVersion: 'v1', privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, trustedIngressSecret: INGRESS,
     policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit: 'a'.repeat(40), version: 'v1' }), ...SIGN_IN_CONFIG, ...config,
-    rateLimits: { auth: 1000, mutation: 1000, read: 1000, ...config.rateLimits } } });
+    rateLimits: { auth: 1000, authSite: 1000, mutation: 1000, mutationGuest: 1000, mutationSite: 1000, read: 1000, readGuest: 1000, ...config.rateLimits } } });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   t.after(() => { app.server.closeAllConnections(); return app.close(); });
   const { db } = app.store, mailbox = createCodeMailbox({ db, now, ...mailboxOptions }), base = `http://127.0.0.1:${app.server.address().port}/api/v1`;
