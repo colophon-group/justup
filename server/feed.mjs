@@ -72,8 +72,8 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   function companyJobs(companyId, { viewer = null } = {}) {
     const at = now();
     if (coverageAt(at).stale) return [];
-    return db.prepare(`SELECT company_id,data_json FROM justup_jobs WHERE company_id IN (SELECT value FROM json_each($sources)) AND ${SHOWN} ${ORDER}`)
-      .all({ ...bounds(viewer, at), sources: JSON.stringify(sourceCompanyIds(db, [companyId])) }).map(storedJob);
+    return db.prepare(`SELECT data_json FROM justup_jobs WHERE company_id IN (SELECT value FROM json_each($sources)) AND ${SHOWN} ${ORDER}`)
+      .all({ ...bounds(viewer, at), sources: JSON.stringify(sourceCompanyIds(db, [companyId])) }).map((row) => ({ ...JSON.parse(row.data_json), companyId }));
   }
   // Which of these postings this reader may see.
   function visibleIds(ids, { viewer = null } = {}) {
