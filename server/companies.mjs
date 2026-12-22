@@ -211,12 +211,14 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     const listed=found.status==='candidate'&&companyId?feed.listedCompany?.(companyId):null;
     // Shared progress from before this request would tell its requester that someone else asked first.
     if(setup?.updatedAt&&Date.parse(setup.updatedAt)<found.created_at)setup.updatedAt=new Date(found.created_at).toISOString();
+    // A lookup that was interrupted can be sent again at once, unlike one that found research unavailable.
+    const interrupted = found.status === 'unresolved' && found.reason === 'research_unavailable' && tasks.get(found.owner_id, found.task_id)?.errorCode === 'task_interrupted';
     const { alone } = requestWebsites(found.input_text);
     return { id: found.id, input: found.input_text, ...(alone ? { inputWebsite: alone.address } : {}), scope: found.scope, status: found.status,
       companyId,setup:setup&&{...setup,priority:found.acceptance_priority},
       ...(found.monitoring_started_at == null ? {} : {monitoringStartedAt:new Date(found.monitoring_started_at).toISOString()}),
       candidate:candidate?{...candidate,companyId,...(beingAdded?{coverage:{state:'being_added'}}:listed?{coverage:listed.coverage,setup:listed.setup}:{})}:null, previewRevision: found.preview_revision,
-      clarification: found.clarification, ...(found.reason ? { reason: found.reason } : {}),
+      clarification: found.clarification, ...(found.reason ? { reason: interrupted ? 'research_interrupted' : found.reason } : {}),
       taskId: found.task_id, createdAt: new Date(found.created_at).toISOString() };
   }
   const requireOwner = (ctx) => {
@@ -232,6 +234,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
   }
   const admitted=(owner,locale)=>typeof ownerAuthority!=='function'?true:ownerAuthority(owner,{locale});
   const taskAdmitted=task=>{const current=admitted(task.ownerId,task.payload.presentationLocale);return current&&(!current.processingPolicy||current.processingPolicy.key===task.payload.policyKey);};
+  // After an update a waiting lookup has an outdated key: it ends, and the same input can be sent again at once.
+  const refusal=task=>admitted(task.ownerId,task.payload.presentationLocale)?'task_interrupted':'processing_unavailable';
   function create(ownerId, body,locale) {
     const current=admitted(ownerId,locale);
     if(!current)throw problem('policy_unavailable',503);
@@ -438,7 +442,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
   }
   async function runTask(task, { signal = task.signal } = {}) {
     if (task.kind !== 'company_resolution' || typeof task.payload?.requestId !== 'string' || task.payload.requestId.length > 128) return { status: 'failed', output: null, errorCode: 'invalid_output' };
-    if(!taskAdmitted(task))return {status:'failed',output:null,errorCode:'processing_unavailable'};
+    if(!taskAdmitted(task))return {status:'failed',output:null,errorCode:refusal(task)};
     const found = row(task.ownerId, task.payload?.requestId);
     if ( !found || found.task_id !== task.id || found.status !== 'pending' || !live(task, signal)) return { status: 'failed', output: null, errorCode: 'preview_conflict' };
     let resolution, failure = null, reason = null;
@@ -456,7 +460,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     }
     try {
       return transaction(db, () => {
-        if(!taskAdmitted(task))return {status:'failed',output:null,errorCode:'processing_unavailable'};
+        if(!taskAdmitted(task))return {status:'failed',output:null,errorCode:refusal(task)};
         if (!live(task, signal)) return { status: 'failed', output: null, errorCode: 'preview_conflict' };
         const current = row(task.ownerId, found.id);
         if (resolution.candidate) resolution.candidate.companyId = feed.publishedMatch?.(resolution.candidate, task.ownerId) ?? null;
