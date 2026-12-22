@@ -56,6 +56,7 @@ export const messages = {
   "{count} new ↑": ["{count} neu ↑", "Nouveautés : {count} ↑", "Novità: {count} ↑", "Novedades: {count} ↑"],
   "Last checked": ["Zuletzt geprüft", "Dernière vérification", "Ultima verifica", "Última comprobación"],
   "A listing can report more than one workplace mode.": ["Eine Anzeige kann mehrere Arbeitsmodelle nennen.", "Une offre peut indiquer plusieurs modes de travail.", "Un annuncio può indicare più modalità di lavoro.", "Una oferta puede indicar varias modalidades de trabajo."],
+  "{stated} specified · {unknown} not specified": ["{stated} mit Angabe · {unknown} ohne Angabe", "{stated} renseignées · {unknown} non renseignées", "{stated} con indicazione · {unknown} senza indicazione", "{stated} con datos · {unknown} sin datos"],
   "{labelled} labelled · {unknown} unlabelled": ["{labelled} zugeordnet · {unknown} ohne Zuordnung", "{labelled} catégorisées · {unknown} sans catégorie", "{labelled} con categoria · {unknown} senza categoria", "{labelled} con categoría · {unknown} sin categoría"],
   "Your visitor search session expired. Reconnect to start a new search.": ["Deine Besuchersitzung ist abgelaufen. Verbinde dich erneut, um eine neue Suche zu starten.", "Votre session de recherche visiteur a expiré. Reconnectez-vous pour lancer une nouvelle recherche.", "La sessione di ricerca visitatore è scaduta. Riconnettiti per iniziare una nuova ricerca.", "Tu sesión de búsqueda de visitante ha caducado. Vuelve a conectarte para iniciar una nueva búsqueda."],
   "Your earlier check was interrupted. Submit this text when you want to try again.": ["Deine vorige Prüfung wurde unterbrochen. Sende diesen Text, wenn du es erneut versuchen möchtest.", "La vérification précédente a été interrompue. Envoyez ce texte quand vous souhaitez réessayer.", "La verifica precedente è stata interrotta. Invia questo testo quando vuoi riprovare.", "La comprobación anterior se interrumpió. Envía este texto cuando quieras volver a intentarlo."],
@@ -105,12 +106,6 @@ export const messages = {
     "Cette fonction est momentanément indisponible. Réessayez plus tard.",
     "Questa funzione non è al momento disponibile. Riprova più tardi.",
     "Esta función no está disponible ahora. Vuelve a intentarlo más tarde."
-  ],
-  "Verify your account to activate the free period.": [
-    "Bestätige dein Konto, um den kostenlosen Zeitraum zu aktivieren.",
-    "Vérifiez votre compte pour activer la période gratuite.",
-    "Verifica il tuo account per attivare il periodo gratuito.",
-    "Verifica tu cuenta para activar el periodo gratuito."
   ],
   "The free period is unavailable.": [
     "Der kostenlose Zeitraum ist nicht verfügbar.",
@@ -212,30 +207,6 @@ export const messages = {
     "Demande non valide.",
     "Richiesta non valida.",
     "Solicitud no válida."
-  ],
-  "Invalid username, password or invite code.": [
-    "Ungültiger Benutzername, Passwort oder Einladungscode.",
-    "Nom d’utilisateur, mot de passe ou code d’invitation incorrect.",
-    "Nome utente, password o codice d’invito non valido.",
-    "Usuario, contraseña o código de invitación incorrecto."
-  ],
-  "Registration is closed.": [
-    "Die Registrierung ist geschlossen.",
-    "Les inscriptions sont fermées.",
-    "Le registrazioni sono chiuse.",
-    "El registro está cerrado."
-  ],
-  "The account limit has been reached.": [
-    "Die Kontogrenze ist erreicht.",
-    "La limite de comptes a été atteinte.",
-    "Il limite di account è stato raggiunto.",
-    "Se ha alcanzado el límite de cuentas."
-  ],
-  "That username is unavailable.": [
-    "Dieser Benutzername ist nicht verfügbar.",
-    "Ce nom d’utilisateur n’est pas disponible.",
-    "Questo nome utente non è disponibile.",
-    "Ese nombre de usuario no está disponible."
   ],
   "Sign in to continue.": [
     "Melde dich an, um fortzufahren.",
@@ -417,12 +388,6 @@ export const messages = {
     "Il tuo abbonamento è cambiato. Ricarica la pagina e riprova.",
     "Tu plan ha cambiado. Recarga la página e inténtalo de nuevo."
   ],
-  "This account cannot start a subscription.": [
-    "Mit diesem Konto kann kein Abo abgeschlossen werden.",
-    "Ce compte ne permet pas de souscrire un abonnement.",
-    "Con questo account non è possibile attivare un abbonamento.",
-    "Con esta cuenta no se puede contratar una suscripción."
-  ],
   "Your subscription is being stopped. Try deleting your account again in a moment.": [
     "Dein Abo wird gerade beendet. Versuche gleich noch einmal, dein Konto zu löschen.",
     "Votre abonnement est en cours de résiliation. Réessayez de supprimer votre compte dans un instant.",
@@ -452,12 +417,6 @@ export const messages = {
     "Votre période gratuite est prête à commencer.",
     "Il tuo periodo gratuito è pronto per iniziare.",
     "Tu periodo gratuito está listo para empezar."
-  ],
-  "Verify your account to start your free period.": [
-    "Bestätige dein Konto, um deinen kostenlosen Zeitraum zu starten.",
-    "Vérifiez votre compte pour commencer votre période gratuite.",
-    "Verifica il tuo account per iniziare il periodo gratuito.",
-    "Verifica tu cuenta para empezar tu periodo gratuito."
   ],
 
 "Interface preferences are unavailable.": ["Spracheinstellungen sind nicht verfügbar.", "Les préférences de langue sont indisponibles.", "Le preferenze di lingua non sono disponibili.", "Las preferencias de idioma no están disponibles."],
@@ -757,23 +716,11 @@ export const messages = {
     "Conferma che è quella giusta",
     "Confirma que es la correcta"
   ],
-  "Confirm your password": [
-    "Passwort bestätigen",
-    "Confirmez votre mot de passe",
-    "Conferma la password",
-    "Confirma tu contraseña"
-  ],
   "Continue ↗": [
     "Weiter ↗",
     "Continuer ↗",
     "Continua ↗",
     "Continuar ↗"
-  ],
-  "Create an account": [
-    "Konto erstellen",
-    "Créer un compte",
-    "Crea un account",
-    "Crear una cuenta"
   ],
   "Delete account": [
     "Konto löschen",
@@ -864,12 +811,6 @@ export const messages = {
     "Couverture incomplète",
     "Copertura incompleta",
     "Cobertura incompleta"
-  ],
-  "Invitation code": [
-    "Einladungscode",
-    "Code d’invitation",
-    "Codice di invito",
-    "Código de invitación"
   ],
   "Just in.": [
     "Gerade neu.",
@@ -978,12 +919,6 @@ export const messages = {
     "Page introuvable.",
     "Pagina non trovata.",
     "Página no encontrada."
-  ],
-  "Password": [
-    "Passwort",
-    "Mot de passe",
-    "Password",
-    "Contraseña"
   ],
   "Position": [
     "Stelle",
@@ -1118,6 +1053,18 @@ export const messages = {
     "Le fonti.",
     "Las fuentes."
   ],
+  "Your subscription ends at once.": [
+    "Dein Abo endet sofort.",
+    "Votre abonnement prend fin immédiatement.",
+    "Il tuo abbonamento termina subito.",
+    "Tu suscripción termina de inmediato."
+  ],
+  "Your subscription ends at once. Paid access until {date} is lost.": [
+    "Dein Abo endet sofort. Der bezahlte Zugang bis {date} geht verloren.",
+    "Votre abonnement prend fin immédiatement. L’accès payé jusqu’au {date} est perdu.",
+    "Il tuo abbonamento termina subito. L’accesso pagato fino al {date} va perso.",
+    "Tu suscripción termina de inmediato. El acceso pagado hasta el {date} se pierde."
+  ],
   "This requests deletion of your account and saved data. Read the": [
     "Damit beantragst du die Löschung deines Kontos und deiner gespeicherten Daten. Lies die",
     "Cela demande la suppression de votre compte et de vos données enregistrées. Consultez la",
@@ -1152,12 +1099,6 @@ export const messages = {
   "FREE WEEK": ["KOSTENLOSE WOCHE", "SEMAINE GRATUITE", "SETTIMANA GRATUITA", "SEMANA GRATIS"],
   "WELCOME MONTH": ["WILLKOMMENSMONAT", "MOIS DE BIENVENUE", "MESE DI BENVENUTO", "MES DE BIENVENIDA"],
   "FREE": ["KOSTENLOS", "GRATUIT", "GRATIS", "GRATIS"],
-  "Username": [
-    "Benutzername",
-    "Nom d’utilisateur",
-    "Nome utente",
-    "Nombre de usuario"
-  ],
   "WANTED": [
     "GESUCHT",
     "RECHERCHÉES",
@@ -2074,6 +2015,26 @@ export const messages = {
   "Your edition starts here.": ["Deine Ausgabe beginnt hier.", "Votre édition commence ici.", "La tua edizione inizia qui.", "Tu edición empieza aquí."],
   "Keep your searches, follow companies and see the latest matches.": ["Speichere deine Suchen, folge Unternehmen und sieh die neuesten Treffer.", "Conservez vos recherches, suivez des entreprises et consultez les dernières offres.", "Salva le tue ricerche, segui le aziende e guarda le offerte più recenti.", "Guarda búsquedas, sigue empresas y consulta las últimas coincidencias."],
   "Log out ↗": ["Abmelden ↗", "Se déconnecter ↗", "Esci ↗", "Salir ↗"],
+  "Email address": ["E-Mail-Adresse", "Adresse e-mail", "Indirizzo email", "Correo electrónico"],
+  "Check your email.": ["Sieh in dein Postfach.", "Consultez vos e-mails.", "Controlla la tua email.", "Revisa tu correo."],
+  "The email comes from Justup. The code expires in 10 minutes.": ["Die E-Mail kommt von Justup. Der Code läuft in 10 Minuten ab.", "L’e-mail vient de Justup. Le code expire dans 10 minutes.", "L’email arriva da Justup. Il codice scade tra 10 minuti.", "El correo viene de Justup. El código caduca en 10 minutos."],
+  "Check the email address.": ["Prüfe die E-Mail-Adresse.", "Vérifiez l’adresse e-mail.", "Controlla l’indirizzo email.", "Revisa la dirección de correo."],
+  "We can’t send more codes right now.": ["Wir können gerade keine weiteren Codes senden.", "Nous ne pouvons plus envoyer de codes pour le moment.", "Al momento non possiamo inviare altri codici.", "Ahora mismo no podemos enviar más códigos."],
+  "We can’t send more codes right now. Codes are sent again from {time}.": ["Wir können gerade keine weiteren Codes senden. Ab {time} senden wir wieder Codes.", "Nous ne pouvons plus envoyer de codes pour le moment. L’envoi reprend le {time}.", "Al momento non possiamo inviare altri codici. L’invio riprende il giorno {time}.", "Ahora mismo no podemos enviar más códigos. Volveremos a enviarlos a partir del {time}."],
+  "Too many tries. Try again in {minutes} min.": ["Zu viele Versuche. Versuche es in {minutes} Min. erneut.", "Trop de tentatives. Réessayez dans {minutes} min.", "Troppi tentativi. Riprova tra {minutes} min.", "Demasiados intentos. Vuelve a intentarlo en {minutes} min."],
+  "We sent a sign-in code to {email}.": ["Wir haben einen Anmeldecode an {email} geschickt.", "Nous avons envoyé un code de connexion à {email}.", "Abbiamo inviato un codice di accesso a {email}.", "Hemos enviado un código de acceso a {email}."],
+  "Sign-in code": ["Anmeldecode", "Code de connexion", "Codice di accesso", "Código de acceso"],
+  "Didn’t get it? Check your spam folder.": ["Nichts angekommen? Sieh im Spam-Ordner nach.", "Rien reçu ? Vérifiez vos courriers indésirables.", "Non è arrivato? Controlla la cartella spam.", "¿No te ha llegado? Revisa la carpeta de spam."],
+  "Send a new code": ["Neuen Code senden", "Envoyer un nouveau code", "Invia un nuovo codice", "Enviar un código nuevo"],
+  "New code sent.": ["Neuer Code gesendet.", "Nouveau code envoyé.", "Nuovo codice inviato.", "Código nuevo enviado."],
+  "Use a different email": ["Andere E-Mail-Adresse verwenden", "Utiliser une autre adresse e-mail", "Usa un altro indirizzo email", "Usar otro correo"],
+  "That code didn’t work. Check it and try again.": ["Dieser Code hat nicht funktioniert. Prüfe ihn und versuche es erneut.", "Ce code n’a pas fonctionné. Vérifiez-le et réessayez.", "Questo codice non ha funzionato. Controllalo e riprova.", "Ese código no ha funcionado. Revísalo y vuelve a intentarlo."],
+  "That code has expired. Send a new one to continue.": ["Dieser Code ist abgelaufen. Lass dir einen neuen schicken, um weiterzumachen.", "Ce code a expiré. Demandez-en un nouveau pour continuer.", "Questo codice è scaduto. Richiedine uno nuovo per continuare.", "Ese código ha caducado. Pide uno nuevo para continuar."],
+  "Sending the code…": ["Code wird gesendet…", "Envoi du code…", "Invio del codice…", "Enviando el código…"],
+  "To confirm, we’ll send a code to {email}.": ["Zur Bestätigung schicken wir einen Code an {email}.", "Pour confirmer, nous enverrons un code à {email}.", "Per confermare, invieremo un codice a {email}.", "Para confirmar, enviaremos un código a {email}."],
+  "Send the code": ["Code senden", "Envoyer le code", "Invia il codice", "Enviar el código"],
+  "We sent a code to {email}. Enter it to delete your account.": ["Wir haben einen Code an {email} geschickt. Gib ihn ein, um dein Konto zu löschen.", "Nous avons envoyé un code à {email}. Saisissez-le pour supprimer votre compte.", "Abbiamo inviato un codice a {email}. Inseriscilo per eliminare il tuo account.", "Hemos enviado un código a {email}. Introdúcelo para eliminar tu cuenta."],
+  "Deletion code": ["Löschcode", "Code de suppression", "Codice di eliminazione", "Código de eliminación"],
   "Sign in ↗": ["Anmelden ↗", "Se connecter ↗", "Accedi ↗", "Entrar ↗"],
   "Your access": ["Dein Zugang", "Votre accès", "Il tuo accesso", "Tu acceso"],
   "Signed out": ["Abgemeldet", "Déconnecté", "Disconnesso", "Sin sesión"],
@@ -2133,6 +2094,10 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
     return `${translateNotice(locale, text.slice(0, -suffix.length - 1))} ${translate(locale, suffix)}`;
   const reference = text.match(/^(.*) Reference: ([^\n]+)\.$/u);
   if (reference) return `${translateNotice(locale, reference[1] ?? '')} ${translate(locale, 'Reference: {reference}.', { reference: reference[2] ?? '' })}`;
+  const paused = text.match(/^We can’t send more codes right now\. Codes are sent again from (\S+Z)\.$/u);
+  if (paused) return translate(locale, 'We can’t send more codes right now. Codes are sent again from {time}.', { time: new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeStyle: 'short' }).format(new Date(paused[1] ?? '')) });
+  const wait = text.match(/^Too many tries\. Try again in (\d+) min\.$/u);
+  if (wait) return translate(locale, 'Too many tries. Try again in {minutes} min.', { minutes: Number(wait[1]).toLocaleString(locale) });
   const retry = text.match(/^(.*) Try again after (\d+) (seconds|hours)\.$/u);
   if (retry) {
     const count = Number(retry[2]).toLocaleString(locale);

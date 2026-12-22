@@ -40,11 +40,10 @@ export function useFeed(
   search: Search | undefined,
   active: boolean,
   scope: SearchScope = "account",
-  ownerKey = "",
   beforeUpdate: () => void = () => {},
 ) {
   const key =
-    search?.status === "ready" ? `${ownerKey}:${scope}:${search.id}:${search.revision}` : "";
+    search?.status === "ready" ? `${scope}:${search.id}:${search.revision}` : "";
   const [feed, setFeed] = useState(() => emptyFeed(key));
   const generation = useRef(0),
     inFlight = useRef(false),

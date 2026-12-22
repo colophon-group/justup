@@ -10,10 +10,11 @@ const session = () =>
     access: { kind: "guest", fullAccess: false, billingEnabled: false },
     capabilities: { search: true },
     authentication: {
-      method: "username_password",
+      method: "email_code",
       loginEnabled: false,
-      registrationEnabled: false,
+      codesEnabled: false,
       reason: "policy_unavailable",
+      pendingCode: null, codesResumeAt: null,
     },
     policies: {
       locale: "en", reviewedLocale: null, fallback: false,
@@ -39,7 +40,7 @@ test('ownership suspension blocks new private work and discards delayed successf
     await assert.rejects(client.request('/preferences', value => value), { name: 'AbortError' });
     await assert.rejects(client.logout(), { name: 'AbortError' });
     assert.equal(calls, 1);
-    client.setSession({ ...session(), user: { id: 'new', username: 'new-reader' } });
+    client.setSession({ ...session(), user: { id: 'new', email: 'new-reader@example.test' } });
     finish(json(status === 200 ? { old: true } : { error: { code: 'unauthenticated' } }, status));
     await assert.rejects(old, { name: 'AbortError' });
     assert.equal(expired, 0);
@@ -51,25 +52,29 @@ test('only a confirmed same owner resumes retained workspace listeners', async (
   client.onSessionResumed(() => resumed++);
   client.setSession(session()); client.suspendSession(); client.setSession(session());
   await Promise.resolve(); assert.equal(resumed, 1);
-  client.suspendSession(); client.setSession({ ...session(), user: { id: 'new', username: 'new' } });
-  await Promise.resolve(); assert.equal(resumed, 1);
-  client.suspendSession(); await Promise.resolve(); assert.equal(resumed, 1);
+  client.suspendSession(); client.setSession({ ...session(), csrfToken: 'renewed' });
+  await Promise.resolve(); assert.equal(resumed, 2);
+  client.suspendSession(); client.setSession({ ...session(), csrfToken: 'other' }, false);
+  await Promise.resolve(); assert.equal(resumed, 2);
+  client.suspendSession(); client.setSession({ ...session(), user: { id: 'new', email: 'new@example.test' } });
+  await Promise.resolve(); assert.equal(resumed, 2);
+  client.suspendSession(); await Promise.resolve(); assert.equal(resumed, 2);
 });
 
 test('authentication invalidation signals are emitted only after acknowledged successful changes', async () => {
-  let signals = 0, status = 401;
-  const client = new ApiClient({ onAuthenticationChanged: () => signals++, fetch: async () => json(status === 200 ? {} : { error: { code: 'invalid_credentials' } }, status) });
+  let signals = 0, status = 400;
+  const client = new ApiClient({ onAuthenticationChanged: () => signals++, fetch: async () => json(status === 200 ? {} : { error: { code: 'code_invalid' } }, status) });
   client.setSession(session());
-  await assert.rejects(client.login({ username: 'reader', password: 'wrong' }));
-  await assert.rejects(client.deleteAccount('wrong')); assert.equal(signals, 0);
+  await assert.rejects(client.signIn('00000000'));
+  await assert.rejects(client.deleteAccount('00000000')); assert.equal(signals, 0);
   status = 200;
-  await client.login({ username: 'reader', password: 'test-only' });
-  await client.register({ username: 'reader', password: 'test-only', acceptance: { usageVersion: 'synthetic-v1', locale: 'en', adultAndCapable: true } });
-  await client.logout(); await client.deleteAccount('test-only');
-  assert.equal(signals, 4);
+  await client.requestSignInCode({ email: 'reader@example.test', acceptance: { usageVersion: 'synthetic-v1', locale: 'en', adultAndCapable: true } });
+  await client.requestDeletionCode(); assert.equal(signals, 0);
+  await client.signIn('12345678'); await client.logout(); await client.deleteAccount('12345678');
+  assert.equal(signals, 3);
 });
 
-test('only registration transports explicit acceptance; login projects credentials only', async () => {
+test('a code request carries the address and acceptance; confirming carries the code only', async () => {
   const calls: { url: string; body: unknown }[] = [];
   const client = new ApiClient({ fetch: async (url, init) => {
     calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
@@ -78,11 +83,11 @@ test('only registration transports explicit acceptance; login projects credentia
   client.setSession(session());
   for (const locale of ['en', 'de', 'fr', 'it', 'es'] as const) {
     const acceptance = { usageVersion: 'synthetic-v2', locale, adultAndCapable: true } as const;
-    const body = { username: 'reader', password: 'test-only', acceptance };
-    await client.register(body);
-    assert.deepEqual(calls.at(-1), { url: '/api/v1/auth/register', body });
-    await client.login(body);
-    assert.deepEqual(calls.at(-1), { url: '/api/v1/auth/login', body: { username: 'reader', password: 'test-only' } });
+    const body = { email: 'reader@example.test', acceptance };
+    await client.requestSignInCode(body);
+    assert.deepEqual(calls.at(-1), { url: '/api/v1/auth/code', body });
+    await client.signIn('12345678');
+    assert.deepEqual(calls.at(-1), { url: '/api/v1/auth/session', body: { code: '12345678' } });
   }
 });
 
@@ -124,18 +129,18 @@ test("bodyless mutations retain same-origin credentials, JSON and CSRF without s
   );
   assert.equal(calls, 1);
 });
-test("invalid credentials remain local while expired authorization clears the session", async () => {
+test("a wrong code remains local while expired authorization clears the session", async () => {
   let expired = 0,
-    code = "invalid_credentials";
+    code = "code_invalid";
   const client = new ApiClient({
     onSessionExpired: () => expired++,
     fetch: async () => json({ error: { code, message: "Not allowed." } }, 401),
   });
   client.setSession(session());
-  await assert.rejects(client.deleteAccount("wrong"));
+  await assert.rejects(client.deleteAccount("00000000"));
   assert.equal(expired, 0);
   code = "unauthenticated";
-  await assert.rejects(client.deleteAccount("wrong"));
+  await assert.rejects(client.deleteAccount("00000000"));
   assert.equal(expired, 1);
   // The caller of a session read decides what its refusal means; it is not a second expiry.
   client.setSession(session());
@@ -247,7 +252,7 @@ test("a delayed unauthorized response from an old account cannot clear a newer s
   client.setSession({
     ...session(),
     csrfToken: "new-csrf",
-    user: { id: "new", username: "new-reader" },
+    user: { id: "new", email: "new-reader@example.test" },
   });
   release(
     json(
@@ -334,4 +339,66 @@ test("an error states a wait of up to an hour in seconds and a longer one in hou
   assert.equal(wait(3600), "Limit reached. Try again after 3600 seconds.");
   assert.equal(wait(3601), "Limit reached. Try again after 2 hours.");
   assert.equal(wait(86_400), "Limit reached. Try again after 24 hours.");
+});
+
+// A server whose guest cookie has run out: only the token of the latest session read is accepted.
+const lapsed = (next: () => Partial<ReturnType<typeof session>> = () => ({})) => {
+  const seen: { path: string; token: string | null; body: unknown }[] = [];
+  let reads = 0;
+  const fetcher: typeof fetch = async (url, init) => {
+    const path = String(url).replace("/api/v1", "");
+    if (path === "/session") { reads++; return json({ ...session(), csrfToken: `renewed-${reads}`, ...next() }); }
+    const token = new Headers(init?.headers).get("X-CSRF-Token");
+    seen.push({ path, token, body: JSON.parse(String(init?.body)) });
+    return token === `renewed-${reads}` ? json({ ok: true }) : json({ error: { code: "forbidden", message: "This request is not allowed." } }, 403);
+  };
+  return { fetcher, seen, reads: () => reads };
+};
+const post = (client: ApiClient, path: string, body: unknown = {}) => client.request(path, value => value, { method: "POST", body });
+
+test("a signed-out request refused for a lapsed token renews it once and is sent again unchanged", async () => {
+  const server = lapsed(), renewed: unknown[] = [];
+  const client = new ApiClient({ fetch: server.fetcher, onGuestTokenRenewed: token => renewed.push(token) });
+  client.setSession(session());
+  assert.deepEqual(await Promise.all([post(client, "/visitor/searches", { query: "a" }), post(client, "/visitor/viewed", { jobId: "b" })]), [{ ok: true }, { ok: true }]);
+  assert.equal(server.reads(), 1); assert.deepEqual(renewed, [{ csrfToken: "renewed-1", visitor: null }]);
+  assert.deepEqual(server.seen.map(call => call.token), ["test-only", "test-only", "renewed-1", "renewed-1"]);
+  assert.deepEqual(server.seen.filter(call => call.path === "/visitor/searches").map(call => call.body), [{ query: "a" }, { query: "a" }]);
+  // The next request uses the new token at once.
+  await post(client, "/visitor/viewed"); assert.equal(server.seen.length, 5); assert.equal(server.reads(), 1);
+});
+test("a request refused again after the renewal is reported and not sent a third time", async () => {
+  let posts = 0;
+  const client = new ApiClient({ fetch: async url => { if (String(url).endsWith("/session")) return json({ ...session(), csrfToken: "renewed" }); posts++; return json({ error: { code: "forbidden" } }, 403); } });
+  client.setSession(session());
+  await assert.rejects(post(client, "/visitor/searches"), { status: 403, code: "forbidden" }); assert.equal(posts, 2);
+});
+test("a renewal never sends the request for another reader, for an account or for another refusal", async () => {
+  const visitor = (id: string) => ({ visitor: { id, expiresAt: "2026-12-22T12:00:00.000Z" } }), one = "visitor-1", other = "visitor-2";
+  for (const [mine, next] of [[{}, { user: { id: "new", email: "new@example.test" } }], [visitor(one), { visitor: null }], [visitor(one), visitor(other)]] as [object, Partial<ReturnType<typeof session>>][]) {
+    const server = lapsed(() => next); let changed = 0, renewed = 0;
+    const client = new ApiClient({ fetch: server.fetcher, onReaderChanged: () => changed++, onGuestTokenRenewed: () => renewed++ });
+    client.setSession({ ...session(), ...mine });
+    await assert.rejects(post(client, "/visitor/searches"), { name: "AbortError" });
+    assert.deepEqual([server.seen.length, changed, renewed], [1, 1, 0]);
+  }
+  const account = lapsed(), signedIn = new ApiClient({ fetch: account.fetcher });
+  signedIn.setSession({ ...session(), user: { id: "reader", email: "reader@example.test" } });
+  await assert.rejects(post(signedIn, "/searches"), { code: "forbidden" }); assert.deepEqual([account.seen.length, account.reads()], [1, 0]);
+  let calls = 0; const refused = new ApiClient({ fetch: async () => { calls++; return json({ error: { code: "rate_limit" } }, 429); } });
+  refused.setSession(session()); await assert.rejects(post(refused, "/visitor/searches"), { code: "rate_limit" }); assert.equal(calls, 1);
+});
+test("a visitor workspace that started after the last session read keeps the reader", async () => {
+  const server = lapsed(() => ({ visitor: { id: "visitor-1", expiresAt: "2026-12-22T12:00:00.000Z" } })), client = new ApiClient({ fetch: server.fetcher });
+  client.setSession(session()); assert.deepEqual(await post(client, "/visitor/searches"), { ok: true });
+});
+test("a visitor found by a renewal is the reader a later renewal compares with", async () => {
+  let id = "visitor-1", valid = "renewed-1", reads = 0, changed = 0;
+  const client = new ApiClient({ onReaderChanged: () => changed++, fetch: async (url, init) => {
+    if (String(url).endsWith("/session")) return json({ ...session(), csrfToken: `renewed-${++reads}`, visitor: { id, expiresAt: "2026-12-22T12:00:00.000Z" } });
+    return new Headers(init?.headers).get("X-CSRF-Token") === valid ? json({ ok: true }) : json({ error: { code: "forbidden" } }, 403);
+  } });
+  client.setSession(session()); await post(client, "/visitor/searches"); assert.equal(changed, 0);
+  id = "visitor-2"; valid = "renewed-2";
+  await assert.rejects(post(client, "/visitor/searches"), { name: "AbortError" }); assert.equal(changed, 1);
 });

@@ -11,7 +11,8 @@ export default defineConfig({
   testDir: './tests/browser',
   testMatch: deployed ? '**/deployed.spec.mjs' : '**/*.spec.mjs',
   testIgnore: deployed ? [] : ['**/deployed.spec.mjs'],
-  workers: 1,
+  // Test files run side by side; the tests of one file run in order.
+  workers: process.env.CI ? 2 : 1,
   retries: 0,
   reporter: process.env.CI ? [['list'], ['github']] : 'list',
   use: {

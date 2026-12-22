@@ -193,7 +193,7 @@ test('active tabs, accepted revisions, interface locale and owner changes retire
   expect(fixture.streams.at(-1).call.headers['last-event-id']).toBeUndefined();
   fixture.setSearch(search(2)); fixture.unavailable('search_changed');
   await expect.poll(() => fixture.streams.at(-1).call.query.revision).toBe('2');
-  const beforeOwner = fixture.streams.at(-1); fixture.setSession(session({ user: { id: 'other-reader', username: 'another' }, capabilities: { ...session().capabilities, sse: true } }));
+  const beforeOwner = fixture.streams.at(-1); fixture.setSession(session({ user: { id: 'other-reader', email: 'another@example.test' }, capabilities: { ...session().capabilities, sse: true } }));
   fixture.setJobs([{ ...job(91), firstObserved: '2026-11-02T11:00:00Z' }]);
   await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
   await expect.poll(() => beforeOwner.closed).toBe(true);

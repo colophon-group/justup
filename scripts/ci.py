@@ -37,12 +37,20 @@ IMPACT = {
     "tooling": FULL_SUITES,
     "unknown": FULL_SUITES,
 }
+# The files that scripts/test-*.mjs and playwright.config.mjs find. A test anywhere else would never run.
+TEST_FILE = re.compile(r"\.(?:test|spec)\.\w+$")
+FOUND_TEST = re.compile(r"(?:(?:server|deploy)/.+\.test\.mjs|web/src/.+\.test\.ts|tests/browser/.+\.spec\.mjs)")
 # Each job runs on its own machine. The browser jobs divide the spec files that Playwright runs by default:
-# the assembled journeys, the slowest other specs listed here, and every remaining spec.
+# the assembled journeys, the specs listed here, and every remaining spec, so a new file always runs.
 NODE_JOB = "node"
 SPECS = "tests/browser"
-SLOW_SPECS = ("company-catalogue", "flows", "hiring-wire", "live-results", "membership")
-BROWSER_JOBS = ("browser-assembled", "browser-slow", "browser-rest")
+BROWSER_ONE_SPECS = ("company-globe", "display-face", "flows", "hiring-wire", "hydration", "interface-locales", "live-results",
+                     "new-search-tab", "policies", "public-documents", "public-locale-precedence", "results-access", "settings")
+BROWSER_JOBS = ("browser-assembled", "browser-one", "browser-two")
+# What a draft runs of its selection, in about a minute.
+DRAFT_SUITES = ("typecheck",)
+# In ci.yml, the event of a label that must not start, cancel or decide anything.
+OTHER_LABEL = "github.event.action == 'labeled' && github.event.label.name != 'full-ci'"
 
 
 def validate_branch_name(name: str) -> None:
@@ -110,7 +118,7 @@ def classify(path: str) -> str:
         return "docs"
     if path.startswith(".github/ISSUE_TEMPLATE/") and path.endswith(".md"):
         return "docs"
-    if path.endswith(".md") and path.startswith(("apps/", "src/", "web/", "server/")):
+    if path.endswith(".md") and path.startswith(("apps/", "src/", "web/", "server/", "shared/")):
         return "docs"
     if path.startswith("deploy/") or (path.startswith("scripts/frontend-") and path.endswith(".mjs")):
         return "deployment"
@@ -120,8 +128,7 @@ def classify(path: str) -> str:
         return "tooling"
     if path.startswith(("web/", "tests/browser/", "src/public/")):
         return "web"
-    if path in {"server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts",
-                "server/hiring-wire-phrase.mjs", "server/hiring-wire-phrase.d.mts"}:
+    if path.startswith("shared/"):
         return "shared"
     if path.startswith("server/"):
         return "server"
@@ -130,7 +137,7 @@ def classify(path: str) -> str:
     return "unknown"
 
 
-def select(paths: list[str], full_override: bool) -> tuple[tuple[str, ...], str]:
+def select(paths: list[str], full_override: bool, draft: bool = False) -> tuple[tuple[str, ...], str]:
     kinds = {classify(path) for path in paths}
     wanted = {suite for kind in kinds for suite in IMPACT[kind]}
     if "browser" in wanted:
@@ -142,6 +149,8 @@ def select(paths: list[str], full_override: bool) -> tuple[tuple[str, ...], str]
         reason = "unrecognized path requires the full suite"
     else:
         reason = "reviewed impact map: " + ", ".join(sorted(kinds))
+    if draft and not full_override:
+        return tuple(suite for suite in selected if suite in DRAFT_SUITES), f"quick checks of a draft; {reason}"
     return selected, reason
 
 
@@ -232,10 +241,16 @@ def spec_files(directory: Path = ROOT) -> set[str]:
             if path.name != "deployed.spec.mjs"}
 
 
+def check_test_locations(paths: list[str]) -> None:
+    lost = [path for path in paths if TEST_FILE.search(path) and not FOUND_TEST.fullmatch(path)]
+    if lost:
+        raise ValueError("No suite runs these test files; move them to a folder and extension that one does: " + ", ".join(lost))
+
+
 def browser_jobs(specs: set[str]) -> dict[str, tuple[str, ...]]:
     assembled = {path for path in specs if path.startswith(f"{SPECS}/assembled-")}
-    slow = {f"{SPECS}/{name}.spec.mjs" for name in SLOW_SPECS}
-    return {name: tuple(sorted(files)) for name, files in zip(BROWSER_JOBS, (assembled, slow, specs - assembled - slow))}
+    one = {f"{SPECS}/{name}.spec.mjs" for name in BROWSER_ONE_SPECS}
+    return {name: tuple(sorted(files)) for name, files in zip(BROWSER_JOBS, (assembled, one, specs - assembled - one))}
 
 
 def check_browser_jobs(specs: set[str], jobs: dict[str, tuple[str, ...]]) -> None:
@@ -273,7 +288,8 @@ def plan_pr(event_path: Path, output: Path) -> None:
     if run("git", "rev-parse", "HEAD^2", capture=True).strip() != head:
         raise ValueError("The checkout is not the merge of this pull request's head.")
     full_override = any(label.get("name") == "full-ci" for label in pr.get("labels", []))
-    selected, reason = select(paths, full_override)
+    draft = is_draft(pr)
+    selected, reason = select(paths, full_override, draft)
     jobs = plan_jobs(selected)
     summary = ["### CI selection", f"- Target: `{pr['base']['ref']}`", f"- Reason: {reason}", "- Changed paths:"]
     summary.extend(f"  - `{path}` ({classify(path)})" for path in paths)
@@ -287,16 +303,30 @@ def plan_pr(event_path: Path, output: Path) -> None:
     run("git", "diff", "--check", f"{base}...{head}", capture=True)
     links = check_local_links()
     guides = check_guidebook()
+    check_test_locations(run("git", "ls-files", capture=True).splitlines())
     print(f"Checked {links} local Markdown links and {guides} indexed guides.")
     selftest()
     with output.open("a", encoding="utf-8") as file:
-        file.write(f"suites={','.join(selected)}\njobs={json.dumps(jobs)}\n")
+        file.write(f"suites={','.join(selected)}\njobs={json.dumps(jobs)}\nready={json.dumps(not draft)}\n")
 
 
-def decide(needs: dict) -> str:
-    """Accept only a successful plan whose selected jobs all succeeded; raise for every other outcome."""
+def is_draft(pr: dict) -> bool:
+    """Only a clear statement that the pull request is no draft counts as one."""
+    return pr.get("draft") is not False
+
+
+def decide(needs: dict, draft: bool) -> str:
+    """Accept only a ready pull request whose plan, release build and selected jobs all succeeded; raise for every other outcome.
+
+    The run has to be planned for a ready pull request, and the pull request has to be ready now. A re-run keeps its
+    first event, so either alone would let the quick checks of a draft, or a run from before it became one, count.
+    """
     if needs["plan"]["result"] != "success":
         raise ValueError(f"The plan job ended in {needs['plan']['result']}.")
+    if draft:
+        raise ValueError("The pull request is a draft. Mark it ready to start a complete run.")
+    if needs["plan"]["outputs"].get("ready") != "true":
+        raise ValueError("This run was planned for a draft. Marking the pull request ready started another one; push again if it did not.")
     jobs = json.loads(needs["plan"]["outputs"].get("jobs") or "null")
     known = (NODE_JOB, *BROWSER_JOBS)
     if not isinstance(jobs, list) or any(job not in known for job in jobs):
@@ -305,15 +335,17 @@ def decide(needs: dict) -> str:
     expected, result = "success" if jobs else "skipped", needs["suites"]["result"]
     if result != expected:
         raise ValueError(f"The suite jobs ended in {result}; expected {expected} for: {', '.join(jobs) or 'no jobs'}.")
-    return f"Every selected job succeeded: {', '.join(jobs)}." if jobs else "No job was needed: guides and templates only."
+    if needs["release"]["result"] != "success":
+        raise ValueError(f"The release build ended in {needs['release']['result']}.")
+    return f"The release build and every selected job succeeded: {', '.join(jobs)}." if jobs else "The release build succeeded; no suite was needed: guides and templates only."
 
 
 def decide_pr(event_path: Path) -> None:
     event = json.loads(event_path.read_text(encoding="utf-8"))
-    result = decide(json.loads(os.environ["NEEDS"]))
-    # A re-run keeps its original event, so read the description as it is now.
-    validate_pr_body(run("gh", "api", f"repos/{event['repository']['full_name']}/pulls/{event['pull_request']['number']}",
-                         "--jq", ".body", capture=True))
+    # A re-run keeps its original event, so read the draft state and the description as they are now.
+    pr = json.loads(run("gh", "api", f"repos/{event['repository']['full_name']}/pulls/{event['pull_request']['number']}", capture=True))
+    result = decide(json.loads(os.environ["NEEDS"]), is_draft(pr))
+    validate_pr_body(pr["body"])
     print(result)
     append_summary([f"- Result: {result}"])
 
@@ -341,7 +373,7 @@ def install(browser: bool) -> None:
     append_summary([f"- Dependency installation: {time.monotonic() - started:.2f}s."])
     if browser:
         started = time.monotonic()
-        run(str(ROOT / "node_modules/.bin/playwright"), "install", "--with-deps", "chromium")
+        run(str(ROOT / "node_modules/.bin/playwright"), "install", "--with-deps", "--only-shell", "chromium")
         append_summary([f"- Browser installation: {time.monotonic() - started:.2f}s."])
 
 
@@ -396,10 +428,10 @@ def selftest_browser_jobs() -> None:
     jobs = browser_jobs(specs)
     check_browser_jobs(specs, jobs)
     new = f"{SPECS}/brand-new.spec.mjs"
-    assert new in browser_jobs(specs | {new})["browser-rest"]
-    listed = f"{SPECS}/{SLOW_SPECS[0]}.spec.mjs"
+    assert new in browser_jobs(specs | {new})["browser-two"]
+    listed = f"{SPECS}/{BROWSER_ONE_SPECS[0]}.spec.mjs"
     assert new in rejects(check_browser_jobs, specs | {new}, jobs)
-    assert listed in rejects(check_browser_jobs, specs, {**jobs, "browser-rest": (*jobs["browser-rest"], listed)})
+    assert listed in rejects(check_browser_jobs, specs, {**jobs, "browser-two": (*jobs["browser-two"], listed)})
     assert listed in rejects(check_browser_jobs, specs - {listed}, browser_jobs(specs - {listed}))
     assert "no specs" in rejects(check_browser_jobs, specs - set(jobs["browser-assembled"]), browser_jobs(specs - set(jobs["browser-assembled"])))
     assert plan_jobs(select(["docs/product.md"], False)[0]) == []
@@ -407,12 +439,22 @@ def selftest_browser_jobs() -> None:
     assert plan_jobs(select(["web/src/app/App.tsx"], False)[0]) == [NODE_JOB, *BROWSER_JOBS]
     assert plan_jobs(FULL_SUITES) == [NODE_JOB, *BROWSER_JOBS]
     rejects(plan_jobs, ("unregistered",))
-    rejects(run_job, "browser-rest", select(["server/auth.mjs"], False)[0])
+    rejects(run_job, "browser-two", select(["server/auth.mjs"], False)[0])
+
+
+def selftest_test_locations() -> None:
+    check_test_locations(["server/auth.test.mjs", "server/evals/cases.test.mjs", "deploy/release/build.test.mjs", "web/src/api/decode.test.ts",
+                          "tests/browser/flows.spec.mjs", "tests/browser/api-fixture.mjs", "docs/testing.md"])
+    for path in ("tests/api/example.test.mjs", "scripts/example.test.mjs", "shared/example.test.mjs", "server/auth.test.ts",
+                 "web/src/app/App.test.tsx", "web/policies/content.test.ts", "tests/browser/flows.test.mjs", "tests/browser/flows.spec.ts"):
+        assert path in rejects(check_test_locations, ["server/auth.test.mjs", path])
 
 
 def selftest_decision() -> None:
-    def needs(plan: str, suites: str, jobs: str | None) -> dict:
-        return {"plan": {"result": plan, "outputs": {} if jobs is None else {"jobs": jobs}}, "suites": {"result": suites, "outputs": {}}}
+    def needs(plan: str, suites: str, jobs: str | None, ready: str | None = "true", release: str = "success") -> dict:
+        outputs = {name: value for name, value in (("jobs", jobs), ("ready", ready)) if value is not None}
+        return {"plan": {"result": plan, "outputs": outputs}, "suites": {"result": suites, "outputs": {}},
+                "release": {"result": release, "outputs": {}}}
 
     selected = json.dumps([NODE_JOB, *BROWSER_JOBS])
     outcomes = ("success", "failure", "cancelled", "skipped")
@@ -420,14 +462,45 @@ def selftest_decision() -> None:
                 if accepts(needs(plan, suites, jobs))]
     # A docs-only change selects no job, and then the skipped matrix is the only good outcome.
     assert accepted == [("success", "success", selected), ("success", "skipped", "[]")]
+    for release in outcomes[1:]:
+        rejects(decide, needs("success", "success", selected, release=release), False)
+        rejects(decide, needs("success", "skipped", "[]", release=release), False)
     for jobs in (None, "", "null", "{}", '["unregistered"]'):
         for suites in outcomes:
-            rejects(decide, needs("success", suites, jobs))
+            rejects(decide, needs("success", suites, jobs), False)
+
+    # Neither the quick checks of a draft nor its full-ci run ever pass: not while it is a draft, and not in a re-run
+    # after it was marked ready without a new commit. A complete run does not pass while the pull request is a draft.
+    for suites in outcomes:
+        for jobs in (selected, json.dumps([NODE_JOB]), "[]"):
+            for ready in ("false", "", None):
+                assert not accepts(needs("success", suites, jobs, ready), True)
+                assert not accepts(needs("success", suites, jobs, ready), False)
+            assert not accepts(needs("success", suites, jobs), True)
+    assert [is_draft(pr) for pr in ({"draft": False}, {"draft": True}, {"draft": None}, {})] == [False, True, True, True]
 
 
-def accepts(needs: dict) -> bool:
+def selftest_drafts() -> None:
+    web, server, guide = ["web/src/app/App.tsx"], ["server/auth.mjs"], ["docs/product.md"]
+    assert select(web, False, True)[0] == ("typecheck",)
+    assert plan_jobs(select(web, False, True)[0]) == [NODE_JOB]
+    assert plan_jobs(select(server, False, True)[0]) == plan_jobs(select(guide, False, True)[0]) == []
+    assert select(guide, True, True)[0] == FULL_SUITES
+    # The decision may be skipped only for another label, and then it does not have the name of the required check.
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    decision = workflow[workflow.index("\n  decision:\n"):]
+    assert f"\n    name: ${{{{ ({OTHER_LABEL}) && 'Label without effect' || 'CI / decision' }}}}\n" in decision
+    assert f"\n    if: ${{{{ always() && !({OTHER_LABEL}) }}}}\n" in decision
+    assert f"\n    if: ${{{{ !({OTHER_LABEL}) }}}}\n" in workflow
+    assert f"${{{{ ({OTHER_LABEL}) && format('-{{0}}', github.run_id) || '' }}}}\n  cancel-in-progress: true\n" in workflow
+    assert "\n    if: needs.plan.outputs.ready == 'true'\n    uses: ./.github/workflows/release-build.yml\n" in workflow
+    for event in ("opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "labeled"):
+        assert f"\n      - {event}\n" in workflow, event
+
+
+def accepts(needs: dict, draft: bool = False) -> bool:
     try:
-        return bool(decide(needs))
+        return bool(decide(needs, draft))
     except ValueError:
         return False
 
@@ -506,8 +579,7 @@ def selftest() -> None:
     for path in ("server/auth.mjs", "server/store.mjs", "server/feed.mjs", "server/company-reports.mjs"):
         assert select([path], False)[0] == ("build", "web", "deployment", "server", "assembled")
     assert select(["server/auth.mjs", "deploy/frontend/worker.mjs"], False)[0] == ("build", "web", "deployment", "server", "browser")
-    for path in ("server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts",
-                 "server/hiring-wire-phrase.mjs", "server/hiring-wire-phrase.d.mts"):
+    for path in ("shared/geonames-country-codes.mjs", "shared/geonames-country-codes.d.mts"):
         assert select([path], False)[0] == FULL_SUITES
     for suites in IMPACT.values():
         if "deployment" in suites:
@@ -535,8 +607,10 @@ def selftest() -> None:
         pass
     else:
         raise AssertionError("An unregistered selected suite must fail CI")
+    selftest_test_locations()
     selftest_browser_jobs()
     selftest_decision()
+    selftest_drafts()
     body = "\n".join(f"- [x] {guideline} Rule — N/A: no behavior in this guide" for guideline in sorted(GUIDELINES))
     validate_pr_body(body)
     linked = body.replace(
