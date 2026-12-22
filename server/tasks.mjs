@@ -59,7 +59,8 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
     const task = byId(id);
     return task?.ownerId === ownerId ? task : null;
   }
-  function enqueue({ ownerId, kind, requestKey, payload }) {
+  // `ownLimit: false` is for work Justup starts by itself: the tasks its owner has waiting do not hold it up.
+  function enqueue({ ownerId, kind, requestKey, payload, ownLimit = true }) {
     if (typeof ownerId !== 'string' || !ownerId || ownerId.length > 128 || !KIND.test(kind ?? '')
         || typeof requestKey !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(requestKey)
         || (kind === WIRE_KIND) !== (ownerId === WIRE_OWNER)) throw problem('invalid_input');
@@ -80,7 +81,7 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
         : db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE kind<>?').get(CLEANUP_KIND).n;
       if (stored >= (kind === CLEANUP_KIND ? maxCleanupReceipts : maxStoredTasks)
           || db.prepare("SELECT count(*) AS n FROM justup_tasks WHERE status IN ('pending','running')").get().n >= maxActiveTasks
-          || db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE owner_id=? AND status IN (\'pending\',\'running\')').get(ownerId).n >= maxPendingPerOwner) {
+          || ownLimit && db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE owner_id=? AND status IN (\'pending\',\'running\')').get(ownerId).n >= maxPendingPerOwner) {
         throw Object.assign(problem('task_limit', 429, 'The task limit has been reached.'), { retryAfter: 60 });
       }
       const id = randomUUID(), at = now();
@@ -147,12 +148,12 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
   function deleteOwner(ownerId) { db.prepare('DELETE FROM justup_tasks WHERE owner_id=?').run(ownerId); }
   function deleteTask(ownerId, id) { return db.prepare('DELETE FROM justup_tasks WHERE owner_id=? AND id=? AND kind<>?').run(ownerId, id, CLEANUP_KIND).changes === 1; }
   // The billing service supplies a synchronous proof from its authoritative
-  // operation/account rows inside its private-deletion transaction. Check and
-  // release in that same transaction so backup protection covers the removal.
+  // operation/account rows inside its transaction. Check and release happen in
+  // that same transaction.
   // This is an internal API; no request handler accepts a caller proof.
   function releaseCleanupReceipt(ownerId, id, hasAbsorbedResult) {
     if (typeof hasAbsorbedResult !== 'function') throw new TypeError('A synchronous billing proof is required.');
-    if (!db.isTransaction) throw new TypeError('A private billing transaction is required.');
+    if (!db.isTransaction) throw new TypeError('A billing transaction is required.');
     const row = db.prepare('SELECT * FROM justup_tasks WHERE owner_id=? AND id=? AND kind=?').get(ownerId, id, CLEANUP_KIND);
     if (!row || !TERMINAL.has(row.status)) return false;
     const receipt = hydrate(row);

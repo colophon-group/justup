@@ -19,7 +19,8 @@ export function accessState(session: Session | null): AccessState {
   if (!session?.user) return { kind: 'guest' };
   const access = session.access, until = access.until ?? null;
   const plan = accountPlan(access);
-  if (plan === 'plus') return { kind: 'plus', renews: access.kind === 'paid', until };
+  // While a period is being billed, `until` is only the limit of that wait. The reader who cancelled pays for all of it.
+  if (plan === 'plus') return { kind: 'plus', renews: access.kind === 'paid' && !access.renewalStopped, until: access.renewalStopped && access.billedUntil !== undefined ? access.billedUntil : until };
   if (plan === 'free-week' || plan === 'welcome-month') return { kind: 'free-period', legacy: plan === 'welcome-month', until };
   if (access.kind === 'past_due') return { kind: 'payment-due' };
   if (access.kind === 'expired' && access.ended === 'free_period') return { kind: 'free-period-ended' };

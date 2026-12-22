@@ -16,7 +16,7 @@ const SAFE_ERRORS = new Map([
   ['registration_closed', 'Registration is closed.'], ['account_limit', 'The account limit has been reached.'],
   ['username_taken', 'That username is unavailable.'], ['unauthenticated', 'Sign in to continue.'],
   ['policy_unavailable', 'This is unavailable right now. Try again later.'],
-  ['deletion_unavailable', 'Account access is temporarily unavailable.'],
+  ['deletion_unavailable', 'Deletion is temporarily unavailable.'],
   ['forbidden', 'This request is not allowed.'], ['invalid_json', 'Send a bounded JSON object.'],
   ['access_denied','Active free or paid access is required for company priority.'],
   ['identity_unverified','Verify your account to activate the free period.'], ['free_period_unavailable','The free period is unavailable.'],
@@ -32,8 +32,7 @@ const SAFE_ERRORS = new Map([
   ['billing_account_lifetime','This account cannot start a subscription.'],
   ['billing_payment_due','Your last payment failed. Update your payment method to get full access back.'],
   ['billing_subscription_ended','Your subscription has ended. Choose a plan to continue.'],
-  ['billing_termination_pending','We are making sure you will not be charged again. Try deleting your account again in a moment.'],
-  ['billing_checkout_unconfirmed','A payment you started has not been confirmed yet. Try deleting your account again in ten minutes.'],
+  ['billing_termination_pending','Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.'],
   ['billing_termination_unavailable','Your subscription could not be stopped yet. Your account has not been deleted.'],
   ['billing_operator_reconciliation_required','We need to check your subscription first. Your account has not been deleted.'],
   ['billing_evidence_invalid','Your payment could not be confirmed yet. Please try again later.'],
@@ -82,7 +81,7 @@ async function readProviderBody(req) {
   for await(const chunk of req){bytes+=chunk.length;if(bytes>262_144)throw problem('invalid_json');chunks.push(chunk);}
   return Buffer.concat(chunks);
 }
-export function createHandler({ auth, feed, tasks, db, services = [], config = {}, policyConfig=config, now = Date.now, logger = () => {}, afterPrivateTransaction = () => {} }) {
+export function createHandler({ auth, feed, tasks, db, services = [], config = {}, policyConfig=config, now = Date.now, logger = () => {} }) {
   const ingressNetwork = createTrustedIngress(config);
   validatePolicyConfig(policyConfig);
   const origin = new URL(config.allowedOrigin ?? 'https://preview.justup.work');
@@ -102,7 +101,6 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const policies = (locale='en') => policyState(policyConfig,locale);
   function authentication(locale) {
     const reason = !policies(locale).reviewed ? 'policy_unavailable'
-      : config.deletionReady?.() === false ? 'deletion_unavailable'
       : typeof auth.cleanup !== 'function' || config.authMaintenanceReady?.() === false ? 'dependency_unavailable' : null;
     const requiresInvitation = config.requiresInvitation !== false;
     const registration = typeof auth.registrationState === 'function' ? auth.registrationState() : { enabled: false, reason: 'registration_closed' };
@@ -123,7 +121,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       emailVerification:authentication(locale).loginEnabled&&result.emailVerification===true,
       billing:authentication(locale).loginEnabled&&result.billing===true,
       sse:authentication(locale).loginEnabled&&result.sse===true,
-      visitorSearch:policies(locale).reviewed&&config.deletionReady?.()!==false&&result.visitorSearch===true };
+      visitorSearch:policies(locale).reviewed&&result.visitorSearch===true };
   }
   function sessionBody(viewer, token, guestToken, visitor=null,locale='en') {
     const features=capabilities(locale);
@@ -138,12 +136,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Robots-Tag', 'noindex');
-    const send = (status, body) => {
+    const finish = (status, body) => {
       const serialized = boundedJson(body, 1_048_576);
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(serialized);
     };
-    const finish = (status, body) => { afterPrivateTransaction(); return send(status, body); };
     try {
       const network = ingressNetwork(req);
       const url = new URL(req.url, origin.origin);
@@ -196,10 +193,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if (method === 'GET' && path === '/session') {
         let visitor=null;
         if (!viewer) {
-          if(visitorService&&policies(interfaceLocale).reviewed&&config.deletionReady?.()!==false)visitor=visitorService.currentSession(visitorToken,{locale:interfaceLocale});
+          if(visitorService&&policies(interfaceLocale).reviewed)visitor=visitorService.currentSession(visitorToken,{locale:interfaceLocale});
           const liveOwner=visitorService?.sessionExists(visitorToken)??false;
-          const issuing=visitorService?.issuing()===true;
-          const validHint=issuing&&visitorToken===visitorHint(guestToken)&&!visitorService.tokenRetired(visitorToken);
+          const validHint=Boolean(visitorService)&&visitorToken===visitorHint(guestToken)&&!visitorService.tokenRetired(visitorToken);
           // A stale cookie pair must not deterministically bootstrap the same
           // future owner in two browsers. Only a live owner or valid current
           // unallocated hint may retain its prior CSRF seed.
@@ -211,7 +207,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           // Repair lost allocation-cookie replies to the fixed owner deadline.
           // Keep live ownership; replace unknown hints only here, never during a
           // POST whose entire response could be lost.
-          if(visitorService){const hint=liveOwner?visitorToken:issuing?visitorHint(guestToken):null;if(liveOwner||hint!==visitorToken)nextCookies.push(cookie(visitorCookie,hint??'',hint==null?now():visitor?.expiresAt??now()+86_400_000));}
+          if(visitorService){const hint=liveOwner?visitorToken:visitorHint(guestToken);if(liveOwner||hint!==visitorToken)nextCookies.push(cookie(visitorCookie,hint,visitor?.expiresAt??now()+86_400_000));}
           if(nextCookies.length)res.setHeader('Set-Cookie',nextCookies);
         }
         return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale));
@@ -264,7 +260,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if(!auth.session(sessionToken))throw problem('unauthenticated',401);
         if(auth.logout(sessionToken)===false)throw problem('unauthenticated',401);
         const seed=randomBytes(32).toString('base64url');
-        const hint=visitorService?.issuing()?visitorHint(seed):null;
+        const hint=visitorService?visitorHint(seed):null;
         // Establish shared guest authority before either tab revalidates. Reads
         // then retain this pair rather than racing to publish independent seeds.
         res.setHeader('Set-Cookie',[cookie(cookieName,'',now()),cookie(csrfCookie,seed,now()+3_600_000),cookie(visitorCookie,hint??'',hint==null?now():now()+86_400_000)]);
@@ -298,7 +294,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if (method === 'GET' && /^\/companies\/[^/]+$/.test(path)) return finish(200, feed.company(decodePath(path.split('/')[2])));
       if (method === 'GET' && path === '/health') {
         const readiness = typeof config.readiness === 'function' ? config.readiness() : { ready: true, runner: { ready: false, identity: null } };
-        return finish(readiness.ready ? 200 : 503, { ...readiness, coverage: feed.coverage(), ingest: feed.ingestStatus() });
+        return finish(readiness.ready ? 200 : 503, { ...readiness, deletionJournal: { ok: config.deletionJournalOk?.() !== false }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
       }
       if (method === 'GET' && path === '/version') return finish(200, {
         sourceCommit: config.sourceCommit ?? null, schemaVersion: SCHEMA_VERSION, buildIdentity: config.buildIdentity ?? null,
@@ -332,7 +328,6 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           if (!principal) throw problem('unauthenticated',401);
           return principal;
         };
-        afterPrivateTransaction();
         readAuthority();
         liveResults.openStream({req,res,readAuthority,searchId,revision,authorityKey:digest(`${anonymous?'visitor':'session'}:${anonymous?visitorToken:token}:${admittedPolicy}`),
           lastEventId:req.headers['last-event-id']??null});
@@ -347,11 +342,10 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if(visitorRoute) {
         if(method!=='DELETE'){
           if(!policies(interfaceLocale).reviewed)throw problem('policy_unavailable',503);
-          if(config.deletionReady?.()===false)throw problem('deletion_unavailable',503);
           if(config.authMaintenanceReady?.()===false)throw problem('dependency_unavailable',503);
         }
         let ownerToken=visitorToken,opened;
-        const mayAllocate=hint=>visitorService.issuing()&&hint===visitorHint(guestToken)&&!visitorService.tokenRetired(hint);
+        const mayAllocate=hint=>hint===visitorHint(guestToken)&&!visitorService.tokenRetired(hint);
         const allocation={locale:interfaceLocale,beforeAllocate:()=>{limit(network,'visitor');limit(clientSite(network),'visitorSite');}};
         if((path==='/visitor/workspace'&&['GET','PATCH'].includes(method)||path==='/visitor/searches'&&method==='GET')&&!viewer&&!visitorService.currentSession(ownerToken,{locale:interfaceLocale})){
           if(!mayAllocate(ownerToken))throw problem('unauthenticated',401);
@@ -399,10 +393,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if (!res.headersSent) {
         // retryAfter: seconds to wait, null when no wait helps, absent for an outage of unknown length.
         if ((status === 429 || status === 503) && error.retryAfter !== null) res.setHeader('Retry-After', String(Number.isInteger(error.retryAfter) ? Math.min(86_400, Math.max(1, error.retryAfter)) : 60));
-        send(status, { error: { code: known ? error.code : 'internal_error', message: known ? SAFE_ERRORS.get(error.code) : 'The request could not be completed.', requestId } });
+        finish(status, { error: { code: known ? error.code : 'internal_error', message: known ? SAFE_ERRORS.get(error.code) : 'The request could not be completed.', requestId } });
       } else res.destroy();
     } finally {
-      try { afterPrivateTransaction(); } catch { /* Retain unsafe pending state; never clear a foreign marker. */ }
       // Only approved metadata reaches diagnostics; exceptions, URLs, bodies,
       // tokens, usernames and IP addresses never reach this sink.
       try { logger({ requestId, category, status: res.statusCode, durationMs: Math.max(0, now() - started) }); } catch { /* Logging cannot change request behavior. */ }

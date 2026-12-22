@@ -439,23 +439,23 @@ export const messages = {
     "Con questo account non è possibile attivare un abbonamento.",
     "Con esta cuenta no se puede contratar una suscripción."
   ],
-  "We are making sure you will not be charged again. Try deleting your account again in a moment.": [
-    "Wir stellen sicher, dass dir nichts mehr berechnet wird. Versuche gleich noch einmal, dein Konto zu löschen.",
-    "Nous vérifions que plus rien ne vous sera facturé. Réessayez de supprimer votre compte dans un instant.",
-    "Ci assicuriamo che non ti venga addebitato altro. Riprova a eliminare l’account tra un momento.",
-    "Nos aseguramos de que no se te cobre nada más. Intenta eliminar tu cuenta de nuevo en un momento."
+  "Your account is being deleted.": [
+    "Dein Konto wird gelöscht.",
+    "Votre compte est en cours de suppression.",
+    "Il tuo account è in fase di eliminazione.",
+    "Tu cuenta se está eliminando."
+  ],
+  "Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.": [
+    "Dein Konto wird gelöscht. Das wird von selbst abgeschlossen, sobald feststeht, dass dir nichts mehr berechnet wird.",
+    "Votre compte est en cours de suppression. Elle se termine d’elle-même dès qu’il est certain que vous ne serez plus débité.",
+    "Il tuo account è in fase di eliminazione. L’operazione si conclude da sola non appena è certo che non ti verrà addebitato altro.",
+    "Tu cuenta se está eliminando. El proceso termina solo en cuanto sea seguro que no se te volverá a cobrar."
   ],
   "Your last payment failed. Update your payment method to get full access back.": [
     "Deine letzte Zahlung ist fehlgeschlagen. Aktualisiere deine Zahlungsmethode, um wieder vollen Zugang zu haben.",
     "Votre dernier paiement a échoué. Mettez à jour votre moyen de paiement pour retrouver l’accès complet.",
     "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per riavere l’accesso completo.",
     "Tu último pago ha fallado. Actualiza tu método de pago para recuperar el acceso completo."
-  ],
-  "A payment you started has not been confirmed yet. Try deleting your account again in ten minutes.": [
-    "Eine von dir begonnene Zahlung ist noch nicht bestätigt. Versuche in zehn Minuten noch einmal, dein Konto zu löschen.",
-    "Un paiement que vous avez commencé n’est pas encore confirmé. Réessayez de supprimer votre compte dans dix minutes.",
-    "Un pagamento che hai iniziato non è ancora confermato. Riprova a eliminare l’account tra dieci minuti.",
-    "Un pago que iniciaste aún no se ha confirmado. Intenta eliminar tu cuenta de nuevo dentro de diez minutos."
   ],
   "Your subscription could not be stopped yet. Your account has not been deleted.": [
     "Dein Abo konnte noch nicht beendet werden. Dein Konto wurde nicht gelöscht.",
@@ -2276,6 +2276,8 @@ export const messages = {
   "This subscription cannot be renewed because a payment was refunded or disputed. You can choose a plan again when it ends.": ["Dieses Abo kann nicht verlängert werden, weil eine Zahlung erstattet oder angefochten wurde. Nach seinem Ende kannst du ein neues Abo wählen.", "Cet abonnement ne peut pas être renouvelé, car un paiement a été remboursé ou contesté. Vous pourrez choisir une nouvelle offre lorsqu’il aura pris fin.", "Questo abbonamento non può essere rinnovato perché un pagamento è stato rimborsato o contestato. Potrai scegliere di nuovo un piano quando sarà terminato.", "Esta suscripción no se puede renovar porque un pago se reembolsó o se disputó. Podrás elegir un plan de nuevo cuando termine."],
   "Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until {date}. Your searches and followed companies stay saved.": ["Dein nächster Zeitraum hat begonnen, und die Zahlung dafür läuft bereits. Wenn du jetzt kündigst, bezahlst du ihn noch, und dein Zugang bleibt bis {date} offen. Suchen und gefolgte Unternehmen bleiben gespeichert.", "Votre nouvelle période a commencé et son paiement est déjà en cours. Si vous annulez maintenant, elle reste due et votre accès est ouvert jusqu’au {date}. Vos recherches et entreprises suivies restent enregistrées.", "Il nuovo periodo è iniziato e il pagamento è già in corso. Se annulli ora, lo paghi comunque e il tuo accesso resta aperto fino al {date}. Le tue ricerche e le aziende seguite restano salvate.", "Tu nuevo periodo ha empezado y su pago ya está en curso. Si cancelas ahora, lo pagas igualmente y tu acceso continúa hasta el {date}. Tus búsquedas y empresas seguidas se conservan."],
   "Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until it ends. Your searches and followed companies stay saved.": ["Dein nächster Zeitraum hat begonnen, und die Zahlung dafür läuft bereits. Wenn du jetzt kündigst, bezahlst du ihn noch, und dein Zugang bleibt bis zu seinem Ende offen. Suchen und gefolgte Unternehmen bleiben gespeichert.", "Votre nouvelle période a commencé et son paiement est déjà en cours. Si vous annulez maintenant, elle reste due et votre accès est ouvert jusqu’à sa fin. Vos recherches et entreprises suivies restent enregistrées.", "Il nuovo periodo è iniziato e il pagamento è già in corso. Se annulli ora, lo paghi comunque e il tuo accesso resta aperto fino alla sua fine. Le tue ricerche e le aziende seguite restano salvate.", "Tu nuevo periodo ha empezado y su pago ya está en curso. Si cancelas ahora, lo pagas igualmente y tu acceso continúa hasta que termine. Tus búsquedas y empresas seguidas se conservan."],
+  "If you subscribe now, you pay today and your paid period starts today. Your free access until {date} is not added.": ["Wenn du jetzt ein Abo abschließt, bezahlst du heute, und der bezahlte Zeitraum beginnt heute. Dein kostenloser Zugang bis {date} wird nicht angerechnet.", "Si vous vous abonnez maintenant, vous payez aujourd’hui et votre période payée commence aujourd’hui. Votre accès gratuit jusqu’au {date} ne s’y ajoute pas.", "Se ti abboni ora, paghi oggi e il periodo pagato inizia oggi. Il tuo accesso gratuito fino al {date} non si aggiunge.", "Si te suscribes ahora, pagas hoy y tu periodo pagado empieza hoy. Tu acceso gratuito hasta el {date} no se añade."],
+  "We couldn’t check yet whether a payment was made. This page keeps trying.": ["Wir konnten noch nicht prüfen, ob eine Zahlung eingegangen ist. Diese Seite versucht es weiter.", "Nous n’avons pas encore pu vérifier si un paiement a été effectué. Cette page continue d’essayer.", "Non abbiamo ancora potuto verificare se è stato effettuato un pagamento. Questa pagina continua a provare.", "Todavía no hemos podido comprobar si se ha realizado un pago. Esta página lo sigue intentando."],
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 export type MessageKey = keyof typeof messages;
 const languageIndex = { de: 0, fr: 1, it: 2, es: 3 } as const;

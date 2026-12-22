@@ -45,14 +45,13 @@ export interface MembershipView {
    * what the dialog says before cancelling.
    */
   renewal: { change: 'cancel'; confirm: string } | { change: 'resume' } | null;
-  hint: MessageKey | null;
+  hint: string | null;
 }
 
 /** Why the server did not change the renewal, by the code of the operation. */
 export const renewalRefusals: Partial<Record<string, MessageKey>> = {
   billing_subscription_ended: 'Your subscription has ended. Choose a plan to continue.',
   billing_renewal_refused: 'This subscription cannot be renewed because a payment was refunded or disputed. You can choose a plan again when it ends.',
-  billing_payment_due: 'Your last payment failed. Update your payment method to get full access back.',
 };
 
 /** Accounts whose checkout the server refuses: not yet verified, or payment or deletion being settled. */
@@ -69,7 +68,7 @@ function cancelText(session: Session | null, locale: InterfaceLocale): string {
 
 export function membershipView(session: Session | null, locale: InterfaceLocale): MembershipView {
   const state = accessState(session), billing = session?.capabilities.billing === true;
-  const freeHint: MessageKey = 'No automatic charge at the end of your free period.';
+  const freeHint = translate(locale, 'No automatic charge at the end of your free period.');
   switch (state.kind) {
     case 'guest':
       return { heading: 'Keep your edition coming.', box: { kind: 'free-week', action: 'sign-in' }, plans: true, current: null, action: billing ? 'sign-in' : null, renewal: null, hint: freeHint };
@@ -77,8 +76,8 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line: accessText(state, locale).body },
         plans: false, current: session?.access.plan ?? null, action: billing ? 'manage' : null,
-        renewal: billing ? session?.access.kind === 'cancelled' ? { change: 'resume' } : { change: 'cancel', confirm: cancelText(session, locale) } : null,
-        hint: 'Cancelling renewal keeps access open through your paid period.',
+        renewal: billing ? session?.access.renewalStopped ? { change: 'resume' } : { change: 'cancel', confirm: cancelText(session, locale) } : null,
+        hint: translate(locale, 'Cancelling renewal keeps access open through your paid period.'),
       };
     case 'payment-due':
       return {
@@ -89,7 +88,9 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
       return {
         heading: 'Keep your edition coming.',
         box: { kind: 'status', eyebrow: state.legacy ? 'Welcome month' : 'Free week active', line: accessText(state, locale).body },
-        plans: true, current: null, action: billing ? 'checkout' : null, renewal: null, hint: freeHint,
+        plans: true, current: null, action: billing ? 'checkout' : null, renewal: null,
+        // Beside the button, the sentence about the free period would read as if buying cost nothing yet.
+        hint: billing && state.until ? translate(locale, 'If you subscribe now, you pay today and your paid period starts today. Your free access until {date} is not added.', { date: accessDate(state.until, locale) }) : freeHint,
       };
     default:
       return {

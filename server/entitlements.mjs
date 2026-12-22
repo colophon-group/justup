@@ -6,7 +6,7 @@ const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
 const MAX_TIMESTAMP = 8_640_000_000_000_000;
 // A renewal is billed about an hour after the period ends. Access goes on meanwhile, at most this long.
-export const RENEWAL_ALLOWANCE_MS = 3 * 3_600_000;
+const RENEWAL_ALLOWANCE_MS = 3 * 3_600_000;
 const BILLING_WINDOW_MS = 62 * DAY_MS;
 
 function failure(code, status, message) {
@@ -69,14 +69,14 @@ export function createAccessReader({ db, now = Date.now } = {}) {
   const subscriptions = tableExists(db, 'access_subscriptions')
     ? db.prepare('SELECT status, plan, paid_through_at FROM access_subscriptions WHERE account_id=? ORDER BY paid_through_at DESC') : null;
   const hasPeriod=tableExists(db,'justup_billing_accounts')&&db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='period_ends_at');
-  const billingAccount=tableExists(db,'justup_billing_accounts')?db.prepare(`SELECT closing_revision${hasPeriod?',period_ends_at':''} FROM justup_billing_accounts WHERE account_id=?`):null;
+  const billingAccount=tableExists(db,'justup_billing_accounts')?db.prepare(`SELECT closing_revision${hasPeriod?',period_ends_at,renewal_stopped':''} FROM justup_billing_accounts WHERE account_id=?`):null;
 
   return function accessForAccount(accountId) {
     if (typeof accountId !== 'string' || !accountId || !account) return null;
     const at = now(), owner = account.get(accountId);
     if (!owner || !validTime(at) || (owner.account_expires_at != null && owner.account_expires_at <= at)) return null;
     const billing=billingAccount?.get(accountId);
-    if(billing?.closing_revision>0)return limited('pending','Account deletion is waiting for billing termination.');
+    if(billing?.closing_revision>0)return limited('pending','Your account is being deleted.');
     const ceiling = owner.account_expires_at ?? Infinity;
     const identityRow = identity?.get(accountId) ?? null;
     const trial = freePeriod?.get(accountId) ?? null;
@@ -89,6 +89,8 @@ export function createAccessReader({ db, now = Date.now } = {}) {
       const beingBilled = paid.status === 'active' && paid.paid_through_at <= at;
       return { kind: cancelled ? 'cancelled' : pastDue ? 'past_due' : 'paid', fullAccess: true,
         legacy: false, premium: true, billingEnabled: false, plan: paid.plan, until, canActivateFreePeriod: false,
+        // Also while the next period is still being billed, which keeps the status `active`.
+        renewalStopped: cancelled || billing?.renewal_stopped === 1,
         ...(beingBilled ? { billedUntil: billing?.period_ends_at > at ? new Date(billing.period_ends_at).toISOString() : null } : {}),
         description: cancelled ? 'Paid access remains active until the paid period ends.'
           : pastDue ? 'Payment needs attention; access remains active until the paid period ends.' : 'Paid access is active.' };

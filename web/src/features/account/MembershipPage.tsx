@@ -8,12 +8,15 @@ import type { BillingOperation, BillingPlan, RenewalChange, Session } from '../.
 import { pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { messages } from '../../i18n/messages.ts';
+import { accountPlan } from '../../shared/account.ts';
 import { Dialog } from '../../shared/Dialog.tsx';
 import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice, renewalRefusals } from './membership.ts';
 
 /** How long the page waits for a billing operation before reporting a timeout. */
 const OPERATION_WAIT_MS = 60_000;
-/** Stripe returns the reader to `?billing=return#membership`. It asks for a check and proves nothing. */
+/** How long to wait before asking again after a check that failed: longer each time, up to ten minutes. */
+const paymentWait = (failures: number) => Math.min(15_000 * 2 ** (failures - 1), 600_000);
+/** Stripe returns the reader to `?billing=return#membership`. It asks for a check, stays until one has succeeded, and proves nothing. */
 const returnedFromStripe = () => new URLSearchParams(location.search).get('billing') === 'return';
 
 /**
@@ -44,6 +47,8 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const [plan, setPlan] = useState<BillingPlan>(DEFAULT_PLAN);
   const [busy, setBusy] = useState<'checkout' | 'portal' | 'activate' | 'payment' | 'renewal' | null>(null);
   const [status, setStatus] = useState('');
+  // Payment checks that failed in a row. Until one succeeds, nobody knows whether the reader has paid.
+  const [failedChecks, setFailedChecks] = useState(0);
   const [confirming, setConfirming] = useState(false);
   // The change just made. What it means for the reader's access is read from the session.
   const [changed, setChanged] = useState<RenewalChange | null>(null);
@@ -53,7 +58,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const controller = useRef<AbortController | null>(null);
   const owner = session?.user?.id ?? null;
   useEffect(() => {
-    setBusy(null); setStatus(''); setChanged(null); setConfirming(false);
+    setBusy(null); setStatus(''); setChanged(null); setConfirming(false); setFailedChecks(0);
     return () => { controller.current?.abort(); controller.current = null; };
   }, [owner]);
   // Coming back from Checkout through the browser's history restores this page as it was left.
@@ -66,8 +71,14 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const billing = session?.capabilities.billing === true;
   // The session is a dependency because re-reading it drops the check in flight; the same key resumes it.
   useEffect(() => {
-    if (owner && billing && returnedFromStripe()) void checkPayment();
+    if (owner && billing && returnedFromStripe() && (failedChecks === 0 || busy === 'payment')) void checkPayment();
   }, [session, owner, billing]);
+  useEffect(() => {
+    if (failedChecks === 0 || busy !== null) return;
+    const check = () => { if (document.visibilityState !== 'hidden') void checkPayment(); };
+    const timer = setTimeout(() => { document.addEventListener('visibilitychange', check); check(); }, paymentWait(failedChecks));
+    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', check); };
+  }, [failedChecks, busy]);
 
   function begin() {
     controller.current?.abort();
@@ -89,23 +100,27 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   function operationError(operation: BillingOperation): Error {
     return new Error(operation.error?.retryable === false ? 'The service could not complete this request.' : 'The service is unavailable. Please try again.');
   }
-  /** Has the server compare its record with Stripe's, then shows the access the session has. */
+  /** Has the server compare its record with Stripe's, then shows the access the session has. A check that fails is repeated. */
   async function checkPayment() {
     const signal = begin();
     setBusy('payment'); setStatus('Payment status is being checked.');
-    let result = '';
+    if (!returnedFromStripe()) history.replaceState(history.state, '', `${location.pathname}?billing=return${location.hash}`);
     try {
       const operation = await finished(await client.reconcileBilling(requestKeys.current.payment, signal), signal);
       if (operation.status !== 'ready') throw operationError(operation);
     } catch (error) {
       // The session is being re-read, or the page has gone: the marker stays for the next check.
       if (signal.aborted || isAbortError(error)) return;
-      result = pageError(error);
+      requestKeys.current.payment = crypto.randomUUID();
+      setFailedChecks(failures => failures + 1); setStatus(''); setBusy(null);
+      // The server repeats a failed check too, and may have settled the payment meanwhile.
+      await onSessionRefresh();
+      return;
     }
     requestKeys.current.payment = crypto.randomUUID();
-    if (returnedFromStripe()) history.replaceState(history.state, '', `${location.pathname}${location.hash}`);
+    history.replaceState(history.state, '', `${location.pathname}${location.hash}`);
     await onSessionRefresh();
-    if (!signal.aborted) { setStatus(result); setBusy(null); }
+    if (!signal.aborted) { setFailedChecks(0); setStatus(''); setBusy(null); }
   }
   /** Starts a hosted Stripe page (Checkout or the billing portal), waits until it is ready and follows it. */
   async function openHosted(kind: 'checkout' | 'portal') {
@@ -164,9 +179,12 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
     } finally { if (!signal.aborted) setBusy(null); }
   }
 
+  const unconfirmed = failedChecks > 0 && session !== null && accountPlan(session.access) !== 'plus';
+  // Buying again could look like the only way on for someone who has just paid.
+  const action = unconfirmed && view.action === 'checkout' ? null : view.action, hint = unconfirmed ? null : view.hint;
   const box = view.box, current = membershipPlans.find(option => option.plan === view.current);
   const shownStatus = changed === 'resume' ? t('Renewal resumed.')
-    : changed === 'cancel' ? t(view.renewal?.change === 'resume' ? 'Renewal cancelled. Your current access stays open.' : 'Subscription ended. You won’t be charged again.') : notice(status);
+    : changed === 'cancel' ? t(view.renewal?.change === 'resume' ? 'Renewal cancelled. Your current access stays open.' : 'Subscription ended. You won’t be charged again.') : notice(status) || (unconfirmed ? t('We couldn’t check yet whether a payment was made. This page keeps trying.') : '');
   return <section id="membership-page" className="page">
     <a className="back" href={pageHref('jobs', locale)} onClick={onSettings}>{t('← Settings')}</a>
     <div className="section-heading"><h1>{t(view.heading)}</h1><span className="eyebrow">{t('Justup Plus')}</span></div>
@@ -205,14 +223,14 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
           <span><b>{t(current.name)}</b><small>{t('Cancel renewal at any time')}</small></span>
           <strong>{planPrice(current, locale)}<span>{t(current.per)}</span></strong>
         </div> : null}
-        {view.action ? <button type="button" className="button dark membership-submit" id="membership-submit" disabled={busy !== null}
+        {action ? <button type="button" className="button dark membership-submit" id="membership-submit" disabled={busy !== null}
           aria-busy={busy === 'checkout' || busy === 'portal'}
-          onClick={() => { if (view.action === 'sign-in') onSignIn(); else void openHosted(view.action === 'manage' ? 'portal' : 'checkout'); }}>
-          {t(view.action === 'manage' ? 'Manage plan ↗' : 'Continue with Plus ↗')}</button> : null}
+          onClick={() => { if (action === 'sign-in') onSignIn(); else void openHosted(action === 'manage' ? 'portal' : 'checkout'); }}>
+          {t(action === 'manage' ? 'Manage plan ↗' : 'Continue with Plus ↗')}</button> : null}
         {view.renewal ? <button type="button" className="text-link cancel-renewal" id="membership-renewal" disabled={busy !== null} aria-busy={busy === 'renewal'}
           onClick={() => { if (view.renewal?.change === 'resume') void changeRenewal('resume'); else setConfirming(true); }}>
           {t(view.renewal.change === 'resume' ? 'Resume renewal' : 'Cancel renewal')}</button> : null}
-        {view.hint ? <p className="settings-hint">{t(view.hint)}</p> : null}
+        {hint ? <p className="settings-hint">{hint}</p> : null}
         <p id="membership-status" role="status" className={shownStatus ? undefined : 'sr-only'}>{shownStatus}</p>
       </div> : null}
     </div>

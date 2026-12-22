@@ -74,7 +74,8 @@ queue. Authoritative access remains the existing entitlement ledger.
 becomes `ready` only once the access is recorded; the page then rereads `/session`. `access.plan` is the plan of the
 running subscription. While the payment for the next period is being taken, `access.billedUntil` is the
 end of that period (null until a check has seen it), and the page's dialog says before the reader cancels that this
-payment is still taken. A plan cannot be changed: neither this API nor the portal offers it.
+payment is still taken. `access.renewalStopped` says that no renewal follows the running or billed period; while a
+cancelled period is still being billed, `access.kind` stays `paid`. A plan cannot be changed: neither this API nor the portal offers it.
 
 | Request | State at Stripe | Result |
 | --- | --- | --- |
@@ -82,9 +83,8 @@ payment is still taken. A plan cannot be changed: neither this API nor the porta
 | Cancel | Active, with the next period already being billed | The same. That payment is still taken and access runs to the end of the period it pays for; until it settles, access goes on for at most 3 hours |
 | Cancel | The payment failed | The subscription ends at once, because no paid period is left |
 | Resume | Cancelled and still running | The renewal is back, also when the end was set as a date |
-| Resume | Ended | Refused: `billing_subscription_ended` |
+| Resume | Ended, also because a payment failed after the cancellation | Refused: `billing_subscription_ended` |
 | Resume | A charge was refunded or disputed so that the renewal has to stop | Refused: `billing_renewal_refused` |
-| Resume | The payment failed | Refused: `billing_payment_due` |
 
 A request for a state the subscription already has changes nothing and succeeds. While one change is under way, the same
 request from any device gets its operation, and the opposite one is answered `billing_pending`. When Stripe's answer to a change is
@@ -145,13 +145,20 @@ runs one such check at a time. A check is due:
 | A webhook | At once |
 | An open checkout | Every 10 minutes until it is paid or expired |
 | Any subscription that has not ended | At least once a day |
-| The end of a paid period | A minute after it, then every 15 minutes until the renewal settles |
+| The end of a paid period | A minute after it, then every 15 minutes until the renewal settles, for a day |
+| A failed renewal | Daily, ten minutes after the reader opens its payment page, and when it is given up |
 | A failed or interrupted check | After a minute, then after twice as long each time, up to an hour |
 
 A reader can also start a check. If one is waiting for the account, the reader gets
 that one. An account can start 10 checks in an hour and 32 checkout or portal pages in a day; above
 that the API answers `rate_limit` with the time to wait. The limits count one account
-alone. Webhooks, scheduled checks and account deletion are outside them.
+alone. Webhooks, scheduled checks and account deletion are outside them, and the tasks an
+account has waiting do not hold up its scheduled check or its deletion. An account that
+finds no place in the shared queue is tried again after a minute, after the others.
+
+When an account's checks or its termination fail three times in a row, the API or the
+runner writes `billing_check_unresolved` with the account ID and the reason to stderr, once
+until a check succeeds again.
 
 ### What a check decides
 
@@ -165,14 +172,23 @@ checked again at commit.
 | State at Stripe | Access |
 | --- | --- |
 | The renewal is being billed | Full access until 3 hours after the paid period, unless the first attempt fails sooner |
-| A renewal attempt failed | To the end of the paid period. After it `past_due` without full access: the reader updates the card in the portal and cannot buy a second subscription |
-| Renewal cancelled (`cancel_at_period_end` or `cancel_at`) | To the end of the paid period, or 3 hours longer while the next one is already being billed |
+| A renewal attempt failed | `past_due` without full access. "Manage plan" opens the invoice's own Stripe page, which takes another card, and the reader cannot buy a second subscription |
+| A failed renewal stays unpaid for 3 days (weekly) or 14 days (monthly) after the paid period, or its renewal is cancelled | None; the queue cancels the subscription |
+| The first payment is still open | None; `past_due`, as for a failed renewal |
+| Renewal cancelled (`cancel_at_period_end`, or `cancel_at` within the current period) | To the end of the paid period. A renewal already being billed keeps the first rule |
 | The charge of the newest paid period was refunded in full | Ends at once; the queue also cancels the subscription |
 | A partial refund, or a refund of an earlier period | Unchanged |
-| A dispute on any charge of the subscription | To the end of the paid period; the queue also stops the renewal |
+| A dispute on any charge of the subscription | To the end of the paid period; the queue also stops the renewal. If that period is over, the queue cancels the subscription at once |
 
 A check that is waiting, running or failing leaves the last settled access in place,
 within the same limits. A new subscription gives access only once its payment is confirmed.
+
+When a subscription has ended, the check voids its open invoice, so that its page takes no
+late payment, and switches off the collection of its draft. Account deletion does the same.
+
+Each charge that paid for a subscription is read again weekly for four months, in case the
+event about a dispute was lost. A dispute on a charge that is not recorded yet is kept for 30
+days and applied when a check records the charge.
 
 A private current-checkout reference anchors replacement subscriptions; a late
 event for a canceled subscription cannot reclaim ownership from its replacement.
@@ -182,23 +198,34 @@ previous subscription. An ended or replaced subscription keeps the time it was
 paid through. One that never settled a payment has none, and counts neither as
 ended paid access nor against the free period.
 
+## Check subscriptions after a restore
+
+Preparing a restored database sets every subscription that has not ended to `unknown`,
+which gives no access, and makes every account due for a check. The checks above then
+bring back paid access from the current state at Stripe. A deletion the backup had begun is
+finished the same way. A subscription bought after the backup is unknown to the restored
+database; the [operator](../server/README.md#operate-backups) ends it in Stripe.
+
 ## Delete only after provider termination
 
 Correct password verification occurs before billing closure. The API durably
 closes billing and queues termination outside SQL; checkout/portal admission and
 URL disclosure stop immediately. The account and its private data remain until
-current provider termination is confirmed. `billing_termination_pending` (409) or
-`billing_termination_unavailable` (503) never means `deleted:true`. Read the
-termination operation, then retry the ordinary password-confirmed account delete.
+current provider termination is confirmed; then API maintenance deletes the account through
+the deletion journal, whether or not the reader comes back. `billing_termination_pending` (409) or
+`billing_termination_unavailable` (503) never means `deleted:true`. The reader
+has nothing more to do; asking again finishes at once when the proof exists.
 The queue repeats a failed termination by itself, after a minute and then after twice as
 long each time, up to an hour, so a subscription is cancelled even if the reader does not
-come back. The attempts do not depend on the configured prices, portal or origin.
+come back. A deletion still unfinished after a day is written to stderr as
+`account_deletion_overdue`, and a subscription the reader started during the deletion, which is
+cancelled, as `payment_during_deletion`, so that the operator can refund it. The attempts do not depend on the configured prices, portal or origin.
 Retries inspect the actual queue task, preserve a live lease and reuse the same
 termination operation and provider idempotency keys after an exhausted or missing
 task, with a five-second cooldown. One owner-bound termination reservation is
 separate from ordinary operation history limits. A full shared task queue leaves
-billing durably closed with that pending reservation; a later password-confirmed
-retry can enqueue it when capacity returns. The queue keeps 96 active tasks
+billing durably closed with that pending reservation; the scheduled attempts enqueue it
+when capacity returns. The queue keeps 96 active tasks
 separate from 2,048 ordinary retained receipts and a default reserve of 16 billing
 termination receipts (hard maximum 96). Ordinary completed history does not spend
 active capacity or evict earlier request-key receipts.
@@ -207,8 +234,8 @@ After the generic runner observes terminal completion, billing records the
 outcome in its existing private operation. A bounded startup/before-claim check
 recovers completion-observation crash gaps. This queue-side observation removes
 no receipt. API maintenance and password-confirmed retries release only fully
-absorbed receipts, together with their task pointer, inside the existing private
-deletion transaction and backup-generation barrier. Failed outcomes may be
+absorbed receipts, together with their task pointer, inside the deletion
+transaction. Failed outcomes may be
 absorbed while all original uncertainty, provider idempotency keys and mutation
 times remain in canonical owner storage; absorption never proves deletion.
 Unknown or mismatched task evidence is retained beyond ordinary receipt expiry.
@@ -226,7 +253,7 @@ because the reader has just paid), and verifies against the same closure revisio
 Lists are read in pages, up to 200 entries; a longer list is not a proof. A session
 whose creation went unanswered can still appear for up to six minutes, because it asks
 for 31 minutes and Stripe refuses one with 25 minutes or less to run. The proof waits for
-that long, and the deletion answers `billing_checkout_unconfirmed` meanwhile.
+that long.
 
 The Stripe customer is recorded before a session is created. An account without a
 recorded customer therefore has no session and no subscription, and is deleted

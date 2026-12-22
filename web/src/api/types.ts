@@ -40,6 +40,8 @@ export interface Session {
     until?: string | null;
     /** The plan of a running subscription. */
     plan?: BillingPlan | null;
+    /** On a running subscription: no renewal follows the current period, or the one that is being billed. */
+    renewalStopped?: boolean;
     /** Present while the payment for the next period is being taken: the end of that period, null until it is known. */
     billedUntil?: string | null;
     /** On an `expired` account: the grant that ended last. */

@@ -21,13 +21,12 @@ const renews=subscription=>stripeSubscriptionLive(subscription)&&!stripeRenewalS
  * refused. A subscription whose payment failed has no paid period to run out, so cancelling ends it at once. One that
  * a refund or dispute would stop again is not resumed.
  */
-export async function changeRenewal({client,operation,subscription,settledPeriods,earlierDispute,signal}) {
+export async function changeRenewal({client,operation,subscription,settledPeriods,earlierDispute,now,signal}) {
   const cancel=operation.kind==='cancel_renewal',reached=cancel?cancelled:renews;
   const refusal=current=>{
     if(reached(current)||cancel)return null;
     if(!stripeSubscriptionLive(current))return 'billing_subscription_ended';
-    if(current.status!=='active')return 'billing_payment_due';
-    return stripeRequiredStop({subscription:{...current,cancel_at_period_end:false,cancel_at:null},settledPeriods,earlierDispute})?'billing_renewal_refused':null;
+    return stripeRequiredStop({subscription:{...current,cancel_at_period_end:false,cancel_at:null},settledPeriods,earlierDispute,now})?'billing_renewal_refused':null;
   };
   const refused=refusal(subscription);
   if(refused||reached(subscription))return {subscription,refused};
