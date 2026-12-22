@@ -67,7 +67,9 @@ test('stale and absent real sample evidence omit numerical sections while retain
   const context = await browser.newContext({ javaScriptEnabled: false, ignoreHTTPSErrors: true }); const page = await context.newPage();
   await page.goto(runtime.origin + '/companies/assembled');
   await expect(page.getByRole('heading', { name: 'Assembled Company', exact: true })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Where the demand is.' })).toContainText('No recent data');
+  await expect(page.getByRole('region', { name: 'Where the demand is.' })).toContainText('Updates delayed');
+  await expect(page.locator('.report-coverage-warning')).toHaveText('Updates are delayed. Comparisons resume when coverage returns.');
+  await expect(page.locator('#company-page')).not.toContainText(/No recent data|Hiring countries are unknown/);
   await expect(page.locator('#company-page')).not.toContainText(/Software Engineering|USD 90,000|listings report pay|Historical hiring data is not available/);
   await context.close();
 });

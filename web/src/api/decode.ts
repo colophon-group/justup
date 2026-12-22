@@ -253,7 +253,7 @@ function decodeReportLayoutFields(
     return {};
   }
   const reportState = o.reportState;
-  if (reportState !== "current" && reportState !== "pending" && reportState !== "stale") return fail("company report state");
+  if (reportState !== "current" && reportState !== "pending") return fail("company report state");
   if (reportState === "pending" && NUMERIC_FIELDS.some(key => o[key] !== undefined)) fail("pending company report");
   const result: Pick<CompanyReport, "reportState" | "fileNumber" | "listingActivity" | "roleSalaries" | "skills"> = { reportState };
   if (o.fileNumber !== undefined) {

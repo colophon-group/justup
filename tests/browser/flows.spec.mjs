@@ -304,11 +304,30 @@ test('configured authentication availability is enforced independently of review
   await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'dependency_unavailable', pendingCode: null, codesResumeAt: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
 });
 
+for (const [language, prefix, search, signIn] of [['en', '', 'Search is unavailable right now. Try again later.', 'Sign-in is unavailable right now. Try again later.'],
+  ['de', '/de', 'Die Suche ist gerade nicht möglich. Versuche es später erneut.', 'Die Anmeldung ist gerade nicht möglich. Versuche es später erneut.'],
+  ['fr', '/fr', 'La recherche est momentanément indisponible. Réessayez plus tard.', 'La connexion est momentanément indisponible. Réessayez plus tard.'],
+  ['it', '/it', 'La ricerca non è disponibile al momento. Riprova più tardi.', 'L’accesso non è disponibile al momento. Riprova più tardi.'],
+  ['es', '/es', 'No se puede buscar ahora. Vuelve a intentarlo más tarde.', 'No se puede iniciar sesión ahora. Vuelve a intentarlo más tarde.']]) test(`while search and sign-in are closed the page says so before the reader writes (${language})`, async ({ page }) => {
+  await mockApi(page, { 'GET /session': session({ user: null, visitor: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', pendingCode: null, codesResumeAt: null },
+    capabilities: { search: false, visitorSearch: false, companyRequests: false } }) });
+  await page.goto(`${prefix}/`); await expect(page.locator('#search-status')).toHaveText(search);
+  await page.evaluate(() => { location.hash = '#request'; });
+  await expect(page.locator('#request-closed')).toHaveText(signIn);
+  for (const field of ['#request-query', '#request-scope']) await expect(page.locator(field)).toHaveJSProperty('readOnly', true);
+  await expect(page.locator('#request-form button')).toBeDisabled();
+});
+
+test('while search is unavailable a reader with accepted searches is told that they remain', async ({ page }) => {
+  const base = session(); await mockApi(page, { 'GET /session': { ...base, capabilities: { ...base.capabilities, search: false } }, 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed() });
+  await page.goto('/'); await expect(page.locator('#search-status')).toHaveText('Search interpretation is unavailable right now. Your accepted searches remain available.');
+});
+
 test('guest company submission prompts sign-in without a model POST or clearing either draft', async ({ page }) => {
   const calls = await mockApi(page, { 'GET /session': session({ user: null, capabilities: { search: false, companyRequests: true } }) });
   await page.goto('/'); await expect(page.locator('#job-search button[type=submit]')).toBeDisabled(); await page.locator('#query').fill('Part-time museum jobs');
   await page.getByRole('link', { name: 'Companies', exact: true }).click(); await page.getByRole('link', { name: 'Request a company +' }).click();
-  await page.locator('#request-query').fill('A local museum'); await page.getByRole('button', { name: 'Find company' }).click();
+  await expect(page.locator('#request-closed')).toBeHidden(); await page.locator('#request-query').fill('A local museum'); await page.getByRole('button', { name: 'Find company' }).click();
   await expect(page.locator('#sign-in-dialog')).toBeVisible(); await expect(page.locator('#request-query')).toHaveValue('A local museum'); await expect(page.locator('#query')).toHaveValue('Part-time museum jobs');
   expect(calls.some(call => call.key === 'POST /company-requests')).toBe(false); await expect(page.locator('#service-notice')).toBeHidden(); await expect(page.locator('#search-status')).not.toContainText('expired');
 });
