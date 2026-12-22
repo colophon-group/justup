@@ -1,5 +1,5 @@
 // Contract tests for free periods and replay-safe paid access.
-// Run with Node 24: node --test server/entitlements.test.mjs.
+// Run with Node 24: npm run test:node -- server/entitlements.test.mjs.
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';

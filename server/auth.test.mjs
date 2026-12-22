@@ -1,5 +1,5 @@
 // Account and session contracts using isolated SQLite and a fixed clock.
-// Run with Node 24: node --test server/auth.test.mjs.
+// Run with Node 24: npm run test:node -- server/auth.test.mjs.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
