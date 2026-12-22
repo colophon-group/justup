@@ -11,6 +11,8 @@ interface LocaleContextValue {
   browserLanguages: readonly string[];
   explicitRequestLocale: InterfaceLocale | null;
   override: InterfaceLocale | null;
+  /** The language this browser's visitor chose, whoever is signed in now. */
+  guestLocale: InterfaceLocale | null;
   setOverride: (locale: InterfaceLocale | null) => void;
   setAccountPreference: (preference: AccountPreference | null) => void;
   onManualLocaleChange: (locale: InterfaceLocale | null) => void;
@@ -18,7 +20,7 @@ interface LocaleContextValue {
   notice: (text: string) => string;
 }
 const initial: LocaleContextValue = {
-  locale: 'en', browserLanguages: [], explicitRequestLocale: null, override: null, setOverride: () => {}, setAccountPreference: () => {}, onManualLocaleChange: () => {},
+  locale: 'en', browserLanguages: [], explicitRequestLocale: null, override: null, guestLocale: null, setOverride: () => {}, setAccountPreference: () => {}, onManualLocaleChange: () => {},
   t: (key, params) => translate('en', key, params), notice: text => text,
 };
 const LocaleContext = createContext<LocaleContextValue>(initial);
@@ -45,7 +47,7 @@ export function InterfaceLocaleProvider({ children, initialLocale, hydrationLoca
   const onManualLocaleChange = useCallback((selected: InterfaceLocale | null) => { onLocaleChange?.(selected); }, [onLocaleChange]);
   const t = useCallback((key: MessageKey, params?: Record<string, string | number>) => translate(locale, key, params), [locale]);
   const notice = useCallback((text: string) => translateNotice(locale, text), [locale]);
-  const value = useMemo(() => ({ locale, browserLanguages: languages, explicitRequestLocale, override, setOverride, setAccountPreference, onManualLocaleChange, t, notice }), [locale, languages, explicitRequestLocale, override, setOverride, onManualLocaleChange, t, notice]);
+  const value = useMemo(() => ({ locale, browserLanguages: languages, explicitRequestLocale, override, guestLocale: guestOverride, setOverride, setAccountPreference, onManualLocaleChange, t, notice }), [locale, languages, explicitRequestLocale, override, guestOverride, setOverride, onManualLocaleChange, t, notice]);
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
 }

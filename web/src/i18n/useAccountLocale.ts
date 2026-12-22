@@ -13,9 +13,10 @@ export interface AccountLocaleControl {
   retry: () => void;
   choose: (locale: InterfaceLocale | null) => Promise<void>;
 }
-// The account owns persistence. A visitor's temporary choice lives only in this provider.
+// The account owns persistence. A visitor's choice stays in force until the account's own is known, and becomes it
+// when the account has never had one (revision 0). Choosing the browser's language later is a choice too.
 export function useAccountLocale(client: ApiClient, session: Session | null): AccountLocaleControl {
-  const { setOverride, setAccountPreference, onManualLocaleChange } = useInterfaceLocale();
+  const { guestLocale, setOverride, setAccountPreference, onManualLocaleChange } = useInterfaceLocale();
   const owner = session?.user?.id ?? null;
   const available = session?.capabilities.preferences === true;
   const [snapshot, setSnapshot] = useState<InterfacePreferences | null>(null);
@@ -37,20 +38,33 @@ export function useAccountLocale(client: ApiClient, session: Session | null): Ac
     previousScope.current = { owner, available };
     if (scopeChanged) {
       setSnapshot(null); setError(''); setBusy(false);
-      setAccountPreference(owner ? { accountId: owner, locale: null } : null);
+      setAccountPreference(null);
     }
     if (!owner || !available) return;
     const controller = new AbortController(); active.current = controller;
     setBusy(true);
-    client.request('/preferences', decodeInterfacePreferences, { signal: controller.signal }).then(result => {
-      if (controller.signal.aborted || sequence !== generation.current || currentOwner.current !== owner) return;
-      if (result.accountId !== owner) throw new Error('Interface preferences are unavailable.');
-      setSnapshot(result); setAccountPreference({ accountId: owner, locale: result.interfaceLocale });
+    const current = () => !controller.signal.aborted && sequence === generation.current && currentOwner.current === owner;
+    client.request('/preferences', decodeInterfacePreferences, { signal: controller.signal }).then(async loaded => {
+      if (!current()) return;
+      if (loaded.accountId !== owner) throw new Error('Interface preferences are unavailable.');
+      const adopt = guestLocale !== null && loaded.interfaceLocale === null && loaded.revision === 0 && loaded.supportedInterfaceLocales.includes(guestLocale);
+      if (!adopt) { setSnapshot(loaded); setAccountPreference({ accountId: owner, locale: loaded.interfaceLocale }); return; }
+      try {
+        const saved = await client.request('/preferences', decodeInterfacePreferences, {
+          method: 'PATCH', body: { expectedRevision: 0, interfaceLocale: guestLocale }, signal: controller.signal,
+        });
+        if (!current()) return;
+        if (saved.accountId !== owner) throw new Error('Interface preferences are unavailable.');
+        setSnapshot(saved); setAccountPreference({ accountId: owner, locale: saved.interfaceLocale });
+      } catch (failure) {
+        // The visitor's choice stays in force and the next load of the preferences tries again.
+        if (current() && !isAbortError(failure)) setSnapshot(loaded);
+      }
     }).catch(failure => {
       if (!controller.signal.aborted && sequence === generation.current && !isAbortError(failure)) setError(errorText(failure));
     }).finally(() => { if (!controller.signal.aborted && sequence === generation.current) setBusy(false); });
     return () => { controller.abort(); active.current?.abort(); generation.current++; };
-  }, [client, owner, available, reload, setAccountPreference]);
+  }, [client, owner, available, reload, guestLocale, setAccountPreference]);
   const choose = useCallback(async (locale: InterfaceLocale | null) => {
     if (!owner) { setOverride(locale); onManualLocaleChange(locale); return; }
     if (!available || busy || snapshot?.accountId !== owner) return;
