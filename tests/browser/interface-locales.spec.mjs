@@ -199,7 +199,7 @@ for (const locale of ['de','fr','it','es']) {
     await mockApi(page, {'GET /session':session({user:null})});
     await page.goto('/');
     await expect(page.locator('.policy-footer a').first()).toHaveAttribute('href',`/privacy.${locale}.html`);
-    await expect(page.locator('.policy-footer a').last()).toHaveAttribute('href',`/usage.${locale}.html`);
+    await expect(page.locator('.policy-footer a').nth(1)).toHaveAttribute('href',`/usage.${locale}.html`);
     await page.locator('#header-sign-in').click();
     await expect(page.locator('#sign-in-form')).toBeHidden();
     await expect(page.locator('#sign-in-dialog a').first()).toHaveAttribute('href',`/privacy.${locale}.html`);
