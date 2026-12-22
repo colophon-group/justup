@@ -7,6 +7,7 @@ import { conditions } from './job-search.mjs';
 import { conditionHash, createVerdicts, DECISIONS, precedes, RETENTION_MS } from './match-verdicts.mjs';
 import { utcDay } from './spend-ledger.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, transaction } from './store.mjs';
+import { readerAdmission } from './tasks.mjs';
 
 /**
  * Checks run only while someone reads the search: a page or count read within
@@ -59,7 +60,8 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   const currentVersion = () => readOnlyProvider ? runnerVersion() ?? lastRunnerVersion : provider?.classifierVersion ?? CLASSIFIER_VERSION;
   // The operator sets the pace only: postings per request belong to the classifier version.
   if (Object.keys(config.matching ?? {}).some((key) => !['workMs', 'lookahead'].includes(key))) throw new TypeError('Invalid matching bounds.');
-  const workMs = config.matching?.workMs ?? 60_000;
+  // AI filter batches run in the runner's reader place, so their 30 s bound is also how long one can keep a paid search waiting.
+  const workMs = config.matching?.workMs ?? 30_000;
   // Accepted rows kept checked ahead of what the reader has fetched: one page by default.
   const lookahead = config.matching?.lookahead ?? 12;
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > JEV_MAX_CANDIDATES
@@ -170,23 +172,23 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   const checking = (search, work, viewer) => !work || !terminal(work.task_id ? tasks.get(work.owner_id, work.task_id) : null) || wantsCheck(search, work, viewer);
   // Whether the last check was stopped today (UTC), as the limits count days.
   const pausedToday = (work) => work?.pause_code != null && work.retry_at != null && utcDay(work.retry_at - LIMIT_PAUSE_MS) === utcDay(now());
-  function schedule(work, viewer) {
+  function schedule(work, viewer, admission) {
     const set = (taskId, pauseCode, retryAt) => db.prepare('UPDATE justup_match_work SET task_id=?,pause_code=?,retry_at=?,updated_at=? WHERE owner_id=? AND search_id=? AND cohort=?')
       .run(taskId, pauseCode, retryAt, now(), work.owner_id, work.search_id, work.cohort);
     try {
       taskAdmission?.(work.owner_id, viewer.interfaceLocale);
-      const task = tasks.enqueue({ ownerId: work.owner_id, kind: 'ai_match', requestKey: `match:${randomUUID()}`, payload: { searchId: work.search_id, cohort: work.cohort,
+      const task = tasks.enqueue({ ownerId: work.owner_id, kind: 'ai_match', requestKey: `match:${randomUUID()}`, admission, payload: { searchId: work.search_id, cohort: work.cohort,
         ...(viewer.processingPolicy ? { presentationLocale: viewer.processingPolicy.locale, policyKey: viewer.processingPolicy.key } : {}) } });
       // What stopped the last check stays the reason until one succeeds.
       set(task.id, work.task_id && work.pause_code !== 'import_unavailable' ? work.pause_code : null, null);
     } catch (error) {
-      if (error.code !== 'task_limit') throw error;
+      if (error.code !== 'task_limit' && error.code !== 'queue_busy') throw error;
       set(null, 'task_limit', now() + LIMIT_PAUSE_MS);
     }
   }
   // Record the read and queue the next check, when there is anything to write.
   // Returns the work row, or null while a new search could not be recorded.
-  function readWork(search, cohort, viewer, { snapshot, last = null }) {
+  function readWork(search, cohort, viewer, { snapshot, last = null, networkKey = null }) {
     const generation = feed.generation() ?? 'unavailable', known = workRow(search.ownerId, search.searchId, cohort);
     const current = known?.revision === search.revision && known.condition_id === verdicts.conditionId(search);
     const arrived = !current || known.generation !== generation;
@@ -194,7 +196,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (!mark && !reading(() => wantsCheck(search, known, viewer))) return known;
     writeUnlessBusy(() => {
       const work = mark ? touch(search, cohort, known, { generation, last: snapshot ? null : last }) : known;
-      if (wantsCheck(search, work, viewer)) schedule(work, viewer);
+      if (wantsCheck(search, work, viewer)) schedule(work, viewer, readerAdmission({ networkKey, viewer }));
     });
     return workRow(search.ownerId, search.searchId, cohort);
   }
@@ -216,7 +218,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
    * `exhausted` only when nothing is undecided, above the position or below it.
    * An empty page returns the position it was given.
    */
-  function page({ position = null, limit = 12, snapshot = false, ...request }) {
+  function page({ position = null, limit = 12, snapshot = false, networkKey = null, ...request }) {
     if (!Number.isInteger(limit) || limit < 1 || limit > (snapshot ? 96 : 50)) throw err('invalid_limit');
     const { viewer, search } = admit(request), coverage = feed.coverage(), range = rangeOf(viewer, 'visible');
     const envelope = { searchId: search.searchId, revision: search.revision, asOf: new Date(now()).toISOString(), coverage };
@@ -226,7 +228,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       return { ...shown, items: shown.rows.slice(0, limit).map((row) => feed.publicJob(posting(row))),
         lacking: !shown.undecided && verdicts.anyLacking(search, range) };
     });
-    const last = rows[Math.min(limit, rows.length) - 1] ?? null, work = readWork(search, 'visible', viewer, { snapshot, last });
+    const last = rows[Math.min(limit, rows.length) - 1] ?? null, work = readWork(search, 'visible', viewer, { snapshot, last, networkKey });
     // How the checks stand, whatever this page holds.
     const checks = !undecided ? { state: 'exhausted', status: lacking ? 'insufficient_evidence' : 'complete', retryAfterMs: null }
       : work?.retry_at > now() ? { state: 'paused', status: work.pause_code, retryAfterMs: work.retry_at - now() }
@@ -237,11 +239,11 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       continuation: { position: state === 'exhausted' ? null : last ? { first: last.first, id: last.id } : position, state, retryAfterMs } };
   }
   /** How many accepted postings of the newest two days a reader without full access is not shown. */
-  function hiddenCount({ snapshot = false, ...request }) {
+  function hiddenCount({ snapshot = false, networkKey = null, ...request }) {
     const { viewer, search } = admit(request), range = rangeOf(viewer, 'hidden');
     if (feed.coverage().stale) return { status: 'unavailable', count: null };
     if (viewer.access?.fullAccess === true) return { status: 'exact', count: 0 };
-    readWork(search, 'hidden', viewer, { snapshot });
+    readWork(search, 'hidden', viewer, { snapshot, networkKey });
     return reading(() => {
       const undecided = verdicts.firstUndecided(search, range), count = verdicts.countAccepted(search, range);
       if (!undecided && !verdicts.anyLacking(search, range)) return { status: 'exact', count };

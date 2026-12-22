@@ -167,14 +167,14 @@ after the reservation carries `spent` like the Claude adapter's errors.
 | Any tool other than WebSearch, a permission denial, a WebFetch request, or another tool offered at start | `tool_not_allowed` |
 | More WebSearch calls than `maxUses`, or more searches than eight per call | `tool_limit` |
 | Output missing or off the schema | `invalid_output`, with paths and rule codes |
-| Abort, deadline or preemption | `task_timeout` |
+| Abort or deadline | `task_timeout` |
 | More than 256 KiB of stdout or 16 KiB of stderr | `output_limit` |
 | Settled cost above the reservation | `usage_overrun`, and the provider halts |
 | A 401/403, a usage limit, a 429, or no usable reply | `provider_auth`, `provider_limit`, `provider_rate_limited`, `provider_unavailable` |
 
 Settlement follows what the run shows. A run that reports usage settles at its priced usage. A request the API
 refused (401, 403, 429, a usage limit) with no usage report settles at zero. A run that stops without a usage
-report (abort, deadline, preemption, crash, a size cap) settles at the adapter's bound for what the stream
+report (abort, deadline, crash, a size cap) settles at the adapter's bound for what the stream
 showed: the main requests, plus one WebSearch part for each WebSearch call announced before it stopped. Anything
 else keeps the whole reservation. `provider_auth` and `provider_limit` halt the provider, as in the Claude
 adapter.

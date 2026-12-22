@@ -9,6 +9,7 @@ import {tidy} from './maintenance.mjs';
 import {createEntitlements} from './entitlements.mjs';
 import {refuseUnlessOnSale} from './plus-sales.mjs';
 import {problem,transaction} from './store.mjs';
+import {readerAdmission} from './tasks.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const exact=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).sort().join(',')===[...keys].sort().join(',');
@@ -204,18 +205,18 @@ function absorbedTermination(db,receipt){
 function hasTerminationReceipt(db,owner){return Boolean(db.prepare("SELECT 1 FROM justup_tasks WHERE ((kind='billing_terminate' AND owner_id=?) OR id IN (SELECT task_id FROM justup_billing_operations WHERE account_id=? AND kind='terminate')) LIMIT 1").get(owner,owner));}
 // Once an account is closed it can start nothing at Stripe, so the proof holds until a restore withdraws it.
 function terminationProven(binding){return binding?.closing_revision>0&&binding.termination_revision===binding.closing_revision&&binding.termination_verified_at!==null;}
-function enqueue(db,tasks,operation,now) {
+function enqueue(db,tasks,operation,now,admission=null) {
   if(operation.task_id&&['pending','running'].includes(tasks.get(operation.account_id,operation.task_id)?.status))return;
   // A terminal cleanup receipt must be observed and released through the API's
   // protected transaction before a retry can replace its canonical pointer.
   if(operation.kind==='terminate'&&operation.task_id&&db.prepare('SELECT 1 FROM justup_tasks WHERE id=?').get(operation.task_id))return;
   if(operation.task_id)tasks.delete(operation.account_id,operation.task_id);
   const attempt=operation.attempt+1,task=tasks.enqueue({ownerId:operation.account_id,kind:`billing_${operation.kind}`,
-    requestKey:`${operation.id}:${attempt}`,payload:{operationId:operation.id,locale:operation.locale,policyKey:operation.policy_key},
-    ownLimit:operation.kind!=='terminate'&&operation.request_key!==CHECK_KEY});
+    requestKey:`${operation.id}:${attempt}`,admission,payload:{operationId:operation.id,locale:operation.locale,policyKey:operation.policy_key},
+    ownerLimit:operation.kind!=='terminate'&&operation.request_key!==CHECK_KEY});
   db.prepare("UPDATE justup_billing_operations SET task_id=?,attempt=?,status='pending',updated_at=?,error_code=NULL WHERE id=?").run(task.id,attempt,now(),operation.id);
 }
-function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,policyKey,sessionHash=null,configHash,expiresAt=null},now) {
+function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,policyKey,sessionHash=null,configHash,expiresAt=null,admission=null},now) {
   // The termination and the scheduled check are one reusable operation each and outside the reader's limits, which
   // count one account alone: nobody can use up another account's. All obey the shared task queue limits.
   if(kind==='terminate'){if(db.prepare("SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind='terminate'").get(owner))fail('billing_conflict',409);}
@@ -229,7 +230,7 @@ function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,pol
     configuration_hash,created_at,updated_at,expires_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')`)
     .run(identifier,owner,kind,key,inputHash,plan,locale,policyKey,sessionHash,configHash,now(),now(),expiresAt);
   const operation=operationRow(db,owner,identifier);
-  try{enqueue(db,tasks,operation,now);}catch(error){if(kind!=='terminate'||!queueRefused(error))throw error;}
+  try{enqueue(db,tasks,operation,now,admission);}catch(error){if(kind!=='terminate'||!queueRefused(error))throw error;}
   return operationRow(db,owner,identifier);
 }
 
@@ -316,7 +317,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
       db.prepare('UPDATE justup_billing_accounts SET locale=?,policy_key=? WHERE account_id=?').run(ctx.interfaceLocale,policy.key,ctx.accountId);
       const operation=insertOperation(db,tasks,{owner:ctx.accountId,kind,key:ctx.body.requestKey,inputHash:fingerprint,plan:ctx.body.plan??null,
         locale:ctx.interfaceLocale,policyKey:policy.key,sessionHash:ctx.sessionHash,configHash:configurationHash(settings),
-        expiresAt:kind==='reconcile'?null:now()+(kind==='checkout'?31*60_000:5*60_000)},now);
+        expiresAt:kind==='reconcile'?null:now()+(kind==='checkout'?31*60_000:5*60_000),admission:readerAdmission(ctx)},now);
       // An open session keeps its place as the current checkout until the queue has expired it at Stripe.
       if(checkout&&!checkout.open)db.prepare('UPDATE justup_billing_accounts SET current_checkout_operation_id=? WHERE account_id=?').run(operation.id,ctx.accountId);
       return operation;

@@ -71,7 +71,7 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
       if (connection.access !== access) stop(connection, true);
       return;
     }
-    const request = { ownerId: connection.ownerId, viewer, searchId: connection.searchId, revision: connection.revision };
+    const request = { ownerId: connection.ownerId, viewer, networkKey: connection.networkKey, searchId: connection.searchId, revision: connection.revision };
     let saved = cache.get(cacheKey(connection));
     // Read before the snapshot: whatever changes while it is computed changes the key of the next poll.
     const key = intent.snapshotKey(request);

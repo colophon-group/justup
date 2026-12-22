@@ -1,6 +1,6 @@
 ---
 summary: Compose published Hiring Wire reads and bounded weekly work in the existing API and queue.
-read_when: Reviewing Wire configuration, weekly scheduling, foreground priority or release evidence.
+read_when: Reviewing Wire configuration, weekly scheduling, claim order or release evidence.
 ---
 
 # Hiring Wire integration
@@ -62,22 +62,17 @@ uses the same bounded backoff. A task refused because a daily AI budget is
 spent does not count as an attempt; the next one starts at 00:00 UTC, with the new day's budget. A cancelled task is not repeated. When every attempt fails, the previous edition
 stays published ([public reads](hiring-wire.md#public-reads-persistence-and-retention)).
 
-The queue atomically claims every non-Wire kind before Wire, while preserving
-its one global lease and existing task/account/resource ceilings. If foreground
-work arrives during Wire, the runner checks within at most 250 milliseconds,
-aborts the editorial signal and awaits the handler's cancellation cleanup before
-performing a lease-token compare-and-set pause. The same task and frozen period
-resume after foreground work. A pause is not an attempt, so preemption never
-makes the task fail; only claims that end in a failure count toward its bound.
-Each paused call may already have cost money, so a paused edition waits ten
-minutes before it can be claimed again, and is limited to
-[five editorial calls](hiring-wire.md#the-editorial-call) in all.
-A completed, cancelled, deleted, expired or replaced lease
-cannot be resurrected by a late pause. Publication checks the abort signal and
-live lease before committing, so a preempted attempt publishes nothing.
+The Wire runs in the runner's background place, beside reader work, and has its
+own turn there next to company research (see `server/README.md`), so neither
+searches nor company requests can starve it. A Wire task, once claimed, runs to
+its end; only the 90-second task deadline or a lost lease aborts it. Publication
+checks the abort signal and live lease before committing, so an aborted attempt
+publishes nothing, and only claims that end in a failure count toward its bound.
+An edition is limited to [five editorial calls](hiring-wire.md#the-editorial-call)
+in all.
 
 An aborted editorial request settles its spend reservation before the handler
-returns, so no model work outlives the pause. A runner that dies mid-edition
+returns, and the background place starts nothing else before it has. A runner that dies mid-edition
 leaves an expired lease; recovery returns the task to the queue like any other
 task, within the same attempt bound. A code change does not activate the
 scheduler; reviewed configuration and release evidence are required.
@@ -89,9 +84,9 @@ the real editorial and model client over the fake Messages API. It verifies
 enabled weekly publication, restart and crash-gap idempotence, default disabled
 behavior, zero editorial calls without source or model client, bounded retries,
 rejected facts and editorial answers, private configuration separation,
-expiry/archive behavior, preemption and recovery of a dead runner's task.
-Tasks and runner suites independently verify owner isolation, atomic priority,
-one global lease, cancellation and bounded pause behavior.
+expiry/archive behavior and recovery of a dead runner's task.
+Tasks and runner suites independently verify owner isolation, claim order,
+one lease per place and cancellation.
 
 These tests do not establish a live historical producer, complete source history,
 model selection quality or a deployed candidate. Those remain separate release

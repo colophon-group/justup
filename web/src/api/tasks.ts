@@ -1,4 +1,6 @@
-// Poll one server-owned task with a bounded schedule and cancellable waits.
+// Poll one server-owned task while it is pending: quickly for the first minute of waiting,
+// then every ten seconds, never while the page is hidden, until its patience is used up.
+// Waits are cancellable.
 import { ApiError } from "./client.ts";
 import type { ApiClient } from "./client.ts";
 import type { SearchScope, Task, TaskResult } from "./types.ts";
@@ -24,6 +26,26 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
     if (signal.aborted) abort();
   });
 }
+// Resolves once the page is visible; outside a browser there is no page to hide.
+function visible(signal: AbortSignal): Promise<void> {
+  if (typeof document === "undefined" || !document.hidden) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", done);
+      signal.removeEventListener("abort", abort);
+      resolve();
+    };
+    const abort = () => {
+      document.removeEventListener("visibilitychange", done);
+      reject(new DOMException("Task cancelled", "AbortError"));
+    };
+    document.addEventListener("visibilitychange", done);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  });
+}
+const FAST_POLLING_MS = 60_000, SLOW_POLL_MS = 10_000;
 /** How long a pending task is read, and how many failed reads in a row are repeated. */
 interface Patience { waitMs: number; repeats: number }
 const ONE_MINUTE: Patience = { waitMs: 64_000, repeats: 0 };
@@ -38,9 +60,11 @@ export async function pollTask(
   scope: SearchScope = "account",
   patience: Patience = ONE_MINUTE,
 ): Promise<TaskResult> {
+  // Only time spent waiting while the page is visible uses up the patience.
   let waited = 0, failures = 0;
   const pause = async (ms: number) => { waited += ms; await wait(ms, signal); };
   for (let attempt = 1; waited < patience.waitMs; attempt++) {
+    await visible(signal);
     if (signal.aborted) throw new DOMException("Task cancelled", "AbortError");
     let task: Task;
     try {
@@ -68,7 +92,10 @@ export async function pollTask(
         task.error?.message ?? "The background check failed. Please try again.",
         task.error?.retryable ?? false,
       );
-    await pause(Math.min(5000, 700 * attempt));
+    // A finished task without a usable result ends the wait instead of polling on.
+    if (task.status !== "pending" && task.status !== "running")
+      throw new TaskFailure("task_failed", "The background check failed. Please try again.", true);
+    await pause(waited < FAST_POLLING_MS ? Math.min(5000, 700 * attempt) : SLOW_POLL_MS);
   }
   throw new ApiError(
     408,
