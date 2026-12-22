@@ -762,7 +762,6 @@ export function decodeJob(value: unknown): Job {
       "employment types",
     ),
     salary: decodeSalary(o.salary),
-    ...(o.viewed == null ? {} : { viewed: flag(o.viewed, "viewed state") }),
     ...(o.isNew == null ? {} : { isNew: flag(o.isNew, "arrival state") }),
   };
 }

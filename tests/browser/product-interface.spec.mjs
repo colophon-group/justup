@@ -191,3 +191,19 @@ for (const width of [1411, 390]) test(`the empty sync status adds no space under
   expect(Math.abs(layout.extra)).toBeLessThan(1);
   await context.close();
 });
+
+test('the edition date moves to the new day at midnight and when a page that slept is shown again', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.clock.install({ time: new Date(2026, 11, 6, 23, 50) });
+  await mockApi(page, { 'GET /session': session({ user: null }) });
+  await page.goto('/');
+  const date = page.locator('#edition-date');
+  await expect(date).toHaveText('SUNDAY, 6 DECEMBER 2026');
+  await page.clock.runFor(11 * 60_000);
+  await expect(date).toHaveText('MONDAY, 7 DECEMBER 2026');
+  // Two days later, without the timers in between.
+  await page.clock.setSystemTime(new Date(2026, 11, 9, 8, 0));
+  await expect(date).toHaveText('MONDAY, 7 DECEMBER 2026');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(date).toHaveText('WEDNESDAY, 9 DECEMBER 2026'); await expect(date).toHaveAttribute('datetime', '2026-12-09');
+});

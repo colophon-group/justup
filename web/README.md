@@ -81,7 +81,7 @@ The site is asked at most once a minute, by a failure or by the next answer whil
 | The site is deployed first | A missing file brings the offer. |
 | Both are rolled back | The same as a deployment: the older commit is another commit. |
 
-The notice stays in view at the top of the page, except on screens up to 500 px high, and at the foot of an open dialog; scrolling stops short of it. The page never reloads by itself. "Reload" first saves the drafts, for at most five seconds. If the stored copy still lacks a text, or a company lead has no answer yet, the notice shows the text in a read-only field, which also works while the page behind it cannot be used. It only mentions choices that are not saved, and text that may belong to another reader. A second press reloads. Once everything is saved, the first offer returns.
+The notice stays in view at the top of the page, except on screens up to 500 px high, and at the foot of an open dialog; scrolling stops short of it. The page never reloads by itself. "Reload" first saves the drafts and the marks of opened positions, for at most five seconds. If the stored copy still lacks a text, or a company lead has no answer yet, the notice shows the text in a read-only field, which also works while the page behind it cannot be used. It only mentions choices and marks that are not saved, and text that may belong to another reader. A second press reloads. Once everything is saved, the first offer returns.
 
 ## Interface copy
 
