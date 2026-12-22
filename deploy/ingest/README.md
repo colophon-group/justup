@@ -52,7 +52,7 @@ The flag applies to that run only. Do not add it to the unit. If the run ends be
 ## When the database is nearly full
 
 `/health` shows `storage: {ok: false}` from 1.5 GiB in use, and the [operator mail](../host/README.md#operator-mail) tells it. From 1.75 GiB the run fails with `storage_reserved`: it adds nothing more, so that readers can still
-sign in. Listings stay as they are and pause 24 hours after the source's last change. Raising the ceiling (`MAX_PAGES` in `server/store.mjs`) needs a
+sign in. Old and closed postings still go, and no new or changed ones come in. Listings pause 24 hours after the source's last change. Raising the ceiling (`MAX_PAGES` in `server/store.mjs`) needs a
 release and room on the volume.
 
 ## When the source changes a field
