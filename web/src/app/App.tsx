@@ -22,7 +22,7 @@ import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
-import { sessionOwner } from '../api/sessionOwner.ts';
+import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
 import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
 
 export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap | undefined }) {
@@ -32,10 +32,13 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const expiryHandler = useRef<() => void>(() => {});
   const visitorExpiryHandler = useRef<() => void>(() => {});
   const authenticationChanged = useRef<() => void>(() => {});
+  const guestTokenRenewed = useRef<(renewed: Pick<Session, 'csrfToken' | 'visitor'>) => void>(() => {});
+  const readerChanged = useRef<() => void>(() => {});
   const ownAuthentication = useRef(false);
   const signalBus = useRef<ReturnType<typeof openSessionSignals> | null>(null);
   const [client] = useState(
-    () => new ApiClient({ onSessionExpired: () => expiryHandler.current(), onVisitorExpired: () => visitorExpiryHandler.current(), onAuthenticationChanged: () => authenticationChanged.current() }),
+    () => new ApiClient({ onSessionExpired: () => expiryHandler.current(), onVisitorExpired: () => visitorExpiryHandler.current(), onAuthenticationChanged: () => authenticationChanged.current(),
+      onGuestTokenRenewed: renewed => guestTokenRenewed.current(renewed), onReaderChanged: () => readerChanged.current() }),
   );
   useLayoutEffect(() => {
     client.setExplicitRequestLocale(explicitRequestLocale);
@@ -174,11 +177,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         refusedSession.current = null;
         throw new Error("The service is unavailable. Please try again.");
       }
-      const changedOwner = sessionOwner(previous) !== sessionOwner(next);
+      const keepsReader = sameReader(previous, next, ownerInDoubt.current);
       // A retired owned visitor intentionally receives a new unallocated hint
       // and CSRF seed. Preserve that local editor only for this owned renewal.
       const reclaimedVisitor = keepVisitorEditor && previous && !previous.user && !next.user && next.visitor === null;
-      const sameGuestBootstrap = previous && !previous.user && !next.user && !previous.visitor && next.visitor && previous.csrfToken === next.csrfToken;
       const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryEmail, previous);
       if (previous && !previous.user && next.user && (localAuthentication || recoveredAuthentication)) {
         heldFocus.current = null;
@@ -186,7 +188,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         // company lead prepared by this visitor remains in its own editor.
         setSearchGeneration((value) => value + 1);
         setDialog(null);
-      } else if (previous && changedOwner && !reclaimedVisitor && !sameGuestBootstrap) {
+      } else if (previous && !keepsReader && !reclaimedVisitor) {
         heldFocus.current = null;
         setEpoch((value) => value + 1);
         setCompanyPrefill(null);
@@ -195,7 +197,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       if (!next.user && (refused?.user || accountSessionExpired(previous, next))) openSignIn("Your session expired. Sign in again.");
       refusedSession.current = null;
       sessionRef.current = next;
-      client.setSession(next, Boolean(reclaimedVisitor || sameGuestBootstrap));
+      client.setSession(next, keepsReader);
       setSession(next);
       setSessionRequestStart(started);
       sessionStartedRef.current = started.wall;
@@ -220,6 +222,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   }, [client, openSignIn]);
   const recoverAuthentication = useCallback(async (email: string) => { await refreshSession(false, email); }, [refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
+  // The next session read compares against these. Nothing on screen depends on them, so the page is not rendered again.
+  guestTokenRenewed.current = renewed => { if (sessionRef.current) sessionRef.current = { ...sessionRef.current, ...renewed }; };
+  readerChanged.current = () => { ownerInDoubt.current = true; void refreshSession(); };
   useLayoutEffect(() => {
     if (quarantined || !heldFocus.current) return;
     const held = heldFocus.current, generation = requestGeneration.current;
@@ -271,8 +276,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     await refreshSession(true);
     const next = sessionRef.current;
     if (requestGeneration.current !== generation || !next || next === previous || next.user || !next.capabilities.visitorSearch
-      || next.visitor !== null && previous?.csrfToken !== next.csrfToken
-      || previous?.visitor && next.visitor && previous.visitor.expiresAt !== next.visitor.expiresAt)
+      || next.visitor !== null && !sameReader(previous, next))
       throw new Error("Reconnect the saved workspace before continuing.");
   }, [refreshSession]);
   const signedOut = useCallback(async () => {

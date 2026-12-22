@@ -29,7 +29,7 @@ export interface Session {
   user: User | null;
   serverTime?: string;
   expiresAt?: string | null;
-  visitor: { expiresAt: string } | null;
+  visitor: { id: string; expiresAt: string } | null;
   csrfToken: string;
   access: {
     kind: string;
