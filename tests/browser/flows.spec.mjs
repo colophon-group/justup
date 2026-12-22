@@ -141,6 +141,19 @@ for (const [state, current, text] of [
   const line = page.locator('#delete-account-subscription'); if (text) await expect(line).toHaveText(text); else await expect(line).toHaveCount(0);
 });
 
+test('a deletion that finishes later removes the mark of a sign-in once the account is gone', async ({ page }) => {
+  let state = 'open';
+  const message = 'Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.', mark = () => page.evaluate(() => localStorage.getItem('justup.signed-in-before'));
+  await mockApi(page, { ...saved, 'GET /session': () => session(state === 'gone' ? { user: null } : state === 'closing' ? { access: { kind: 'pending', fullAccess: false, legacy: false, description: 'Your account is being deleted.' } } : {}),
+    'DELETE /account': () => { state = 'closing'; return { status: 409, body: { error: { code: 'billing_termination_pending', message } } }; } });
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1); expect(await mark()).toBe('true');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();
+  await requestDeletionCode(page); await enterDeletionCode(page);
+  await expect(page.locator('#delete-account-status')).toContainText(message);
+  await page.reload(); await expect(page.locator('.account-initials')).toBeVisible(); expect(await mark()).toBe('deletion-sent');
+  state = 'gone'; await page.reload(); await expect(page.locator('#header-sign-in')).toBeVisible(); expect(await mark()).toBeNull();
+});
+
 test('a deletion the server refuses says so without asking who is signed in', async ({ page }) => {
   const message = 'Deletion is temporarily unavailable.';
   const calls = await mockApi(page, { ...saved, 'DELETE /account': { status: 503, body: { error: { code: 'deletion_unavailable', message } } } });

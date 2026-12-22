@@ -1,5 +1,6 @@
 // Bounded lifecycle signals and server-clock deadlines. No identity or query leaves this page.
 import type { Session } from '../api/types.ts';
+import { sessionOwner } from '../api/sessionOwner.ts';
 import { sameAddress } from '../shared/account.ts';
 
 export const SESSION_CHANNEL = 'justup-session';
@@ -51,6 +52,12 @@ export function retiredVisitor(previous: Session | null, next: Session): boolean
  * `open`: usable. `inert`: visible, but nothing on it can act. `hidden`: not shown either, because the content
  * may belong to someone else or its session or access has ended.
  */
+/** Whether a session read beside the page would show the reader something else: another owner, access or offer. */
+export function sessionOfferChanged(previous: Session, next: Session): boolean {
+  const shown = (session: Session) => JSON.stringify([sessionOwner(session), session.access, session.plusOnSale]);
+  return shown(previous) !== shown(next);
+}
+
 export type SessionBarrier = 'open' | 'inert' | 'hidden';
 export function sessionBarrier(previous: Session | null, { keepEditor, ownerInDoubt, requestStarted, now }: {
   keepEditor: boolean; ownerInDoubt: boolean; requestStarted: number; now: number;

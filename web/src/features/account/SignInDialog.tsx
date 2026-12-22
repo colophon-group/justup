@@ -8,13 +8,17 @@ import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { sameAddress } from '../../shared/account.ts';
+import { offersFreeWeek } from './accessState.ts';
 import { CodeField } from './CodeField.tsx';
 import { codesPausedText, codeStatus, maybeDone, NO_STATUS, progress } from './codeStatus.ts';
 import { useCodeStep } from './useCodeStep.ts';
 import { useLatestAction } from './useLatestAction.ts';
 
-/** The sign-in dialog's line when no action asked for sign-in. */
+/** The sign-in dialog's line when no action asked for sign-in. Without a free week to offer the dialog names none. */
 export const DEFAULT_SIGN_IN_REASON = 'Sign in for your first free week, saved searches and followed companies.';
+const REASON_WITHOUT_WEEK = 'Keep your searches, follow companies and see the latest matches.';
+/** Lines that need no second one about the free week: the first names it, the second speaks to someone with an account. */
+const COMPLETE_REASONS = [DEFAULT_SIGN_IN_REASON, 'Your session expired. Sign in again.'];
 
 export interface SignInDialogProps {
   client: ApiClient;
@@ -37,6 +41,7 @@ const stepMarked = () => (history.state as Record<string, unknown> | null)?.[STE
 const markStep = (shown: boolean) => { if (stepMarked() !== shown) history.replaceState({ ...history.state, [STEP_MARK]: shown }, ''); };
 
 export function SignInDialog({ client, session, open, reason, onClose, onResume, onBeforeAuthenticate, onSignedIn, onAuthenticationRecovery }: SignInDialogProps) {
+  const freeWeek = offersFreeWeek(session);
   const { t, notice, locale } = useInterfaceLocale();
   const suspended = useDialogSuspended();
   const [email, setEmail] = useState('');
@@ -122,7 +127,8 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
       </div>
     </> : <>
       <h2 id="sign-in-title">{t("Your edition awaits.")}</h2>
-      <p id="sign-in-reason">{notice(reason)}</p>
+      <p id="sign-in-reason">{notice(reason === DEFAULT_SIGN_IN_REASON && !freeWeek ? REASON_WITHOUT_WEEK : reason)}</p>
+      {freeWeek && !COMPLETE_REASONS.includes(reason) ? <p id="sign-in-free-week" className="small-print">{t("Your first week of full access is free. No card required.")}</p> : null}
       <form id="sign-in-form" hidden={!canRequest} onSubmit={event => { event.preventDefault(); void requestCode(email.trim(), ''); }}>
         <label htmlFor="sign-in-email">{t("Email address")}</label><input ref={emailInput} id="sign-in-email" name="email" type="email" placeholder="you@example.com" autoComplete="email" required readOnly={busy} aria-invalid={status.refused} aria-describedby="auth-status" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} />
         <p id="registration-age-notice" className="small-print">{t("By creating an account, you confirm you are at least 18 and legally able to agree to the Terms.")}</p>
