@@ -580,6 +580,12 @@ export const messages = {
     "Riprova tra {seconds} secondi.",
     "Inténtalo de nuevo dentro de {seconds} segundos."
   ],
+  "Try again after {hours} hours.": [
+    "Versuche es nach {hours} Stunden erneut.",
+    "Réessayez dans {hours} heures.",
+    "Riprova tra {hours} ore.",
+    "Inténtalo de nuevo dentro de {hours} horas."
+  ],
   "Reference: {reference}.": [
     "Referenz: {reference}.",
     "Référence : {reference}.",
@@ -1790,6 +1796,18 @@ export const messages = {
     "Quale azienda intendevi?",
     "¿A qué empresa te refieres?"
   ],
+  "Company research has reached today’s limit. Try again after 00:00 UTC.": [
+    "Die Unternehmensrecherche hat ihr Tageslimit erreicht. Versuche es nach 00:00 UTC erneut.",
+    "La recherche d’entreprises a atteint sa limite du jour. Réessayez après 00 h 00 UTC.",
+    "La ricerca delle aziende ha raggiunto il limite di oggi. Riprova dopo le 00:00 UTC.",
+    "La búsqueda de empresas ha alcanzado el límite de hoy. Vuelve a intentarlo después de las 00:00 UTC."
+  ],
+  "Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.": [
+    "Die Unternehmensrecherche hat das Limit von Justup für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut; jeden Tag um 00:00 UTC wird wieder Spielraum frei.",
+    "La recherche d’entreprises a atteint la limite de Justup pour les 32 derniers jours. Réessayez dans quelques jours ; de la marge se libère chaque jour à 00 h 00 UTC.",
+    "La ricerca delle aziende ha raggiunto il limite di Justup per gli ultimi 32 giorni. Riprova tra qualche giorno: ogni giorno alle 00:00 UTC si libera nuovo margine.",
+    "La búsqueda de empresas ha alcanzado el límite de Justup para los últimos 32 días. Vuelve a intentarlo en unos días; cada día a las 00:00 UTC se libera margen."
+  ],
   "We couldn’t confidently identify this company. Try its website or full name.": [
     "Wir konnten dieses Unternehmen nicht eindeutig identifizieren. Versuche es mit seiner Website oder dem vollständigen Namen.",
     "Nous n’avons pas pu identifier cette entreprise avec certitude. Essayez son site ou son nom complet.",
@@ -1797,7 +1815,7 @@ export const messages = {
     "No pudimos identificar esta empresa con seguridad. Prueba con su web o nombre completo."
   ],
   "Your company request is recorded. Career-page collection is not confirmed.": [
-    "Dein Unternehmensvorschlag ist erfasst. Die Erfassung der Karriereseite ist nicht bestätigt.",
+    "Deine Unternehmensanfrage ist erfasst. Die Erfassung der Karriereseite ist nicht bestätigt.",
     "Votre demande est enregistrée. La collecte de la page carrière n’est pas confirmée.",
     "La tua richiesta è registrata. La raccolta della pagina carriere non è confermata.",
     "Tu solicitud está registrada. La recopilación de la página de empleo no está confirmada."
@@ -2076,7 +2094,7 @@ export const messages = {
   "Sign in to request priority for this company.": ["Melde dich an, um Priorität für dieses Unternehmen anzufragen.", "Connectez-vous pour demander la priorité pour cette entreprise.", "Accedi per chiedere la priorità per questa azienda.", "Entra para solicitar prioridad para esta empresa."],
   "Plus priority": ["Plus-Priorität", "Priorité Plus", "Priorità Plus", "Prioridad Plus"],
   "Standard request": ["Standardanfrage", "Demande standard", "Richiesta standard", "Solicitud estándar"],
-  "Requested {date}": ["Angefragt {date}", "Demandée le {date}", "Richiesta il {date}", "Solicitada el {date}"],
+  "Requested {date}": ["Angefragt am {date}", "Demandée le {date}", "Richiesta il {date}", "Solicitada el {date}"],
   "Active free or paid access is required for company priority.": ["Priorität für Unternehmen gibt es nur mit aktivem kostenlosem oder bezahltem Zugang.", "La priorité pour une entreprise nécessite un accès gratuit ou payant actif.", "La priorità per un’azienda richiede un accesso gratuito o a pagamento attivo.", "La prioridad para una empresa requiere un acceso gratuito o de pago activo."],
   "Your companies start here.": ["Deine Unternehmen beginnen hier.", "Vos entreprises commencent ici.", "Le tue aziende iniziano qui.", "Tus empresas empiezan aquí."],
   "Follow companies to find them here.": ["Folge Unternehmen, um sie hier zu finden.", "Suivez des entreprises pour les retrouver ici.", "Segui le aziende per trovarle qui.", "Sigue empresas para encontrarlas aquí."],
@@ -2161,8 +2179,12 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
     return `${translateNotice(locale, text.slice(0, -suffix.length - 1))} ${translate(locale, suffix)}`;
   const reference = text.match(/^(.*) Reference: ([^\n]+)\.$/u);
   if (reference) return `${translateNotice(locale, reference[1] ?? '')} ${translate(locale, 'Reference: {reference}.', { reference: reference[2] ?? '' })}`;
-  const retry = text.match(/^(.*) Try again after (\d+) seconds\.$/u);
-  if (retry) return `${translateNotice(locale, retry[1] ?? '')} ${translate(locale, 'Try again after {seconds} seconds.', { seconds: Number(retry[2]).toLocaleString(locale) })}`;
+  const retry = text.match(/^(.*) Try again after (\d+) (seconds|hours)\.$/u);
+  if (retry) {
+    const count = Number(retry[2]).toLocaleString(locale);
+    const wait = retry[3] === 'hours' ? translate(locale, 'Try again after {hours} hours.', { hours: count }) : translate(locale, 'Try again after {seconds} seconds.', { seconds: count });
+    return `${translateNotice(locale, retry[1] ?? '')} ${wait}`;
+  }
   return text;
 }
 

@@ -74,7 +74,7 @@ test('each view has its own empty state and end line', () => {
 
 test('requested rows show the priority grant and the request day', () => {
   assert.deepEqual(requestNotes({ priority: 'premium', createdAt: '2026-12-06T23:30:00.000Z' }, 'en'), ['Plus priority', 'Requested 6 Dec']);
-  assert.deepEqual(requestNotes({ priority: 'standard', createdAt: '2026-12-06T08:00:00.000Z' }, 'de'), ['Standardanfrage', 'Angefragt 6. Dez.']);
+  assert.deepEqual(requestNotes({ priority: 'standard', createdAt: '2026-12-06T08:00:00.000Z' }, 'de'), ['Standardanfrage', 'Angefragt am 6. Dez.']);
   // One company, so the French and Spanish participles are singular.
   assert.deepEqual(requestNotes({ createdAt: '2026-12-06T08:00:00.000Z' }, 'fr'), ['Demandée le 6 déc.']);
   assert.deepEqual(requestNotes({ createdAt: '2026-12-06T08:00:00.000Z' }, 'es'), ['Solicitada el 6 dic']);
