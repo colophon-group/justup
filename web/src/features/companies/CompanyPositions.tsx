@@ -6,7 +6,7 @@ import {useInterfaceLocale} from '../../i18n/LocaleProvider.tsx';
 import {JobRow} from '../search/JobRow.tsx';
 import {useFocusAfterRemoval} from '../../shared/useFocusAfterRemoval.ts';
 
-export function CompanyPositions({client, companyId, fullAccess}: {client:ApiClient; companyId:string; fullAccess:boolean}) {
+export function CompanyPositions({client, companyId, fullAccess, viewed, onViewed}: {client:ApiClient; companyId:string; fullAccess:boolean; viewed:ReadonlySet<string>; onViewed?:((jobId:string) => void) | undefined}) {
   const {t} = useInterfaceLocale();
   const keepFocus = useFocusAfterRemoval();
   const [request, setRequest] = useState<{cursor:string | null}>();
@@ -66,7 +66,7 @@ export function CompanyPositions({client, companyId, fullAccess}: {client:ApiCli
   return <section id="positions" ref={section} tabIndex={-1} aria-labelledby="positions-title" aria-busy={state === 'loading'}>
     <h2 id="positions-title">{t('Positions')}</h2>
     {page?.items.length ? <div className="position-rows">{page.items.map(item =>
-      <JobRow key={item.id} job={item} onCompanyPage viewed={item.viewed === true} animated={false} reducedMotion />)}</div> : null}
+      <JobRow key={item.id} job={item} onCompanyPage viewed={viewed.has(item.id)} onViewed={onViewed} animated={false} reducedMotion />)}</div> : null}
     {unavailable ? <><p role="status">{t('Positions are temporarily unavailable.')}</p>
       <button className="text-link" onClick={event => {keepFocus(event,() => section.current);setRequest(previous => ({cursor:previous?.cursor ?? null}));}}>{t('Try again')}</button></> : null}
     {state === 'ready' && page?.continuation.state === 'exhausted' && !page.items.length
