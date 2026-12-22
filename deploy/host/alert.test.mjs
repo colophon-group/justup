@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createResendClient } from '../../server/account-provider-clients.mjs';
 import { check, codeMailEvents, patientHealth, patientSignIn, safeLogLine } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
@@ -334,13 +333,4 @@ test('a log line keeps codes and counts only', () => {
   assert.equal(safeLogLine('plain text\n{"message":"reader@example.org"}\n'), null);
   assert.equal(safeLogLine(''), null);
   assert.equal(safeLogLine('{"error":"timeout","found":"reader@example.org","refused":{"stored":1,"token":"secret"}}'), '{"error":"timeout","refused":{"stored":1}}');
-});
-
-test('the mail goes to the configured address with a stable key', async () => {
-  let sent;
-  const client = createResendClient({ apiKey: 'synthetic-key', fetchImpl: async (url, options) => { sent = { url, ...options }; return Response.json({ id: 'synthetic' }); } });
-  await client.sendAlert({ email: 'operator@example.org', subject: 'Justup: a problem started', text: 'Text\n', id: 'a'.repeat(64) });
-  assert.equal(sent.url, 'https://api.resend.com/emails');
-  assert.equal(sent.headers['Idempotency-Key'], `justup-alert/${'a'.repeat(64)}`);
-  assert.deepEqual(JSON.parse(sent.body), { from: 'Justup <accounts@notify.justup.work>', to: ['operator@example.org'], subject: 'Justup: a problem started', text: 'Text\n' });
 });

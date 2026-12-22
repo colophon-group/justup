@@ -5,10 +5,10 @@
 export async function readHealth(origin, request = fetch) {
   const response = await request(`${origin}/api/v1/health`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
   if (![200, 503].includes(response.status) || !/^application\/json\b/u.test(response.headers.get('Content-Type') ?? '')) throw new Error(`The health request was answered with ${response.status}`);
-  const { ready, coverage, ingest, deletionJournal, maintenance, spend } = await response.json();
+  const { ready, coverage, ingest, deletionJournal, maintenance, spend } = await response.json() ?? {};
   // Without an accepted sweep there are no times; beside one, a missing or broken time must not pass as healthy.
   const time = value => ingest?.lastSuccess ? Date.parse(value ?? '') : null, changedAt = time(coverage?.verifiedAt), acceptedAt = time(ingest?.lastSuccess?.finishedAt);
-  if ([ready, coverage?.stale, deletionJournal?.ok, maintenance?.ok, spend?.ok].some(value => typeof value !== 'boolean') || !ingest || Number.isNaN(changedAt) || Number.isNaN(acceptedAt)) throw new Error('The health answer is not from the Justup API');
+  if ([ready, coverage?.stale, deletionJournal?.ok, maintenance?.ok, spend?.ok].some(value => typeof value !== 'boolean') || !ingest || Number.isNaN(changedAt) || Number.isNaN(acceptedAt)) throw Object.assign(new Error('The health answer is not from the Justup API'), { code: 'not_from_api' });
   return { ready, paused: coverage.stale, outdated: coverage.current === false, lastRun: ingest.lastRun,
     // When the listings last changed at the source, and when the last sweep was accepted.
     changedAt, acceptedAt, journalOk: deletionJournal.ok, maintenanceOk: maintenance.ok, spendOk: spend.ok };

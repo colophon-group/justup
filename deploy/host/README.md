@@ -62,7 +62,8 @@ the public site. It mails the operator through Resend, from the same address as 
 What it found and told is kept in `/srv/justup_preview/alert/state.json`, so a restart of the host repeats nothing. While
 no mail can be sent, every look tries again and `justup-alert.service` is `failed` in `status`; then one mail tells what is
 wrong by that time. When the state itself cannot be read or stored, for example on a full volume, a mail lists everything
-that is wrong, up to six times a day and at most half as often as the daily limit allows.
+that is wrong, up to six times a day and at most half as often as the daily limit allows. These mails are not counted in the
+lost state, so on the day it breaks the host can send its daily limit and half as many again: 9 mails instead of 6.
 
 A backup problem ends only with a run that succeeded. Another failure is told as a changed problem, and a run that was
 stopped, for example for its memory, as stopped. While the problem lasts, a daily mail says when the last set that can be
@@ -193,7 +194,8 @@ set, its copies and the replaced database. Work as root.
 1. After losing the host, first download the last two sets and the latest journal from the bucket: they are deleted five
    days after they were sent. [Open](#open-a-backup) and check them. Install Justup, deploy a release with the
    [schema epoch](../../docs/schema.md) of the set, which is the release that wrote it if the epoch has changed since, and
-   do not run `start-backups` yet.
+   do not run `start-backups` yet. The deployment opens the site with an empty database, and an account that somebody makes
+   there is lost with the restore: [stop Justup](#stop-justup) directly after it.
 2. Copy the opened files to the host. On the same host, copy the set `backups/<UTC time>` to `restore/set` and use the
    live journal instead:
 
@@ -202,7 +204,7 @@ set, its copies and the replaced database. Work as root.
    scp -r opened/set opened/journal root@<host>:/srv/justup_preview/restore/
    ```
 
-3. [Stop Justup](#stop-justup).
+3. [Stop Justup](#stop-justup), if it is not stopped yet.
 4. Check the set, put the present database aside, and prepare the set with the journal. On the same host leave out the three
    lines that name `deletion-journal.jsonl` or `$aside/journal`:
 
@@ -233,6 +235,15 @@ set, its copies and the replaced database. Work as root.
      -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p WorkingDirectory=/srv/justup_preview/current/app \
      -p EnvironmentFile=/srv/justup_preview/current/config/runner.env -p EnvironmentFile=/srv/justup_preview/current/identity.env \
      /srv/justup_preview/current/runtime/bin/node server/restored-billing.mjs --check
+   ```
+
+   Without sales the runner has no Stripe key, and the command says so. If nobody ever paid, record that there is nothing to
+   compare, as the API's user. If somebody did, deploy a configuration with the key instead: people who paid after the
+   backup would stay charged without access.
+
+   ```sh
+   runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite JUSTUP_SHARED_STATE=true \
+     ../runtime/bin/node server/restored-billing.mjs --skip
    ```
 
    Then run `systemctl enable --now` for the API, the runner and, last, the tunnel, and `justup-deploy start-ingest`.
@@ -279,8 +290,8 @@ order it, and the site stays closed until step 7. Work as root on the host:
    mv $state/restored.sqlite $state/preview.sqlite
    ```
 
-5. Compare the database with Stripe with the command of step 5 [above](#restore), and handle everything it lists. Then
-   start the API and the runner with `systemctl enable --now`.
+5. Compare the database with Stripe as in step 5 [above](#restore), and handle everything it lists, or record with `--skip`
+   that nobody ever paid. Then start the API and the runner with `systemctl enable --now`.
 6. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
    `systemctl start justup-backup.service`.
 7. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
@@ -453,12 +464,13 @@ As root. `disable` keeps it stopped after a restart of the host, and the data st
 reaches a site that is half stopped:
 
 ```sh
-systemctl disable --now justup-preview-tunnel.service justup-ingest.timer justup-backup.timer \
-  justup-preview-runner.service justup-preview-api.service
+systemctl disable --now justup-preview-tunnel.service
+systemctl disable --now justup-ingest.timer justup-backup.timer justup-preview-runner.service justup-preview-api.service
 systemctl stop justup-ingest.service justup-backup.service
 ```
 
-A deployment starts the services again. So does `systemctl enable --now` with the first five names, the API first. A
+A deployment starts the services again. So does `systemctl enable --now` for the API, the runner, the
+tunnel and the two timers, in this order. A
 backup that fails is no reason to stop it: the copies that exist are deleted within seven days.
 
 ### Remove an earlier installation
@@ -508,6 +520,9 @@ Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 | `alert.env` | `JUSTUP_ALERT_EMAIL`, the operator's address, `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key, and `JUSTUP_ALERT_MAX_DAILY`, how many alert mails may go out in a day: at least 2, and 6 when it is not given. That number and the 3 of the check that runs outside this host must fit into `signInMail.alertReserveDaily` of `runner.json`, and 31 times as many into `alertReserveMonthly`. |
 | `backup.env` | `JUSTUP_BACKUP_RECIPIENT`, the public `age1…` key of the [owner's pair](#set-up-the-keys-and-the-bucket); `JUSTUP_BACKUP_ENDPOINT`, `https://<account-id>.r2.cloudflarestorage.com`; `JUSTUP_BACKUP_ACCESS_KEY_ID` and `JUSTUP_BACKUP_SECRET_ACCESS_KEY`, limited to the bucket. |
 | `ingest.env` | `JUSTUP_INGEST_*` settings. A file with only a comment keeps the defaults. |
+
+Make each random secret with `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`, piped into the secret manager so that
+it appears neither on the screen nor in the shell's history.
 
 The build identity is not a setting; `justup-deploy` takes it from the release. Configuration goes first in the
 stream, which is a plain `ustar` archive; extended headers are refused:
