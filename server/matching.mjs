@@ -254,7 +254,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function progress(ownerId, searchId) {
     const search = acceptedSearch(ownerId, searchId);
     const work = workRow(ownerId, searchId, 'visible');
-    return { available: available(), verdicts: search && verdicts.changes(search), watched: work !== null && watched(work),
+    return { available: available(), verdicts: search && verdicts.changes(search), watched: work !== null && watched(work), checking: work?.task_id != null && !terminal(tasks.get(ownerId, work.task_id)),
       work: db.prepare('SELECT cohort,revision,condition_id,pause_code,retry_at FROM justup_match_work WHERE owner_id=? AND search_id=? ORDER BY cohort').all(ownerId, searchId) };
   }
   /** Which of these postings are accepted under the condition for their current text. It starts no check. */

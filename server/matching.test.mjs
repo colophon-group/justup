@@ -406,7 +406,8 @@ test('the page says that checks go on only while one is queued, running or due',
   await s.run(); assert.equal(live().ai.status, 'matching'); assert.equal(s.queued(), 1);
   const during = s.service.progress('one', 'search-1'); s.advance(READ_WINDOW_MS); assert.equal(live().ai.status, 'matching', 'a queued check');
   assert.notDeepEqual(s.service.progress('one', 'search-1'), during, 'a live stream looks again when the reader has gone');
-  assert.equal((await s.run()).output.batches, 0);
+  const queued = s.service.progress('one', 'search-1'); assert.equal((await s.run()).output.batches, 0);
+  assert.notDeepEqual(s.service.progress('one', 'search-1'), queued, 'and when a check ends without a verdict');
   for (const wait of [0, 20 * MINUTE]) { s.advance(wait); assert.deepEqual([live().ai, s.queued()], [{ status: 'waiting', newerUnchecked: true }, 0]); }
   // Reading again goes on with the checks.
   assert.equal(s.page().ai.status, 'matching'); assert.equal(s.queued(), 1);
