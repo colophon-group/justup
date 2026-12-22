@@ -321,6 +321,7 @@ test('the page says when the report is loading and when it failed, and a retry s
   await expect(loading).toHaveCount(0);
   await record.getByRole('button', { name: 'Try again' }).click();
   await expect(loading).toBeVisible();
+  await expect(record).toBeFocused();
   await expect.poll(() => reads.length).toBe(2);
   answer(fullCompanyReport('library'));
   await expect(page.getByRole('region', { name: 'Where the demand is.' })).toBeVisible();
