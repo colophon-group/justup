@@ -199,8 +199,9 @@ keeps a subscription running. It then expires the open hosted sessions, cancels
 any subscription one of them started meanwhile (also when Stripe refuses an expiry because the reader has just paid), and verifies against the same
 closure revision that the customer has no open session and no live subscription.
 Lists are read in pages, up to 200 entries; a longer list is not a proof. A session
-whose creation went unanswered can still appear for up to two minutes, because Stripe
-refuses a session with less than 30 minutes to run; the proof waits for that long.
+whose creation went unanswered can still appear for up to six minutes, because it asks
+for 31 minutes and Stripe refuses one with 25 minutes or less to run. The proof waits for
+that long, and the deletion answers `billing_checkout_unconfirmed` meanwhile.
 
 The Stripe customer is recorded before a session is created. An account without a
 recorded customer therefore has no session and no subscription, and is deleted

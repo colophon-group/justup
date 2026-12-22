@@ -228,8 +228,9 @@ test('a deletion whose attempts fail is tried again without the reader, also aft
 
 test('deletion waits only while a session whose creation went unanswered can still appear',async t=>{
   const f=await fixture(t,{hooks:{checkout:()=>{throw new Error('synthetic lost response');}}});f.start();await f.work();
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});assert.equal((await f.work()).result.errorCode,'billing_termination_pending');f.api.cleanup();
-  f.advance(121_000);assert.equal(await f.settle(),1);f.api.cleanup();assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_checkout_unconfirmed'});assert.equal((await f.work()).result.errorCode,'billing_termination_pending');f.api.cleanup();
+  f.advance(5*60_000);await f.settle();f.api.cleanup();await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_checkout_unconfirmed'});
+  f.advance(4*60_000);await f.settle();f.api.cleanup();assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
 });
 
 test('deletion goes on to the subscription a reader started while the session was being expired',async t=>{

@@ -32,6 +32,7 @@ const SAFE_ERRORS = new Map([
   ['billing_account_lifetime','This account cannot start a subscription.'],
   ['billing_payment_due','Your last payment failed. Update your payment method to get full access back.'],
   ['billing_termination_pending','We are making sure you will not be charged again. Try deleting your account again in a moment.'],
+  ['billing_checkout_unconfirmed','A payment you started has not been confirmed yet. Try deleting your account again in ten minutes.'],
   ['billing_termination_unavailable','Your subscription could not be stopped yet. Your account has not been deleted.'],
   ['billing_operator_reconciliation_required','We need to check your subscription first. Your account has not been deleted.'],
   ['billing_evidence_invalid','Your payment could not be confirmed yet. Please try again later.'],

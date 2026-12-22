@@ -458,6 +458,12 @@ export const messages = {
     "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per riavere l’accesso completo.",
     "Tu último pago ha fallado. Actualiza tu método de pago para recuperar el acceso completo."
   ],
+  "A payment you started has not been confirmed yet. Try deleting your account again in ten minutes.": [
+    "Eine von dir begonnene Zahlung ist noch nicht bestätigt. Versuche in zehn Minuten noch einmal, dein Konto zu löschen.",
+    "Un paiement que vous avez commencé n’est pas encore confirmé. Réessayez de supprimer votre compte dans dix minutes.",
+    "Un pagamento che hai iniziato non è ancora confermato. Riprova a eliminare l’account tra dieci minuti.",
+    "Un pago que iniciaste aún no se ha confirmado. Intenta eliminar tu cuenta de nuevo dentro de diez minutos."
+  ],
   "Your subscription could not be stopped yet. Your account has not been deleted.": [
     "Dein Abo konnte noch nicht beendet werden. Dein Konto wurde nicht gelöscht.",
     "Votre abonnement n’a pas encore pu être résilié. Votre compte n’a pas été supprimé.",

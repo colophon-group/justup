@@ -17,9 +17,9 @@ const fail=(code='billing_unavailable',status=503)=>{throw problem(code,status);
 const iso=value=>value==null?null:new Date(value).toISOString();
 // A checkout offered again has at least this long left; one closer to its deadline is replaced.
 const CHECKOUT_REUSE_MS=5*60_000;
-// A checkout asks for a session that ends 31 minutes after the request. Stripe refuses one with less than 30
-// minutes to run, so a request whose answer was lost can create nothing once less than this is left.
-const CHECKOUT_REFUSED_MS=29*60_000;
+// A checkout asks for a session that ends 31 minutes after the request. Stripe asks for 30 minutes to run and accepts
+// slightly less, but not 25, so a request whose answer was lost can create nothing once less than this is left.
+const CHECKOUT_REFUSED_MS=25*60_000;
 // When an account's billing state is read again without a webhook: every ten minutes while a checkout is open, a
 // minute after a paid period ends and then every fifteen until the renewal settles, and every subscription once a
 // day. A failed attempt is repeated after a minute, then after twice as long each time, up to an hour.
@@ -113,6 +113,8 @@ function currentCheckout(db,binding){
 }
 const waitingCheck=(db,owner)=>db.prepare(`SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='reconcile' AND status='pending'
   AND EXISTS(SELECT 1 FROM justup_tasks WHERE justup_tasks.id=task_id AND justup_tasks.status='pending')`).get(owner);
+const sessionMayAppear=(db,owner,at)=>Boolean(db.prepare(`SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind='checkout'
+  AND resource_kind='checkout' AND resource_id IS NULL AND status IN ('running','ambiguous') AND expires_at>?`).get(owner,at+CHECKOUT_REFUSED_MS));
 function requestCheck(db,owner,at){db.prepare('UPDATE justup_billing_accounts SET next_check_at=min(coalesce(next_check_at,?),?) WHERE account_id=?').run(at,at,owner);}
 function retryCheck(db,owner,at){
   requestCheck(db,owner,at+Math.min(RETRY_MS*2**Math.min(accountRow(db,owner)?.check_failures??0,10),MAX_RETRY_MS));
@@ -279,7 +281,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
       insertOperation(db,tasks,{owner:accountId,kind:'terminate',key:`termination:${binding.closing_revision}`,inputHash:hash(`termination:${binding.closing_revision}`),
         locale:binding.locale,policyKey:binding.policy_key,configHash:configurationHash(settings)},now);
     });
-    fail('billing_termination_pending',409);
+    fail(sessionMayAppear(db,accountId,now())?'billing_checkout_unconfirmed':'billing_termination_pending',409);
   }
   function assertDeletionReady(owner) {
     const binding=accountRow(db,owner);if(!binding)return;
@@ -576,8 +578,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
       db.prepare('UPDATE justup_billing_accounts SET termination_revision=closing_revision,termination_verified_at=? WHERE account_id=?').run(now(),task.ownerId);
       db.prepare("UPDATE justup_billing_operations SET status='ready',updated_at=? WHERE id=?").run(now(),operation.id);return {status:'succeeded',output:null};});
     await stopSubscriptions(task,signal);
-    const unfinished=db.prepare("SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind='checkout' AND resource_kind='checkout' AND resource_id IS NULL AND status IN ('running','ambiguous') AND expires_at>?").get(task.ownerId,now()+CHECKOUT_REFUSED_MS);
-    if(unfinished)fail('billing_termination_pending',409);
+    if(sessionMayAppear(db,task.ownerId,now()))fail('billing_termination_pending',409);
     const customer=await client.retrieveCustomer(binding.customer_id,{signal});
     if(customer.metadata?.justup_reference!==binding.billing_reference)fail('billing_evidence_invalid');
     // An expiry Stripe refuses means the reader has just paid, which started a subscription: the second stop ends it.
