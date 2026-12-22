@@ -121,7 +121,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     setConnecting(false);
     setNotice("Your visitor search session expired. Reconnect to start a new search.");
   };
-  const refreshSession = useCallback(async (expectedReclamation = false, recoveryEmail?: string) => {
+  /** Resolves with the session it confirmed, or null when the read failed or a newer one replaced it. */
+  const refreshSession = useCallback(async (expectedReclamation = false, recoveryEmail?: string): Promise<Session | null> => {
     const generation = ++requestGeneration.current;
     sessionRequest.current?.abort();
     const previous = sessionRef.current;
@@ -147,15 +148,15 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     try {
       const superseded = () => generation !== requestGeneration.current || controller.signal.aborted;
       let next = await client.getSession(controller.signal);
-      if (superseded()) return;
+      if (superseded()) return null;
       // The deadline passed while the answer travelled, but not yet on the server. Read once more when it has.
       const left = sessionDeadlineRemaining(next, started.wall, started.wall) ?? 0;
       if (left > 0 && expiredSessionSnapshot(next, started.wall)) {
         await new Promise(resolve => setTimeout(resolve, left));
-        if (superseded()) return;
+        if (superseded()) return null;
         started = { wall: Date.now(), monotonic: performance.now() };
         next = await client.getSession(controller.signal);
-        if (superseded()) return;
+        if (superseded()) return null;
       }
       if (expiredSessionSnapshot(next, started.wall)) {
         if (nextBarrier === 'inert') setBarrier('hidden');
@@ -198,6 +199,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       ownerInDoubt.current = false;
       setNotice("");
       if (recoveredAuthentication) signalBus.current?.notify();
+      return next;
     } catch (error) {
       if (generation === requestGeneration.current && !isAbortError(error)) {
         setSessionCheckFailed(true);
@@ -205,11 +207,12 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         // The network came back while this read was already under way.
         if (networkReturned.current) void refreshSession();
       }
+      return null;
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
   }, [client, openSignIn]);
-  const recoverAuthentication = useCallback((email: string) => refreshSession(false, email), [refreshSession]);
+  const recoverAuthentication = useCallback(async (email: string) => { await refreshSession(false, email); }, [refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   useLayoutEffect(() => {
     if (quarantined || !heldFocus.current) return;

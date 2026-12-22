@@ -131,7 +131,7 @@ test('after a reload, a refused new code returns to the one that still works', a
 for (const [state, current, text] of [
   ['with paid time left', access.plus, 'Your subscription ends at once. Paid access until 10 January 2027 is lost.'],
   ['with a failed renewal', { ...access.paidEnded, subscribed: true }, 'Your subscription ends at once.'],
-  ['without a subscription', access.freeWeek, null],
+  ['without a subscription', { ...access.freeWeek, until: '9999-12-31T23:59:59.000Z' }, null],
 ]) test(`the delete dialog says what happens to the subscription ${state}`, async ({ page }) => {
   await mockApi(page, { ...saved, 'GET /session': session({ access: current }) }); await page.goto('/');
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();

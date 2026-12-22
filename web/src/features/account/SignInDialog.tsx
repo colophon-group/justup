@@ -26,7 +26,7 @@ export interface SignInDialogProps {
   onResume: () => void;
   /** Runs before the code is confirmed, while the visitor still owns their workspace. */
   onBeforeAuthenticate?: ((signal: AbortSignal) => Promise<void>) | undefined;
-  onSessionRefresh: () => Promise<void>;
+  onSessionRefresh: () => Promise<unknown>;
   onAuthenticationRecovery: (email: string) => Promise<void>;
 }
 

@@ -41,7 +41,7 @@ export interface AccountControlsProps {
   onDialogChange: (dialog: AccountDialog) => void;
   /** Opens the sign-in dialog with its default reason. */
   onSignIn: () => void;
-  onSessionRefresh: () => Promise<void>;
+  onSessionRefresh: () => Promise<Session | null>;
   onAuthenticationRecovery: (email: string) => Promise<void>;
   onSignedOut: () => Promise<void>;
   /** The user's own Reduce motion flag; the system preference applies regardless. */
