@@ -1,7 +1,7 @@
 // Real visitor/account HTTP, SQLite and queue transitions; only local model output is synthetic.
 import { createHash } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { READER, signInWithCode } from './sign-in.mjs';
+import { openSignIn, READER, signInWithCode } from './sign-in.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 import { decodeResults } from '../../web/src/api/decode.ts';
 
@@ -115,7 +115,7 @@ async function submit(page, text = 'Engineer') {
   await page.locator('#query').fill(text); await page.locator('#job-search button[type=submit]').click();
 }
 async function login(page) {
-  await page.locator('#header-sign-in').click(); await signInWithCode(page, { email: READER, code: runtime.codeFor });
+  await openSignIn(page); await signInWithCode(page, { email: READER, code: runtime.codeFor });
   await expect(page.locator('#header-sign-in')).toBeHidden();
 }
 test('visitor checks preserve a ready search and an unsent draft through a first sign-in', async ({ page }) => {
@@ -130,7 +130,7 @@ test('visitor checks preserve a ready search and an unsent draft through a first
   const visitor = await exerciseVisitorSearch(page, read, {
     query: 'Engineer', sourceUrl: 'https://example.org/careers/assembled-engineer', companyId: 'assembled'
   }, () => at - 5_000);
-  await page.locator('#header-sign-in').click();
+  await openSignIn(page);
   const signedIn = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/v1/auth/session' && response.request().method() === 'POST');
   await signInWithCode(page, { email: 'visitor-fixture@example.test', code: runtime.codeFor });

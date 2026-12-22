@@ -557,6 +557,7 @@ dialog input:not([type=checkbox]) { display: block; width: 100%; background: var
 #sign-in-sent, #delete-account-code-sent { overflow-wrap: anywhere; }
 #sign-in-form, #sign-in-code-form { margin-top: 22px; }
 :is(#sign-in-form, #sign-in-code-form) input { padding: 13px; margin: 10px 0 18px; }
+.person-check:not(:empty) { margin-top: 18px; }
 #sign-in-dialog > .small-print { margin: 20px 0 0; line-height: 1.6; }
 #settings-dialog { width: min(940px, calc(100vw - 40px)); max-height: calc(100dvh - 48px); padding: 28px 32px; overscroll-behavior: contain; }
 #settings-title { font: 900 44px/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.6px; margin: 8px 0 0; overflow-wrap: anywhere; }

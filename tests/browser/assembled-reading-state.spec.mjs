@@ -1,6 +1,6 @@
 // Retained browser/Worker -> actual follow/viewed/options HTTP routes and isolated SQLite.
 import { expect, test } from '@playwright/test';
-import { CODE, enterSignInCode, READER, requestSignInCode, signInWithCode } from './sign-in.mjs';
+import { CODE, enterSignInCode, openSignIn, PERSON_TOKEN, READER, requestSignInCode, signInWithCode } from './sign-in.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { companySetupCommand } from '../../scripts/company-requests/setup.mjs';
@@ -11,7 +11,7 @@ test.beforeEach(async () => { runtime = await startVisitorRuntime(); });
 test.afterEach(async () => { await runtime?.close(); });
 const SECOND_READER = 'second-reader@example.test';
 async function login(page, email = READER) {
-  await page.locator('#header-sign-in').click(); await signInWithCode(page, { email, code: runtime.codeFor });
+  await openSignIn(page); await signInWithCode(page, { email, code: runtime.codeFor });
   await expect(page.locator('#header-sign-in')).toBeHidden();
 }
 async function logout(page) {
@@ -126,7 +126,7 @@ for(const order of [[0,1],[1,0]])test(`competing logout bootstraps in order ${or
     // Both metadata reads are complete; no reload or additional canonical read.
     await expect(page.locator('#live-label')).toHaveText('LIVE EDITION'); await expect(other.locator('#live-label')).toHaveText('LIVE EDITION');
     expect(runtime.calls.filter(call=>call.path==='/api/v1/session').length-before).toBe(2);
-    await other.locator('#header-sign-in').click(); await requestSignInCode(other, SECOND_READER);
+    await openSignIn(other); await requestSignInCode(other, SECOND_READER);
     const code = await runtime.codeFor(SECOND_READER), wrong = code === CODE ? '87654321' : CODE;
     await enterSignInCode(other, wrong);
     await expect(other.locator('#auth-status')).toContainText('That code didn’t work'); await expect(other.locator('#sign-in-confirm')).toBeEnabled();
@@ -191,7 +191,7 @@ test('a stale same-choice success reconciles another session’s invalidated fol
   try {
     const bootstrap = await (await device.request.get(runtime.origin + '/api/v1/session')).json();
     const headers = { Origin: runtime.origin, 'X-CSRF-Token': bootstrap.csrfToken };
-    const requested = await device.request.post(runtime.origin + '/api/v1/auth/code', { headers, data: { email: READER, acceptance: { usageVersion: bootstrap.policies.version, locale: 'en', adultAndCapable: true } } });
+    const requested = await device.request.post(runtime.origin + '/api/v1/auth/code', { headers, data: { email: READER, acceptance: { usageVersion: bootstrap.policies.version, locale: 'en', adultAndCapable: true }, personCheck: PERSON_TOKEN } });
     expect(requested.status()).toBe(202);
     const signedIn = await device.request.post(runtime.origin + '/api/v1/auth/session', { headers, data: { code: await runtime.codeFor(READER) } });
     expect(signedIn.status()).toBe(200);

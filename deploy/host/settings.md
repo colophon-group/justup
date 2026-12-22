@@ -26,6 +26,8 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_MAIL_MAX_MONTHLY` | runner.json | Yes |  | The mails a month that the Resend plan allows. |
 | `JUSTUP_MAIL_ALERT_RESERVE_DAILY` | runner.json | Yes |  | How many mails of a day are kept for operator alerts. |
 | `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` | runner.json | Yes |  | How many mails of a month are kept for operator alerts. |
+| `TURNSTILE_SITE_KEY` | api.env | Yes |  | The public key of the Turnstile widget that checks that a person asks for a sign-in code ([check](../../docs/auth.md#check-that-a-person-asks)). |
+| `TURNSTILE_SECRET_KEY` | api.env | Yes | Secret | The secret key of the same widget. |
 | `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | api.env, runner.json | Yes |  | Whether Stripe test billing is on. |
 | `JUSTUP_STRIPE_TEST_ACCOUNT_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The Stripe account (`acct_…`). |
 | `JUSTUP_STRIPE_TEST_OFFERS` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The two prices, each with `priceId`, `currency` in lower case and `amount` ([form](../../docs/account-billing.md)). |

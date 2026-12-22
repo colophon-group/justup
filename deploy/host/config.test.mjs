@@ -207,6 +207,7 @@ test('a value of the wrong form is refused by name and not printed', async () =>
     JUSTUP_ORIGIN: ['https://site.example.test/', 'http://site.example.test'], JUSTUP_NOTICES_SHA256: ['ABCDEF'.repeat(11)],
     JUSTUP_TRUSTED_INGRESS_SECRET: ['A'.repeat(42), `${'A'.repeat(42)}B`], JUSTUP_CSRF_SECRET: ['short-value'], JUSTUP_CURSOR_SECRET: ['short-value'],
     JUSTUP_SIGN_IN_CODE_KEY: ['short-value'], JUSTUP_SIGN_IN_RESEND_API_KEY: ['short'],
+    TURNSTILE_SITE_KEY: ['1x00000000000000000000AA'], TURNSTILE_SECRET_KEY: ['short', '1x0000000000000000000000000000000AA'],
     JUSTUP_STRIPE_TEST_ACCOUNT_ID: ['cus_wrongkind'], JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID: ['prod_wrongkind'],
     JUSTUP_STRIPE_TEST_WEBHOOK_SECRET: ['whsec_short'], JUSTUP_STRIPE_TEST_API_KEY: ['rk_live_wrongmode', 'sk_test_wrongkind'],
     ANTHROPIC_API_KEY: ['short-claude-key'], TYPESAFE_API_KEY: ['seven77'], TUNNEL_TOKEN: ['short-token'],

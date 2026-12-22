@@ -1,6 +1,6 @@
 // No route interception: compiled frontend/Worker → selected real HTTP API/SQLite → deterministic local queue.
 import { expect, test } from '@playwright/test';
-import { READER, signInWithCode } from './sign-in.mjs';
+import { openSignIn, READER, signInWithCode } from './sign-in.mjs';
 import { SCHEMA_VERSION } from '../../server/schema.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 test.use({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 1100 } });
@@ -8,7 +8,7 @@ let runtime;
 test.beforeEach(async () => { runtime = undefined; runtime = await startVisitorRuntime(); });
 test.afterEach(async () => { await runtime?.close(); });
 async function login(page) {
-  await page.locator('#header-sign-in').click();
+  await openSignIn(page);
   await signInWithCode(page, { email: READER, code: runtime.codeFor });
   await expect(page.locator('#header-sign-in')).toBeHidden();
 }

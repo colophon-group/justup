@@ -10,6 +10,7 @@ import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { sameAddress } from '../../shared/account.ts';
 import { CodeField } from './CodeField.tsx';
 import { codesPausedText, codeStatus, maybeDone, NO_STATUS, progress } from './codeStatus.ts';
+import { checkPerson, loadTurnstile } from './turnstile.ts';
 import { useCodeStep } from './useCodeStep.ts';
 import { useLatestAction } from './useLatestAction.ts';
 
@@ -45,11 +46,12 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   // What the reader accepted at the email step, beside the sentence and the links. The code step shows neither.
   const [accepted, setAccepted] = useState<TermsAcceptance | null>(null);
   const interrupted = useRef(stepMarked());
-  const emailInput = useRef<HTMLInputElement>(null);
+  const emailInput = useRef<HTMLInputElement>(null), checkArea = useRef<HTMLDivElement>(null);
   const { busy, begin, cancel } = useLatestAction();
   const policyLinks = reviewedPolicyLinks(session?.policies, locale, window.location.origin);
   const usageVersion = policyLinks ? session?.policies.version : null;
   const canRequest = Boolean(usageVersion) && session?.authentication.method === 'email_code' && session.authentication.codesEnabled;
+  const personCheck = session?.authentication.personCheck ?? null, checkFirst = personCheck?.required === true;
 
   const step = useCodeStep(session, 'sign_in', () => { setCode(''); if (!emailStep) setStatus(progress('That code has expired. Send a new one to continue.')); });
   const codeFor = emailStep ? null : step.address, sentTo = step.fullAddress;
@@ -67,11 +69,31 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   useEffect(() => { if (!interrupted.current) markStep(open && codeFor !== null); }, [open, codeFor]);
   useEffect(() => { if (open && !suspended && !busy && !codeFor && canRequest) emailInput.current?.focus(); }, [open, suspended, busy, codeFor, canRequest]);
 
+  // Loading early saves the wait after the button. A failure is told when a code is asked for.
+  useEffect(() => { if (open && !suspended && canRequest && checkFirst) loadTurnstile().catch(() => {}); }, [open, suspended, canRequest, checkFirst]);
+
+  /** Sends the request with a finished person check where the server wants one. */
+  async function sendRequest(body: { email: string; acceptance: TermsAcceptance }, signal: AbortSignal) {
+    const checked = async () => {
+      if (!personCheck || !checkArea.current) throw new Error('No place for the person check.');
+      const token = await checkPerson({ siteKey: personCheck.siteKey, action: personCheck.action, locale, container: checkArea.current, signal,
+        onQuestion: () => { setStatus(progress('Tick the box to get your code.')); checkArea.current?.scrollIntoView({ block: 'nearest' }); } });
+      setStatus(progress('Sending the code…'));
+      await client.requestSignInCode({ ...body, personCheck: token }, signal);
+    };
+    if (checkFirst) { await checked(); return; }
+    try { await client.requestSignInCode(body, signal); }
+    catch (error) {
+      // Somebody signed in here before, but with another address.
+      if (personCheck && error instanceof ApiError && error.code === 'person_check_required') await checked();
+      else throw error;
+    }
+  }
   async function requestCode(address: string, acceptance: TermsAcceptance, sent: string) {
     if (busy || !canRequest) return;
     const action = begin(); setStatus(progress('Sending the code…'));
     try {
-      await client.requestSignInCode({ email: address, acceptance }, action.signal);
+      await sendRequest({ email: address, acceptance }, action.signal);
       if (!action.valid()) return;
       setAccepted(acceptance);
       step.start(address); setEmailStep(false); setCode(''); setStatus(progress(sent));
@@ -137,6 +159,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
         <button id="sign-in-resend" className="text-link" disabled={busy || !canRequest} onClick={requestNewCode}>{t("Send a new code")}</button>
         <button id="sign-in-change-email" className="text-link" disabled={busy} onClick={() => { setEmailStep(true); setCode(''); setStatus(NO_STATUS); }}>{t("Use a different email")}</button>
       </div>
+      <div ref={checkArea} className="person-check" />
     </> : <>
       <h2 id="sign-in-title">{t("Your edition awaits.")}</h2>
       <p id="sign-in-reason">{notice(reason)}</p>
@@ -144,6 +167,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
         <label htmlFor="sign-in-email">{t("Email address")}</label><input ref={emailInput} id="sign-in-email" name="email" type="email" placeholder="you@example.com" autoComplete="email" required readOnly={busy} aria-invalid={status.refused} aria-describedby="auth-status" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} />
         <p id="registration-age-notice" className="small-print">{t("By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so.")}</p>
         <button id="auth-submit" className="button dark" disabled={busy}>{t("Continue ↗")}</button>
+        <div ref={checkArea} className="person-check" />
       </form>
       <p id="sign-in-unavailable" role="status" hidden={canRequest}>{notice(session?.authentication.codesResumeAt ? codesPausedText(session.authentication.codesResumeAt) : "Sign-in is unavailable right now. Try again later.")}</p>
       {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("Our privacy notice and terms are in {language}.", { language: localeName[policyLinks.fallbackLocale] })}</p> : null}

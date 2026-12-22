@@ -56,6 +56,11 @@ export interface Session {
     codesEnabled: boolean;
     /** When codes are sent again after the mail limit is used up. */
     codesResumeAt: string | null;
+    /**
+     * How a browser shows that a person asks for a sign-in code. `required` is false where somebody has signed in before;
+     * the server still asks for the check when that was with another address.
+     */
+    personCheck: { siteKey: string; action: string; required: boolean } | null;
     /** The code this browser has requested and not used; the address is shortened. */
     pendingCode: { purpose: 'sign_in' | 'delete_account'; email: string; expiresAt: string } | null;
     reason: string | null;

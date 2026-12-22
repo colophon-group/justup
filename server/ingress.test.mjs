@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Agent, request } from 'node:http';
 import { createApplication, configFromEnv } from './main.mjs';
+import { TEST_TOKEN } from './person-check.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 
 import { createCodeMailbox, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
@@ -161,7 +162,7 @@ test('protected requests preserve cookies and still require Origin and CSRF for 
   }
   assert.equal(s.calls.acceptances, 0);
   const res = await fetch(s.base + '/api/v1/auth/code', { method: 'POST', headers,
-    body: JSON.stringify({ email: 'reader@example.test', acceptance: { usageVersion: 'fixture', locale: 'en', adultAndCapable: true } }) });
+    body: JSON.stringify({ email: 'reader@example.test', acceptance: { usageVersion: 'fixture', locale: 'en', adultAndCapable: true }, personCheck: TEST_TOKEN }) });
   assert.equal(res.status, 202); assert.equal(s.calls.acceptances, 1);
 });
 

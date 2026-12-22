@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { CODE_TTL_MS, createSignInCodes, createSignInMailer, prepareRestoredSignIn, validateSignInMailConfig } from './sign-in-codes.mjs';
+import { TEST_TOKEN } from './person-check.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, instantClock, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
@@ -37,7 +38,7 @@ async function setup(t, { config = {}, mailbox: mailboxOptions = {} } = {}) {
       return { status: response.status, body: json, cookies, code: json.error?.code, retryAfter: Number(response.headers.get('Retry-After')) };
     }
     const self = { jar, call, session: () => call('GET', '/session'),
-      request: (email = EMAIL, acceptance = { usageVersion: 'v1', locale: 'en', adultAndCapable: true }) => call('POST', '/auth/code', { email, acceptance }),
+      request: (email = EMAIL, acceptance = { usageVersion: 'v1', locale: 'en', adultAndCapable: true }) => call('POST', '/auth/code', { email, acceptance, personCheck: TEST_TOKEN }),
       confirm: code => call('POST', '/auth/session', { code }),
       async signIn(email = EMAIL) { await self.session(); assert.equal((await self.request(email)).status, 202); return self.confirm(await mailbox.codeFor(email)); } };
     return self;

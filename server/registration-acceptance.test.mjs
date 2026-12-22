@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createApplication } from './main.mjs';
 import { createAuth } from './auth.mjs';
+import { TEST_TOKEN } from './person-check.mjs';
 import { POLICY_LOCALES, policyScopes } from './policies.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
@@ -45,7 +46,7 @@ async function fixture(t, extra = {}) {
       for (const value of res.headers.getSetCookie()) cookie += `; ${value.split(';')[0]}`;
       return { status: res.status, body: await res.json(), retryAfter: res.headers.get('retry-after') };
     };
-    const requested = await send('/auth/code', { email, ...(declaration === undefined ? {} : { acceptance: declaration }) });
+    const requested = await send('/auth/code', { email, ...(declaration === undefined ? {} : { acceptance: declaration }), personCheck: TEST_TOKEN });
     if (requested.status !== 202) return requested;
     beforeConfirm?.();
     return send('/auth/session', { code: await mailbox.codeFor(email) });

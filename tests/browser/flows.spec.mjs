@@ -284,7 +284,7 @@ test('an older save finishing cannot release the busy state of a newer tab submi
 });
 
 test('configured authentication availability is enforced independently of reviewed policies', async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'dependency_unavailable', pendingCode: null, codesResumeAt: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
+  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'dependency_unavailable', personCheck: null, pendingCode: null, codesResumeAt: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
 });
 
 test('guest company submission prompts sign-in without a model POST or clearing either draft', async ({ page }) => {

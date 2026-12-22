@@ -1,8 +1,10 @@
-// Deterministic stand-ins for search interpretation and the mail provider. The
+// Deterministic stand-ins for search interpretation, the mail provider and the check that a person asks for a code. The
 // local run (scripts/local.mjs), its seed, the assembled browser runtime and the
 // fake model client (server/model-fake.mjs) use them; the deployed runner
 // composes the real providers. Company research has its own fake
 // (server/harness-fake.mjs).
+import { TEST_PERSON_CHECK, TEST_TOKEN } from './person-check.mjs';
+
 const FILTERS = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
 const REASON = 'Synthetic title evidence.';
 // Recognized words in a query. Everything else falls back to the engineering interpretation.
@@ -63,4 +65,10 @@ export function createConsoleMailClient({ write = line => console.log(line) } = 
       return { sent: true };
     },
   };
+}
+
+// The server half of the person check, with Cloudflare's published test keys and its answers to them.
+export function localPersonCheck() {
+  return { ...TEST_PERSON_CHECK, fetch: async (_url, { body }) => Response.json(JSON.parse(body).response === TEST_TOKEN
+    ? { success: true, hostname: 'example.com', 'error-codes': [] } : { success: false, 'error-codes': ['invalid-input-response'] }) };
 }

@@ -534,8 +534,11 @@ export class ApiClient {
       method: "POST", body: { jobId }, signal,
     });
   }
-  /** Asks for a sign-in code by mail. The reply never says whether the address has an account. */
-  requestSignInCode(body: { email: string; acceptance: TermsAcceptance }, signal?: AbortSignal) {
+  /**
+   * Asks for a sign-in code by mail. The reply never says whether the address has an account. Without `personCheck`, the
+   * token of a finished check, the server refuses with `person_check_required` where nobody has signed in with this address.
+   */
+  requestSignInCode(body: { email: string; acceptance: TermsAcceptance; personCheck?: string }, signal?: AbortSignal) {
     return this.request("/auth/code", ignored, { method: "POST", body, signal });
   }
   /** Signs in with the code last requested by this browser, creating the account on first use. */

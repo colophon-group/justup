@@ -1,9 +1,11 @@
 // Code sign-in for tests: a mailbox that captures what the runner would send.
+import { localPersonCheck } from './local-providers.mjs';
+import { TEST_TOKEN } from './person-check.mjs';
 import { createSignInMailer } from './sign-in-codes.mjs';
 
 const CODE_KEY = 'synthetic-sign-in-code-key-0123456789';
 // Application settings that let codes be requested without a runner process.
-export const SIGN_IN_CONFIG = Object.freeze({ signInCodeKey: CODE_KEY,
+export const SIGN_IN_CONFIG = Object.freeze({ signInCodeKey: CODE_KEY, personCheck: localPersonCheck(),
   readiness: () => ({ ready: true, runner: { ready: true, identity: 'synthetic-runner' }, capabilities: { signInCodes: true } }) });
 
 // Waiting moves the clock, so pauses are measurable and take no time.
@@ -21,7 +23,7 @@ export function createCodeMailbox({ db, now = Date.now, client, logger, maxDaily
 // Both sign-in steps. `post(path, body)` sends JSON as one browser and returns
 // { status, ... }. Returns the last reply: a refused request or the confirmation.
 export async function signInWithCode({ post, mailbox, email, usageVersion, locale = 'en' }) {
-  const requested = await post('/auth/code', { email, acceptance: { usageVersion, locale, adultAndCapable: true } });
+  const requested = await post('/auth/code', { email, acceptance: { usageVersion, locale, adultAndCapable: true }, personCheck: TEST_TOKEN });
   return requested.status === 202 ? post('/auth/session', { code: await mailbox.codeFor(email) }) : requested;
 }
 

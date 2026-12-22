@@ -82,7 +82,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   app = await createConfiguredApplication({ now, config: { dbPath: join(dir, 'state.sqlite'),
     servicesEnabled: true, sourceCommit: API_COMMIT, buildIdentity: 'assembled-local', runnerStatusPath: status,
     allowedOrigin: origin, trustedIngressSecret: ingressSecret, policiesReviewed: true, policyVersion: 'synthetic-reviewed', privacyUrl: origin + '/privacy.html', usageUrl: origin + '/usage.html',
-    policyLocales, policyAssetProof, signInCodeKey: SIGN_IN_CONFIG.signInCodeKey,
+    policyLocales, policyAssetProof, signInCodeKey: SIGN_IN_CONFIG.signInCodeKey, personCheck: SIGN_IN_CONFIG.personCheck,
   } });
   trackSockets(app.server, apiSockets);
   const db = app.store.db, records = app.services.find(service => typeof service.onModelMetric === 'function'), identity = app.services.find(service => service.identity)?.identity;

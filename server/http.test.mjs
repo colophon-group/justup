@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHandler } from './http.mjs';
+import { localPersonCheck } from './local-providers.mjs';
+import { createPersonCheck, TEST_PERSON_CHECK, TEST_TOKEN } from './person-check.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 const ORIGIN = 'https://preview.example.org';
 async function setup(t, options = {}) {
@@ -27,7 +29,7 @@ async function setup(t, options = {}) {
   const services = options.services ?? [{ capabilities: { search: true }, route: async (ctx) => { calls.push(ctx); return ctx.path === '/searches' ? { status: 202, body: { ok: true } } : null; } }];
   const codes = { signInCodes: true, available: () => true, resumesAt: () => null, pending: () => null, request: () => ({ token: 'c'.repeat(43), expiresAt: Date.now() + 600_000 }),
     confirm: ({ code }) => { if (code !== '12345678') throw Object.assign(new Error('safe'), { code: 'code_invalid', status: 400 }); return { email: account.email, acceptance: null, consume() {} }; } };
-  const server = createServer(createHandler({ auth, feed, tasks, services: [...services, codes], config, logger: (v) => logs.push(v) }));
+  const server = createServer(createHandler({ auth, feed, tasks, services: [...services, codes, createPersonCheck({ config: { ...config, personCheck: localPersonCheck() } })], config, logger: (v) => logs.push(v) }));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(async () => { server.closeAllConnections(); await new Promise((r) => server.close(r)); });
   const base = `http://127.0.0.1:${server.address().port}/api/v1`;
@@ -177,13 +179,13 @@ test('feature idempotency comes only from the bounded HTTP header and request cl
 
 test('both sign-in steps are subject to Origin and CSRF, and closed deletion closes sign-in', async (t) => {
   const s = await setup(t);
-  assert.deepEqual(s.guest.body.authentication, { loginEnabled: true, codesEnabled: true, codesResumeAt: null, method: 'email_code', reason: null, pendingCode: null });
+  assert.deepEqual(s.guest.body.authentication, { loginEnabled: true, codesEnabled: true, codesResumeAt: null, method: 'email_code', reason: null, personCheck: { siteKey: TEST_PERSON_CHECK.siteKey, action: 'sign_in_code', required: true }, pendingCode: null });
   const headers = { Origin: ORIGIN, 'X-CSRF-Token': s.guest.body.csrfToken, Cookie: s.guestCookie, 'Content-Type': 'application/json' };
   for (const path of ['/auth/code', '/auth/session']) for (const change of [{ Origin: 'https://evil.example' }, { 'X-CSRF-Token': 'bad' }]) {
     assert.equal((await s.request(path, { method: 'POST', headers: { ...headers, ...change }, body: '{}' })).res.status, 403);
   }
   assert.equal(s.mutations(), 0);
-  const code = await s.request('/auth/code', { method: 'POST', headers, body: JSON.stringify({ email: 'tester@example.test', acceptance: { usageVersion: 'reviewed-1', locale: 'en', adultAndCapable: true } }) });
+  const code = await s.request('/auth/code', { method: 'POST', headers, body: JSON.stringify({ email: 'tester@example.test', acceptance: { usageVersion: 'reviewed-1', locale: 'en', adultAndCapable: true }, personCheck: TEST_TOKEN }) });
   assert.equal(code.res.status, 202); assert.deepEqual(code.body, { requested: true });
 });
 

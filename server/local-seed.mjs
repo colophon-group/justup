@@ -12,6 +12,7 @@ import { createEntitlements } from './entitlements.mjs';
 import { createHiringWireService } from './hiring-wire.mjs';
 import { createHiringWireEditorial } from './hiring-wire-editorial.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
+import { TEST_TOKEN } from './person-check.mjs';
 import { LOCAL_ORIGIN, LOCAL_ROOT, localConfig, localPaths, newLocalKeys, openLocalApplication, openLocalRunner } from './local-runtime.mjs';
 import { companySetupCommand } from '../scripts/company-requests/setup.mjs';
 
@@ -170,7 +171,7 @@ async function drain(runner) { while (await runner.runOnce()); }
 // returns it. The first sign-in with an address creates the account.
 export async function signInLocally(request, { email, policyVersion, deliver, mail }) {
   await request('/session');
-  await request('/auth/code', { method: 'POST', body: { email, acceptance: { usageVersion: policyVersion, locale: 'en', adultAndCapable: true } } });
+  await request('/auth/code', { method: 'POST', body: { email, acceptance: { usageVersion: policyVersion, locale: 'en', adultAndCapable: true }, personCheck: TEST_TOKEN } });
   await deliver();
   const code = /code is (\d{8})$/u.exec(mail.findLast(line => line.includes(` ${email} `)) ?? '')?.[1];
   if (!code) throw new Error('The local sign-in code was not delivered.');

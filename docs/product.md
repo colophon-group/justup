@@ -63,7 +63,8 @@ searches, drafts and viewed postings into the account.
 
 ## Accounts and access
 
-- People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). The first sign-in
+- People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). On a browser that
+  has not signed in with the address, a check that a person is asking comes first; most readers do not see it. The first sign-in
   creates the account. Sessions last seven days.
 - A new account sees the same postings as a visitor until the user starts the free week, once, on the
   Membership page.

@@ -18,6 +18,8 @@
 const LONG_SECRET = /^[\x21-\x7e]{32,512}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
 const HTTPS_ORIGIN = /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u;
+// Not one of Cloudflare's test keys, which let everyone through.
+const TURNSTILE_KEY = /^(?![1-3]x0{20})[\x21-\x7e]{20,512}$/u;
 const STRIPE = ['JUSTUP_STRIPE_TEST_BILLING_ENABLED'];
 
 const limit = (name, fallback, about, files) => ({ name: `JUSTUP_${name}_LIMIT_NANODOLLARS`, in: files, type: 'integer', fallback, about });
@@ -44,6 +46,8 @@ export const SETTINGS = [
   { name: 'JUSTUP_MAIL_MAX_MONTHLY', in: ['runner.json:signInMail.maxMonthly'], type: 'integer', group: 'mail limits', example: '3000', about: 'The mails a month that the Resend plan allows.' },
   { name: 'JUSTUP_MAIL_ALERT_RESERVE_DAILY', in: ['runner.json:signInMail.alertReserveDaily'], type: 'integer', group: 'mail limits', example: '10', about: 'How many mails of a day are kept for operator alerts.' },
   { name: 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY', in: ['runner.json:signInMail.alertReserveMonthly'], type: 'integer', group: 'mail limits', example: '300', about: 'How many mails of a month are kept for operator alerts.' },
+  { name: 'TURNSTILE_SITE_KEY', in: ['api.env'], pattern: TURNSTILE_KEY, example: 'example-turnstile-site-key', about: 'The public key of the Turnstile widget that checks that a person asks for a sign-in code ([check](../../docs/auth.md#check-that-a-person-asks)).' },
+  { name: 'TURNSTILE_SECRET_KEY', in: ['api.env'], secret: true, pattern: TURNSTILE_KEY, example: 'example-turnstile-secret-key', about: 'The secret key of the same widget.' },
   // Billing
   { name: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', in: ['api.env', 'runner.json:stripeBilling.enabled'], type: 'boolean', example: 'true', about: 'Whether Stripe test billing is on.' },
   { name: 'JUSTUP_STRIPE_TEST_ACCOUNT_ID', in: ['api.env', 'runner.json:stripeBilling.accountId'], when: STRIPE, pattern: /^acct_[A-Za-z0-9]{1,128}$/u, example: 'acct_example', about: 'The Stripe account (`acct_…`).' },

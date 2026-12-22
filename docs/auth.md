@@ -10,6 +10,8 @@ A person signs in with an email address and a one-time code sent to it. The firs
 | File | Owns |
 | --- | --- |
 | [`server/sign-in-codes.mjs`](../server/sign-in-codes.mjs) | Code requests and checks in the API; the code generator and mail loop in the runner. |
+| [`server/person-check.mjs`](../server/person-check.mjs) | The check that a person asks for a sign-in code. |
+| [`server/known-browser.mjs`](../server/known-browser.mjs) | The cookie of a browser that has signed in before. |
 | [`server/auth.mjs`](../server/auth.mjs) | Accounts, policy acceptance, sessions and deletion. |
 | [`server/http.mjs`](../server/http.mjs) | Routes, cookies, Origin and CSRF checks, request limits. |
 | [`server/account-provider-clients.mjs`](../server/account-provider-clients.mjs) | Address normalisation, mail templates and the Resend client. |
@@ -18,7 +20,7 @@ A person signs in with an email address and a one-time code sent to it. The firs
 
 | Request | Response |
 | --- | --- |
-| `POST /auth/code` with exactly `{email,acceptance}` | `202 {requested:true}` and the `__Host-justup_code` cookie. |
+| `POST /auth/code` with exactly `{email,acceptance}`, and `personCheck` where the [check](#check-that-a-person-asks) is needed | `202 {requested:true}` and the `__Host-justup_code` cookie. |
 | `POST /auth/session` with exactly `{code}` | `201` for a new account, `200` for an existing one: the `/session` body plus `visitorHandoff`. |
 
 Both are guest requests with the usual exact Origin, CSRF token and bounded JSON.
@@ -36,6 +38,25 @@ A code is valid for ten minutes, works once, and works only in the browser that 
 Addresses are compared after `normalizedEmail`: ASCII syntax check and lower case. Plus and dot variants are different accounts. `auth_accounts.email` is unique.
 
 `/session` reports `authentication:{method:'email_code',loginEnabled,codesEnabled,codesResumeAt,reason,pendingCode}`. `codesEnabled` is false while no code can be sent; a code already received still works. When the codes are used up, requests answer `codes_paused` (503) and `codesResumeAt` is the time when codes are sent again, also given by `Retry-After`. After a used-up monthly provider quota that time is unknown: `codesResumeAt` is null and the header is absent. `pendingCode` is null or `{purpose,email,expiresAt}` for the unused request of this browser, so a reload can return to the code step; `email` is shortened to `r…@example.test`.
+
+## Check that a person asks
+
+Before a sign-in code goes to an address nobody has signed in with on this browser, [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) checks that a person is asking. Mails to made-up addresses come back, and a few of them a day are enough for the mail provider to stop all mail. Codes for deleting an account need no check.
+
+1. `/session` reports `authentication.personCheck`: null when no keys are set, else `{siteKey,action,required}`. `required` is false when the browser holds a `__Host-justup_known` cookie that is still valid by its date.
+2. When the sign-in dialog opens and the check is required, the page loads Turnstile's script from `https://challenges.cloudflare.com`, the only foreign origin the [security headers](../deploy/frontend/worker.mjs) allow for scripts and frames. Each request, "Send a new code" included, runs a new check. Most readers see nothing; some are asked to tick a box, which the dialog's status line announces and the next Tab reaches.
+3. The page sends the token as `personCheck`. The API asks Cloudflare before anything is stored, waits at most five seconds, and accepts only a token for its own host name and the action `sign_in_code`. It takes each token once. It sends Cloudflare the token and the secret key, never the address or the reader's IP address.
+
+| Answer | Meaning |
+| --- | --- |
+| `person_check_required` (403) | No token, or one that Cloudflare, the host name or the action does not confirm. |
+| `person_check_unavailable` (503) | No keys, or no usable answer from Cloudflare. The page shows the same message when the script or the check fails in the browser. |
+
+Both are the same for every address. The API reports `person_check_unavailable` with the reason as a JSON event on standard error: at its start when the keys are not set, and at most once an hour for each other reason. Without keys, `codesEnabled` is false for unknown browsers.
+
+Every sign-in sets `__Host-justup_known` for 180 days. It holds its end and a hash of that end and the address, keyed with the code key; nothing is stored on the server. It counts only for that address, so one sign-in does not open the way to others: a request for another address is refused with `person_check_required`, and the page then runs the check. Signing out keeps the cookie, deleting the account removes it from that browser.
+
+`TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` come from one widget in managed mode with the site's host name. The server refuses to start with one of them alone, or with Cloudflare's [test keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/) unless `JUSTUP_ALLOW_LOCAL_HTTP` is true. The local run and the tests use the test keys and ask a function in place of Cloudflare. In the local run the page still loads Turnstile's script, so signing in there needs a network connection.
 
 ## Limits
 
@@ -109,4 +130,4 @@ Preparing a restored database [repeats the deletions](../server/README.md#privat
 
 ## Tests
 
-Run `node --test server/sign-in-codes.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.
+Run `node --test server/sign-in-codes.test.mjs server/person-check.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.

@@ -2,6 +2,35 @@
 export const CODE = '12345678';
 export const READER = 'assembled-reader@example.test';
 
+// Cloudflare's token for its published test keys, the only one the local API takes.
+export const PERSON_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
+
+// Stands in for Cloudflare's script, so no test leaves this machine. `outcome` is 'pass', 'question' (a box to tick),
+// 'error', or 'blocked', when the script itself cannot be loaded. `window.personChecks` records what the page asked for.
+export async function answerPersonCheck(page, outcome = 'pass') {
+  await page.route('https://challenges.cloudflare.com/**', route => outcome === 'blocked' ? route.abort() : route.fulfill({ contentType: 'text/javascript', body: `(${turnstile})(${JSON.stringify(outcome)}, ${JSON.stringify(PERSON_TOKEN)})` }));
+}
+function turnstile(outcome, token) {
+  const places = new Map(); window.personChecks = [];
+  window.turnstile = {
+    render(container, options) {
+      const id = `widget-${window.personChecks.push({ sitekey: options.sitekey, action: options.action, language: options.language, size: options.size })}`;
+      const place = container.appendChild(document.createElement('div')); places.set(id, place);
+      if (outcome === 'question') {
+        const label = place.appendChild(document.createElement('label')), box = document.createElement('input');
+        box.type = 'checkbox'; box.id = 'person-box'; box.onchange = () => options.callback(token); label.append(box, 'Synthetic box');
+        setTimeout(options['before-interactive-callback']);
+      } else setTimeout(() => outcome === 'error' ? options['error-callback']('300030') : options.callback(token));
+      return id;
+    },
+    remove(id) { places.get(id)?.remove(); places.delete(id); },
+  };
+}
+// Opens the dialog in a browser that has not signed in before.
+export async function openSignIn(page) {
+  await answerPersonCheck(page); await page.locator('#header-sign-in').click();
+}
+
 export async function requestSignInCode(page, email = 'tester@example.test') {
   await page.locator('#sign-in-email').fill(email); await page.locator('#auth-submit').click();
   await page.locator('#sign-in-code').waitFor();

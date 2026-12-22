@@ -38,6 +38,9 @@ test('the display face is a public asset revalidated through its platform valida
   assert.equal(result.headers.get('Cache-Control'), 'no-cache');
   assert.equal(result.headers.get('ETag'), '"face"');
   assert.match(result.headers.get('Content-Security-Policy'), /font-src 'self'/);
+  // Cloudflare's check in the sign-in dialog is the only foreign script and frame.
+  const sources = Object.fromEntries(result.headers.get('Content-Security-Policy').split('; ').map(rule => [rule.split(' ')[0], rule.split(' ').slice(1)]));
+  assert.deepEqual([sources['script-src'], sources['frame-src'], sources['connect-src']], [["'self'", 'https://challenges.cloudflare.com'], ['https://challenges.cloudflare.com'], ["'self'"]]);
 });
 
 test('content-hashed assets are kept by the browser, stable names are revalidated and a missing asset is never stored', async () => {

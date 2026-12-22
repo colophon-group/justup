@@ -20,6 +20,8 @@ const SAFE_ERRORS = new Map([
   ['free_period_unavailable','The free period is unavailable.'],
   ['email_invalid','Check the email address.'],
   ['codes_paused','We can’t send more codes right now.'],
+  ['person_check_required','We couldn’t confirm that you’re a person. Try again.'],
+  ['person_check_unavailable','The check that you’re a person isn’t working right now. Try again in a few minutes or use another browser.'],
   ['code_invalid','That code didn’t work. Check it and try again.'],
   ['code_expired','That code has expired. Send a new one to continue.'],
   ['billing_unavailable','Payments are temporarily unavailable. Please try again later.'],
@@ -87,20 +89,24 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const visitorService=services.find(service=>typeof service.visitorRoute==='function');
   const liveResults=services.find(service=>typeof service.openStream==='function');
   const signInCodes=services.find(service=>service.signInCodes===true);
+  const personCheck=services.find(service=>service.personCheck===true);
   const billing=services.find(service=>service.stripeBilling===true);
   const codeCookie = insecure ? 'justup_code' : '__Host-justup_code';
+  const knownCookie = insecure ? 'justup_known' : '__Host-justup_known';
   const csrfCookie = insecure ? 'justup_csrf' : '__Host-justup_csrf';
   const secret = config.csrfSecret ?? randomBytes(32);
   if (Buffer.byteLength(secret) < 32) throw new TypeError('CSRF secret must contain at least 32 bytes.');
   const maxBodyBytes = config.maxBodyBytes ?? 16_384;
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 || maxBodyBytes > 65_536) throw new TypeError('Invalid body limit.');
   const policies = (locale='en') => policyState(policyConfig,locale);
-  function authentication(locale, pendingCode = null) {
+  // `browser` holds the values of this browser's code and known-browser cookies.
+  function authentication(locale, browser = {}, accountId = null) {
     const reason = !policies(locale).reviewed ? 'policy_unavailable'
       : typeof auth.cleanup !== 'function' || config.authMaintenanceReady?.() === false ? 'dependency_unavailable' : null;
     const resumesAt = reason == null ? signInCodes?.resumesAt() ?? null : null;
-    return { loginEnabled: reason == null, codesEnabled: reason == null && signInCodes?.available() === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
-      method: 'email_code', reason, pendingCode };
+    const check = personCheck?.page(browser.known) ?? null, checkable = check !== null || personCheck?.known.remembered(browser.known) === true;
+    return { loginEnabled: reason == null, codesEnabled: reason == null && checkable && signInCodes?.available() === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
+      method: 'email_code', reason, personCheck: check, pendingCode: signInCodes?.pending({ token: browser.code, accountId }) ?? null };
   }
   const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
   const digest = (value) => createHmac('sha256', secret).update(value).digest('base64url');
@@ -117,11 +123,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       sse:authentication(locale).loginEnabled&&result.sse===true,
       visitorSearch:policies(locale).reviewed&&result.visitorSearch===true };
   }
-  function sessionBody(viewer, token, guestToken, visitor=null,locale='en',codeToken=null) {
+  function sessionBody(viewer, token, guestToken, visitor=null,locale='en',browser={}) {
     const features=capabilities(locale);
     return { serverTime: new Date(now()).toISOString(), user: viewer?.account ?? null, expiresAt: viewer ? new Date(viewer.expiresAt).toISOString() : null,
       access: viewer?{...viewer.access,billingEnabled:features.billing===true}:GUEST_ACCESS, visitor:visitorService?.publicVisitor(visitor)??null, csrfToken: csrf(token, guestToken), capabilities: features,
-      policies:policies(locale), authentication: authentication(locale,signInCodes?.pending({token:codeToken,accountId:viewer?.account.id??null})??null) };
+      policies:policies(locale), authentication: authentication(locale,browser,viewer?.account.id??null) };
   }
   return async function handler(req, res) {
     const requestId = randomUUID(), started = now(); let category = 'unknown';
@@ -157,6 +163,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const explicitLocale=req.headers['x-justup-locale'];
       if(explicitLocale!==undefined&&(!POLICY_LOCALES.includes(explicitLocale)||(req.headersDistinct?.['x-justup-locale']?.length??1)!==1))throw problem('invalid_input');
       const parsedCookies = cookies(req.headers.cookie);
+      const browser = { code: parsedCookies[codeCookie], known: parsedCookies[knownCookie] };
       const token = parsedCookies[cookieName] ?? null, viewer = token ? auth.session(token) : null;
       const sessionToken = viewer ? token : null;
       const productRecords=services.find(s=>typeof s.observe==='function'&&typeof s.onModelMetric==='function');
@@ -205,7 +212,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           if(visitorService){const hint=liveOwner?visitorToken:visitorHint(guestToken);if(liveOwner||hint!==visitorToken)nextCookies.push(cookie(visitorCookie,hint,visitor?.expiresAt??now()+86_400_000));}
           if(nextCookies.length)res.setHeader('Set-Cookie',nextCookies);
         }
-        return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale,parsedCookies[codeCookie]));
+        return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale,browser));
       }
       const requestCode = options => {
         if (!signInCodes) throw problem('dependency_unavailable', 503);
@@ -215,8 +222,12 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       };
       const confirmCode = options => signInCodes.confirm({ ...options, token: parsedCookies[codeCookie], code: body.code, network, limit });
       if (path === '/auth/code' && authRoute) {
-        if (Object.keys(body).sort().join(',') !== 'acceptance,email' || body.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
-        return requestCode({ purpose: 'sign_in', email: body.email, acceptance: auth.acceptPolicy(body.acceptance) });
+        const { personCheck: checkToken, ...asked } = body;
+        if (Object.keys(asked).sort().join(',') !== 'acceptance,email' || asked.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
+        const acceptance = auth.acceptPolicy(asked.acceptance);
+        if (!personCheck) throw problem('dependency_unavailable', 503);
+        await personCheck.admit({ knownToken: browser.known, email: asked.email, token: checkToken });
+        return requestCode({ purpose: 'sign_in', email: asked.email, acceptance });
       }
       if (authRoute) {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
@@ -230,8 +241,10 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const result = auth.signIn(proof, { consume: proof.consume, beforeCreate: () => limit(network, 'signup'), previousToken: sessionToken, afterAuthenticated });
         const signedIn=auth.session(result.token);
         if(result.created)try{productRecords?.observe({ownerId:signedIn.account.id,event:'account_registered',key:'registration',viewer:signedIn,locale:interfaceLocale,outcome:'accepted'});}catch{}
-        res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
-        return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null})),visitorHandoff});
+        const known = personCheck?.known.issue(signedIn.account.email) ?? null;
+        res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known ? [cookie(knownCookie, known.token, known.expiresAt)] : [],
+          ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
+        return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known?.token}),visitorHandoff});
       }
       // Signing out and deleting the account stay possible while processing is closed.
       if(viewer&&mutation&&method!=='DELETE'&&!['/session/logout','/account/deletion-code'].includes(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
@@ -244,7 +257,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if(Object.keys(body).length)throw problem('invalid_input');
         if(typeof auth.activateFreePeriod!=='function')throw problem('dependency_unavailable',503);
         auth.activateFreePeriod(sessionToken);
-        return finish(200,sessionBody(auth.session(sessionToken),sessionToken,guestToken,null,interfaceLocale));
+        return finish(200,sessionBody(auth.session(sessionToken),sessionToken,guestToken,null,interfaceLocale,browser));
       }
       if (method === 'POST' && path === '/session/logout') {
         // Body consumption yields: a competing logout may already have revoked
@@ -265,7 +278,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if (method === 'DELETE' && path === '/account') {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
         const result = await auth.deleteAccount(token, confirmCode({ purpose: 'delete_account', accountId: viewer.account.id }));
-        res.setHeader('Set-Cookie', [cookieName, codeCookie].map(name => cookie(name, '', now()))); return finish(200, result);
+        res.setHeader('Set-Cookie', [cookieName, codeCookie, knownCookie].map(name => cookie(name, '', now()))); return finish(200, result);
       }
       if (method === 'GET' && path === '/jobs') {
         const rawLimit = url.searchParams.get('limit');

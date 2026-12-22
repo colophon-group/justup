@@ -10,6 +10,7 @@ import { skipRestoredBilling } from './restored-billing.mjs';
 import { openStore } from './store.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { createAuth } from './auth.mjs';
+import { TEST_TOKEN } from './person-check.mjs';
 import { createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
@@ -79,7 +80,7 @@ for(const order of [[0,1],[1,0]])test(`logout guest bootstraps converge in reply
   const s=await setup(t,{realAuth:true,runtime:{...diskRuntime(t),rateLimits:{auth:30,read:200,mutation:100}}});
   for(const name of ['first-reader','second-reader'])s.app.auth.signIn({email:`${name}@example.test`});
   const browser=s.client();await browser.session();
-  const codeRequest=(client,headers={})=>client.request('/auth/code',{method:'POST',body:{email:'second-reader@example.test',acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true}},headers});
+  const codeRequest=(client,headers={})=>client.request('/auth/code',{method:'POST',body:{email:'second-reader@example.test',acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true},personCheck:TEST_TOKEN},headers});
   const first=await browser.login('first-reader');assert.equal(first.status,200);
   const signedIn=browser.snapshot();
   assert.equal((await browser.request('/workspace',{method:'PATCH',body:{expectedRevision:0,activeSearchId:null,drafts:{new:'Account A private draft'}}})).status,200);
