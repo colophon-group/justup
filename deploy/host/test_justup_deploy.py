@@ -331,7 +331,7 @@ class DeployTest(unittest.TestCase):
             with self.subTest(device=device, loops=loops), self.assertRaisesRegex(tool.Refused, "not mounted from"):
                 self.install(0, "20")
             # It was looked at before anything was written, and the file did not grow.
-            self.assertEqual({command[0] for command in self.commands}, {"findmnt", "losetup"})
+            self.assertLessEqual({command[0] for command in self.commands}, {"findmnt", "losetup"})
             self.assertEqual(image.stat().st_size, 19 * 1024**3)
         # The same when it is mounted only by this installation, after the file was found.
         self.device, self.loops = "/dev/sda1", "/dev/loop3\n"

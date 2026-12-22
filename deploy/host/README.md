@@ -451,22 +451,25 @@ order it, and the site stays closed until step 8. Work as root on the host:
    cd /srv/justup_preview/current/app
    state=/srv/justup_preview/state aside=/srv/justup_preview/restore
    ../runtime/bin/node deploy/host/backup-set.mjs $aside/set <backupPublicKey>
-   mkdir -m 700 $aside/old && for file in preview.sqlite preview.sqlite-wal preview.sqlite-shm; do
-     [ ! -e $state/$file ] || mv $state/$file $aside/old/
+   mkdir -p -m 700 $aside/old && for file in preview.sqlite preview.sqlite-wal preview.sqlite-shm; do
+     [ ! -e $state/$file ] || [ -e $aside/old/$file ] || mv $state/$file $aside/old/
    done
+   ls $state $aside/old
    ```
 
-   When `mkdir` says that `old` exists, this was done before and nothing is moved. `old` then holds the only copy of the
-   database that was lost: never move or copy anything over a file in it.
+   When this was cut off, run it again: it moves what is left. Never run it after step 3, which puts another database there.
+   `old` holds the only copy of the database that was lost: never move or copy anything over a file in it. When a file with
+   one of these names is now in both directories, stop and find out which is which.
 
-3. Place the set's database and start a journal for it. Nothing happens while a database is in `state/`:
+3. Place the set's database and start a journal for it. Nothing happens while a database, a `-wal` or a `-shm` is in
+   `state/`, because SQLite would write an old `-wal` into the new database:
 
    ```sh
    cd /srv/justup_preview/current/app
    state=/srv/justup_preview/state aside=/srv/justup_preview/restore
    as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
      JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
-   [ ! -e $state/preview.sqlite ] &&
+   [ ! -e $state/preview.sqlite ] && [ ! -e $state/preview.sqlite-wal ] && [ ! -e $state/preview.sqlite-shm ] &&
      install -o justup-preview-api -g justup-preview-state -m 660 $aside/set/preview.sqlite $state/preview.sqlite &&
      as_api --new-deletion-journal
    ```
@@ -501,13 +504,15 @@ order it, and the site stays closed until step 8. Work as root on the host:
 
    `[]` for an address means that the set does not have the account, so there is nothing to add. `[]` for a number means only
    that the set does not have the purchase; the account can still be there. Then type the e-mail address of the customer in
-   Stripe. The payer typed it and nobody checked it, so when it finds an account, ask the reader before you add it.
+   Stripe. The payer typed it and nobody checked it, so when it finds an account, ask the reader before you add it. When that
+   finds nothing either, the account was probably made after the set. Do not guess an ID: note the numbers from Stripe
+   for the owner.
 
    Other deletions cannot be found. The owner decides before the site opens how the people with an account are told that
    something they deleted may be back.
 
 5. Prepare a copy, which repeats these deletions, ends all sessions, pauses paid access and halts both model providers, and put it in
-   place. When a command fails, the ones after it do not run:
+   place. When a command fails, the ones after it do not run. First prepare it:
 
    ```sh
    cd /srv/justup_preview/current/app
@@ -516,8 +521,15 @@ order it, and the site stays closed until step 8. Work as root on the host:
      JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
    rm -f $state/restored.sqlite $state/restored.sqlite-wal $state/restored.sqlite-shm &&
      install -o justup-preview-api -g justup-preview-state -m 660 $state/preview.sqlite $state/restored.sqlite &&
-     as_api --prepare-restored-db $state/restored.sqlite &&
-     rm -f $state/preview.sqlite-wal $state/preview.sqlite-shm &&
+     as_api --prepare-restored-db $state/restored.sqlite
+   ```
+
+   `deletionsRepeated` in the answer must be at least the number of lines added in step 4. It is higher only when step 3 took over
+   deletions from a damaged journal. **With a lower number do not go on:** an ID is wrong. The database in `state/` is unchanged, so
+   correct the line and prepare again. With the right number, put the copy in place:
+
+   ```sh
+   rm -f $state/preview.sqlite-wal $state/preview.sqlite-shm &&
      mv $state/restored.sqlite $state/preview.sqlite
    ```
 
