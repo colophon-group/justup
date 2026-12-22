@@ -22,6 +22,9 @@ test('a free week or welcome month shows its end', () => {
   });
   assert.deepEqual(membershipView(session({ kind: 'free', fullAccess: true, legacy: true, until: '2027-01-05T12:00:00.000Z' }), 'de')?.box,
     { kind: 'status', eyebrow: 'Welcome month', line: 'Voller Zugang bis 5. Januar 2027.' });
+  // A subscription that waits for a payment is paid, not bought again.
+  const due = membershipView(session({ kind: 'free', fullAccess: true, until: '2026-12-17T12:00:00.000Z', paymentDue: true }), 'en');
+  assert.deepEqual([due?.plans, due?.action, due?.hint], [false, 'manage', null]);
 });
 
 test('Plus shows its renewal or access-until date and manages the plan in the billing portal', () => {
@@ -33,6 +36,12 @@ test('Plus shows its renewal or access-until date and manages the plan in the bi
   for (const kind of ['cancelled', 'past_due'])
     assert.deepEqual(plus(kind, '2027-01-10T12:00:00.000Z')?.box, { kind: 'status', eyebrow: 'Plus active', line: 'Access continues until 10 January 2027.' });
   assert.deepEqual(plus('paid', null)?.box, { kind: 'status', eyebrow: 'Plus active', line: null });
+});
+
+test('a failed renewal whose paid period is over leads to the billing portal, not to another purchase', () => {
+  assert.deepEqual(membershipView(session({ kind: 'past_due' }), 'en'), {
+    heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: 'Your last payment failed. Update your payment method to get full access back.' }, plans: false, action: 'manage', hint: null,
+  });
 });
 
 test('an account without full access buys Plus through Checkout, whatever ended', () => {

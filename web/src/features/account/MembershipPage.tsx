@@ -122,7 +122,10 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
       // The key's earlier operation is spent: its page expired, or a checkout for the other plan replaced it.
       if (started.status === 'failed') { requestKeys.current[slot] = crypto.randomUUID(); started = await request(); }
       const operation = await finished(started, signal);
-      if (operation.kind === kind && operation.status === 'ready' && operation.url) { window.location.assign(operation.url); return; }
+      if (operation.kind === kind && operation.status === 'ready' && operation.url) {
+        // A reader who comes back and presses again may have paid: a new key has the server look first.
+        requestKeys.current[slot] = crypto.randomUUID(); window.location.assign(operation.url); return;
+      }
       // A failed or expired operation is spent; the next press asks for a new one.
       if (operation.status === 'failed') requestKeys.current[slot] = crypto.randomUUID();
       // The reader has already paid in the checkout this one would replace.
@@ -185,7 +188,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
           aria-busy={busy === 'checkout' || busy === 'portal'}
           onClick={() => { if (view.action === 'sign-in') onSignIn(); else void openHosted(view.action === 'manage' ? 'portal' : 'checkout'); }}>
           {t(view.action === 'manage' ? 'Manage plan ↗' : 'Continue with Plus ↗')}</button> : null}
-        <p className="settings-hint">{t(view.hint)}</p>
+        {view.hint ? <p className="settings-hint">{t(view.hint)}</p> : null}
         <p id="membership-status" role="status" className={status ? undefined : 'sr-only'}>{notice(status)}</p>
       </div>
     </div>

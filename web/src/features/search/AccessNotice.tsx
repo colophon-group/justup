@@ -1,6 +1,7 @@
 // The access notice between the column labels and the feed: the gate over the newest matches without full
 // access, the free-period notice during a free week or welcome month, and nothing with Plus or access without an end.
-// While Plus is not on sale nothing here names a plan, and an account without full access gets one quiet line.
+// While Plus is not on sale nothing here names a plan, and an account without full access gets one quiet line, unless its
+// subscription waits for a payment.
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { accessDate, delayedAccessText } from "../account/accessState.ts";
 import { FACTS } from "../../../policies/content.ts";
@@ -27,7 +28,7 @@ export function AccessNotice({ access, hidden, plusOnSale, onSignIn }: Props) {
       </section>
     );
   }
-  if (access.kind === "member" && !plusOnSale) return (
+  if (access.kind === "member" && access.ended !== "payment_due" && !plusOnSale) return (
     <section id="access-notice" className="access-notice free-period-notice" aria-label={t("Your access")}>
       <p>{delayedAccessText(access.ended, locale)}</p>
     </section>
@@ -48,6 +49,7 @@ export function AccessNotice({ access, hidden, plusOnSale, onSignIn }: Props) {
         <p>{access.kind === "visitor" ? plusOnSale ? t("Sign in for a free week of full access. Older matches are available below.")
             : `${t("Sign in to see the newest matches.")} ${t("Older matches are available below.")}`
           : access.ended === "free_period" ? t("Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.")
+          : access.ended === "payment_due" ? t("Your last payment failed. Update your payment method to get full access back.")
           : access.ended === "paid" ? `${t("Paid access has ended.")} ${t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}`
           : t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}</p>
         {countStatus ? <p id="hidden-matches-status" className="small-print" role="status">{countStatus}</p> : null}
@@ -56,7 +58,7 @@ export function AccessNotice({ access, hidden, plusOnSale, onSignIn }: Props) {
         {access.kind === "visitor" ? <>
           <button type="button" className="button dark" onClick={onSignIn}>{t(plusOnSale ? "Start your free week ↗" : "Sign in ↗")}</button>
           {plusOnSale ? <span className="small-print">{t("No card required.")}</span> : null}
-        </> : <a className="button dark" href={pageHref("membership", locale)}>{t("See Plus plans ↗")}</a>}
+        </> : <a className="button dark" href={pageHref("membership", locale)}>{t(access.ended === "payment_due" ? "Manage plan ↗" : "See Plus plans ↗")}</a>}
       </div>
     </div>
   );

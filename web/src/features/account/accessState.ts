@@ -10,8 +10,11 @@ export type AccessState =
   | { kind: 'guest' }
   /** Free full access without an end. */
   | { kind: 'open-ended' }
-  | { kind: 'free-period'; legacy: boolean; until: string }
+  /** `paymentDue`: a subscription exists as well, and waits for a payment. */
+  | { kind: 'free-period'; legacy: boolean; until: string; paymentDue: boolean }
   | { kind: 'plus'; renews: boolean; until: string | null }
+  /** A renewal failed and the paid period is over: the subscription exists and waits for a payment. */
+  | { kind: 'payment-due' }
   | { kind: 'free-period-ended' }
   | { kind: 'paid-ended' }
   /** Any other account state (such as a payment being checked): only the server's description. */
@@ -23,7 +26,8 @@ export function accessState(session: Session | null): AccessState {
   const plan = accountPlan(access);
   if (plan === 'plus') return { kind: 'plus', renews: access.kind === 'paid', until };
   if (plan === 'open-ended') return { kind: 'open-ended' };
-  if ((plan === 'free-week' || plan === 'welcome-month') && until) return { kind: 'free-period', legacy: plan === 'welcome-month', until };
+  if ((plan === 'free-week' || plan === 'welcome-month') && until) return { kind: 'free-period', legacy: plan === 'welcome-month', until, paymentDue: access.paymentDue === true };
+  if (access.kind === 'past_due') return { kind: 'payment-due' };
   if (access.kind === 'expired' && access.ended === 'free_period') return { kind: 'free-period-ended' };
   if (access.kind === 'expired' && access.ended === 'paid') return { kind: 'paid-ended' };
   return { kind: 'other', description: access.description ?? null };
@@ -56,8 +60,11 @@ export function accessText(state: AccessState, plusOnSale: boolean, locale: Inte
   switch (state.kind) {
     case 'guest': return { heading: t('Signed out'), body: t(plusOnSale ? 'Your first week of full access is free. No card required.' : 'Sign in to see the newest matches.') };
     case 'open-ended': return { heading: null, body: t('You have full access.') };
-    case 'free-period': return { heading: t(state.legacy ? 'Welcome month' : 'Free week'), body: dated('Full access until {date}.', state.until) };
+    case 'free-period': return { heading: t(state.legacy ? 'Welcome month' : 'Free week'), body: [
+      dated('Full access until {date}.', state.until), state.paymentDue ? t('Your last payment failed. Update your payment method to keep full access after your free period.') : null,
+    ].filter(Boolean).join(' ') || null };
     case 'plus': return { heading: t('Justup Plus'), body: dated(state.renews ? 'Renews on {date}.' : 'Access continues until {date}.', state.until) };
+    case 'payment-due': return { heading: t('Justup Plus'), body: t('Your last payment failed. Update your payment method to get full access back.') };
     case 'free-period-ended': return !plusOnSale ? { heading: null, body: delayedAccessText('free_period', locale) } : { heading: t('Free period ended'), body: t('Your searches and followed companies stay saved. Subscribe to see the latest matches.') };
     case 'paid-ended': return { heading: null, body: plusOnSale ? t('Paid access has ended.') : delayedAccessText('paid', locale) };
     case 'other': return { heading: null, body: state.description ? translateNotice(locale, state.description) : null };

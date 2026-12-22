@@ -9,7 +9,7 @@ test('the plan badge follows the server access kind', () => {
   assert.equal(accountPlan(access('free', true, true)), 'welcome-month');
   assert.equal(accountPlan(access('free', true, false, null)), 'open-ended');
   assert.equal(accountPlan(access('expired', false, true)), 'free');
-  for (const kind of ['free', 'expired', 'pending', 'guest']) assert.equal(accountPlan(access(kind, false)), 'free');
+  for (const kind of ['free', 'expired', 'past_due', 'pending', 'guest']) assert.equal(accountPlan(access(kind, false)), 'free');
 });
 
 test('the account name is the readable local part of the address', () => {
@@ -26,7 +26,9 @@ test('initials are the first two characters of the account name', () => {
 
 test('a subscription is Plus in any billing state, or one whose payment failed or is being checked', () => {
   const holds = (kind: string, subscribed?: boolean, user = true) => hasSubscription({ user: user ? { id: 'a', email: 'a@example.test' } : null, access: { kind, fullAccess: false, legacy: false, billingEnabled: false, subscribed } } as never);
+  // `past_due` without access: the paid period is over and the payment is still open.
   for (const kind of ['paid', 'cancelled', 'past_due']) assert.equal(holds(kind), true, kind);
+  assert.equal(hasSubscription({ user: { id: 'a', email: 'a@example.test' }, access: { kind: 'free', fullAccess: true, legacy: false, billingEnabled: false, paymentDue: true } } as never), true);
   for (const kind of ['expired', 'pending', 'free']) { assert.equal(holds(kind, true), true, kind); assert.equal(holds(kind), false, kind); assert.equal(holds(kind, false), false, kind); }
   assert.equal(holds('guest', undefined, false), false); assert.equal(hasSubscription(null), false);
 });

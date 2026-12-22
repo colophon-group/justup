@@ -17,6 +17,7 @@ test('the four access states follow the server access fields', () => {
   assert.deepEqual(feedAccess(session(true, { kind: 'expired', ended: 'paid' })), { kind: 'member', ended: 'paid' });
   assert.deepEqual(feedAccess(session(true, { kind: 'expired' })), { kind: 'member', ended: null });
   assert.deepEqual(feedAccess(session(true, { kind: 'pending', ended: 'paid' })), { kind: 'member', ended: null });
+  assert.deepEqual(feedAccess(session(true, { kind: 'past_due' })), { kind: 'member', ended: 'payment_due' });
   const until = '2026-12-17T09:00:00.000Z';
   assert.deepEqual(feedAccess(session(true, { kind: 'free', fullAccess: true, until })), { kind: 'free-period', legacy: false, until });
   assert.deepEqual(feedAccess(session(true, { kind: 'free', fullAccess: true, legacy: true, until })), { kind: 'free-period', legacy: true, until });

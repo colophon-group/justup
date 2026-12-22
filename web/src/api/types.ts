@@ -39,6 +39,8 @@ export interface Session {
     billingEnabled: boolean;
     /** Null on a free account means that its access has no end. */
     until?: string | null;
+    /** True in a free period when a subscription exists too and waits for a payment. */
+    paymentDue?: boolean;
     /** On an `expired` account: the grant that ended last. */
     ended?: 'free_period' | 'paid';
     /** True while a subscription exists that deleting the account would end, paid or not. */

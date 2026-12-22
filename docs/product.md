@@ -79,18 +79,21 @@ searches, drafts and viewed postings into the account.
   the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
   plan); with a subscription, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
-  of the paid period. An account whose payment or deletion is being settled
-  (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
+  of the paid period. When a payment failed and no paid period runs (`past_due`, or `paymentDue` in a free
+  period), it says so and offers "Manage plan ↗", which then opens the unpaid invoice's own Stripe page, where
+  the reader pays with another card. An account whose payment or deletion is being
+  settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
   back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
   when the server records the payment. While no Stripe action can run there is no button and no message
   about it. While Plus is not on sale the page is for subscribers, without plans, and for a payment being
-  checked on return from Stripe; everyone else is taken to the search page with Settings open. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
+  checked on return from Stripe; everyone else is taken to the search page with Settings open. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗", or
+  "Manage plan ↗" when a renewal payment failed)
   and Settings link here.
 - **Settings** (the top bar's settings button) has three sections. Account: sign in, or the account's name and
   email address with Log out and Delete account, which is confirmed with a code sent by email. Your access: the plan the session carries, with a date only when the server
   sends one (signed out; free full access without an end; free week or welcome month with its end; Justup Plus with its renewal or end; free
   period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
-  server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus) to the membership
+  server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with a subscription) to the membership
   page; while Plus is not on sale only subscribers have the link. Language & display: interface language (browser preference or one of the
   five; on a language address such as `/de/` it shows that language), and Reduce motion. Links to the privacy notice and terms sit at its foot.
 

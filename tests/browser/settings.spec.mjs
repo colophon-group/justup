@@ -24,6 +24,7 @@ const offSale = {
   freePeriodEnded: { ...states.freePeriodEnded, heading: null, body: delayed },
   paidEnded: { ...states.paidEnded, body: `Paid access has ended. ${delayed}` },
   renewalFailed: { session: session({ access: { ...access.paidEnded, subscribed: true } }), heading: null, body: `Paid access has ended. ${delayed}`, subscriber: true },
+  paymentDue: { session: session({ access: { ...access.visitor, kind: 'past_due' } }), heading: 'Justup Plus', body: 'Your last payment failed. Update your payment method to get full access back.', subscriber: true },
   paymentChecked: { session: session({ access: { ...access.visitor, kind: 'pending', subscribed: true, description: 'Payment status is being checked.' } }), heading: null, body: 'Payment status is being checked.', subscriber: true },
 };
 // D38: the product never reads as unfinished or gated.

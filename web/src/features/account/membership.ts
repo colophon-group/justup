@@ -36,11 +36,11 @@ export interface MembershipView {
   /**
    * The page's button, only while the server can bill: "Continue with Plus ↗" (sign-in for visitors, Stripe
    * Checkout for accounts without a subscription) or, with one, "Manage plan ↗" (the Stripe billing portal). Accounts
-   * the server cannot sell to yet (`limited`: not verified; `pending`: payment or deletion being settled) get
+   * the server cannot sell to now (`pending`: payment or deletion being settled) get
    * no button.
    */
   action: 'sign-in' | 'checkout' | 'manage' | null;
-  hint: MessageKey;
+  hint: MessageKey | null;
 }
 
 /** Accounts whose checkout the server refuses: payment or deletion is being settled. */
@@ -53,12 +53,6 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
   const subscriber = hasSubscription(session);
   if (!session.plusOnSale && !subscriber) return null;
   const freeHint: MessageKey = 'No automatic charge at the end of your free period.';
-  // The payment failed or is being checked: the subscription can be managed, and a second one is not offered.
-  if (subscriber && state.kind !== 'plus') return {
-    heading: 'Your Plus edition.',
-    box: { kind: 'status', eyebrow: state.kind === 'free-period' ? state.legacy ? 'Welcome month' : 'Free week active' : 'Your access', line: accessText(state, false, locale).body },
-    plans: false, action: billing ? 'manage' : null, hint: 'Cancelling renewal keeps access open through your paid period.',
-  };
   switch (state.kind) {
     case 'guest':
       return { heading: 'Keep your edition coming.', box: { kind: 'free-week' }, plans: true, action: billing ? 'sign-in' : null, hint: freeHint };
@@ -67,13 +61,23 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line },
         plans: false, action: billing ? 'manage' : null, hint: 'Cancelling renewal keeps access open through your paid period.',
       };
+    case 'payment-due':
+      return {
+        heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line },
+        plans: false, action: billing ? 'manage' : null, hint: null,
+      };
     case 'free-period':
       return {
         heading: 'Keep your edition coming.',
         box: { kind: 'status', eyebrow: state.legacy ? 'Welcome month' : 'Free week active', line },
-        plans: true, action: billing ? 'checkout' : null, hint: freeHint,
+        plans: !subscriber, action: !billing ? null : subscriber ? 'manage' : 'checkout', hint: subscriber ? null : freeHint,
       };
     default:
+      // The renewal failed or the payment is being checked: the subscription is managed, and a second one not offered.
+      if (subscriber) return {
+        heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Your access', line: accessText(state, false, locale).body },
+        plans: false, action: billing ? 'manage' : null, hint: null,
+      };
       return {
         heading: 'Keep your edition coming.',
         box: null,

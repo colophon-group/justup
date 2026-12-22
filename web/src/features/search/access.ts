@@ -8,8 +8,8 @@ export type FeedAccess =
   | { kind: 'full' }
   | { kind: 'free-period'; legacy: boolean; until: string }
   | { kind: 'visitor' }
-  /** `ended` is set only for an expired account: the grant that ended last. */
-  | { kind: 'member'; ended: 'free_period' | 'paid' | null };
+  /** `ended` names the grant that ended last, or `payment_due` when a failed renewal ended it. */
+  | { kind: 'member'; ended: 'free_period' | 'paid' | 'payment_due' | null };
 
 export function feedAccess(session: Session | null): FeedAccess {
   const access = session?.access;
@@ -20,6 +20,7 @@ export function feedAccess(session: Session | null): FeedAccess {
       : { kind: 'full' };
   }
   if (!session?.user) return { kind: 'visitor' };
+  if (access?.kind === 'past_due') return { kind: 'member', ended: 'payment_due' };
   return { kind: 'member', ended: access?.kind === 'expired' ? access.ended ?? null : null };
 }
 

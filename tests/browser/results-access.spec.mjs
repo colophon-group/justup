@@ -190,6 +190,13 @@ for (const width of [1411, 390]) {
       await capture(page, `${width}-delayed-off-sale`);
     });
 
+    test('while Plus is not on sale a subscriber with a failed payment still gets to the plan', async ({ page }) => {
+      states.paymentDue = { session: session({ access: { ...access.visitor, kind: 'past_due' } }), prefix: '' };
+      await open(page, 'paymentDue', { plusOnSale: false });
+      await expect(page.locator('#access-notice')).toContainText('Your last payment failed. Update your payment method to get full access back.');
+      await expect(page.getByRole('link', { name: 'Manage plan ↗', exact: true })).toHaveAttribute('href', '/#membership');
+    });
+
     test('while Plus is not on sale a free week keeps its date without a link, and access without an end has no notice', async ({ page }) => {
       await open(page, 'freeWeek', { plusOnSale: false });
       await expect(page.locator('#access-notice p')).toHaveText('You have full access until 17 December 2026. After that, you see matches 48 hours after we first find them.');

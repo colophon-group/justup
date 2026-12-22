@@ -6,18 +6,19 @@ import type { Session } from '../api/types.ts';
 export type AccountPlan = 'plus' | 'free-week' | 'welcome-month' | 'open-ended' | 'free';
 
 /**
- * Paid access in any billing state is Plus. Free full access is open-ended without an end date; with one it is the
+ * Paid access in any billing state is Plus while it lasts. Free full access is open-ended without an end date; with one it is the
  * free week or, for legacy accounts, the welcome month. Everything else is the free plan.
  */
 export function accountPlan(access: Session['access']): AccountPlan {
-  if (access.kind === 'paid' || access.kind === 'cancelled' || access.kind === 'past_due') return 'plus';
+  if (access.kind === 'paid' || access.kind === 'cancelled' || (access.kind === 'past_due' && access.fullAccess)) return 'plus';
   if (access.kind === 'free' && access.fullAccess) return !access.until ? 'open-ended' : access.legacy ? 'welcome-month' : 'free-week';
   return 'free';
 }
 
-/** Plus in any billing state, or a subscription that exists while its payment failed or is being checked. */
+/** Plus, or a subscription that exists while its payment failed or is being checked. */
 export function hasSubscription(session: Session | null): boolean {
-  return !!session?.user && (accountPlan(session.access) === 'plus' || session.access.subscribed === true);
+  return !!session?.user && (accountPlan(session.access) === 'plus' || session.access.kind === 'past_due'
+    || session.access.paymentDue === true || session.access.subscribed === true);
 }
 
 /** The name shown for an account: the part of its address before the @, with separators as spaces. */
