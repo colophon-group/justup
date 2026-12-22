@@ -11,7 +11,9 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
   const scopeKey = `${key}:${active}:${enabled}`; currentScope.current = scopeKey;
   const callbacks = useRef({ receive, defer, flush, unavailable }); callbacks.current = { receive, defer, flush, unavailable };
   const resume = useRef({ key: '', id: null as string | null, recent: new Set<string>(), failures: 0, blocked: false, retry: 0 });
-  const [retry, setRetry] = useState(0), [status, setStatus] = useState<'connecting' | 'live' | 'paused'>('paused');
+  const [retry, setRetry] = useState(0), [status, setStatus] = useState<'connecting' | 'live' | 'paused' | 'full'>('paused');
+  // Every place for a stream is taken. The page is then an ordinary list, and the retries behind it say nothing.
+  const setUnlessFull = (next: 'connecting' | 'paused') => setStatus(value => value === 'full' ? value : next);
   useEffect(() => {
     if (resume.current.key !== key) resume.current = { key, id: null, recent: new Set(), failures: 0, blocked: false, retry };
     const state = resume.current;
@@ -36,7 +38,8 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
     const stop = () => { pending = false; connection?.abort(); connection = null; clearTimeout(timer); timer = undefined; };
     const connect = () => {
       if (!allowed() || connection || timer) return;
-      const request = new AbortController(); connection = request; setStatus('connecting');
+      const request = new AbortController(); connection = request; setUnlessFull('connecting');
+      let full = false;
       void client.streamResults(scope, searchId, revision, locale, resume.current.id, request.signal, frame => {
         if (request.signal.aborted || connection !== request || !allowed()) return;
         if (frame.event === 'snapshot') {
@@ -53,7 +56,8 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
         } else throw new Error('Unknown live event');
       }).catch(error => {
         if (!disposed && connection === request && currentScope.current === scopeKey) {
-          setStatus('paused');
+          full = error instanceof ApiError && error.status === 429;
+          setStatus(full ? 'full' : 'paused');
           if (error instanceof ApiError && [401, 403, 404, 409].includes(error.status)) {
             state.blocked = true; callbacks.current.unavailable(error.status === 401 ? 'authority_lost' : [404, 409].includes(error.status) ? 'search_changed' : 'dependency_unavailable');
           }
@@ -62,14 +66,15 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
         if (connection !== request) return;
         connection = null;
         if (!allowed()) return;
-        if (++state.failures > 8) { state.blocked = true; setStatus('paused'); return; }
-        timer = setTimeout(() => { timer = undefined; connect(); }, Math.min(state.failures, 8) * 1000);
+        // Places become free again, so a full service is asked once a minute from then on.
+        if (++state.failures > 8 && !full) { state.blocked = true; setUnlessFull('paused'); return; }
+        timer = setTimeout(() => { timer = undefined; connect(); }, state.failures > 8 ? 60_000 : state.failures * 1000);
       });
     };
     const update = () => {
       if (!canPublish()) { gesture = false; callbacks.current.defer(); }
       if (canPublish() && !gesture && settling === undefined) callbacks.current.flush();
-      if (allowed()) connect(); else { stop(); if (!disposed) setStatus('paused'); }
+      if (allowed()) connect(); else { stop(); if (!disposed) setUnlessFull('paused'); }
     };
     const interruptedGesture = () => { gesture = false; settle(); };
     const suspended = client.onSessionSuspended(update), resumed = client.onSessionResumed(update);
