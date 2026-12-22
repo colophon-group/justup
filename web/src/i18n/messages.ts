@@ -1796,6 +1796,18 @@ export const messages = {
     "Quale azienda intendevi?",
     "¿A qué empresa te refieres?"
   ],
+  "Company research has reached today’s limit. Try again after 00:00 UTC.": [
+    "Die Firmenrecherche hat ihr Tageslimit erreicht. Versuche es nach 00:00 UTC erneut.",
+    "La recherche d’entreprises a atteint sa limite du jour. Réessayez après 00 h 00 UTC.",
+    "La ricerca delle aziende ha raggiunto il limite di oggi. Riprova dopo le 00:00 UTC.",
+    "La búsqueda de empresas ha alcanzado el límite de hoy. Vuelve a intentarlo después de las 00:00 UTC."
+  ],
+  "Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.": [
+    "Die Firmenrecherche hat das Limit von Justup für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut; jeden Tag um 00:00 UTC wird wieder Spielraum frei.",
+    "La recherche d’entreprises a atteint la limite de Justup pour les 32 derniers jours. Réessayez dans quelques jours ; de la marge se libère chaque jour à 00 h 00 UTC.",
+    "La ricerca delle aziende ha raggiunto il limite di Justup per gli ultimi 32 giorni. Riprova tra qualche giorno: ogni giorno alle 00:00 UTC si libera nuovo margine.",
+    "La búsqueda de empresas ha alcanzado el límite de Justup para los últimos 32 días. Vuelve a intentarlo en unos días; cada día a las 00:00 UTC se libera margen."
+  ],
   "We couldn’t confidently identify this company. Try its website or full name.": [
     "Wir konnten diese Firma nicht eindeutig identifizieren. Versuche es mit ihrer Website oder dem vollständigen Namen.",
     "Nous n’avons pas pu identifier cette entreprise avec certitude. Essayez son site ou son nom complet.",

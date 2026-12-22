@@ -28,7 +28,7 @@ lease. Its 90-second task bound contains matching's 60-second work deadline.
 Matching performs decision writes and the final task completion with live lease
 checks; `committed:true` means the runner must not complete the task again.
 
-The API process must not receive a JEV key or provider broker access. Compose its
+The API process must not receive a JEV key or any other provider credential. Compose its
 instance with `readOnlyProvider:true` and a `runnerClassifier` callback returning
 the `classifierVersion` of a trusted fresh same-build heartbeat whose
 `aiMatching` capability is true, otherwise null. Only this queue/read role uses
@@ -239,7 +239,7 @@ claim zero retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/
 
 ## Verification and remaining release work
 
-Run Node.js 24.22.2:
+Run Node.js 24.24.0:
 
 ```sh
 node --test server/spend-ledger.test.mjs server/jev.test.mjs server/matching.test.mjs
