@@ -8,7 +8,7 @@ import { type ApiClient, errorText, isAbortError } from '../../api/client';
 import type { Session } from '../../api/types';
 import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog';
-import { accountInitials, accountName, accountPlan, type AccountPlan } from '../../shared/account.ts';
+import { accountInitials, accountName, accountPlan, type AccountPlan, hasSubscription } from '../../shared/account.ts';
 import { DeleteAccountDialog } from './DeleteAccountDialog.tsx';
 import { SignInDialog } from './SignInDialog.tsx';
 import { useLatestAction } from './useLatestAction.ts';
@@ -16,18 +16,21 @@ import type { MessageKey } from '../../i18n/messages.ts';
 import { accessState, accessText } from './accessState.ts';
 import { pageHref } from '../../app/useRoute.ts';
 
-const planBadge = { plus: 'PLUS', 'free-week': 'FREE WEEK', 'welcome-month': 'WELCOME MONTH', free: 'FREE' } as const satisfies Record<AccountPlan, MessageKey>;
+const planBadge = { plus: 'PLUS', 'free-week': 'FREE WEEK', 'welcome-month': 'WELCOME MONTH', 'open-ended': null, free: 'FREE' } as const satisfies Record<AccountPlan, MessageKey | null>;
 
-/** The top bar's settings button: the word "Settings" for visitors, initials and plan badge when signed in. */
+/** The top bar's settings button: the word "Settings" for visitors, initials and plan badge (see `planBadge`) when signed in. */
 export function AccountButton({ session, onOpen }: { session: Session | null; onOpen: () => void }) {
   const { t, locale } = useInterfaceLocale();
+  const plan = session?.user ? accountPlan(session.access) : null;
+  // While Plus is not on sale only its own badge shows: "FREE" would suggest that something else costs money.
+  const badge = plan && (session?.plusOnSale || plan === 'plus') ? planBadge[plan] : null;
   return <button className="account" id="account-open" aria-label={t("Settings")} aria-haspopup="dialog" onClick={onOpen}>
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
       <circle cx="12" cy="12" r="3" />
       <path d="m9 3-.8 2.5-2.4 1L3.5 6 2 8.6l1.7 1.9v3L2 15.4 3.5 18l2.3-.5 2.4 1L9 21h6l.8-2.5 2.4-1 2.3.5 1.5-2.6-1.7-1.9v-3L22 8.6 20.5 6l-2.3.5-2.4-1L15 3Z" />
     </svg>
     {session?.user
-      ? <><span className="account-initials">{accountInitials(session.user.email, locale)}</span><span className="account-plan">{t(planBadge[accountPlan(session.access)])}</span></>
+      ? <><span className="account-initials">{accountInitials(session.user.email, locale)}</span>{badge ? <span className="account-plan">{t(badge)}</span> : null}</>
       : <span className="account-label">{t("Settings")}</span>}
   </button>;
 }
@@ -52,7 +55,7 @@ export interface AccountControlsProps {
 }
 export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
   const { t, notice, override, explicitRequestLocale, locale, browserLanguages } = useInterfaceLocale();
-  const state = accessState(session), access = accessText(state, locale);
+  const state = accessState(session), plusOnSale = session?.plusOnSale === true, subscriber = hasSubscription(session), access = accessText(state, plusOnSale, locale);
   const browserLocale = resolveInterfaceLocale({ browserLanguages });
   const suspended = useDialogSuspended();
   const confirm = useConfirmation();
@@ -100,7 +103,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
               <span className="eyebrow" id="settings-access-title">{t("Your access")}</span>
               {access.heading ? <h2 id="access-plan">{access.heading}</h2> : null}
               {access.body ? <p id="account-access">{access.body}</p> : null}
-              <a className="button dark" id="access-plans" href={pageHref('membership', locale)} onClick={() => onDialogChange(null)}>{t(state.kind === 'plus' || state.kind === 'payment-due' ? 'Manage plan ↗' : 'Explore Plus ↗')}</a>
+              {plusOnSale || subscriber ? <a className="button dark" id="access-plans" href={pageHref('membership', locale)} onClick={() => onDialogChange(null)}>{t(subscriber ? 'Manage plan ↗' : 'Explore Plus ↗')}</a> : null}
             </section>
           </div>
           <div>

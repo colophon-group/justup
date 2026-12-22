@@ -4,12 +4,12 @@ import assert from 'node:assert/strict';
 import { decodeSession } from '../api/decode.ts';
 import type { Session } from '../api/types.ts';
 import { sameReader } from '../api/sessionOwner.ts';
-import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, sessionBarrier, sessionDeadlineRemaining } from './sessionCoherence.ts';
+import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, sessionBarrier, sessionDeadlineRemaining, sessionOfferChanged } from './sessionCoherence.ts';
 
 const AT = Date.parse('2026-11-01T12:00:00Z');
 const iso = (offset: number) => new Date(AT + offset).toISOString();
 const wire = () => ({ user: { id: 'one', email: 'reader@example.test' }, csrfToken: 'test-csrf', serverTime: iso(0), expiresAt: iso(60_000),
-  access: { kind: 'paid', fullAccess: true, billingEnabled: false, until: iso(30_000) }, capabilities: {},
+  access: { kind: 'paid', fullAccess: true, billingEnabled: false, until: iso(30_000) }, plusOnSale: true, capabilities: {},
   authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: null, pendingCode: null, codesResumeAt: null },
   policies: { locale: 'en', reviewedLocale: null, fallback: false, reviewed: false, version: null, privacyUrl: null, usageUrl: null } });
 
@@ -19,6 +19,14 @@ test('nearest deadline follows server time and includes the complete request ela
   assert.equal(expiredSessionSnapshot(session, 10_000, 40_000), true);
   assert.equal(expiredSessionSnapshot(session, 10_000, 39_999), false);
   assert.equal(nextSessionDeadline(session, 10_000, 50_000), 0);
+});
+
+test('a session read beside the page counts as changed only by its owner, access or offer', () => {
+  const shown = decodeSession(wire());
+  assert.equal(sessionOfferChanged(shown, decodeSession({ ...wire(), serverTime: iso(9000), expiresAt: iso(90_000), csrfToken: 'rotated' })), false);
+  assert.equal(sessionOfferChanged(shown, decodeSession({ ...wire(), plusOnSale: false })), true);
+  assert.equal(sessionOfferChanged(shown, decodeSession({ ...wire(), access: { ...wire().access, until: iso(60_000) } })), true);
+  assert.equal(sessionOfferChanged(shown, decodeSession({ ...wire(), user: { id: 'two', email: 'other@example.test' } })), true);
 });
 
 test('a capped early wake leaves the real long-lived deadline unconsumed', () => {

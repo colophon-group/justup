@@ -108,7 +108,7 @@ for (const width of [1411, 390]) {
       await expect(followedFilter).toBeFocused();
 
       await filters.getByRole('button', { name: /^Requested/ }).click();
-      await expect(row(page, 'meridian').locator('.status-note')).toHaveText(['Plus priority', 'Requested 6 Dec']);
+      await expect(row(page, 'meridian').locator('.status-note')).toHaveText(['Priority request', 'Requested 6 Dec']);
       await expect(row(page, 'meridian').locator('.company-priority')).toHaveCount(0);
       await expect(page.locator('#company-scroll-status')).toContainText('All your requested companies.');
       await expect(page.locator('#company-tail')).not.toContainText('Send us a lead');
@@ -241,6 +241,23 @@ for (const width of [1411, 390]) {
       await expect(page.locator('.follow-company')).toHaveCount(0);
     });
 
+    test('while Plus is not on sale only readers who can request priority are offered it', async ({ page }) => {
+      let reading = { ...reader({ access: access.freePeriodEnded }), plusOnSale: false };
+      await readerApi(page, { 'GET /session': () => reading });
+      const prioritize = row(page, 'meridian').getByRole('button', { name: 'Request higher priority for Meridian' });
+      await page.goto('/companies');
+      await expect(row(page, 'meridian').locator('.follow-company')).toBeVisible();
+      await expect(prioritize).toHaveCount(0);
+      reading = { ...reader({ access: access.openEnded }), plusOnSale: false };
+      await page.goto('about:blank'); await page.goto('/companies');
+      await expect(prioritize).toBeVisible();
+      reading = session({ user: null, serverTime: now, capabilities, plusOnSale: false });
+      await page.goto('about:blank'); await page.goto('/companies');
+      await prioritize.click();
+      await expect(page.locator('#sign-in-reason')).toHaveText('Sign in to request priority for this company.');
+      await expect(page.locator('#sign-in-free-week')).toHaveCount(0);
+    });
+
     test('signed out, every view and Follow are offered as in the mockup', async ({ page }) => {
       const calls = await readerApi(page, { 'GET /session': session({ user: null, serverTime: now, capabilities }) });
       await page.goto('/companies');
@@ -253,6 +270,7 @@ for (const width of [1411, 390]) {
       await page.keyboard.press('Escape');
       await row(page, 'meridian').getByRole('button', { name: 'Request higher priority for Meridian' }).click();
       await expect(page.locator('#sign-in-reason')).toHaveText('Sign in to request priority for this company.');
+      await expect(page.locator('#sign-in-free-week')).toHaveText('Your first week of full access is free. No card required.');
       await page.keyboard.press('Escape');
       // Sign-in from Settings carries the default reason, not the last action's.
       await page.locator('#account-open').click();
@@ -309,7 +327,7 @@ for (const fullAccess of [true, false]) {
     await lookUp(page);
     await page.getByRole('button', { name: 'Yes, request priority ↗' }).click();
     if (fullAccess) {
-      await expect(page.locator('#request-content')).toContainText('Plus priority · Your request gets priority.');
+      await expect(page.locator('#request-content')).toContainText('Priority request · Your request gets priority.');
       // The company may have jobs already, so nothing is said about when they will appear.
       await expect(page.locator('#request-content')).not.toContainText(/Next, we’ll start|Jobs will appear/u);
     }
@@ -427,6 +445,21 @@ for (const [reason, text] of [['research_limit_day', 'Company research has reach
     await expect(page.getByRole('heading', { name: 'No confirmed match.' })).toBeFocused();
   });
 }
+
+test('while Plus is not on sale the request page names no Plus and leads to coverage without full access', async ({ page }) => {
+  await readerApi(page, {
+    'GET /session': { ...reader({ access: access.freePeriodEnded }), plusOnSale: false },
+    'POST /company-requests': listedCandidate({ state: 'in_progress', updatedAt: now }),
+    'DELETE /company-requests/request-1': {},
+  });
+  await page.goto('/#request');
+  await expect(page.locator('#request-query')).toBeVisible();
+  await expect(page.locator('body')).not.toContainText(/Plus/);
+  await lookUp(page);
+  await expect(page.getByRole('button', { name: 'Yes, request priority ↗' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'See company coverage ↗' }).click();
+  await expect(page).toHaveURL(/\/companies\/library$/u);
+});
 
 const requestList = page => page.getByRole('region', { name: 'Your company requests' });
 const beingAdded = { ...accepted('newcomer', 'standard'), candidate: { ...company, id: 'newcomer', name: 'Newcomer', coverage: { state: 'being_added' } }, setup: undefined };

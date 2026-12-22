@@ -1,7 +1,10 @@
 // The access notice between the column labels and the feed: the gate over the newest matches without full
-// access, the free-period notice during a free week or welcome month, and nothing with Plus.
+// access, the free-period notice during a free week or welcome month, and nothing with Plus or access without an end.
+// While Plus is not on sale nothing here names a plan, and an account without full access gets one quiet line, unless its
+// subscription waits for a payment.
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
-import { accessDate } from "../account/accessState.ts";
+import { accessDate, delayedAccessText } from "../account/accessState.ts";
+import { FACTS } from "../../../policies/content.ts";
 import { pageHref } from "../../app/useRoute.ts";
 import type { HiddenMatches } from "../../api/types.ts";
 import { ghostRows, type FeedAccess } from "./access.ts";
@@ -9,9 +12,10 @@ import { ghostRows, type FeedAccess } from "./access.ts";
 interface Props {
   access: FeedAccess;
   hidden: HiddenMatches;
+  plusOnSale: boolean;
   onSignIn: () => void;
 }
-export function AccessNotice({ access, hidden, onSignIn }: Props) {
+export function AccessNotice({ access, hidden, plusOnSale, onSignIn }: Props) {
   const { t, locale } = useInterfaceLocale();
   if (access.kind === "full") return null;
   if (access.kind === "free-period") {
@@ -19,11 +23,16 @@ export function AccessNotice({ access, hidden, onSignIn }: Props) {
     return (
       <section id="access-notice" className="access-notice free-period-notice" aria-label={t(access.legacy ? "Your welcome month" : "Your free week")}>
         <span className="eyebrow">{t(access.legacy ? "Your welcome month" : "Your free week")}</span>
-        <p>{t("Full access until {date}.", { date: until })}</p>
-        <a className="text-link" href={pageHref("membership", locale)}>{t("Explore Plus ↗")}</a>
+        <p>{t("You have full access until {date}. After that, you see matches {hours} hours after we first find them.", { date: until, hours: FACTS.visitorDelayHours })}</p>
+        {plusOnSale ? <a className="text-link" href={pageHref("membership", locale)}>{t("Explore Plus ↗")}</a> : null}
       </section>
     );
   }
+  if (access.kind === "member" && access.ended !== "payment_due" && !plusOnSale) return (
+    <section id="access-notice" className="access-notice free-period-notice" aria-label={t("Your access")}>
+      <p>{delayedAccessText(access.ended, locale)}</p>
+    </section>
+  );
   const count = hidden.count ?? 0;
   const heading = count > 0
     ? t(hidden.status === "exact" ? count === 1 ? "{count} recent match hidden" : "{count} recent matches hidden"
@@ -37,7 +46,8 @@ export function AccessNotice({ access, hidden, onSignIn }: Props) {
       <div className="access-copy">
         <span className="eyebrow">{t("Latest matches")}</span>
         <div role="status"><h2 id="hidden-matches-title">{heading}</h2></div>
-        <p>{access.kind === "visitor" ? t("Sign in for a free week of full access. Older matches are available below.")
+        <p>{access.kind === "visitor" ? plusOnSale ? t("Sign in for a free week of full access. Older matches are available below.")
+            : `${t("Sign in to see the newest matches.")} ${t("Older matches are available below.")}`
           : access.ended === "free_period" ? t("Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.")
           : access.ended === "payment_due" ? t("Your last payment failed. Update your payment method to get full access back.")
           : access.ended === "paid" ? `${t("Paid access has ended.")} ${t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}`
@@ -46,8 +56,8 @@ export function AccessNotice({ access, hidden, onSignIn }: Props) {
       </div>
       <div className="access-actions">
         {access.kind === "visitor" ? <>
-          <button type="button" className="button dark" onClick={onSignIn}>{t("Start your free week ↗")}</button>
-          <span className="small-print">{t("No card required.")}</span>
+          <button type="button" className="button dark" onClick={onSignIn}>{t(plusOnSale ? "Start your free week ↗" : "Sign in ↗")}</button>
+          {plusOnSale ? <span className="small-print">{t("No card required.")}</span> : null}
         </> : <a className="button dark" href={pageHref("membership", locale)}>{t(access.ended === "payment_due" ? "Manage plan ↗" : "See Plus plans ↗")}</a>}
       </div>
     </div>
