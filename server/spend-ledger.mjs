@@ -55,6 +55,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     id TEXT PRIMARY KEY, provider TEXT NOT NULL, day INTEGER NOT NULL, workload TEXT NOT NULL,
     scope TEXT, scope_key TEXT, amount_nano INTEGER NOT NULL, created_at INTEGER NOT NULL,
     pooled INTEGER NOT NULL DEFAULT 0 CHECK(pooled IN (0,1))) STRICT;
+    CREATE INDEX IF NOT EXISTS justup_model_spend_reservations_owner ON justup_model_spend_reservations(scope_key) WHERE scope_key IS NOT NULL;
     CREATE TABLE IF NOT EXISTS justup_model_spend_halts (
     provider TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;`);
   // Reservations made before the visitor pool existed charged no pool.
@@ -151,10 +152,11 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
       return { overrun };
     });
   }
-  // Stops a provider until an operator clears it; the first reason is kept.
-  function halt(provider, reason) {
+  // Stops a provider until an operator clears it.
+  // The first reason stays, except when `replace` says that the new one asks for more.
+  function halt(provider, reason, { replace = false } = {}) {
     if (typeof provider !== 'string' || typeof reason !== 'string' || !/^[a-z_]{1,40}$/u.test(reason)) throw new SpendError('invalid_request');
-    db.prepare('INSERT OR IGNORE INTO justup_model_spend_halts VALUES(?,?,?)').run(provider, reason, now());
+    db.prepare(`INSERT OR ${replace ? 'REPLACE' : 'IGNORE'} INTO justup_model_spend_halts VALUES(?,?,?)`).run(provider, reason, now());
   }
   // Clears a halt whose reason the operator names. Without a match it only reports, with what the ledger holds.
   function clearHalt(provider, reason) {
@@ -166,9 +168,12 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
         todayNanodollars: spent(provider, 'app', '', today), monthNanodollars: spent(provider, 'app', '', monthStart(today)) };
     });
   }
+  // What an operator has to look at. A reason is a code, never an amount or an owner.
+  const halts = () => db.prepare('SELECT provider,reason,created_at FROM justup_model_spend_halts ORDER BY provider').all()
+    .map((row) => ({ provider: row.provider, reason: row.reason, since: new Date(row.created_at).toISOString() }));
   // Runs inside the caller's deletion transaction. App rows have no identity and stay.
   function deleteOwner(ownerId) {
-    db.prepare(`DELETE FROM justup_model_spend WHERE scope IN ('visitor','account') AND scope_key=?`).run(ownerId);
+    db.prepare(`DELETE FROM justup_model_spend WHERE scope<>'app' AND scope IN ('visitor','account') AND scope_key=?`).run(ownerId);
     // The pooled flag stays, so a settling visitor reservation still updates the anonymous pool row.
     db.prepare('UPDATE justup_model_spend_reservations SET scope_key=NULL WHERE scope_key=?').run(ownerId);
   }
@@ -177,5 +182,5 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     db.prepare('DELETE FROM justup_model_spend WHERE day<?').run(oldest);
     db.prepare('DELETE FROM justup_model_spend_reservations WHERE day<?').run(oldest);
   }
-  return { status, check, reserve, settle, halt, clearHalt, deleteOwner, cleanup };
+  return { status, check, reserve, settle, halt, halts, clearHalt, deleteOwner, cleanup };
 }

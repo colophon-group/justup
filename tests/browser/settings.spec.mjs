@@ -1,5 +1,6 @@
 // The Settings dialog in each access state and the sign-in dialog's frame, at desktop and phone widths.
 import { expect, test } from '@playwright/test';
+import { requestSignInCode } from './sign-in.mjs';
 import { mockApi, session, access, capture } from './api-fixture.mjs';
 
 const now = new Date('2026-12-10T12:00:00.000Z');
@@ -11,7 +12,7 @@ const states = {
   plus: { session: session({ access: access.plus }), heading: 'Justup Plus', body: 'Renews on 10 January 2027.' },
   plusCancelled: { session: session({ access: { ...access.plus, kind: 'cancelled' } }), heading: 'Justup Plus', body: 'Access continues until 10 January 2027.' },
   freePeriodEnded: { session: session({ access: access.freePeriodEnded }), heading: 'Free period ended', body: 'Your searches and followed companies stay saved. Subscribe to see the latest matches.' },
-  paidEnded: { session: session({ access: access.paidEnded }), heading: null, body: 'Paid access has ended.' },
+  paidEnded: { session: session({ access: access.paidEnded }), heading: 'Paid access ended', body: 'Your searches and followed companies stay saved. Subscribe to see the latest matches.' },
 };
 // D38: the product never reads as unfinished or gated.
 const unfinished = /payments are not enabled|preview|beta|coming soon|not open yet|invite|invitation/i;
@@ -36,8 +37,7 @@ for (const width of [1411, 390]) {
         await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Settings.');
         await expect(dialog.locator('.settings-intro')).toHaveText('Make this edition yours.');
         await expect(dialog.locator('.settings-section > .eyebrow')).toHaveText(['Account', 'Your access', 'Language & display']);
-        if (state.heading) await expect(dialog.locator('#access-plan')).toHaveText(state.heading);
-        else await expect(dialog.locator('#access-plan')).toHaveCount(0);
+        await expect(dialog.locator('#access-plan')).toHaveText(state.heading);
         await expect(dialog.locator('#account-access')).toHaveText(state.body);
         const plans = dialog.locator('#access-plans');
         await expect(plans).toHaveText(name.startsWith('plus') ? 'Manage plan ↗' : 'Explore Plus ↗');
@@ -85,7 +85,7 @@ for (const width of [1411, 390]) {
       await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     });
 
-    test('sign-in keeps the existing fields inside the edition frame', async ({ page }) => {
+    test('sign-in takes an email address, then a code, inside the edition frame', async ({ page }) => {
       const dialog = await openSettings(page, visitor);
       await dialog.getByRole('button', { name: 'Sign in ↗', exact: true }).click();
       const signIn = page.locator('#sign-in-dialog');
@@ -93,15 +93,21 @@ for (const width of [1411, 390]) {
       await expect(signIn.locator('.dialog-heading .eyebrow')).toHaveText('Your Justup edition');
       await expect(signIn.getByRole('heading', { level: 2 })).toHaveText('Your edition awaits.');
       await expect(signIn.locator('#sign-in-reason')).toHaveText('Sign in for your first free week, saved searches and followed companies.');
-      await expect(signIn.getByLabel('Username')).toBeVisible();
-      await expect(signIn.getByLabel('Password')).toBeVisible();
+      await expect(signIn.getByLabel('Email address')).toBeFocused();
       await expect(signIn.getByRole('button', { name: 'Continue ↗', exact: true })).toBeVisible();
-      await expect(signIn.locator('#auth-invite-field')).toBeHidden();
-      await expect(signIn.locator('#registration-age-notice')).toBeHidden();
+      await expect(signIn.locator('#registration-age-notice')).toContainText('at least 18 and legally able');
       const box = await signIn.boundingBox();
       if (width === 1411) expect(box.width).toBe(470);
       else expect(box.width).toBe(352);
       await capture(page, `${width === 390 ? 'm390' : 'desktop'}-signin`);
+      await requestSignInCode(page);
+      await expect(signIn.getByRole('heading', { level: 2 })).toHaveText('Check your email.');
+      await expect(signIn.locator('#sign-in-sent')).toHaveText('We sent a sign-in code to tester@example.test.');
+      await expect(signIn).toContainText('The email comes from Justup. The code expires in 10 minutes.');
+      await expect(signIn.getByLabel('Sign-in code')).toBeFocused();
+      await expect(signIn.getByRole('button', { name: 'Sign in ↗', exact: true })).toBeVisible();
+      expect((await signIn.boundingBox()).width).toBe(box.width);
+      await capture(page, `${width === 390 ? 'm390' : 'desktop'}-signin-code`);
     });
   });
 }

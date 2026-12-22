@@ -49,23 +49,14 @@ export const messages = {
   "Connecting live results…": ["Live-Ergebnisse werden verbunden…", "Connexion aux résultats en direct…", "Connessione ai risultati in tempo reale…", "Conectando los resultados en directo…"],
   "Live results connected.": ["Live-Ergebnisse verbunden.", "Résultats en direct connectés.", "Risultati in tempo reale connessi.", "Resultados en directo conectados."],
   "Live results paused. Check again to reconnect.": ["Live-Ergebnisse pausiert. Prüfe erneut, um die Verbindung herzustellen.", "Résultats en direct en pause. Vérifiez à nouveau pour vous reconnecter.", "Risultati in tempo reale in pausa. Controlla di nuovo per riconnetterti.", "Resultados en directo en pausa. Comprueba de nuevo para reconectar."],
+  "{count} more matching position added.": ["{count} weitere passende Stelle hinzugefügt.", "{count} autre offre correspondante ajoutée.", "{count} altra posizione corrispondente aggiunta.", "Se añadió {count} oferta coincidente más."],
+  "{count} more matching positions added.": ["{count} weitere passende Stellen hinzugefügt.", "{count} autres offres correspondantes ajoutées.", "Altre {count} posizioni corrispondenti aggiunte.", "Se añadieron {count} ofertas coincidentes más."],
   "{count} new matching position added.": ["{count} neue passende Stelle hinzugefügt.", "{count} nouvelle offre correspondante ajoutée.", "{count} nuova posizione corrispondente aggiunta.", "Se añadió {count} nueva oferta coincidente."],
   "{count} new matching positions added.": ["{count} neue passende Stellen hinzugefügt.", "{count} nouvelles offres correspondantes ajoutées.", "{count} nuove posizioni corrispondenti aggiunte.", "Se añadieron {count} nuevas ofertas coincidentes."],
   "{count} new ↑": ["{count} neu ↑", "Nouveautés : {count} ↑", "Novità: {count} ↑", "Novedades: {count} ↑"],
-  "{current} newly observed listing, compared with {previous} the previous week": [
-    "{current} neu erfasste Stellenanzeige, gegenüber {previous} in der Vorwoche",
-    "{current} nouvelle offre repérée, contre {previous} la semaine précédente",
-    "{current} nuovo annuncio rilevato, rispetto a {previous} la settimana precedente",
-    "{current} nueva oferta detectada, frente a {previous} la semana anterior"
-  ],
-  "{current} newly observed listings, compared with {previous} the previous week": [
-    "{current} neu erfasste Stellenanzeigen, gegenüber {previous} in der Vorwoche",
-    "{current} nouvelles offres repérées, contre {previous} la semaine précédente",
-    "{current} nuovi annunci rilevati, rispetto a {previous} la settimana precedente",
-    "{current} nuevas ofertas detectadas, frente a {previous} la semana anterior"
-  ],
   "Last checked": ["Zuletzt geprüft", "Dernière vérification", "Ultima verifica", "Última comprobación"],
   "A listing can report more than one workplace mode.": ["Eine Anzeige kann mehrere Arbeitsmodelle nennen.", "Une offre peut indiquer plusieurs modes de travail.", "Un annuncio può indicare più modalità di lavoro.", "Una oferta puede indicar varias modalidades de trabajo."],
+  "{stated} specified · {unknown} not specified": ["{stated} mit Angabe · {unknown} ohne Angabe", "{stated} renseignées · {unknown} non renseignées", "{stated} con indicazione · {unknown} senza indicazione", "{stated} con datos · {unknown} sin datos"],
   "{labelled} labelled · {unknown} unlabelled": ["{labelled} zugeordnet · {unknown} ohne Zuordnung", "{labelled} catégorisées · {unknown} sans catégorie", "{labelled} con categoria · {unknown} senza categoria", "{labelled} con categoría · {unknown} sin categoría"],
   "Your visitor search session expired. Reconnect to start a new search.": ["Deine Besuchersitzung ist abgelaufen. Verbinde dich erneut, um eine neue Suche zu starten.", "Votre session de recherche visiteur a expiré. Reconnectez-vous pour lancer une nouvelle recherche.", "La sessione di ricerca visitatore è scaduta. Riconnettiti per iniziare una nuova ricerca.", "Tu sesión de búsqueda de visitante ha caducado. Vuelve a conectarte para iniciar una nueva búsqueda."],
   "Your earlier check was interrupted. Submit this text when you want to try again.": ["Deine vorige Prüfung wurde unterbrochen. Sende diesen Text, wenn du es erneut versuchen möchtest.", "La vérification précédente a été interrompue. Envoyez ce texte quand vous souhaitez réessayer.", "La verifica precedente è stata interrotta. Invia questo testo quando vuoi riprovare.", "La comprobación anterior se interrumpió. Envía este texto cuando quieras volver a intentarlo."],
@@ -108,19 +99,13 @@ export const messages = {
   "Reconnect before changing saved searches.": ["Verbinde dich erneut, bevor du gespeicherte Suchen änderst.", "Reconnectez-vous avant de modifier les recherches enregistrées.", "Riconnettiti prima di modificare le ricerche salvate.", "Vuelve a conectarte antes de modificar las búsquedas guardadas."],
   "Search storage is unavailable. Reconnect before signing in to keep this draft.": ["Der Suchspeicher ist nicht verfügbar. Verbinde dich vor der Anmeldung erneut, um diesen Entwurf zu behalten.", "Le stockage des recherches est indisponible. Reconnectez-vous avant de vous connecter au compte pour conserver ce brouillon.", "L’archivio delle ricerche non è disponibile. Riconnettiti prima di accedere per conservare questa bozza.", "El almacenamiento de búsquedas no está disponible. Vuelve a conectarte antes de iniciar sesión para conservar este borrador."],
   "Company updates": ["Unternehmensmeldungen", "Actualités des entreprises", "Aggiornamenti dalle aziende", "Noticias de empresas"],
-  "Newly observed listings: {previous} previous week, {current} current week": ["Neu erfasste Stellenanzeigen: {previous} in der Vorwoche, {current} in der aktuellen Woche", "Nouvelles offres repérées : {previous} la semaine précédente, {current} cette semaine", "Nuovi annunci rilevati: {previous} la settimana precedente, {current} questa settimana", "Nuevas ofertas detectadas: {previous} la semana anterior, {current} esta semana"],
-  "Newly observed listings changed {change}; {previous} previous week, {current} current week": ["Änderung neu erfasster Stellenanzeigen: {change}; {previous} in der Vorwoche, {current} in der aktuellen Woche", "Évolution des nouvelles offres repérées : {change} ; {previous} la semaine précédente, {current} cette semaine", "Variazione dei nuovi annunci rilevati: {change}; {previous} la settimana precedente, {current} questa settimana", "Cambio en las nuevas ofertas detectadas: {change}; {previous} la semana anterior, {current} esta semana"],
+  "Newly observed listings, {period}: {current}; week before: {previous}": ["Neu erfasste Stellenanzeigen, {period}: {current}; Vorwoche: {previous}", "Nouvelles offres repérées, {period} : {current} ; semaine précédente : {previous}", "Nuovi annunci rilevati, {period}: {current}; settimana precedente: {previous}", "Nuevas ofertas detectadas, {period}: {current}; semana anterior: {previous}"],
+  "Newly observed listings changed {change}, {period}: {current}; week before: {previous}": ["Änderung neu erfasster Stellenanzeigen: {change}, {period}: {current}; Vorwoche: {previous}", "Évolution des nouvelles offres repérées : {change}, {period} : {current} ; semaine précédente : {previous}", "Variazione dei nuovi annunci rilevati: {change}, {period}: {current}; settimana precedente: {previous}", "Cambio en las nuevas ofertas detectadas: {change}, {period}: {current}; semana anterior: {previous}"],
   "This is unavailable right now. Try again later.": [
     "Das ist gerade nicht verfügbar. Versuche es später erneut.",
     "Cette fonction est momentanément indisponible. Réessayez plus tard.",
     "Questa funzione non è al momento disponibile. Riprova più tardi.",
     "Esta función no está disponible ahora. Vuelve a intentarlo más tarde."
-  ],
-  "Verify your account to activate the free period.": [
-    "Bestätige dein Konto, um den kostenlosen Zeitraum zu aktivieren.",
-    "Vérifiez votre compte pour activer la période gratuite.",
-    "Verifica il tuo account per attivare il periodo gratuito.",
-    "Verifica tu cuenta para activar el periodo gratuito."
   ],
   "The free period is unavailable.": [
     "Der kostenlose Zeitraum ist nicht verfügbar.",
@@ -223,30 +208,6 @@ export const messages = {
     "Richiesta non valida.",
     "Solicitud no válida."
   ],
-  "Invalid username, password or invite code.": [
-    "Ungültiger Benutzername, Passwort oder Einladungscode.",
-    "Nom d’utilisateur, mot de passe ou code d’invitation incorrect.",
-    "Nome utente, password o codice d’invito non valido.",
-    "Usuario, contraseña o código de invitación incorrecto."
-  ],
-  "Registration is closed.": [
-    "Die Registrierung ist geschlossen.",
-    "Les inscriptions sont fermées.",
-    "Le registrazioni sono chiuse.",
-    "El registro está cerrado."
-  ],
-  "The account limit has been reached.": [
-    "Die Kontogrenze ist erreicht.",
-    "La limite de comptes a été atteinte.",
-    "Il limite di account è stato raggiunto.",
-    "Se ha alcanzado el límite de cuentas."
-  ],
-  "That username is unavailable.": [
-    "Dieser Benutzername ist nicht verfügbar.",
-    "Ce nom d’utilisateur n’est pas disponible.",
-    "Questo nome utente non è disponibile.",
-    "Ese nombre de usuario no está disponible."
-  ],
   "Sign in to continue.": [
     "Melde dich an, um fortzufahren.",
     "Connectez-vous pour continuer.",
@@ -258,12 +219,6 @@ export const messages = {
     "La connexion est momentanément indisponible. Réessayez plus tard.",
     "L’accesso non è disponibile al momento. Riprova più tardi.",
     "No se puede iniciar sesión ahora. Vuelve a intentarlo más tarde."
-  ],
-  "Account access is temporarily unavailable.": [
-    "Der Kontozugriff ist vorübergehend nicht verfügbar.",
-    "L’accès au compte est temporairement indisponible.",
-    "L’accesso all’account è temporaneamente non disponibile.",
-    "El acceso a la cuenta no está disponible temporalmente."
   ],
   "This request is not allowed.": [
     "Diese Anfrage ist nicht erlaubt.",
@@ -313,8 +268,8 @@ export const messages = {
     "Questa chiave di richiesta è già stata utilizzata.",
     "Esta clave de solicitud ya se ha utilizado."
   ],
-  "This feed changed. Reload it and try again.": [
-    "Diese Ergebnisliste hat sich geändert. Lade sie neu und versuche es erneut.",
+  "This list changed. Reload it and try again.": [
+    "Diese Liste hat sich geändert. Lade sie neu und versuche es erneut.",
     "Cette liste a changé. Rechargez-la et réessayez.",
     "Questo elenco è cambiato. Ricaricalo e riprova.",
     "Esta lista ha cambiado. Recárgala e inténtalo de nuevo."
@@ -415,17 +370,71 @@ export const messages = {
     "L’accesso a pagamento è terminato.",
     "El acceso de pago ha terminado."
   ],
+  "Payments are temporarily unavailable. Please try again later.": [
+    "Zahlungen sind vorübergehend nicht möglich. Bitte versuche es später erneut.",
+    "Les paiements sont momentanément indisponibles. Veuillez réessayer plus tard.",
+    "I pagamenti sono temporaneamente non disponibili. Riprova più tardi.",
+    "Los pagos no están disponibles temporalmente. Inténtalo de nuevo más tarde."
+  ],
+  "Your last request is still being processed. Please try again in a moment.": [
+    "Deine letzte Anfrage wird noch bearbeitet. Bitte versuche es gleich noch einmal.",
+    "Votre dernière demande est encore en cours de traitement. Veuillez réessayer dans un instant.",
+    "La tua ultima richiesta è ancora in elaborazione. Riprova tra un momento.",
+    "Tu última solicitud aún se está procesando. Inténtalo de nuevo en un momento."
+  ],
+  "Your plan has changed. Reload the page and try again.": [
+    "Dein Abo hat sich geändert. Lade die Seite neu und versuche es noch einmal.",
+    "Votre abonnement a changé. Rechargez la page et réessayez.",
+    "Il tuo abbonamento è cambiato. Ricarica la pagina e riprova.",
+    "Tu plan ha cambiado. Recarga la página e inténtalo de nuevo."
+  ],
+  "Your account is being deleted.": [
+    "Dein Konto wird gelöscht.",
+    "Votre compte est en cours de suppression.",
+    "Il tuo account è in fase di eliminazione.",
+    "Tu cuenta se está eliminando."
+  ],
+  "Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.": [
+    "Dein Konto wird gelöscht. Das wird von selbst abgeschlossen, sobald feststeht, dass dir nichts mehr berechnet wird.",
+    "Votre compte est en cours de suppression. La suppression se termine d’elle-même dès qu’il est certain que vous ne serez plus débité.",
+    "Il tuo account è in fase di eliminazione. L’operazione si conclude da sola non appena è certo che non ti verrà addebitato altro.",
+    "Tu cuenta se está eliminando. El proceso termina solo en cuanto sea seguro que no se te volverá a cobrar."
+  ],
+  "Your last payment failed. Update your payment method to get full access back.": [
+    "Deine letzte Zahlung ist fehlgeschlagen. Aktualisiere deine Zahlungsmethode, um wieder vollen Zugang zu haben.",
+    "Votre dernier paiement a échoué. Mettez à jour votre moyen de paiement pour retrouver l’accès complet.",
+    "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per riavere l’accesso completo.",
+    "Tu último pago ha fallado. Actualiza tu método de pago para recuperar el acceso completo."
+  ],
+  "Your last payment failed. Update your payment method to keep full access after your free period.": [
+    "Deine letzte Zahlung ist fehlgeschlagen. Aktualisiere deine Zahlungsmethode, um auch nach deinem kostenlosen Zeitraum vollen Zugang zu haben.",
+    "Votre dernier paiement a échoué. Mettez à jour votre moyen de paiement pour garder l’accès complet après votre période gratuite.",
+    "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per mantenere l’accesso completo dopo il periodo gratuito.",
+    "Tu último pago ha fallado. Actualiza tu método de pago para mantener el acceso completo después de tu periodo gratuito."
+  ],
+  "Your subscription could not be stopped yet. Your account has not been deleted.": [
+    "Dein Abo konnte noch nicht beendet werden. Dein Konto wurde nicht gelöscht.",
+    "Votre abonnement n’a pas encore pu être résilié. Votre compte n’a pas été supprimé.",
+    "Non è stato ancora possibile chiudere il tuo abbonamento. Il tuo account non è stato eliminato.",
+    "Aún no se ha podido cancelar tu suscripción. Tu cuenta no se ha eliminado."
+  ],
+  "We need to check your subscription first. Your account has not been deleted.": [
+    "Wir müssen zuerst dein Abo prüfen. Dein Konto wurde nicht gelöscht.",
+    "Nous devons d’abord vérifier votre abonnement. Votre compte n’a pas été supprimé.",
+    "Dobbiamo prima verificare il tuo abbonamento. Il tuo account non è stato eliminato.",
+    "Primero tenemos que comprobar tu suscripción. Tu cuenta no se ha eliminado."
+  ],
+  "Your payment could not be confirmed yet. Please try again later.": [
+    "Deine Zahlung konnte noch nicht bestätigt werden. Bitte versuche es später erneut.",
+    "Votre paiement n’a pas encore pu être confirmé. Veuillez réessayer plus tard.",
+    "Non è stato ancora possibile confermare il tuo pagamento. Riprova più tardi.",
+    "Aún no se ha podido confirmar tu pago. Inténtalo de nuevo más tarde."
+  ],
   "Your free period is ready to start.": [
     "Dein kostenloser Zeitraum kann beginnen.",
     "Votre période gratuite est prête à commencer.",
     "Il tuo periodo gratuito è pronto per iniziare.",
     "Tu periodo gratuito está listo para empezar."
-  ],
-  "Verify your account to start your free period.": [
-    "Bestätige dein Konto, um deinen kostenlosen Zeitraum zu starten.",
-    "Vérifiez votre compte pour commencer votre période gratuite.",
-    "Verifica il tuo account per iniziare il periodo gratuito.",
-    "Verifica tu cuenta para empezar tu periodo gratuito."
   ],
 
 "Interface preferences are unavailable.": ["Spracheinstellungen sind nicht verfügbar.", "Les préférences de langue sont indisponibles.", "Le preferenze di lingua non sono disponibili.", "Las preferencias de idioma no están disponibles."],
@@ -452,12 +461,6 @@ export const messages = {
     "Vos modifications les plus récentes n’ont pas été appliquées.",
     "Le modifiche più recenti non sono state applicate.",
     "No se han aplicado tus cambios más recientes."
-  ],
-  "Saved searches unavailable.": [
-    "Gespeicherte Suchen nicht verfügbar.",
-    "Recherches enregistrées indisponibles.",
-    "Ricerche salvate non disponibili.",
-    "Búsquedas guardadas no disponibles."
   ],
   "The last accepted revision and its results are unchanged.": [
     "Die zuletzt bestätigte Version und ihre Ergebnisse sind unverändert.",
@@ -567,11 +570,17 @@ export const messages = {
     "La verifica non è riuscita. Riprova.",
     "La comprobación ha fallado. Inténtalo de nuevo."
   ],
-  "The check is still pending. Retry to resume the same task.": [
-    "Die Prüfung läuft noch. Versuche es erneut, um dieselbe Aufgabe fortzusetzen.",
-    "La vérification est en attente. Réessayez pour reprendre la même tâche.",
-    "La verifica è ancora in attesa. Riprova per riprendere la stessa attività.",
-    "La comprobación sigue pendiente. Inténtalo de nuevo para reanudar la misma tarea."
+  "This check is taking longer than usual. Check again to see whether it has finished.": [
+    "Diese Prüfung dauert länger als üblich. Prüfe erneut, ob sie fertig ist.",
+    "Cette vérification prend plus de temps que d’habitude. Vérifiez à nouveau si elle est terminée.",
+    "Questa verifica richiede più tempo del solito. Controlla di nuovo se è terminata.",
+    "Esta comprobación está tardando más de lo habitual. Comprueba de nuevo si ha terminado."
+  ],
+  "This check is taking longer than usual. Press Search to see whether it has finished.": [
+    "Diese Prüfung dauert länger als üblich. Drücke „Suchen“, um zu sehen, ob sie fertig ist.",
+    "Cette vérification prend plus de temps que d’habitude. Appuyez sur « Rechercher » pour voir si elle est terminée.",
+    "Questa verifica richiede più tempo del solito. Premi «Cerca» per vedere se è terminata.",
+    "Esta comprobación está tardando más de lo habitual. Pulsa «Buscar» para ver si ha terminado."
   ],
   "Try again after {seconds} seconds.": [
     "Versuche es nach {seconds} Sekunden erneut.",
@@ -610,12 +619,6 @@ export const messages = {
     "Quelques précisions.",
     "Qualche dettaglio in più.",
     "Un poco más de información."
-  ],
-  "A name. We’ll check the facts.": [
-    "Ein Name. Wir prüfen die Fakten.",
-    "Un nom. Nous vérifierons les faits.",
-    "Un nome. Verifichiamo i fatti.",
-    "Un nombre. Comprobaremos los datos."
   ],
   "A particular division or career page": [
     "Eine bestimmte Sparte oder Karriereseite",
@@ -695,12 +698,6 @@ export const messages = {
     "Controlla le nuove posizioni",
     "Comprobar nuevas ofertas"
   ],
-  "Checking the lead.": [
-    "Wir prüfen den Hinweis.",
-    "Vérification de la piste.",
-    "Verifica della segnalazione.",
-    "Comprobando la pista."
-  ],
   "Clear sources.": [
     "Klare Quellen.",
     "Des sources claires.",
@@ -725,18 +722,6 @@ export const messages = {
     "Aziende",
     "Empresas"
   ],
-  "Company catalogue ↗": [
-    "Unternehmenskatalog ↗",
-    "Catalogue des entreprises ↗",
-    "Catalogo delle aziende ↗",
-    "Catálogo de empresas ↗"
-  ],
-  "Company found · please confirm": [
-    "Unternehmen gefunden · bitte bestätigen",
-    "Entreprise trouvée · à confirmer",
-    "Azienda trovata · da confermare",
-    "Empresa encontrada · confirma"
-  ],
   "Company name or website": [
     "Unternehmensname oder Website",
     "Nom ou site de l’entreprise",
@@ -755,23 +740,11 @@ export const messages = {
     "Conferma che è quella giusta",
     "Confirma que es la correcta"
   ],
-  "Confirm your password": [
-    "Passwort bestätigen",
-    "Confirmez votre mot de passe",
-    "Conferma la password",
-    "Confirma tu contraseña"
-  ],
   "Continue ↗": [
     "Weiter ↗",
     "Continuer ↗",
     "Continua ↗",
     "Continuar ↗"
-  ],
-  "Create an account": [
-    "Konto erstellen",
-    "Créer un compte",
-    "Crea un account",
-    "Crear una cuenta"
   ],
   "Delete account": [
     "Konto löschen",
@@ -803,35 +776,17 @@ export const messages = {
     "Datore di lavoro / fonte",
     "Empresa / fuente"
   ],
-  "English interface": [
-    "Deutsche Oberfläche",
-    "Interface en français",
-    "Interfaccia in italiano",
-    "Interfaz en español"
-  ],
   "Find a company": [
     "Unternehmen finden",
     "Trouver une entreprise",
     "Trova un’azienda",
     "Buscar una empresa"
   ],
-  "Find company ↗": [
-    "Unternehmen finden ↗",
-    "Trouver l’entreprise ↗",
-    "Trova l’azienda ↗",
-    "Buscar empresa ↗"
-  ],
   "First seen": [
     "Zuerst gesehen",
     "Première détection",
     "Prima rilevazione",
     "Primera detección"
-  ],
-  "Following your lead…": [
-    "Wir gehen deinem Hinweis nach…",
-    "Nous suivons votre piste…",
-    "Seguiamo la tua segnalazione…",
-    "Siguiendo tu pista…"
   ],
   "Fresh jobs.": [
     "Frische Jobs.",
@@ -850,18 +805,6 @@ export const messages = {
     "Des postes récents.",
     "Offerte recenti.",
     "Empleos recientes."
-  ],
-  "Fresh work. Clear sources.": [
-    "Frische Jobs. Klare Quellen.",
-    "Des offres récentes. Des sources claires.",
-    "Offerte recenti. Fonti chiare.",
-    "Empleo reciente. Fuentes claras."
-  ],
-  "Give us a lead. You’ll confirm the company before we record your request.": [
-    "Gib uns einen Hinweis. Du bestätigst das Unternehmen, bevor wir deine Anfrage speichern.",
-    "Donnez-nous une piste. Vous confirmerez l’entreprise avant l’enregistrement de votre demande.",
-    "Lasciaci una segnalazione. Confermerai l’azienda prima che registriamo la richiesta.",
-    "Danos una pista. Confirmarás la empresa antes de que registremos tu solicitud."
   ],
   "Good coverage starts with being clear about it.": [
     "Gute Abdeckung beginnt mit Transparenz.",
@@ -893,24 +836,6 @@ export const messages = {
     "Copertura incompleta",
     "Cobertura incompleta"
   ],
-  "Historical hiring data is not available for this company.": [
-    "Für dieses Unternehmen liegen keine historischen Stellendaten vor.",
-    "Aucun historique des offres n’est disponible pour cette entreprise.",
-    "I dati storici sulle offerte di questa azienda non sono disponibili.",
-    "No hay datos históricos de ofertas para esta empresa."
-  ],
-  "Interface language: English.": [
-    "Sprache der Oberfläche: Deutsch.",
-    "Langue de l’interface : français.",
-    "Lingua dell’interfaccia: italiano.",
-    "Idioma de la interfaz: español."
-  ],
-  "Invitation code": [
-    "Einladungscode",
-    "Code d’invitation",
-    "Codice di invito",
-    "Código de invitación"
-  ],
   "Just in.": [
     "Gerade neu.",
     "Tout juste arrivé.",
@@ -941,23 +866,11 @@ export const messages = {
     "Ultimi 14 giorni",
     "Últimos 14 días"
   ],
-  "Last successful check": [
-    "Letzte erfolgreiche Prüfung",
-    "Dernière vérification réussie",
-    "Ultima verifica riuscita",
-    "Última comprobación correcta"
-  ],
   "Legal": [
     "Rechtliches",
     "Informations légales",
     "Informazioni legali",
     "Información legal"
-  ],
-  "Listing activity reported by the source data.": [
-    "In den Quelldaten erfasste Stellenaktivität.",
-    "Activité des offres indiquée par les données sources.",
-    "Attività delle offerte riportata dai dati di origine.",
-    "Actividad de ofertas registrada en los datos de origen."
   ],
   "Main navigation": [
     "Hauptnavigation",
@@ -1001,12 +914,6 @@ export const messages = {
     "Nessun posizionamento a pagamento.",
     "Sin posiciones de pago."
   ],
-  "No tracked career pages reported.": [
-    "Keine erfassten Karriereseiten gemeldet.",
-    "Aucune page carrières suivie n’est indiquée.",
-    "Nessuna pagina carriere monitorata indicata.",
-    "No se indican páginas de empleo seguidas."
-  ],
   "Not met:": [
     "Nicht erfüllt:",
     "Non satisfait :",
@@ -1018,18 +925,6 @@ export const messages = {
     "Ce n’est pas la bonne",
     "Non è questa azienda",
     "No es esta empresa"
-  ],
-  "On the record.": [
-    "Festgehalten.",
-    "C’est enregistré.",
-    "Agli atti.",
-    "Queda registrado."
-  ],
-  "One good lead at a time.": [
-    "Ein guter Hinweis nach dem anderen.",
-    "Une bonne piste à la fois.",
-    "Una buona segnalazione alla volta.",
-    "Una buena pista cada vez."
   ],
   "Open": [
     "Öffnen",
@@ -1048,12 +943,6 @@ export const messages = {
     "Page introuvable.",
     "Pagina non trovata.",
     "Página no encontrada."
-  ],
-  "Password": [
-    "Passwort",
-    "Mot de passe",
-    "Password",
-    "Contraseña"
   ],
   "Position": [
     "Stelle",
@@ -1109,12 +998,6 @@ export const messages = {
     "Proposer une entreprise +",
     "Proponi un’azienda +",
     "Solicitar una empresa +"
-  ],
-  "Request recorded": [
-    "Anfrage gespeichert",
-    "Demande enregistrée",
-    "Richiesta registrata",
-    "Solicitud registrada"
   ],
   "Request this company ↗": [
     "Dieses Unternehmen vorschlagen ↗",
@@ -1194,6 +1077,18 @@ export const messages = {
     "Le fonti.",
     "Las fuentes."
   ],
+  "Your subscription ends at once.": [
+    "Dein Abo endet sofort.",
+    "Votre abonnement prend fin immédiatement.",
+    "Il tuo abbonamento termina subito.",
+    "Tu suscripción termina de inmediato."
+  ],
+  "Your subscription ends at once. Paid access until {date} is lost.": [
+    "Dein Abo endet sofort. Der bezahlte Zugang bis {date} geht verloren.",
+    "Votre abonnement prend fin immédiatement. L’accès payé jusqu’au {date} est perdu.",
+    "Il tuo abbonamento termina subito. L’accesso pagato fino al {date} va perso.",
+    "Tu suscripción termina de inmediato. El acceso pagado hasta el {date} se pierde."
+  ],
   "This requests deletion of your account and saved data. Read the": [
     "Damit beantragst du die Löschung deines Kontos und deiner gespeicherten Daten. Lies die",
     "Cela demande la suppression de votre compte et de vos données enregistrées. Consultez la",
@@ -1228,18 +1123,6 @@ export const messages = {
   "FREE WEEK": ["KOSTENLOSE WOCHE", "SEMAINE GRATUITE", "SETTIMANA GRATUITA", "SEMANA GRATIS"],
   "WELCOME MONTH": ["WILLKOMMENSMONAT", "MOIS DE BIENVENUE", "MESE DI BENVENUTO", "MES DE BIENVENIDA"],
   "FREE": ["KOSTENLOS", "GRATUIT", "GRATIS", "GRATIS"],
-  "Username": [
-    "Benutzername",
-    "Nom d’utilisateur",
-    "Nome utente",
-    "Nombre de usuario"
-  ],
-  "View company ↗": [
-    "Unternehmen ansehen ↗",
-    "Voir l’entreprise ↗",
-    "Visualizza l’azienda ↗",
-    "Ver empresa ↗"
-  ],
   "WANTED": [
     "GESUCHT",
     "RECHERCHÉES",
@@ -1251,12 +1134,6 @@ export const messages = {
     "Site, secteur ou nom complet",
     "Sito, settore o nome completo",
     "Web, sector o nombre completo"
-  ],
-  "We’re looking for the right company. You’ll confirm the match before we record it.": [
-    "Wir suchen das richtige Unternehmen. Du bestätigst den Treffer, bevor wir ihn speichern.",
-    "Nous recherchons la bonne entreprise. Vous la confirmerez avant son enregistrement.",
-    "Cerchiamo l’azienda giusta. Confermerai la corrispondenza prima che venga registrata.",
-    "Buscamos la empresa correcta. Confirmarás la coincidencia antes de que la registremos."
   ],
   "What to include": [
     "Was soll erfasst werden?",
@@ -1402,8 +1279,13 @@ export const messages = {
     "Connessione all’edizione…",
     "Conectando con la edición…"
   ],
+  "You’re signed in. Your edition is ready.": ["Du bist angemeldet. Deine Ausgabe ist bereit.", "Vous êtes connecté. Votre édition est prête.", "Hai effettuato l’accesso. La tua edizione è pronta.", "Has iniciado sesión. Tu edición está lista."],
+  "You’re signed in. You’re following {company}.": ["Du bist angemeldet. Du folgst {company}.", "Vous êtes connecté. Vous suivez {company}.", "Hai effettuato l’accesso. Ora segui {company}.", "Has iniciado sesión. Sigues a {company}."],
+  "You’re signed in. Priority requested for {company}.": ["Du bist angemeldet. Priorität für {company} angefragt.", "Vous êtes connecté. Priorité demandée pour {company}.", "Hai effettuato l’accesso. Priorità richiesta per {company}.", "Has iniciado sesión. Prioridad solicitada para {company}."],
+  "You’re signed in. Your access does not include priority for companies.": ["Du bist angemeldet. Dein Zugang umfasst keine Priorität für Unternehmen.", "Vous êtes connecté. Votre accès ne comprend pas la priorité pour les entreprises.", "Hai effettuato l’accesso. Il tuo accesso non include la priorità per le aziende.", "Has iniciado sesión. Tu acceso no incluye la prioridad para empresas."],
   "You’re signed out.": ["Du bist abgemeldet.", "Vous êtes déconnecté.", "Hai chiuso la sessione.", "Has cerrado sesión."],
   "Your account has been deleted.": ["Dein Konto wurde gelöscht.", "Votre compte a été supprimé.", "Il tuo account è stato eliminato.", "Tu cuenta se ha eliminado."],
+  "Your session expired. Sign in again.": ["Deine Sitzung ist abgelaufen. Melde dich erneut an.", "Votre session a expiré. Reconnectez-vous.", "La sessione è scaduta. Accedi di nuovo.", "Tu sesión ha caducado. Vuelve a entrar."],
   "Your session expired. Reconnect before signing in again.": [
     "Deine Sitzung ist abgelaufen. Stelle die Verbindung wieder her, bevor du dich erneut anmeldest.",
     "Votre session a expiré. Reconnectez le service avant de vous reconnecter à votre compte.",
@@ -1494,17 +1376,11 @@ export const messages = {
     "Potrai poi avviare una nuova ricerca.",
     "Después puedes empezar otra búsqueda."
   ],
-  "Sign in to interpret and save your search. Your unsent text stays here.": [
-    "Melde dich an, um deine Suche auszuwerten und zu speichern. Dein ungesendeter Text bleibt hier.",
-    "Connectez-vous pour interpréter et enregistrer votre recherche. Votre texte non envoyé reste ici.",
-    "Accedi per interpretare e salvare la ricerca. Il testo non inviato resta qui.",
-    "Inicia sesión para interpretar y guardar tu búsqueda. El texto sin enviar se queda aquí."
-  ],
-  "Imported listings need verification.": [
-    "Importierte Stellen müssen überprüft werden.",
-    "Les offres importées doivent être vérifiées.",
-    "Le offerte importate richiedono verifica.",
-    "Las ofertas importadas necesitan verificación."
+  "Listings are out of date. Results return with the next update.": [
+    "Die Stellen sind nicht aktuell. Mit der nächsten Aktualisierung erscheinen wieder Ergebnisse.",
+    "Les offres ne sont pas à jour. Les résultats reviendront avec la prochaine mise à jour.",
+    "Le offerte non sono aggiornate. I risultati torneranno con il prossimo aggiornamento.",
+    "Las ofertas no están actualizadas. Los resultados volverán con la próxima actualización."
   ],
   "Requirement checks failed. These positions are not included.": [
     "Die Anforderungsprüfung ist fehlgeschlagen. Diese Stellen sind nicht enthalten.",
@@ -1523,18 +1399,6 @@ export const messages = {
     "Pour certains postes, les informations disponibles n’ont pas permis de confirmer une correspondance.",
     "Per alcune posizioni, le informazioni disponibili non erano sufficienti a confermare una corrispondenza.",
     "En algunas ofertas faltaba información para confirmar que cumplían los requisitos."
-  ],
-  "Search coverage is limited.": [
-    "Die Suche deckt nur einen Teil der Stellen ab.",
-    "La couverture de la recherche est limitée.",
-    "La copertura della ricerca è limitata.",
-    "La cobertura de la búsqueda es limitada."
-  ],
-  "No matches in the available listings.": [
-    "Keine Treffer unter den verfügbaren Stellen.",
-    "Aucun résultat parmi les offres disponibles.",
-    "Nessuna offerta tra gli annunci disponibili.",
-    "No hay coincidencias entre las ofertas disponibles."
   ],
   "There may be more matches.": [
     "Es könnte weitere Treffer geben.",
@@ -1791,12 +1655,6 @@ export const messages = {
     "Il catalogo delle aziende non è disponibile finché il servizio non si riconnette.",
     "El catálogo de empresas no está disponible hasta que se reconecte el servicio."
   ],
-  "No successful check reported.": [
-    "Keine erfolgreiche Prüfung gemeldet.",
-    "Aucune vérification réussie signalée.",
-    "Nessuna verifica riuscita segnalata.",
-    "No se ha registrado ninguna comprobación correcta."
-  ],
   "Sources:": [
     "Quellen:",
     "Sources :",
@@ -1827,29 +1685,23 @@ export const messages = {
     "La ricerca delle aziende ha raggiunto il limite di Justup per gli ultimi 32 giorni. Riprova tra qualche giorno: ogni giorno alle 00:00 UTC si libera nuovo margine.",
     "La búsqueda de empresas ha alcanzado el límite de Justup para los últimos 32 días. Vuelve a intentarlo en unos días; cada día a las 00:00 UTC se libera margen."
   ],
+  "We couldn’t confirm the company on this website. Check the address or try the company’s full name.": [
+    "Wir konnten das Unternehmen auf dieser Website nicht bestätigen. Prüfe die Adresse oder versuche es mit dem vollständigen Namen des Unternehmens.",
+    "Nous n’avons pas pu confirmer l’entreprise sur ce site. Vérifiez l’adresse ou essayez le nom complet de l’entreprise.",
+    "Non siamo riusciti a confermare l’azienda su questo sito. Controlla l’indirizzo o prova con il nome completo dell’azienda.",
+    "No pudimos confirmar la empresa en esta web. Comprueba la dirección o prueba con el nombre completo de la empresa."
+  ],
   "We couldn’t confidently identify this company. Try its website or full name.": [
     "Wir konnten dieses Unternehmen nicht eindeutig identifizieren. Versuche es mit seiner Website oder dem vollständigen Namen.",
     "Nous n’avons pas pu identifier cette entreprise avec certitude. Essayez son site ou son nom complet.",
     "Non siamo riusciti a identificare l’azienda con certezza. Prova il sito o il nome completo.",
     "No pudimos identificar esta empresa con seguridad. Prueba con su web o nombre completo."
   ],
-  "Your company request is recorded. Career-page collection is not confirmed.": [
-    "Deine Unternehmensanfrage ist erfasst. Die Erfassung der Karriereseite ist nicht bestätigt.",
-    "Votre demande est enregistrée. La collecte de la page carrière n’est pas confirmée.",
-    "La tua richiesta è registrata. La raccolta della pagina carriere non è confermata.",
-    "Tu solicitud está registrada. La recopilación de la página de empleo no está confirmada."
-  ],
-  "Imported snapshot": [
-    "Importierter Datenstand",
-    "Instantané importé",
-    "Istantanea importata",
-    "Instantánea importada"
-  ],
   "Identity requested · collection not confirmed": [
     "Identität angefragt · Erfassung nicht bestätigt",
     "Identité demandée · collecte non confirmée",
-    "Identità richiesta · raccolta non confermata",
-    "Identidad solicitada · recopilación no confirmada"
+    "In fase di aggiunta",
+    "En proceso de alta"
   ],
   "Monitoring": [
     "Wird überwacht",
@@ -1858,7 +1710,17 @@ export const messages = {
     "En seguimiento"
   ],
   "Your company requests": ["Deine Unternehmensanfragen", "Vos demandes d’entreprise", "Le tue richieste di aziende", "Tus solicitudes de empresas"],
+  "Delete request": ["Anfrage löschen", "Supprimer la demande", "Elimina la richiesta", "Eliminar solicitud"],
+  "Delete request: {company}": ["Anfrage löschen: {company}", "Supprimer la demande : {company}", "Elimina la richiesta: {company}", "Eliminar solicitud: {company}"],
+  "Delete this request?": ["Diese Anfrage löschen?", "Supprimer cette demande ?", "Eliminare questa richiesta?", "¿Eliminar esta solicitud?"],
+  "Keep request": ["Anfrage behalten", "Conserver la demande", "Mantieni la richiesta", "Mantener solicitud"],
+  "Your request has been deleted.": ["Deine Anfrage wurde gelöscht.", "Votre demande a été supprimée.", "La tua richiesta è stata eliminata.", "Tu solicitud se ha eliminado."],
+  "Your request for {company} will be deleted. The company stays in the catalogue. If you follow it, you still will.": ["Deine Anfrage zu {company} wird gelöscht. Das Unternehmen bleibt im Katalog. Wenn du ihm folgst, bleibt das so.", "Votre demande concernant {company} sera supprimée. L’entreprise reste dans le catalogue. Si vous la suivez, vous continuerez à la suivre.", "La tua richiesta per {company} verrà eliminata. L’azienda resta nel catalogo. Se la segui, continuerai a seguirla.", "Se eliminará tu solicitud de {company}. La empresa permanece en el catálogo. Si la sigues, eso no cambia."],
+  "This request for {company} will be deleted. Your other request for it stays.": ["Diese Anfrage zu {company} wird gelöscht. Deine andere Anfrage dazu bleibt.", "Cette demande concernant {company} sera supprimée. Votre autre demande est conservée.", "Questa richiesta per {company} verrà eliminata. L’altra tua richiesta resta.", "Se eliminará esta solicitud de {company}. Tu otra solicitud se mantiene."],
+  "This request for {company} will be deleted. Your other requests for it stay.": ["Diese Anfrage zu {company} wird gelöscht. Deine anderen Anfragen dazu bleiben.", "Cette demande concernant {company} sera supprimée. Vos autres demandes sont conservées.", "Questa richiesta per {company} verrà eliminata. Le altre tue richieste restano.", "Se eliminará esta solicitud de {company}. Tus otras solicitudes se mantienen."],
+  "Your request for {company} will be deleted. We’re still adding the company, so you’ll no longer see or follow it.": ["Deine Anfrage zu {company} wird gelöscht. Wir nehmen das Unternehmen noch auf, daher siehst du es danach nicht mehr und folgst ihm nicht mehr.", "Votre demande concernant {company} sera supprimée. Nous sommes encore en train d’ajouter l’entreprise : vous ne la verrez plus et ne la suivrez plus.", "La tua richiesta per {company} verrà eliminata. Stiamo ancora aggiungendo l’azienda, quindi non la vedrai e non la seguirai più.", "Se eliminará tu solicitud de {company}. Todavía estamos añadiendo la empresa, así que ya no la verás ni la seguirás."],
   "Refresh company requests": ["Unternehmensanfragen aktualisieren", "Actualiser les demandes d’entreprise", "Aggiorna le richieste di aziende", "Actualizar solicitudes de empresas"],
+  "Listings updated {time}": ["Stellenanzeigen aktualisiert: {time}", "Offres mises à jour : {time}", "Annunci aggiornati: {time}", "Ofertas actualizadas: {time}"],
   "In the company catalogue": ["Im Unternehmenskatalog", "Dans le catalogue des entreprises", "Nel catalogo delle aziende", "En el catálogo de empresas"],
   "Monitoring confirmed": ["Überwachung bestätigt", "Suivi confirmé", "Monitoraggio confermato", "Seguimiento confirmado"],
   "Monitoring setup pending": ["Einrichtung der Überwachung ausstehend", "Configuration du suivi en attente", "Configurazione del monitoraggio in attesa", "Configuración del seguimiento pendiente"],
@@ -1988,6 +1850,18 @@ export const messages = {
     "Temporaneo",
     "Temporal"
   ],
+  "Full or part time": [
+    "Voll- oder Teilzeit",
+    "Temps plein ou partiel",
+    "Tempo pieno o parziale",
+    "Jornada completa o parcial"
+  ],
+  "Volunteer": [
+    "Ehrenamt",
+    "Bénévolat",
+    "Volontariato",
+    "Voluntariado"
+  ],
   "No sponsored listings.": [
     "Keine gesponserten Stellen.",
     "Aucune annonce sponsorisée.",
@@ -2070,6 +1944,15 @@ export const messages = {
   "countries in job listings": ["Ländern in Stellenanzeigen", "pays dans les offres", "paesi negli annunci", "países en las ofertas"],
   "THE ROLE MIX": ["DIE BERUFSFELDER", "LES MÉTIERS", "I RUOLI", "LOS PERFILES"],
   "Where the demand is.": ["Wo gefragt wird.", "Où se trouve la demande.", "Dove c’è domanda.", "Dónde está la demanda."],
+  "Software Engineering": ["Softwareentwicklung", "Génie logiciel", "Ingegneria del software", "Ingeniería de software"],
+  "Data & AI": ["Daten & KI", "Données et IA", "Dati e IA", "Datos e IA"],
+  "Infrastructure & Security": ["Infrastruktur & Sicherheit", "Infrastructure et sécurité", "Infrastruttura e sicurezza", "Infraestructura y seguridad"],
+  "Product & Design": ["Produkt & Design", "Produit et design", "Prodotto e design", "Producto y diseño"],
+  "Management & Consulting": ["Management & Beratung", "Management et conseil", "Management e consulenza", "Gestión y consultoría"],
+  "Sales & Customer": ["Vertrieb & Kunden", "Ventes et clients", "Vendite e clienti", "Ventas y clientes"],
+  "Corporate Functions": ["Unternehmensfunktionen", "Fonctions d’entreprise", "Funzioni aziendali", "Funciones corporativas"],
+  "Operations & Facilities": ["Betrieb & Einrichtungen", "Opérations et installations", "Operazioni e strutture", "Operaciones e instalaciones"],
+  "Healthcare": ["Gesundheitswesen", "Santé", "Sanità", "Sanidad"],
   "EXPERIENCE MIX": ["ERFAHRUNGSSTUFEN", "NIVEAUX D’EXPÉRIENCE", "LIVELLI DI ESPERIENZA", "NIVELES DE EXPERIENCIA"],
   "REPORTED SALARIES": ["VERÖFFENTLICHTE GEHÄLTER", "SALAIRES ANNONCÉS", "STIPENDI DICHIARATI", "SALARIOS DECLARADOS"],
   "Annual pay ranges": ["Jährliche Gehaltsspannen", "Fourchettes salariales annuelles", "Fasce retributive annue", "Rangos salariales anuales"],
@@ -2103,10 +1986,37 @@ export const messages = {
   "{count} company": ["{count} Unternehmen", "{count} entreprise", "{count} azienda", "{count} empresa"],
   "{count} companies": ["{count} Unternehmen", "{count} entreprises", "{count} aziende", "{count} empresas"],
   "Company career pages": ["Karriereseiten der Unternehmen", "Sites carrière des entreprises", "Pagine carriere delle aziende", "Páginas de empleo de empresas"],
+  "Already in our catalogue": ["Bereits in unserem Katalog", "Déjà dans notre catalogue", "Già nel nostro catalogo", "Ya está en el catálogo"],
+  "Company found": ["Unternehmen gefunden", "Entreprise trouvée", "Azienda trovata", "Empresa encontrada"],
+  "Find company": ["Unternehmen finden", "Trouver l’entreprise", "Trova l’azienda", "Buscar empresa"],
+  "Finding the company…": ["Unternehmen wird gesucht…", "Recherche de l’entreprise…", "Ricerca dell’azienda…", "Buscando la empresa…"],
+  "Its company profile is ready. Next, we’ll start checking its career page for jobs.": ["Das Unternehmensprofil ist bereit. Als Nächstes prüfen wir die Karriereseite auf Stellen.", "Son profil est prêt. Nous allons ensuite rechercher des offres sur sa page carrière.", "Il suo profilo è pronto. Ora inizieremo a controllare le offerte sulla sua pagina carriere.", "Su perfil está listo. A continuación empezaremos a monitorizar su página de empleo en busca de ofertas."],
+  "Jobs will appear once we start checking the company’s career page.": ["Stellen erscheinen, sobald wir die Karriereseite des Unternehmens prüfen.", "Les offres apparaîtront dès que nous vérifierons la page carrière de l’entreprise.", "Le offerte appariranno quando inizieremo a controllare la pagina carriere dell’azienda.", "Las ofertas aparecerán cuando empecemos a monitorizar la página de empleo de la empresa."],
+  "Enter the company’s official website, with https://. Links to application portals don’t work here.": ["Gib die offizielle Website des Unternehmens mit https:// ein. Links zu Bewerbungsportalen funktionieren hier nicht.", "Indiquez le site officiel de l’entreprise, avec https://. Les liens vers des portails de candidature ne fonctionnent pas ici.", "Inserisci il sito ufficiale dell’azienda, con https://. I link a portali di candidatura non bastano.", "Escribe la web oficial de la empresa, con https://. No sirven los enlaces a portales de candidaturas."],
+  "These links lead to different websites. Which one is the company’s official website?": ["Diese Links führen zu verschiedenen Websites. Welche ist die offizielle Website des Unternehmens?", "Ces liens mènent à des sites différents. Lequel est le site officiel de l’entreprise ?", "Questi link portano a siti diversi. Qual è il sito ufficiale dell’azienda?", "Estos enlaces llevan a webs distintas. ¿Cuál es la web oficial de la empresa?"],
+  "Company research is temporarily unavailable.": ["Die Unternehmenssuche ist vorübergehend nicht verfügbar.", "La recherche d’entreprises est momentanément indisponible.", "La ricerca di aziende non è al momento disponibile.", "La búsqueda de empresas no está disponible en este momento."],
+  "Company research has reached its spending limit.": ["Die Unternehmenssuche hat ihr Limit erreicht.", "La recherche d’entreprises a atteint sa limite.", "La ricerca di aziende ha raggiunto il suo limite.", "La búsqueda de empresas ha alcanzado su límite."],
+  "The request limit has been reached.": ["Das Limit für Anfragen ist erreicht.", "La limite de demandes est atteinte.", "Il limite di richieste è stato raggiunto.", "Se ha alcanzado el límite de solicitudes."],
+  "This company was already confirmed.": ["Dieses Unternehmen wurde bereits bestätigt.", "Cette entreprise a déjà été confirmée.", "Questa azienda è già stata confermata.", "Esta empresa ya se ha confirmado."],
+  "Name or website": ["Name oder Website", "Nom ou site web", "Nome o sito web", "Nombre o web"],
+  "On the list.": ["Auf der Liste.", "Sur la liste.", "In lista.", "En la lista."],
+  "Plus members get priority.": ["Plus-Mitglieder haben Vorrang.", "Les membres Plus sont prioritaires.", "I membri Plus hanno la priorità.", "Los miembros Plus tienen prioridad."],
+  "See company coverage ↗": ["Abdeckung ansehen ↗", "Voir la couverture ↗", "Vedi la copertura ↗", "Ver cobertura ↗"],
+  "See the company ↗": ["Unternehmen ansehen ↗", "Voir l’entreprise ↗", "Vedi l’azienda ↗", "Ver la empresa ↗"],
+  "Track your request": ["Anfrage verfolgen", "Suivre votre demande", "Segui la tua richiesta", "Seguir tu solicitud"],
+  "We start adding it": ["Wir beginnen mit der Aufnahme", "Nous commençons l’ajout", "Iniziamo ad aggiungerla", "Empezamos a añadirla"],
+  "We’ll find the company first. You confirm it before we add it.": ["Wir finden zuerst das Unternehmen. Du bestätigst es, bevor wir es aufnehmen.", "Nous trouvons d’abord l’entreprise. Vous confirmez son identité avant l’ajout.", "Prima troviamo l’azienda. La confermi tu prima che la aggiungiamo.", "Primero encontramos la empresa. Tú la confirmas antes de añadirla."],
+  "Yes, request priority ↗": ["Ja, Priorität anfragen ↗", "Oui, demander la priorité ↗", "Sì, richiedi la priorità ↗", "Sí, solicitar prioridad ↗"],
+  "Your request gets priority.": ["Deine Anfrage hat Priorität.", "Votre demande est prioritaire.", "La tua richiesta ha la priorità.", "Tu solicitud tiene prioridad."],
+  "{company} is in the catalogue.": ["{company} ist im Katalog.", "{company} est au catalogue.", "{company} è nel catalogo.", "{company} está en el catálogo."],
+  "Being added": ["Wird hinzugefügt", "Ajout en cours", "In fase di aggiunta", "En proceso de alta"],
   "Jobs not available yet": ["Stellen noch nicht verfügbar", "Offres pas encore disponibles", "Offerte non ancora disponibili", "Ofertas aún no disponibles"],
   "Updates paused": ["Aktualisierungen pausiert", "Mises à jour suspendues", "Aggiornamenti in pausa", "Actualizaciones pausadas"],
   "Following": ["Gefolgt", "Suivie", "Seguita", "Siguiendo"],
   "Prioritize": ["Priorisieren", "Prioriser", "Dai priorità", "Priorizar"],
+  "Request priority": ["Priorität anfragen", "Demander la priorité", "Richiedi la priorità", "Solicitar prioridad"],
+  "Request higher priority": ["Höhere Priorität anfragen", "Demander une priorité supérieure", "Richiedi una priorità più alta", "Solicitar mayor prioridad"],
+  "Priority requested": ["Priorität angefragt", "Priorité demandée", "Priorità richiesta", "Prioridad solicitada"],
   "Request higher priority for {company}": ["Höhere Priorität für {company} anfragen", "Demander une priorité plus élevée pour {company}", "Chiedi una priorità più alta per {company}", "Solicitar más prioridad para {company}"],
   "Priority already requested for {company}": ["Priorität für {company} bereits angefragt", "Priorité déjà demandée pour {company}", "Priorità già richiesta per {company}", "Prioridad ya solicitada para {company}"],
   "Follow companies and keep them in your edition.": ["Folge Unternehmen und behalte sie in deiner Ausgabe.", "Suivez des entreprises et retrouvez-les dans votre édition.", "Segui le aziende e tienile nella tua edizione.", "Sigue empresas y consérvalas en tu edición."],
@@ -2139,6 +2049,26 @@ export const messages = {
   "Your edition starts here.": ["Deine Ausgabe beginnt hier.", "Votre édition commence ici.", "La tua edizione inizia qui.", "Tu edición empieza aquí."],
   "Keep your searches, follow companies and see the latest matches.": ["Speichere deine Suchen, folge Unternehmen und sieh die neuesten Treffer.", "Conservez vos recherches, suivez des entreprises et consultez les dernières offres.", "Salva le tue ricerche, segui le aziende e guarda le offerte più recenti.", "Guarda búsquedas, sigue empresas y consulta las últimas coincidencias."],
   "Log out ↗": ["Abmelden ↗", "Se déconnecter ↗", "Esci ↗", "Salir ↗"],
+  "Email address": ["E-Mail-Adresse", "Adresse e-mail", "Indirizzo email", "Correo electrónico"],
+  "Check your email.": ["Sieh in dein Postfach.", "Consultez vos e-mails.", "Controlla la tua email.", "Revisa tu correo."],
+  "The email comes from Justup. The code expires in 10 minutes.": ["Die E-Mail kommt von Justup. Der Code läuft in 10 Minuten ab.", "L’e-mail vient de Justup. Le code expire dans 10 minutes.", "L’email arriva da Justup. Il codice scade tra 10 minuti.", "El correo viene de Justup. El código caduca en 10 minutos."],
+  "Check the email address.": ["Prüfe die E-Mail-Adresse.", "Vérifiez l’adresse e-mail.", "Controlla l’indirizzo email.", "Revisa la dirección de correo."],
+  "We can’t send more codes right now.": ["Wir können gerade keine weiteren Codes senden.", "Nous ne pouvons plus envoyer de codes pour le moment.", "Al momento non possiamo inviare altri codici.", "Ahora mismo no podemos enviar más códigos."],
+  "We can’t send more codes right now. Codes are sent again from {time}.": ["Wir können gerade keine weiteren Codes senden. Ab {time} senden wir wieder Codes.", "Nous ne pouvons plus envoyer de codes pour le moment. L’envoi reprend le {time}.", "Al momento non possiamo inviare altri codici. L’invio riprende il giorno {time}.", "Ahora mismo no podemos enviar más códigos. Volveremos a enviarlos a partir del {time}."],
+  "Too many tries. Try again in {minutes} min.": ["Zu viele Versuche. Versuche es in {minutes} Min. erneut.", "Trop de tentatives. Réessayez dans {minutes} min.", "Troppi tentativi. Riprova tra {minutes} min.", "Demasiados intentos. Vuelve a intentarlo en {minutes} min."],
+  "We sent a sign-in code to {email}.": ["Wir haben einen Anmeldecode an {email} geschickt.", "Nous avons envoyé un code de connexion à {email}.", "Abbiamo inviato un codice di accesso a {email}.", "Hemos enviado un código de acceso a {email}."],
+  "Sign-in code": ["Anmeldecode", "Code de connexion", "Codice di accesso", "Código de acceso"],
+  "Didn’t get it? Check your spam folder.": ["Nichts angekommen? Sieh im Spam-Ordner nach.", "Rien reçu ? Vérifiez vos courriers indésirables.", "Non è arrivato? Controlla la cartella spam.", "¿No te ha llegado? Revisa la carpeta de spam."],
+  "Send a new code": ["Neuen Code senden", "Envoyer un nouveau code", "Invia un nuovo codice", "Enviar un código nuevo"],
+  "New code sent.": ["Neuer Code gesendet.", "Nouveau code envoyé.", "Nuovo codice inviato.", "Código nuevo enviado."],
+  "Use a different email": ["Andere E-Mail-Adresse verwenden", "Utiliser une autre adresse e-mail", "Usa un altro indirizzo email", "Usar otro correo"],
+  "That code didn’t work. Check it and try again.": ["Dieser Code hat nicht funktioniert. Prüfe ihn und versuche es erneut.", "Ce code n’a pas fonctionné. Vérifiez-le et réessayez.", "Questo codice non ha funzionato. Controllalo e riprova.", "Ese código no ha funcionado. Revísalo y vuelve a intentarlo."],
+  "That code has expired. Send a new one to continue.": ["Dieser Code ist abgelaufen. Lass dir einen neuen schicken, um weiterzumachen.", "Ce code a expiré. Demandez-en un nouveau pour continuer.", "Questo codice è scaduto. Richiedine uno nuovo per continuare.", "Ese código ha caducado. Pide uno nuevo para continuar."],
+  "Sending the code…": ["Code wird gesendet…", "Envoi du code…", "Invio del codice…", "Enviando el código…"],
+  "To confirm, we’ll send a code to {email}.": ["Zur Bestätigung schicken wir einen Code an {email}.", "Pour confirmer, nous enverrons un code à {email}.", "Per confermare, invieremo un codice a {email}.", "Para confirmar, enviaremos un código a {email}."],
+  "Send the code": ["Code senden", "Envoyer le code", "Invia il codice", "Enviar el código"],
+  "We sent a code to {email}. Enter it to delete your account.": ["Wir haben einen Code an {email} geschickt. Gib ihn ein, um dein Konto zu löschen.", "Nous avons envoyé un code à {email}. Saisissez-le pour supprimer votre compte.", "Abbiamo inviato un codice a {email}. Inseriscilo per eliminare il tuo account.", "Hemos enviado un código a {email}. Introdúcelo para eliminar tu cuenta."],
+  "Deletion code": ["Löschcode", "Code de suppression", "Codice di eliminazione", "Código de eliminación"],
   "Sign in ↗": ["Anmelden ↗", "Se connecter ↗", "Accedi ↗", "Entrar ↗"],
   "Your access": ["Dein Zugang", "Votre accès", "Il tuo accesso", "Tu acceso"],
   "Signed out": ["Abgemeldet", "Déconnecté", "Disconnesso", "Sin sesión"],
@@ -2146,6 +2076,7 @@ export const messages = {
   "Free week": ["Kostenlose Woche", "Semaine gratuite", "Settimana gratuita", "Semana gratis"],
   "Welcome month": ["Willkommensmonat", "Mois de bienvenue", "Mese di benvenuto", "Mes de bienvenida"],
   "Free period ended": ["Kostenloser Zeitraum abgelaufen", "Période gratuite terminée", "Periodo gratuito terminato", "Periodo gratis terminado"],
+  "Paid access ended": ["Bezahlter Zugang abgelaufen", "Accès payant terminé", "Accesso a pagamento terminato", "Acceso de pago terminado"],
   "Your first week of full access is free. No card required.": ["Deine erste Woche mit vollem Zugang ist kostenlos. Keine Karte nötig.", "Votre première semaine d’accès complet est gratuite. Aucune carte requise.", "La tua prima settimana di accesso completo è gratuita. Nessuna carta richiesta.", "Tu primera semana de acceso completo es gratis. No necesitas tarjeta."],
   "Renews on {date}.": ["Verlängerung am {date}.", "Renouvellement le {date}.", "Si rinnova il {date}.", "Se renueva el {date}."],
   "Access continues until {date}.": ["Zugang bleibt bis {date}.", "Accès maintenu jusqu’au {date}.", "Accesso fino al {date}.", "Acceso hasta el {date}."],
@@ -2190,7 +2121,7 @@ export function translate(locale: InterfaceLocale, key: MessageKey, params: Reco
 // This helper is only for application-owned status and transport text, never job/model content.
 export function translateNotice(locale: InterfaceLocale, text: string): string {
   if (Object.hasOwn(messages, text)) return translate(locale, text as MessageKey);
-  const prefixes = ['Saved searches unavailable.', 'Saved workspace unavailable.', 'Viewed status is not synced yet.'] as const;
+  const prefixes = ['Saved workspace unavailable.', 'Viewed status is not synced yet.'] as const;
   for (const prefix of prefixes) if (text.startsWith(prefix + ' '))
     return `${translate(locale, prefix)} ${translateNotice(locale, text.slice(prefix.length + 1))}`;
   const suffixes = ['Your newer edits have not been applied.', 'The last accepted revision and its results are unchanged.', 'The last accepted search is unchanged.'] as const;
@@ -2198,6 +2129,10 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
     return `${translateNotice(locale, text.slice(0, -suffix.length - 1))} ${translate(locale, suffix)}`;
   const reference = text.match(/^(.*) Reference: ([^\n]+)\.$/u);
   if (reference) return `${translateNotice(locale, reference[1] ?? '')} ${translate(locale, 'Reference: {reference}.', { reference: reference[2] ?? '' })}`;
+  const paused = text.match(/^We can’t send more codes right now\. Codes are sent again from (\S+Z)\.$/u);
+  if (paused) return translate(locale, 'We can’t send more codes right now. Codes are sent again from {time}.', { time: new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeStyle: 'short' }).format(new Date(paused[1] ?? '')) });
+  const wait = text.match(/^Too many tries\. Try again in (\d+) min\.$/u);
+  if (wait) return translate(locale, 'Too many tries. Try again in {minutes} min.', { minutes: Number(wait[1]).toLocaleString(locale) });
   const retry = text.match(/^(.*) Try again after (\d+) (seconds|hours)\.$/u);
   if (retry) {
     const count = Number(retry[2]).toLocaleString(locale);

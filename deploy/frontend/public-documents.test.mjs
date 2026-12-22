@@ -29,6 +29,8 @@ test('public documents have real shared HTML, canonical localized URLs, no priva
   const root = await handle(request('/'), environment());
   const rootHTML = await root.text();
   assert.equal(root.status, 200); assert.equal(calls, 0);
+  // The landing page asks the API nothing, so it cannot know of an edition and holds no place for one.
+  assert.doesNotMatch(rootHTML, /wire-band|hiring-wire/);
   assert.match(rootHTML, /Beat the/); assert.match(rootHTML, /No sponsored listings/);
   assert.match(rootHTML, /<link rel="canonical" href="https:\/\/public.justup.test\/">/);
   assert.equal((rootHTML.match(/name="description"/g) || []).length, 1);
@@ -54,6 +56,19 @@ test('status codes distinguish missing companies from dependency failures and ma
   }
   const unknown = await createPublicHandler(() => { throw new Error('Must not fetch'); })(request('/not-a-page'), environment());
   assert.equal(unknown.status, 404);
+});
+test('a company the API shows only to its requester is a missing page in server HTML, whatever cookie the reader sends', async () => {
+  const handle = createPublicHandler((target, options) => new Headers(options.headers).has('cookie') ? json({ ...company, coverage: { state: 'being_added' } })
+    : json({ error: { code: 'not_found', message: 'Not found.', requestId: 'r' } }, 404));
+  const response = await handle(request('/companies/public-corp'), environment('production')), html = await response.text();
+  assert.equal(response.status, 404); assert.match(html, /Page not found/); assert.doesNotMatch(html, /Public &amp; Co|Being added/);
+  assert.match(response.headers.get('X-Robots-Tag'), /noindex/);
+});
+test('an earlier ID of a company redirects to its current address and another ID in the answer is refused', async () => {
+  const handle = createPublicHandler(() => json({ ...company, movedFrom: 'earlier' }));
+  const moved = await handle(request('/de/companies/earlier'), environment('production'));
+  assert.equal(moved.status, 308); assert.equal(moved.headers.get('Location'), `${origin}/de/companies/public-corp`);
+  assert.equal((await handle(request('/companies/other'), environment('production'))).status, 503);
 });
 test('public redirects discard private query strings and English aliases; policies work without API', async () => {
   const handle = createPublicHandler(() => { throw new Error('Must not fetch'); });
@@ -166,10 +181,10 @@ test('public reports share bounded role and salary samples and omit unsupported 
     assert.doesNotMatch(html, /LEGACY_ROLE|LEGACY_PAY|Historical hiring data is not available/);
     if (state === 'fresh' || state === 'unknown-bounds') {
       assert.match(html, /Where the demand is\./); assert.match(html, /3 labelled · 3 unlabelled/);
-      assert.match(html, /Software developers/); assert.match(html, /Archivists &amp; curators/);
+      assert.match(html, /Software Engineering/); assert.match(html, /Data &amp; AI/);
       assert.match(html, /5 \/ 6 listings report pay/);
       assert.match(html, /companyReport/); assert.doesNotMatch(html, /companySourceReport/);
-    } else assert.doesNotMatch(html, /Software developers|listings report pay/);
+    } else assert.doesNotMatch(html, /Software Engineering|listings report pay/);
     // Pay per role comes only from the report's annual ranges per role, which these reports do not carry.
     assert.doesNotMatch(html, /The pay on paper\.|USD 90,000|USD 90k/);
     if (state === 'empty') assert.match(html, /No recent sample/);

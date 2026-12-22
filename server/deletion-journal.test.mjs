@@ -2,27 +2,30 @@
 // backup copies. Run when changing deletion, backups or restore preparation.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createConfiguredApplication, prepareRestoredDatabase } from './main.mjs';
-import { DELETION_RETENTION_MS, deletionJournalPath, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
+import { DELETION_RETENTION_MS, SET_ASIDE_MS, UNREADABLE_ASIDE_MS, deletionJournalPath, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
+import { createApiServices } from './composition.mjs';
+import { createMaintenance } from './maintenance.mjs';
 import { openStore } from './store.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
+import { createCodeMailbox, SIGN_IN_CONFIG, signInWithCode } from './sign-in-test-helper.mjs';
 
-const AT = Date.parse('2026-12-01T12:00:00Z'), ORIGIN = 'https://preview.example', PASSWORD = 'A synthetic account password';
+const AT = Date.parse('2026-12-01T12:00:00Z'), ORIGIN = 'https://preview.example';
 
 function storage(t) {
   const dir = mkdtempSync(join(tmpdir(), 'justup-journal-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dbPath = join(dir, 'live.sqlite'), journalPath = deletionJournalPath(dbPath);
   return { dir, dbPath, journalPath, lines: () => readFileSync(journalPath, 'utf8').trimEnd().split('\n').slice(1).map(line => JSON.parse(line)) };
 }
-async function start(t, files, { now = () => AT, report } = {}) {
+async function start(t, files, { now = () => AT, report, signIn = false } = {}) {
   const sourceCommit = 'a'.repeat(40);
-  const app = await createConfiguredApplication({ now, report, config: { dbPath: files.dbPath, servicesEnabled: true, allowedOrigin: ORIGIN, requiresInvitation: false,
+  const app = await createConfiguredApplication({ now, report, ...(signIn ? { serviceFactories: [createApiServices] } : {}), config: { ...(signIn ? SIGN_IN_CONFIG : { servicesEnabled: true }), dbPath: files.dbPath, allowedOrigin: ORIGIN,
     sourceCommit, buildIdentity: 'synthetic-build', policiesReviewed: true, policyVersion: 'synthetic', privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`,
     policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit, version: 'synthetic' }) } });
   let closed = false;
@@ -32,7 +35,7 @@ async function start(t, files, { now = () => AT, report } = {}) {
   const call = (owner, method, path, body) => ({ method, path, body, url: new URL(`${ORIGIN}${path}`), accountId: owner, viewer: { account: { id: owner } } });
   const backup = name => { const path = join(files.dir, name); app.store.db.prepare('VACUUM INTO ?').run(path); return path; };
   return { app, db: app.store.db, close, call, backup, intent: service('admitVisitorCreation'), companies: app.services.find(candidate => candidate.replayDeletion?.company_request), visitor: service('visitorRoute'),
-    register: username => app.auth.register({ username, password: PASSWORD }) };
+    register: async name => app.auth.signIn({ email: `${name}@example.test` }) };
 }
 const stored = (db, table, id) => Boolean(db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id));
 
@@ -53,7 +56,7 @@ test('preparing a restored backup repeats each requested deletion and nothing el
   await f.visitor.route(f.call(owner, 'POST', '/workspace/recovered-drafts/draft-used', { expectedRevision: 1, action: 'use' }));
   await f.intent.route(f.call(owner, 'DELETE', '/searches/search-gone'));
   await f.companies.route(f.call(owner, 'DELETE', '/company-requests/request-gone'));
-  assert.deepEqual(await f.app.auth.deleteAccount(leaving.token, PASSWORD), { deleted: true });
+  assert.deepEqual(await f.app.auth.deleteAccount(leaving.token), { deleted: true });
   await f.close();
   assert.deepEqual(files.lines(), [['recovered_draft', 'draft-gone'], ['search', 'search-gone'], ['company_request', 'request-gone'], ['account', leaving.account.id]].map(([kind, id]) => ({ at: AT, kind, id })));
   assert.equal(statSync(files.journalPath).mode & 0o777, 0o600);
@@ -71,12 +74,12 @@ test('preparing a restored backup repeats each requested deletion and nothing el
 test('a deletion that rolls back is marked as kept and never repeated', async t => {
   const files = storage(t), f = await start(t, files), owner = await f.register('reader'), backup = f.backup('restored.sqlite'), original = f.app.tasks.deleteOwner;
   f.app.tasks.deleteOwner = () => { throw new Error('synthetic rollback'); };
-  await assert.rejects(f.app.auth.deleteAccount(owner.token, PASSWORD), /synthetic rollback/);
+  await assert.rejects(f.app.auth.deleteAccount(owner.token), /synthetic rollback/);
   await nextTurn();
   assert.deepEqual(files.lines(), [{ at: AT, kind: 'account', id: owner.account.id }, { kept: owner.account.id }]);
   assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath })).deletionsRepeated, 0);
   f.app.tasks.deleteOwner = original;
-  assert.deepEqual(await f.app.auth.deleteAccount(owner.token, PASSWORD), { deleted: true });
+  assert.deepEqual(await f.app.auth.deleteAccount(owner.token), { deleted: true });
 });
 
 test('startup keeps the record of a deletion that crashed before its commit, and refuses an unprepared older database', async t => {
@@ -100,7 +103,7 @@ test('an unprepared backup with one later deletion is refused, and preparing it 
   const files = storage(t); let clock = AT; const now = () => clock;
   const f = await start(t, files, { now }), owner = await f.register('leaving'), backup = f.backup('backup.sqlite');
   clock += 3_600_000;
-  assert.deepEqual(await f.app.auth.deleteAccount(owner.token, PASSWORD), { deleted: true }); await f.close();
+  assert.deepEqual(await f.app.auth.deleteAccount(owner.token), { deleted: true }); await f.close();
   // The operator puts the backup in place without preparing it.
   const original = join(files.dir, 'original.sqlite'); fs.copyFileSync(backup, original);
   for (const suffix of ['', '-wal', '-shm']) rmSync(files.dbPath + suffix, { force: true });
@@ -128,6 +131,19 @@ test('entry times never run backwards and a clock that had jumped forward is rep
   assert.deepEqual(events, [{ event: 'deletion_journal_clock_behind', aheadMs: 3_600_000 }]);
 });
 
+test('another process holding the write lock does not make the journal unusable', async t => {
+  const files = storage(t), events = [], report = event => events.push(event), store = openStore(files.dbPath); t.after(() => store.close());
+  const runner = new DatabaseSync(files.dbPath); t.after(() => runner.close());
+  const journal = openDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT, report });
+  // The other steps only read, so the journal is the one step that meets the lock.
+  const maintenance = createMaintenance({ db: store.db, journal, report, now: () => AT, services: [], auth: { cleanup() { store.db.prepare('SELECT count(*) FROM sqlite_schema').get(); } } });
+  assert.equal(maintenance.run(), 60_000);
+  runner.exec('BEGIN IMMEDIATE'); assert.equal(maintenance.run(), 5_000, 'tried again soon');
+  assert.equal(journal.state().ok, true); assert.equal(maintenance.state().ok, true); assert.equal(maintenance.accountsClean(), true);
+  runner.exec('ROLLBACK'); assert.equal(maintenance.run(), 60_000);
+  rmSync(files.journalPath); maintenance.run(); assert.equal(journal.state().ok, false, 'a missing journal is still shown'); assert.deepEqual(events.map(event => event.event), ['deletion_journal_failed']);
+});
+
 // Every journal line whose text matches is cut in half, as on a full disk.
 function fillDisk(pattern) {
   const write = fs.writeFileSync;
@@ -142,12 +158,12 @@ function fillDisk(pattern) {
 test('a full disk refuses the deletion, keeps the record and leaves no partial entry behind', async t => {
   const files = storage(t), f = await start(t, files), owner = await f.register('reader'), id = owner.account.id, backup = f.backup('restored.sqlite');
   const free = fillDisk(/"at"|"kept"/); t.after(free);
-  await assert.rejects(f.app.auth.deleteAccount(owner.token, PASSWORD), { code: 'deletion_unavailable', status: 503 });
+  await assert.rejects(f.app.auth.deleteAccount(owner.token), { code: 'deletion_unavailable', status: 503 });
   await nextTurn(); assert.equal(stored(f.db, 'auth_accounts', id), true); assert.ok(f.app.auth.session(owner.token));
   assert.equal(readFileSync(files.journalPath, 'utf8').endsWith('\n'), false);
   free();
   assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now: () => AT })).deletionsRepeated, 0);
-  assert.deepEqual(await f.app.auth.deleteAccount(owner.token, PASSWORD), { deleted: true });
+  assert.deepEqual(await f.app.auth.deleteAccount(owner.token), { deleted: true });
   assert.deepEqual(files.lines().filter(line => line.kind), [JSON.parse(accountEntry(id))]);
 });
 
@@ -155,12 +171,12 @@ test('a failed kept line is written again before the next deletion', async t => 
   const files = storage(t), f = await start(t, files), one = await f.register('one'), two = await f.register('two'), original = f.app.tasks.deleteOwner;
   const free = fillDisk(/"kept"/); t.after(free);
   f.app.tasks.deleteOwner = () => { throw new Error('synthetic rollback'); };
-  await assert.rejects(f.app.auth.deleteAccount(one.token, PASSWORD), /synthetic rollback/); await nextTurn();
+  await assert.rejects(f.app.auth.deleteAccount(one.token), /synthetic rollback/); await nextTurn();
   f.app.tasks.deleteOwner = original;
   // Without the kept line a restore would delete the first account, so nothing else is recorded.
-  await assert.rejects(f.app.auth.deleteAccount(two.token, PASSWORD), { code: 'deletion_unavailable' });
+  await assert.rejects(f.app.auth.deleteAccount(two.token), { code: 'deletion_unavailable' });
   free();
-  assert.deepEqual(await f.app.auth.deleteAccount(two.token, PASSWORD), { deleted: true });
+  assert.deepEqual(await f.app.auth.deleteAccount(two.token), { deleted: true });
   assert.deepEqual(files.lines(), [JSON.parse(accountEntry(one.account.id)), { kept: one.account.id }, JSON.parse(accountEntry(two.account.id))]);
 });
 
@@ -179,8 +195,8 @@ test('discarding the text that replaced a used draft leaves the used one in a ba
 test('an old or shortened journal is refused by preparation and startup while the missing deletion can matter', async t => {
   const files = storage(t); let clock = AT; const now = () => clock;
   const f = await start(t, files, { now }), one = await f.register('one'), two = await f.register('two'), stale = join(files.dir, 'stale.jsonl');
-  await f.app.auth.deleteAccount(one.token, PASSWORD); fs.copyFileSync(files.journalPath, stale);
-  await f.app.auth.deleteAccount(two.token, PASSWORD);
+  await f.app.auth.deleteAccount(one.token); fs.copyFileSync(files.journalPath, stale);
+  await f.app.auth.deleteAccount(two.token);
   const backup = f.backup('restored.sqlite'); await f.close();
   await assert.rejects(prepareRestoredDatabase({ dbPath: backup, journalPath: stale, now }), /lacks deletions/);
   assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now })).deletionsRepeated, 0);
@@ -204,12 +220,107 @@ test('only an explicit command replaces a lost or damaged journal, and earlier b
   const files = storage(t), f = await start(t, files), backup = f.backup('restored.sqlite'); await f.close();
   const renew = () => { const store = openStore(files.dbPath); try { startNewDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT }); } finally { store.close(); } };
   assert.throws(renew, /intact/);
+  const fresh = openStore(join(files.dir, 'other.sqlite')), broken = join(files.dir, 'broken.jsonl'); writeFileSync(broken, 'x\n');
+  try { assert.deepEqual(startNewDeletionJournal({ db: fresh.db, path: broken, now: () => AT }), { deletionsKept: 0, unreadableLines: 1 }, 'Also for a database that has no note yet'); } finally { fresh.close(); }
+  for (const name of fs.readdirSync(files.dir)) if (name.startsWith('broken')) rmSync(join(files.dir, name));
   appendFileSync(files.journalPath, 'not a journal line\n'); await assert.rejects(start(t, files), /damaged/);
   renew(); await (await start(t, files)).close();
   assert.equal(fs.readdirSync(files.dir).filter(name => name.endsWith('.old')).length, 1);
   rmSync(files.journalPath); await assert.rejects(start(t, files), /missing/);
   renew(); await (await start(t, files)).close();
   await assert.rejects(prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now: () => AT }), /does not cover this backup/);
+});
+
+test('a damaged journal hands its readable deletions to the new one with their dates, and is gone after three days', t => {
+  const files = storage(t); let clock = AT; const now = () => clock, events = [];
+  const store = openStore(files.dbPath); t.after(() => store.close());
+  store.db.exec("CREATE TABLE justup_searches(id TEXT PRIMARY KEY); INSERT INTO justup_searches VALUES('stays')");
+  const open = () => openDeletionJournal({ db: store.db, path: files.journalPath, now, report: event => events.push(event) }), journal = open(), DAY = 86_400_000;
+  store.transaction(() => journal.record('search', 'first')); clock += DAY;
+  store.transaction(() => journal.record('search', 'stays')); journal.settle();
+  store.transaction(() => journal.record('account', 'second')); journal.maintain();
+  // The line that says the deletion was rolled back is lost, but the database saw the journal since and still has the record.
+  writeFileSync(files.journalPath, readFileSync(files.journalPath, 'utf8').replace(/^\{"journal.*$/mu, 'x').replace(/^\{"kept.*$/mu, '{"kept'));
+  const earlier = `${files.journalPath}.${clock}.0.old`; writeFileSync(earlier, 'x');
+  clock += DAY; journal.maintain();
+  assert.deepEqual([journal.state(), existsSync(earlier)], [{ ok: false }, false], 'The state of the journal keeps no file that was set aside');
+  assert.deepEqual(events[0], { event: 'deletion_kept', kind: 'search' });
+  assert.deepEqual(startNewDeletionJournal({ db: store.db, path: files.journalPath, now }), { deletionsKept: 2, unreadableLines: 2 });
+  assert.deepEqual(files.lines(), [{ at: AT, kind: 'search', id: 'first' }, { at: AT + DAY, kind: 'account', id: 'second' }]);
+  const aside = `${files.journalPath}.${clock}.2.old`, renewed = open();
+  writeFileSync(`${files.journalPath}.cut-off.tmp`, 'left by a write that was cut off');
+  clock += UNREADABLE_ASIDE_MS - 1; renewed.maintain();
+  assert.deepEqual(renewed.state(), { ok: true, setAsideUntil: new Date(AT + 5 * DAY).toISOString(), unreadableLines: 2 });
+  assert.deepEqual([existsSync(aside), existsSync(`${files.journalPath}.cut-off.tmp`)], [true, false]);
+  clock += 1; renewed.maintain();
+  assert.deepEqual([renewed.state(), existsSync(aside)], [{ ok: true }, false]);
+  clock = AT + DELETION_RETENTION_MS; renewed.maintain();
+  assert.deepEqual(files.lines().map(line => line.id), ['second'], 'Seven days count from the deletion');
+});
+
+test('a takeover that a power cut ends at any step loses no deletion when it runs again', t => {
+  const names = ['openSync', 'writeFileSync', 'fsyncSync', 'renameSync', 'rmSync'], real = Object.fromEntries(names.map(name => [name, fs[name]]));
+  const restore = () => { Object.assign(fs, real); syncBuiltinESMExports(); };
+  t.after(restore);
+  let steps = 0;
+  for (let cut = 0; cut <= steps; cut++) {
+    const files = storage(t), store = openStore(files.dbPath), run = () => startNewDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT + cut });
+    try {
+      const journal = openDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT });
+      for (const id of ['first', 'second']) store.transaction(() => journal.record('search', id));
+      const damaged = `${readFileSync(files.journalPath, 'utf8').replace(/^.*\n/u, 'x\n')}torn`; writeFileSync(files.journalPath, damaged);
+      let left = cut || Infinity, count = 0;
+      // From the cut on nothing reaches the disk, not even the clean-up. A write that is cut off leaves a part.
+      const step = () => { count++; if (--left <= 0) throw Object.assign(new Error('power cut'), { code: 'EIO' }); };
+      for (const name of names) fs[name] = (...args) => {
+        try { step(); } catch (error) { if (name === 'writeFileSync' && left === 0) real[name](args[0], args[1].slice(0, args[1].length >> 1)); throw error; }
+        return real[name](...args);
+      };
+      syncBuiltinESMExports();
+      const exec = store.db.exec.bind(store.db); store.db.exec = sql => { if (sql === 'COMMIT') step(); return exec(sql); };
+      try { if (cut) assert.throws(run, /power cut|EIO/); else { run(); steps = count; } } finally { restore(); delete store.db.exec; }
+      assert.ok(existsSync(files.journalPath), `The journal keeps its name after step ${cut}`);
+      if (cut) assert.deepEqual(run(), { deletionsKept: 2, unreadableLines: 2 }, `After step ${cut}`);
+      assert.ok(fs.readdirSync(files.dir).some(name => name.endsWith('.2.old') && readFileSync(join(files.dir, name), 'utf8') === damaged), `The damaged file is kept after step ${cut}`);
+      assert.deepEqual(files.lines().map(line => line.id), ['first', 'second']);
+      const renewed = openDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT + cut }); renewed.maintain(); assert.equal(renewed.state().ok, true);
+    } finally { restore(); store.close(); }
+  }
+  assert.ok(steps > 10);
+});
+
+test('a journal that may not be read is an error, and one with a second name is taken over whole', { skip: process.getuid?.() === 0 ? 'root reads every file' : false }, t => {
+  const files = storage(t); let clock = AT; const now = () => clock;
+  const store = openStore(files.dbPath); t.after(() => store.close());
+  const journal = openDeletionJournal({ db: store.db, path: files.journalPath, now }), renew = () => startNewDeletionJournal({ db: store.db, path: files.journalPath, now });
+  store.transaction(() => journal.record('search', 'first'));
+  const before = readFileSync(files.journalPath), names = () => fs.readdirSync(files.dir).sort(), all = names(), other = join(files.dir, 'other');
+  fs.chmodSync(files.journalPath, 0); assert.throws(renew, /cannot be read \(EACCES\), so nothing was changed/); fs.chmodSync(files.journalPath, 0o600);
+  assert.deepEqual([names(), readFileSync(files.journalPath)], [all, before]);
+  fs.renameSync(files.journalPath, other); fs.symlinkSync(other, files.journalPath);
+  assert.throws(renew, /cannot be read/); assert.ok(fs.lstatSync(files.journalPath).isSymbolicLink());
+  rmSync(files.journalPath); mkdirSync(files.journalPath); assert.throws(renew, /cannot be read/); fs.rmdirSync(files.journalPath);
+  // A restore that was cut off leaves the journal under two names.
+  fs.renameSync(other, files.journalPath); fs.linkSync(files.journalPath, other);
+  assert.deepEqual(renew(), { deletionsKept: 1, unreadableLines: 0 });
+  assert.deepEqual(files.lines().map(line => line.id), ['first']); assert.deepEqual(readFileSync(other), before);
+  const renewed = openDeletionJournal({ db: store.db, path: files.journalPath, now });
+  clock += SET_ASIDE_MS - 1; renewed.maintain(); assert.equal(renewed.state().unreadableLines, 0);
+  clock += 1; renewed.maintain(); assert.deepEqual(renewed.state(), { ok: true });
+});
+
+test('a backup put in place without its journal is prepared with what a damaged one still says', async t => {
+  const files = storage(t); let clock = AT; const now = () => clock;
+  const f = await start(t, files, { now }), leaving = await f.register('leaving'), backup = f.backup('restored.sqlite');
+  clock += 3_600_000; await f.app.auth.deleteAccount(leaving.token); await f.close();
+  appendFileSync(files.journalPath, 'not a journal line\n');
+  for (const suffix of ['', '-wal', '-shm']) rmSync(files.dbPath + suffix, { force: true });
+  fs.copyFileSync(backup, files.dbPath);
+  const store = openStore(files.dbPath);
+  try { assert.equal(startNewDeletionJournal({ db: store.db, path: files.journalPath, now }).deletionsKept, 1); } finally { store.close(); }
+  await assert.rejects(start(t, files, { now }), /Prepare it with --prepare-restored-db/);
+  fs.copyFileSync(files.dbPath, backup);
+  assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now })).deletionsRepeated, 1);
 });
 
 test('entries expire with the backups they protect, and a backup the journal does not cover is refused', async t => {
@@ -241,15 +352,89 @@ test('an unusable journal refuses deletions, is reported and leaves everything e
   const health = async () => (await (await fetch(`http://127.0.0.1:${f.app.server.address().port}/api/v1/health`)).json()).deletionJournal;
   assert.deepEqual(await health(), { ok: true });
   rmSync(files.journalPath); mkdirSync(files.journalPath);
-  await assert.rejects(f.app.auth.deleteAccount(owner.token, PASSWORD), { code: 'deletion_unavailable', status: 503 });
+  await assert.rejects(f.app.auth.deleteAccount(owner.token), { code: 'deletion_unavailable', status: 503 });
   assert.ok(f.app.auth.session(owner.token)); assert.equal(f.visitor.capabilities().visitorSearch, true);
-  assert.ok((await f.app.auth.login({ username: 'reader', password: PASSWORD })).token);
-  await assert.rejects(f.app.auth.deleteAccount(owner.token, PASSWORD), { code: 'deletion_unavailable' });
+  assert.ok(f.app.auth.signIn({ email: 'reader@example.test' }).token);
+  await assert.rejects(f.app.auth.deleteAccount(owner.token), { code: 'deletion_unavailable' });
   assert.deepEqual(await health(), { ok: false }); assert.deepEqual(events.map(event => event.event), ['deletion_journal_failed']);
 });
 
 test('an in-memory application keeps no journal', async t => {
   const f = await start(t, { dbPath: ':memory:' }), owner = await f.register('reader');
-  assert.deepEqual(await f.app.auth.deleteAccount(owner.token, PASSWORD), { deleted: true });
+  assert.deepEqual(await f.app.auth.deleteAccount(owner.token), { deleted: true });
   assert.equal(existsSync('deletion-journal.jsonl'), false);
+});
+
+// The names of the database files that hold `text`, deleted or not.
+const holding = (files, text) => ['', '-wal'].filter(suffix => readFileSync(files.dbPath + suffix).includes(text)).map(suffix => suffix || 'database');
+const timeoutOf = db => db.prepare('PRAGMA busy_timeout').get().timeout;
+
+test('a minute after a deletion its text is in neither the database file nor the log', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const files = storage(t), f = await start(t, files), { account, token } = await f.register('synthetic-leaver');
+  // A long text also fills pages of its own, which the deletion frees.
+  for (const [id, text] of [['short', 'Synthetic private draft'], ['long', 'Synthetic private essay '.repeat(1000)]]) f.db.prepare('INSERT INTO justup_recovered_drafts VALUES(?,?,?,?)').run(id, account.id, text, AT);
+  t.mock.timers.tick(60_000);
+  for (const text of ['synthetic-leaver', 'Synthetic private draft', 'Synthetic private essay']) assert.deepEqual(holding(files, text), ['database'], text);
+  await f.app.auth.deleteAccount(token);
+  // Deletions that wait for billing are finished in the same maintenance; one that fails does not stop the cut.
+  f.app.services.push({ terminatedAccounts() { throw new Error('synthetic failure'); } }, { terminatedAccounts: () => ['unknown-account'] });
+  t.mock.timers.tick(60_000);
+  for (const text of ['synthetic-leaver', 'Synthetic private draft', 'Synthetic private essay']) assert.deepEqual(holding(files, text), [], text);
+});
+
+test('a reader in the way delays the cut without a wait, and after an hour the operator is told', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = AT; const files = storage(t), events = [], f = await start(t, files, { now: () => clock, report: event => events.push(event) }), { token } = await f.register('synthetic-leaver');
+  const minutes = count => { for (let i = 0; i < count; i++) { clock += 60_000; t.mock.timers.tick(60_000); } };
+  const other = new DatabaseSync(files.dbPath); t.after(() => other.close());
+  other.exec('BEGIN'); other.prepare('SELECT count(*) FROM auth_accounts').get();
+  await f.app.auth.deleteAccount(token);
+  const began = performance.now(); minutes(1); assert.ok(performance.now() - began < 2500, 'half of the five seconds that a write waits');
+  assert.equal(timeoutOf(f.db), 5000); assert.deepEqual(holding(files, 'synthetic-leaver').includes('-wal'), true);
+  minutes(59); assert.deepEqual(events, []);
+  minutes(30); assert.deepEqual(events, [{ event: 'database_log_not_cut', since: new Date(AT + 60_000).toISOString(), reason: 'busy' }]);
+  other.exec('COMMIT'); minutes(2);
+  assert.deepEqual(events.slice(1), [{ event: 'database_log_cut' }]); assert.deepEqual(holding(files, 'synthetic-leaver'), []);
+  // An error, here an open transaction of the same connection, is named and leaves the timeout as it was too.
+  f.db.exec('BEGIN IMMEDIATE'); assert.equal(f.app.store.truncateLog(), 'sqlite_6'); assert.equal(timeoutOf(f.db), 5000); f.db.exec('ROLLBACK');
+});
+
+// An account made by code over HTTP, and the browser that owns it.
+async function reader(t, f) {
+  const mailbox = createCodeMailbox({ db: f.db, now: () => AT }), jar = new Map(); let csrf;
+  await new Promise(done => f.app.server.listen(0, '127.0.0.1', done));
+  const call = async (method, path, body) => {
+    const response = await fetch(`http://127.0.0.1:${f.app.server.address().port}/api/v1${path}`, { method, headers: { Origin: ORIGIN, 'Content-Type': 'application/json',
+      Cookie: [...jar].map(([name, value]) => `${name}=${value}`).join('; '), ...(csrf ? { 'X-CSRF-Token': csrf } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    for (const cookie of response.headers.getSetCookie()) { const [name, ...value] = cookie.split(';')[0].split('='); jar.set(name, value.join('=')); }
+    const reply = await response.json(); csrf = reply.csrfToken ?? csrf; return { status: response.status, body: reply };
+  };
+  await call('GET', '/session');
+  const signedIn = await signInWithCode({ post: (path, body) => call('POST', path, body), mailbox, email: 'leaving@example.test', usageVersion: 'synthetic' });
+  assert.equal(signedIn.status, 201); return { call, mailbox, id: signedIn.body.user.id };
+}
+
+test('a deletion confirmed by code is recorded and repeated on a restored backup, a refused one is not', async t => {
+  const files = storage(t), f = await start(t, files, { signIn: true }), { call, mailbox, id } = await reader(t, f), backup = f.backup('restored.sqlite');
+  assert.equal((await call('POST', '/account/deletion-code', {})).status, 202);
+  const code = await mailbox.codeFor(), wrong = String((Number(code) + 1) % 100_000_000).padStart(8, '0');
+  assert.equal((await call('DELETE', '/account', { code: wrong })).body.error.code, 'code_invalid'); assert.deepEqual(files.lines(), []);
+  assert.equal((await call('DELETE', '/account', { code })).status, 200); await f.close();
+  assert.deepEqual(files.lines(), [JSON.parse(accountEntry(id))]);
+  assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now: () => AT })).deletionsRepeated, 1);
+  const db = new DatabaseSync(backup, { readOnly: true }); t.after(() => db.close());
+  for (const table of ['auth_accounts', 'auth_sessions', 'auth_registration_acceptance', 'justup_sign_in_challenges']) assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n, 0, table);
+});
+
+test('a deletion that a broken journal refuses leaves its code usable', async t => {
+  const files = storage(t), f = await start(t, files, { signIn: true }), { call, mailbox, id } = await reader(t, f);
+  assert.equal((await call('POST', '/account/deletion-code', {})).status, 202); const code = await mailbox.codeFor();
+  const aside = `${files.journalPath}.aside`; fs.renameSync(files.journalPath, aside); mkdirSync(files.journalPath);
+  for (let i = 0; i < 6; i++) { const refused = await call('DELETE', '/account', { code }); assert.equal(refused.status, 503); assert.equal(refused.body.error.code, 'deletion_unavailable'); }
+  assert.equal(stored(f.db, 'auth_accounts', id), true); assert.equal((await call('GET', '/session')).body.authentication.pendingCode.purpose, 'delete_account');
+  rmSync(files.journalPath, { recursive: true }); fs.renameSync(aside, files.journalPath);
+  assert.equal((await call('DELETE', '/account', { code })).status, 200);
+  // The journal first notes that the refused deletion did not happen.
+  assert.deepEqual(files.lines(), [{ kept: id }, JSON.parse(accountEntry(id))]);
 });

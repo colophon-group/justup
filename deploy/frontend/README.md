@@ -10,12 +10,15 @@ compiled Worker renders the shared React public views, serves compiled Vite asse
 the configured HTTPS backend. It reads only the private ingress binding for API authentication; it has no
 provider credentials, application data, model calls or entitlement logic.
 
+It serves the public origin only. A `GET` or `HEAD` for the same host over `http://` gets a 308 to the same address
+over HTTPS; every other host, port or method outside that origin gets 403.
+
 - `worker.test.mjs` covers routing, privacy headers and streaming.
 - `artifact.test.mjs` covers builds from exact committed source, secret/symlink rejection, retained
   compiled-byte packaging and drift detection.
 
 The public-document suite imports the built Worker, so run `npm run build` first. Then run
-`node --test deploy/frontend/*.test.mjs`.
+`npm run test:node -- deploy/frontend/*.test.mjs`.
 
 ## Web build
 
@@ -37,22 +40,23 @@ node deploy/frontend/site.mjs check
 node deploy/frontend/site.mjs deploy <extracted-release> <build-id>
 node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
 node deploy/frontend/site.mjs health
-node deploy/frontend/site.mjs rollback [version-id]
+node deploy/frontend/site.mjs rollback <version-id>
 ```
 
 - `check` needs no credential. It names every missing DNS record: the address of the API hostname, and SPF, MX,
   DKIM and DMARC for sign-in mail. The API hostname is a public hostname of the Cloudflare tunnel, added in the
-  Cloudflare dashboard for `http://127.0.0.1:8787`. The command never changes a tunnel.
+  Cloudflare dashboard for `http://127.0.87.1:8787`. The command never changes a tunnel.
 - `deploy` runs the same check first. It verifies the [release](../release/README.md) against the build ID, which
   is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
   record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
 - `smoke` compares every served file with the release.
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
-  [ingest sweep](../../docs/job-data.md) and exits with 1 when the last ingest run failed or was refused, that age is
-  3 hours or more, listings are paused, or the API or runner is not ready. `health.mjs` holds these rules.
-- `rollback` returns to the newest version before the active one that holds another commit; a second rollback goes
-  one release further back. It looks at the last ten versions; name a version ID from the Cloudflare dashboard to
-  reach others. Roll the host back as well when the release changed the API.
+  [ingest sweep](../../docs/job-data.md) and the age of the listings, counted from the source's last change
+  ([freshness](../../docs/job-data.md#freshness)). A recent sweep with old listings means that the source stands still. It exits with 1 when the last ingest run failed or was refused, the API no
+  longer calls the listings current or has paused them, or the API or runner is not ready.
+- `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
+  one that served before the active release, never one that was itself rolled back. It reads the last ten versions and
+  deployments; the Cloudflare dashboard lists older ones. Roll the host back as well when the release changed the API.
 
 A version keeps the ingress secret it was uploaded with. Rolling back past a change of that secret closes the API,
 unless the host is rolled back to the same secret; after a leaked secret, deploy again instead.

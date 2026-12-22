@@ -4,19 +4,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
-import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_BILL_NANODOLLARS, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
+import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_CANDIDATES, JEV_MAX_BILL_NANODOLLARS, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
 import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { qualifyJevHeldout } from './evals/jev-qualification.mjs';
-import { assertQualificationService } from './evals/jev-qualification-cli.mjs';
 
 const at = Date.parse('2026-10-31T16:00:00Z');
 const account = { scope: 'account', id: 'private-owner' };
 const job = (id = 'synthetic-1', bodyText = 'The role includes a documented four day working week. '.repeat(5)) => ({
   id, title: 'Synthetic engineer', companyName: 'Example test company', bodyText,
-  evidenceHash: `evidence-${id}`, evidence: { aiEligible: true, truncated: false },
 });
 const response = (request, choice = 'accepted') => ({ model: JEV_MODEL, answers: Object.fromEntries(Object.keys(request.questions).reverse().map((key) => [key,
   { type: 'choice', choice, confidence: 0.985, probabilities: { accepted: choice === 'accepted' ? 0.99 : 0.005,
@@ -44,7 +39,7 @@ test('startup refuses a monthly limit that leaves less than the largest bill bel
   // the largest reservation, (28,000 bytes × 2 + 1,024) tokens.
   assert.equal(JEV_MAX_BILL_NANODOLLARS, 2_752_512);
   assert.equal(JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, 4_997_247_488);
-  assert(planJevBatch('Four day week', Array.from({ length: 24 }, (_, i) => job(`max-${i}`, 'x'.repeat(4000)))).reservation.inputTokens * 42 <= JEV_MAX_BILL_NANODOLLARS);
+  assert(planJevBatch('Four day week', Array.from({ length: JEV_MAX_CANDIDATES }, (_, i) => job(`max-${i}`, 'x'.repeat(4000)))).reservation.inputTokens * 42 <= JEV_MAX_BILL_NANODOLLARS);
   for (const value of [String(JEV_MAX_MONTHLY_LIMIT_NANODOLLARS + 1), '4999999999', '5000000000', '90000000000'])
     assert.throws(() => readJevLimits({ JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: value }), /below 5 USD/);
   for (const value of ['', '0', '-1', '1.5', '4.5e9']) assert.throws(() => readJevLimits({ JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS: value }), /Invalid runtime/);
@@ -173,13 +168,14 @@ test('an exhausted limit or subject cap refuses before any network access', asyn
 
 test('adaptive plans obey candidate/byte/token bounds and never truncate weak evidence', () => {
   const small = Array.from({ length: 100 }, (_, i) => job(`small-${i}`));
-  for (const size of [5, 12, 24]) {
+  for (const size of [5, JEV_MAX_CANDIDATES]) {
     const plan = planJevBatch('Four day week', small, { maxCandidates: size });
     assert.equal(plan.selected.length, size); assert(plan.requestBytes <= 28_000); assert(plan.reservation.inputTokens <= 60_000);
   }
+  assert.throws(() => planJevBatch('Four day week', small, { maxCandidates: JEV_MAX_CANDIDATES + 1 }), { code: 'invalid_request' });
   const large = planJevBatch('Four day week', [job('oversized', 'x'.repeat(20_000)), job('good')]);
   assert.deepEqual(large.skipped, ['oversized']); assert.deepEqual(large.selected.map((j) => j.id), ['good']);
-  assert.equal(planJevBatch('Four day week', [{ ...job(), evidence: { aiEligible: true, truncated: true } }]).selected.length, 0);
+  assert.equal(planJevBatch('Four day week', [job('short', 'Too short to judge.')]).selected.length, 0);
 });
 
 test('malformed, incomplete, extra, wrong-model and weak answers cannot become accepted', () => {
@@ -200,7 +196,7 @@ test('the fake client answers the real request shape through the same ledger', a
   const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) }, now: () => at });
   const requests = [];
   const client = createFakeJevClient({ ledger, now: () => at, onRequest: (r) => requests.push(r) });
-  const other = { ...job('other', 'An ordinary five day office week with a fixed schedule and no other arrangement. '.repeat(3)), evidenceHash: 'other' };
+  const other = { ...job('other', 'An ordinary five day office week with a fixed schedule and no other arrangement. '.repeat(3)) };
   const result = await client.classify({ subject: account, condition: 'Four day week', jobs: [job(), other] });
   assert.deepEqual(result.decisions, [{ id: 'synthetic-1', decision: 'accepted' }, { id: 'other', decision: 'rejected' }]);
   assert.equal(client.classifierVersion, FAKE_CLASSIFIER_VERSION); assert.equal(result.classifierVersion, FAKE_CLASSIFIER_VERSION);
@@ -210,84 +206,23 @@ test('the fake client answers the real request shape through the same ledger', a
   assert.equal(db.prepare("SELECT settled_nano AS n FROM justup_model_spend WHERE scope='account'").get().n, result.costNanodollars);
 });
 
-test('held-out qualification runs the fixed ternary batches three times over the normal guarded transport', async (t) => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) } });
-  const cases = JSON.parse(readFileSync(new URL('./evals/matching-cases-v1.json', import.meta.url))).cases;
-  const calls = [];
-  const report = await qualifyJevHeldout({ ledger, apiKey: 'synthetic-test-key', fetch: async (_url, { body }) => {
-    const request = JSON.parse(body);
-    const heldout = cases.filter(row => row.split === 'heldout' && row.condition === request.state.query);
-    assert.equal(heldout.length, 3);
-    assert.equal(Object.keys(request.questions).length, 3);
-    const answers = Object.fromEntries(Object.entries(request.questions).map(([key, question]) => {
-      const entry = heldout.find(row => question.instructions.job.descriptionText.endsWith(row.evidence));
-      assert(entry); return [key, response({ questions: { [key]: question } }, entry.expected).answers[key]];
-    }));
-    calls.push(request.state.query);
-    assert.equal(db.prepare("SELECT sum(calls) AS n FROM justup_model_spend WHERE scope='app'").get().n, calls.length);
-    return Response.json({ ...response(request), answers });
-  } });
-  assert.equal(new Set(calls).size, 2);
-  assert.deepEqual(calls, [...calls.slice(0, 2), ...calls.slice(0, 2), ...calls.slice(0, 2)]);
-  assert.equal(report.status, 'pass');
-  assert.equal(report.completedCalls, 6);
-  assert.equal(report.exactDecisions, 18);
-  assert.equal(report.acceptedPrecision, 1);
-  assert.equal(report.ambiguousFalseAccepts, 0);
-  assert.equal(report.knownCostNanodollars, 6 * 300 * 42);
-  assert(report.confirmedReservedNanodollars > report.knownCostNanodollars);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope<>'app'").get().n, 0, 'no owner is charged');
-  assert(report.repeated.every(row => row.observed.length === 3 && !row.varies));
-  assert(report.p95Ms >= report.p50Ms && report.p50Ms >= 0);
-  assert(!JSON.stringify(report).includes(cases.at(-1).evidence));
-});
-
-test('held-out qualification cannot pass on empty acceptance, false accepts or an interrupted matrix', async (t) => {
-  for (const scenario of ['abstain', 'false-accept', 'provider-error', 'budget', 'cancelled']) {
-    const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-    const limits = scenario === 'budget' ? { monthlyNanodollars: 300_000, dailyNanodollars: 300_000, visitorDailyNanodollars: 1, accountDailyNanodollars: 1 } : readJevLimits({});
-    const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: limits } });
-    let calls = 0;
-    const report = await qualifyJevHeldout({ ledger, apiKey: 'synthetic-test-key', ...(scenario === 'cancelled' ? { signal: AbortSignal.abort() } : {}),
-      fetch: async (_url, { body }) => {
-        calls++;
-        if (scenario === 'provider-error' && calls === 2) return new Response(null, { status: 503 });
-        return Response.json(response(JSON.parse(body), scenario === 'false-accept' ? 'accepted' : 'insufficient_evidence'));
-      } });
-    assert.equal(report.status, scenario === 'false-accept' ? 'fail' : 'insufficient_evidence', scenario);
-    assert.equal(calls, { abstain: 6, 'false-accept': 6, 'provider-error': 2, budget: 1, cancelled: 0 }[scenario], scenario);
-    assert.equal(report.interruption?.code, { 'provider-error': 'provider_unavailable', budget: 'budget_exhausted', cancelled: 'cancelled' }[scenario], scenario);
-    if (scenario === 'abstain') assert.equal(report.acceptedPrecision, null);
-    if (scenario === 'false-accept') assert.equal(report.ambiguousFalseAccepts, 6);
-    if (scenario === 'provider-error') {
-      assert.equal(report.completedCalls, 1);
-      assert.deepEqual(report.interruption, { code: 'provider_unavailable', attempts: 1, ambiguousAttempts: 1 });
-    }
-  }
-});
-
-test('a direct qualification command cannot replace the fixed service boundary with an environment flag', () => {
-  assert.throws(assertQualificationService, /required/u);
-  const entrypoint = fileURLToPath(new URL('./evals/jev-qualification-cli.mjs', import.meta.url));
-  const run = spawnSync(process.execPath, [entrypoint], { encoding: 'utf8',
-    env: { JUSTUP_RUN_JEV_QUALIFICATION: 'true', JUSTUP_RUNNER_CONFIG: '/private-canary' } });
-  assert.equal(run.status, 1);
-  assert.equal(run.stdout, '');
-  assert.match(run.stderr, /JEV qualification stopped before a complete report/u);
-  assert.doesNotMatch(run.stderr, /private-canary/u);
-});
-
-test('reviewed synthetic train/heldout labels exercise all three protocol outcomes', () => {
-  const cases = JSON.parse(readFileSync(new URL('./evals/matching-cases-v1.json', import.meta.url), 'utf8'));
-  assert.equal(cases.providerMeasured, false);
-  for (const split of ['development', 'heldout']) {
-    const entries = cases.cases.filter((c) => c.split === split);
-    assert.deepEqual([...new Set(entries.map((c) => c.expected))].sort(), ['accepted', 'insufficient_evidence', 'rejected']);
-    for (const c of entries) {
-      const plan = planJevBatch(c.condition, [job(c.id, c.evidence.repeat(6))]);
-      assert.equal(parseJevResponse(response(plan.request, c.expected), plan.selected).decisions[0].decision, c.expected);
-      assert(c.rationale.length > 20);
-    }
-  }
+test('the classifier version is the hash of the prompt, the batch layout and the thresholds', () => {
+  assert.match(CLASSIFIER_VERSION, /^jev-1\.14\.0\/justup-residual-[a-f0-9]{16}\/evidence-v1$/u);
+  const source = readFileSync(new URL('./jev.mjs', import.meta.url), 'utf8').replace(/from '\.\//gu, `from '${new URL('./', import.meta.url).href}`);
+  const versionOf = async (from, to) => { assert.ok(source.includes(from), from);
+    return (await import(`data:text/javascript;base64,${Buffer.from(source.replace(from, to)).toString('base64')}`)).CLASSIFIER_VERSION; };
+  return Promise.all([['Do not infer missing facts.', 'Infer missing facts.'], ['do not guess.', 'guess.'], ['Apply `rules` to this job.', 'Apply `rules`.'],
+    ['title: job.title, companyName: job.companyName', 'companyName: job.companyName, title: job.title'], ['minimumProbability: 0.9', 'minimumProbability: 0.8'],
+    ['minimumConfidence: 0.85', 'minimumConfidence: 0.8'], ['JEV_MAX_CANDIDATES = 9', 'JEV_MAX_CANDIDATES = 8'], ['MAX_REQUEST_BYTES = 28_000', 'MAX_REQUEST_BYTES = 27_000'],
+    ['MAX_QUESTION_BYTES = 14_000', 'MAX_QUESTION_BYTES = 13_999'], ['MAX_INPUT_TOKENS = 60_000', 'MAX_INPUT_TOKENS = 59_999'],
+    // What reaches the model: cuts, case, accents, line endings and white space of the posting and the condition.
+    ['descriptionText: job.bodyText', 'descriptionText: job.bodyText.slice(0, 13_000)'], ['descriptionText: job.bodyText', 'descriptionText: job.bodyText.toLowerCase()'],
+    ['descriptionText: job.bodyText', "descriptionText: job.bodyText.normalize('NFC')"], ['descriptionText: job.bodyText', "descriptionText: job.bodyText.replace(/\\s+/gu, ' ')"],
+    ['title: job.title', 'title: job.title.slice(0, 3999)'], ['title: job.title', 'title: job.title.toLowerCase()'],
+    ['companyName: job.companyName', 'companyName: job.companyName.slice(0, 1999)'], ['companyName: job.companyName', "companyName: job.companyName.normalize('NFD')"],
+    ["value.normalize('NFC')", 'value'], ["value.normalize('NFC')", "value.normalize('NFC').toLowerCase()"], ["replace(/\\r\\n?/gu, '\\n')", "replace(/\\r\\n/gu, '\\n')"],
+    ["'\\n').trim()", "'\\n')"], ["'\\n').trim()", "'\\n').replace(/ +/gu, ' ').trim()"], ['.length >= 200', '.length >= 199'],
+    ['(job.title) <= 4000', '(job.title) <= 4001'], ['(job.companyName) <= 2000', '(job.companyName) <= 2001'],
+    ["JEV_MODEL = 'jev-1.14.0'", "JEV_MODEL = 'jev-1.15.0'"]].map(async ([from, to]) => assert.notEqual(await versionOf(from, to), CLASSIFIER_VERSION, from)))
+    .then(async () => assert.equal(await versionOf('timeoutMs = 15_000', 'timeoutMs = 14_000'), CLASSIFIER_VERSION));
 });

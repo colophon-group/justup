@@ -23,6 +23,7 @@ read_when: You need a first picture of the code before changing a feature.
 | `web/src/` | Browser app: `app/` layout and routes, `api/` validated client and SSE, `features/` (search, account, companies, news), `i18n/`, `public/` server rendering and Worker entry, `shared/`, `styles/`. See [web](../web/README.md). |
 | `web/policies/` | Privacy and Terms notice content and their static generator. |
 | `server/` | API, runner, model adapters and domain modules, each with an adjacent `*.test.mjs`. Entry `main.mjs`, feature composition `composition.mjs`. See [server](../server/README.md). |
+| `shared/` | Modules that both the server and the browser import ([shared modules](../shared/README.md)). |
 | `server/evals/` | Model evaluation cases and scoring ([evals](../server/evals/README.md)). |
 | `server/model-schemas/` | JSON schemas for model output. |
 | `scripts/` | CI selector, test runners, frontend artifact tools ([scripts](../scripts/README.md)). |
@@ -30,6 +31,7 @@ read_when: You need a first picture of the code before changing a feature.
 | `deploy/host/` | systemd units, service users and the deployment command ([host](../deploy/host/README.md)). |
 | `deploy/frontend/` | Worker boundary and artifact checks. |
 | `deploy/ingest/` | systemd service and hourly timer for the job ingest ([units](../deploy/ingest/README.md)). |
+| `deploy/stripe/` | Command that compares a Stripe account with the billing catalogue and creates what is missing ([Stripe catalogue](../deploy/stripe/README.md)). |
 | `tests/browser/` | Playwright specs and API fixtures. |
 | `tests/assembled/` | Runtime for browser journeys over the real API and SQLite ([assembled](../tests/assembled/README.md)). |
 
@@ -55,9 +57,9 @@ flowchart LR
 
 | Process | Role |
 | --- | --- |
-| Ingest (`server/ingest.mjs`) | Run hourly by a systemd timer. Sweeps Jobseek's public search for the 14-day window, records closures, fetches new descriptions and commits the run in one transaction ([job data](job-data.md)). |
-| API (`server/main.mjs`) | Serves `/api/v1` on loopback port 8787: sessions, access checks, searches, companies, public reads and SSE ([API](api.md)). Holds no provider API keys, only the Stripe webhook signing secret for `POST /api/v1/billing/stripe/webhook`, and runs no inference. |
-| Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the Claude API (search, Hiring Wire), Claude Code (company research) or an optional provider, and commits the accepted result. Company research runs only when no other task waits and stops for one, returning to the queue without using an attempt; Hiring Wire does the same behind company research. It alone holds the provider keys ([models](models.md)). |
+| Ingest (`server/ingest.mjs`) | Run hourly by a systemd timer. Sweeps Jobseek's public search for the 14-day window, records closures and writes the differences in short steps ([job data](job-data.md)). |
+| API (`server/main.mjs`) | Serves `/api/v1` on a loopback address, port 8787: sessions, access checks, searches, companies, public reads and SSE ([API](api.md)). Holds no provider API keys, only the Stripe webhook signing secret for `POST /api/v1/billing/stripe/webhook`, and runs no inference. |
+| Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the Claude API (search, Hiring Wire), reads job descriptions for the AI filter, calls Claude Code (company research) or an optional provider, and commits the accepted result. Company research runs only when no other task waits and stops for one, returning to the queue without using an attempt; Hiring Wire does the same behind company research. It alone holds the provider keys ([models](models.md)). |
 | Claude Code (`server/harness-claude-code.mjs`) | A child process of the runner, started per company research stage with a fresh home and an empty read-only working directory. It may search the web; it never fetches pages. The runner fetches official pages itself ([models](models.md#resolve-a-company)). |
 | Worker (`deploy/frontend/worker.mjs`) | Serves static assets, server-renders public pages per language and forwards API requests with an ingress secret and the client address. |
 
@@ -77,7 +79,7 @@ without any provider. The runner receives its providers from the caller instead 
   discovery finds the typed name on an `example.com` host and an evidence fetcher that serves that host a
   page naming the company, so every request resolves through the real resolution checks and spend ledger;
 - the fake JEV client of `server/jev-fake.mjs` for the AI filter, behind the ordinary spend ledger;
-- a mail client that prints verification codes to the console in place of Resend.
+- a mail client that prints sign-in and deletion codes to the console in place of Resend.
 
 Billing is off: there is no Stripe configuration, and the seeded paid account's month is a billing event
 written to the entitlement ledger. The deployed runner cannot select these stand-ins: its configuration
@@ -88,11 +90,10 @@ publication and HTTP API.
 ## How a job reaches a reader
 
 1. Every hour the ingest sweeps Jobseek's public search for postings first seen in the last 14 days, looks up
-   open postings the sweep missed, fetches descriptions for new ones and commits the run in one SQLite
-   transaction ([job data](job-data.md)).
+   open postings the sweep missed and commits the run in one SQLite transaction ([job data](job-data.md)).
 2. The API shows a posting while it is active, unreserved, first seen within 14 days and returned by the last
-   successful run, and only while that run is under 3 hours old and the source itself still moves. Access
-   applies on every page read: visitors and limited accounts see 48 hours to 14 days.
+   successful run. From 3 hours after the source's last change in that run nothing is called live or new, and from 24 hours results pause
+   ([freshness](job-data.md#freshness)). Access applies on every page read: visitors and limited accounts see 48 hours to 14 days.
 
 ## How a search returns results
 

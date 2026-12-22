@@ -1,6 +1,7 @@
 import { safePublicCompanyURL, safePublicCompanyDomain } from './publicCompanyUrls.ts';
-import { INTERFACE_LOCALES, parseInterfaceLocale, type InterfaceLocale } from "../i18n/locales.ts";
-import { isKnownCountryCode } from '../../../server/geonames-country-codes.mjs';
+import { parseInterfaceLocale } from "../i18n/locales.ts";
+import { isKnownCountryCode } from '../../../shared/geonames-country-codes.mjs';
+import { isWireHeadlines } from '../../../shared/hiring-wire-phrase.mjs';
 // Validate public response shapes at the network boundary; ignore unrequested private fields.
 import type {
   BillingOperation,
@@ -84,8 +85,10 @@ function list<T>(
   return Array.isArray(value) ? value.map(decode) : fail(label);
 }
 // An unknown reason from a newer server reads as no reason: the page then shows the general text.
+const REQUEST_REASONS: readonly CompanyRequestReason[] = ["research_limit_day", "research_limit_month", "research_unavailable", "official_website_needed", "websites_conflict"];
 function requestReason(value: unknown): { reason?: CompanyRequestReason } {
-  return value === "research_limit_day" || value === "research_limit_month" || value === "research_unavailable" ? { reason: value } : {};
+  const reason = REQUEST_REASONS.find(known => known === value);
+  return reason ? { reason } : {};
 }
 function optionalText(
   object: Record<string, unknown>,
@@ -117,19 +120,6 @@ function date(value: unknown): string {
     : fail("timestamp");
 }
 
-// An editorial phrase is written per language and carries no figures: every number shown is computed.
-function wireHeadlines(value: unknown): Record<InterfaceLocale, string> {
-  const headlines = record(value, "news headlines");
-  const keys = Object.keys(headlines);
-  if (keys.length !== INTERFACE_LOCALES.length || !INTERFACE_LOCALES.every(locale => Object.hasOwn(headlines, locale)))
-    fail("news headlines");
-  const phrase = (locale: InterfaceLocale) => {
-    const result = text(headlines[locale], "news headline");
-    return result.trim() === result && result.length >= 1 && result.length <= 80
-      && !/[\p{Cc}\p{Cf}\p{N}<>]/u.test(result) ? result : fail("news headline");
-  };
-  return { en: phrase("en"), de: phrase("de"), fr: phrase("fr"), it: phrase("it"), es: phrase("es") };
-}
 // A public edition carries comparable weekly facts, never inferred history or free-form links.
 export function decodeHiringWire(value: unknown): HiringWire {
   const envelope = record(value, "company news");
@@ -169,7 +159,7 @@ export function decodeHiringWire(value: unknown): HiringWire {
   if (Date.parse(end) - Date.parse(start) !== week || Date.parse(start) - Date.parse(previousStart) !== week
     || new Date(end).getUTCDay() !== 1 || Date.parse(end) % 86_400_000 !== 0
     || snapshotAt !== end || Date.parse(publishedAt) < Date.parse(end)
-    || Date.parse(expiresAt) - Date.parse(end) !== week || Date.parse(publishedAt) >= Date.parse(expiresAt)
+    || Date.parse(expiresAt) - Date.parse(end) !== 2 * week || Date.parse(publishedAt) >= Date.parse(expiresAt)
     || edition.id !== end.slice(0, 10) || edition.title !== "Hiring Wire") fail("news comparison period");
   if (!Array.isArray(edition.items) || edition.items.length < 1 || edition.items.length > 6) fail("company news items");
   const seen = new Set<string>();
@@ -184,16 +174,13 @@ export function decodeHiringWire(value: unknown): HiringWire {
     const percentageChange = previous === 0 ? null : Math.round(change / previous * 1000) / 10;
     if (current + previous === 0 || activity.change !== change || activity.percentageChange !== percentageChange
       || item.scope !== "Comparable career pages") fail("listing comparison");
-    let daily: number[] | undefined;
-    if (activity.daily !== undefined) {
-      daily = Array.isArray(activity.daily) && activity.daily.length === 7
-        ? activity.daily.map(value => count(value, "daily listing activity")) : fail("daily listing activity");
-      if (daily.reduce((sum, value) => sum + value, 0) !== current) fail("daily listing activity");
-    }
+    const daily = Array.isArray(activity.daily) && activity.daily.length === 7
+      ? activity.daily.map(value => count(value, "daily listing activity")) : fail("daily listing activity");
+    if (daily.reduce((sum, value) => sum + value, 0) !== current) fail("daily listing activity");
     return {
       company: { id, name: bounded(company.name, "news company name", 200), url: homepage(company.url) },
-      ...(item.headlines === undefined ? {} : { headlines: wireHeadlines(item.headlines) }),
-      activity: { current, previous, change, percentageChange, ...(daily ? { daily } : {}) },
+      headlines: isWireHeadlines(item.headlines) ? { ...item.headlines } : fail("news headlines"),
+      activity: { current, previous, change, percentageChange, daily },
       scope: "Comparable career pages",
     } satisfies HiringWireItem;
   }, "company news items");
@@ -211,7 +198,9 @@ export function decodeCoverage(value: unknown): Coverage {
     ...(o.verifiedAt === undefined
       ? {}
       : { verifiedAt: o.verifiedAt === null ? null : date(o.verifiedAt) }),
+    ...(o.current == null ? {} : { current: flag(o.current, "coverage status") }),
     ...(o.stale == null ? {} : { stale: flag(o.stale, "coverage status") }),
+    ...(o.changesAt == null ? {} : { changesAt: date(o.changesAt) }),
   };
 }
 // Career links need explicit report approval; syntactically safe legacy URLs are insufficient.
@@ -346,9 +335,9 @@ function decodeSkills(value: unknown, roles: CompanyReport["hiringRoles"]): Comp
   });
   return { state: "available", sampleSize, items };
 }
-// A sweep holds at most 200,000 jobs (MAX_SWEEP_JOBS in server/store.mjs),
+// A sweep holds at most 600,000 jobs (MAX_SWEEP_JOBS in server/store.mjs),
 // independently of the historical source-check contract's 2,000 scopes.
-const COMPANY_SAMPLE_LIMIT = 200_000;
+const COMPANY_SAMPLE_LIMIT = 600_000;
 function sampleCount(value: unknown, label: string): number {
   const result = count(value, label);
   return result <= COMPANY_SAMPLE_LIMIT ? result : fail(label);
@@ -680,6 +669,10 @@ export function decodeBillingOperation(value: unknown): BillingOperation {
     error: error === null ? null : { code: text(error.code, "billing error"), retryable: flag(error.retryable, "billing error") },
   };
 }
+function decodePendingCode(value: Record<string, unknown>) {
+  const purpose = value.purpose === 'sign_in' ? 'sign_in' as const : value.purpose === 'delete_account' ? 'delete_account' as const : fail("code purpose");
+  return { purpose, email: text(value.email, "code address"), expiresAt: date(value.expiresAt) };
+}
 export function decodeSession(value: unknown): Session {
   const o = record(value, "session"),
     access = record(o.access, "access"),
@@ -695,9 +688,10 @@ export function decodeSession(value: unknown): Session {
         ? null
         : {
             id: text(user.id, "account identity"),
-            username: text(user.username, "username"),
+            email: text(user.email, "account email"),
           },
     visitor: o.visitor == null ? null : {
+      id: text(record(o.visitor, "visitor session").id, "visitor identity"),
       expiresAt: date(record(o.visitor, "visitor session").expiresAt),
     },
     csrfToken: text(o.csrfToken, "session token"),
@@ -707,8 +701,10 @@ export function decodeSession(value: unknown): Session {
       legacy: access.legacy === undefined ? false : flag(access.legacy, "welcome period"),
       billingEnabled: flag(access.billingEnabled, "billing status"),
       ...(access.until === undefined ? {} : { until: access.until === null ? null : date(access.until) }),
+      ...(access.paymentDue === undefined ? {} : { paymentDue: flag(access.paymentDue, "payment status") }),
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),
+      ...(access.subscribed === undefined ? {} : { subscribed: flag(access.subscribed, "subscription status") }),
       ...(access.canActivateFreePeriod === undefined ? {} : { canActivateFreePeriod: flag(access.canActivateFreePeriod, "free period availability") }),
     },
     capabilities: Object.fromEntries(
@@ -720,14 +716,10 @@ export function decodeSession(value: unknown): Session {
     authentication: {
       method: text(auth.method, "authentication method"),
       loginEnabled: flag(auth.loginEnabled, "login availability"),
-      registrationEnabled: flag(
-        auth.registrationEnabled,
-        "registration availability",
-      ),
-      requiresInvitation: auth.requiresInvitation === undefined
-        ? true
-        : flag(auth.requiresInvitation, "invitation requirement"),
+      codesEnabled: flag(auth.codesEnabled, "sign-in code availability"),
+      codesResumeAt: auth.codesResumeAt === null ? null : date(auth.codesResumeAt),
       reason: nullableText(auth.reason, "authentication reason"),
+      pendingCode: auth.pendingCode === null ? null : decodePendingCode(record(auth.pendingCode, "pending code")),
     },
     policies: decodePolicies(policies),
   };
@@ -758,7 +750,7 @@ export function decodeJob(value: unknown): Job {
       (v) => {
         const l = record(v, "location");
         return {
-          name: text(l.name, "location name"),
+          name: nullableText(l.name, "location name"),
           ...optionalText(l, "workplace"),
         };
       },
@@ -774,6 +766,22 @@ export function decodeJob(value: unknown): Job {
     ...(o.isNew == null ? {} : { isNew: flag(o.isNew, "arrival state") }),
   };
 }
+// One posting that cannot be read is left out, so that it does not take the others with it. The ingest stores and
+// counts what this decoder reads (server/source-contract.test.mjs), so this happens only through a defect. When none
+// can be read, as in a tab older than the service, the page fails: it must not look like an empty result.
+function decodeJobs(value: unknown, label: string): Job[] {
+  const unread: { id: unknown; error: ContractError }[] = [];
+  const jobs = list(value, entry => {
+    try { return [decodeJob(entry)]; } catch (error) {
+      if (!(error instanceof ContractError)) throw error;
+      unread.push({ id: (entry as { id?: unknown } | null)?.id, error });
+      return [];
+    }
+  }, label).flat();
+  if (unread[0] && !jobs.length) throw unread[0].error;
+  for (const { id, error } of unread) console.error("Left out a position that cannot be read", id, error.message);
+  return jobs;
+}
 export function decodeResults(value: unknown): ResultPage {
   const o = record(value, "results"),
     c = record(o.continuation, "continuation"),
@@ -782,10 +790,11 @@ export function decodeResults(value: unknown): ResultPage {
     fail("continuation state");
   const ai = record(o.ai ?? { status: "unavailable" }, "matching state");
   return {
+    ...(o.asOf == null ? {} : { asOf: date(o.asOf) }),
     ...(o.coverage == null ? {} : { coverage: decodeCoverage(o.coverage) }),
     searchId: text(o.searchId, "result search"),
     revision: count(o.revision, "result revision"),
-    items: list(o.items, decodeJob, "position list"),
+    items: decodeJobs(o.items, "position list"),
     continuation: {
       state: state as ResultPage["continuation"]["state"],
       cursor: nullableText(c.cursor, "result cursor"),
@@ -828,7 +837,7 @@ export function decodeCompanyPositions(value: unknown, companyId: string): Compa
   const cursor = nullableText(continuation.cursor, "position cursor");
   if ((continuation.state === "open" && !cursor) || (continuation.state === "exhausted" && cursor !== null))
     return fail("position cursor");
-  const items = list(o.items, decodeJob, "company positions");
+  const items = decodeJobs(o.items, "company positions");
   if (items.length > 12 || items.some(item => item.company.id !== companyId)) return fail("company position scope");
   return {items, continuation:{state:continuation.state, cursor}};
 }
@@ -857,6 +866,7 @@ export function decodeCompanyRequest(value: unknown): CompanyRequest {
   return {
     id: text(o.id, "request identity"),
     input: text(o.input, "request input"),
+    ...optionalText(o, "inputWebsite"),
     status: status as CompanyRequest["status"],
     candidate: o.candidate == null ? null : decodeCompany(o.candidate),
     previewRevision:
@@ -879,7 +889,7 @@ export function decodeTask(value: unknown): Task {
   const o = record(value, "task"),
     status = text(o.status, "task status");
   if (
-    !["pending", "running", "succeeded", "warning", "failed"].includes(status)
+    !["pending", "running", "succeeded", "warning", "failed", "cancelled"].includes(status)
   )
     fail("task status");
   let result: TaskResult | null = null;
@@ -894,10 +904,14 @@ export function decodeTask(value: unknown): Task {
           ? { proposal: decodeProposal(r.proposal) }
           : { request: decodeCompanyRequest(r.request) };
   }
+  // Another change of the same search ended this check: it was cancelled, or its result belongs to a past revision.
+  if (status === "cancelled" || (status === "succeeded" || status === "warning") && o.result == null && o.error == null)
+    return { id: text(o.id, "task identity"), kind: text(o.kind, "task kind"), status: "failed", result: null,
+      error: { code: "task_superseded", message: "Your earlier check was interrupted. Submit this text when you want to try again.", retryable: true } };
   const error = o.error == null ? null : record(o.error, "task failure");
   if (
     (status === "succeeded" || status === "warning") &&
-    (result === null || error !== null)
+    error !== null
   )
     fail("task completion");
   if (status === "failed" && (result !== null || error === null))
@@ -938,8 +952,6 @@ export function decodeRequestSubmission(value: unknown): RequestSubmission {
 }
 export const decodeSearchList = (value: unknown): Search[] =>
   list(record(value).items, decodeSearch, "search list");
-export const decodeCompanyList = (value: unknown): Company[] =>
-  list(record(value).items, decodeCompany, "company list");
 export const decodeRequestList = (value: unknown): CompanyRequest[] =>
   list(record(value).items, decodeCompanyRequest, "request list");
 

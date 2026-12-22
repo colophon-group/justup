@@ -9,17 +9,21 @@ const KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const COMPANY_EVIDENCE_MAX_BYTES = 384 * 1024;
 const ATS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayjobs.com', 'smartrecruiters.com', 'ashbyhq.com', 'bamboohr.com', 'recruitee.com', 'personio.com', 'personio.de', 'teamtailor.com', 'icims.com', 'jobvite.com', 'successfactors.com', 'oraclecloud.com'];
 const problem = (code, status = 400, message = 'Invalid request.') => Object.assign(new Error(message), { code, status });
+// Control, line-separator and text-direction characters: they could disguise what an operator reads in a terminal.
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
 const fold = (value) => value.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en');
 const plain = (value) => value != null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 // Why a request ended unresolved without a model answer.
-export const UNRESOLVED_REASONS = Object.freeze(['research_limit_day', 'research_limit_month', 'research_unavailable']);
+const UNRESOLVED_REASONS = ['research_limit_day', 'research_limit_month', 'research_unavailable'];
+// What the server itself asks about the links of a request, instead of a question worded by the model.
+const QUESTION_REASONS = ['official_website_needed', 'websites_conflict'];
 function exactKeys(value, required, optional = []) {
   if (!plain(value) || required.some((key) => !Object.hasOwn(value, key))
       || Object.keys(value).some((key) => !required.includes(key) && !optional.includes(key))) throw problem('invalid_input');
 }
 function text(value, max, optional = false) {
   if (optional && (value == null || value === '')) return null;
-  if (typeof value !== 'string' || !value.trim() || value.length > max || /[\u0000-\u001f\u007f]/u.test(value)) throw problem('invalid_input');
+  if (typeof value !== 'string' || !value.trim() || value.length > max || UNPRINTABLE.test(value)) throw problem('invalid_input');
   return value.trim().replace(/\s+/gu, ' ');
 }
 function publicHost(host) {
@@ -63,16 +67,21 @@ function candidateData(value) {
   if (!evidenceUrls.some((url) => withinDomain(new URL(url).hostname, root))) throw problem('invalid_input');
   return { name: text(value.name, 200), domain: root, websiteUrl, evidenceUrls };
 }
+/** The name and website an operator approves for the catalogue, held to the rules for a researched company. */
+export function reviewedCompany(value) {
+  exactKeys(value, ['name', 'websiteUrl']);
+  return { name: text(value.name, 200), websiteUrl: validateCompanyUrl(value.websiteUrl, { official: true }) };
+}
 function resolutionData(wrapper) {
   let encoded;
   try { encoded = JSON.stringify(wrapper); } catch { throw problem('invalid_input'); }
   if (typeof encoded !== 'string' || Buffer.byteLength(encoded) > 65_536) throw problem('invalid_input');
   exactKeys(wrapper, ['data', 'evidenceVerified'], ['evidenceProvenance']);
   const value = wrapper.data;
-  exactKeys(value, ['status', 'candidate', 'clarification']);
+  exactKeys(value, ['status', 'candidate', 'clarification'], ['reason']);
   if (!['candidate', 'clarification', 'unresolved'].includes(value.status) || typeof wrapper.evidenceVerified !== 'boolean') throw problem('invalid_input');
   if (value.status === 'candidate') {
-    if (wrapper.evidenceVerified !== true || value.clarification !== null) throw problem('invalid_input');
+    if (wrapper.evidenceVerified !== true || value.clarification !== null || value.reason !== undefined) throw problem('invalid_input');
     const candidate={ id: randomUUID(), companyId:null, ...candidateData(value.candidate), coverage: { state: 'requested' } };
     const provenance=wrapper.evidenceProvenance??[];
     if(!Array.isArray(provenance)||provenance.length>2)throw problem('invalid_input');
@@ -87,6 +96,10 @@ function resolutionData(wrapper) {
     return { status: 'candidate', candidate, clarification: null,provenance };
   }
   if (value.candidate !== null) throw problem('invalid_input');
+  if (value.reason !== undefined) {
+    if (value.status !== 'clarification' || value.clarification !== null || !QUESTION_REASONS.includes(value.reason)) throw problem('invalid_input');
+    return { status: value.status, candidate: null, clarification: null, reason: value.reason };
+  }
   return { status: value.status, candidate: null, clarification: text(value.clarification, 500) };
 }
 let transactionSerial = 0;
@@ -96,6 +109,32 @@ function transaction(db, fn) {
   try { const result = fn(); db.exec(`RELEASE ${name}`); return result; } catch (error) {
     db.exec(`ROLLBACK TO ${name}; RELEASE ${name}`); throw error;
   }
+}
+// A request's text is what the reader typed first, then their answer to each question, joined like this by the request page.
+const ANSWER_JOIN = ' — ';
+/** The reader's first text, and their latest answer or null. */
+export function requestParts(input) {
+  const parts = input.split(ANSWER_JOIN);
+  return { lead: parts[0], answer: parts.length > 1 ? parts.at(-1) : null };
+}
+/**
+ * The website a text consists of, or null. It is a URL or a host, with or without a path; punctuation after it and a
+ * `#` part are dropped. A website inside a sentence is not one, and neither are initials such as U.K. The address is
+ * still to be validated. A `bare` one, without scheme and path, may also be a name such as J.Crew.
+ */
+function website(value) {
+  const typed = value.replace(/#.*$/u, '').replace(/[.,;:!?)\]]+$/u, '');
+  if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(typed)) return { address: typed, bare: false };
+  if (!/^[^\s/:@?]+\.(?:[^\s/:@?.]{2,}|\d)(?:[/?]\S*)?$/u.test(typed)) return null;
+  return { address: `https://${typed}`, bare: !/[/?]/u.test(typed) };
+}
+/**
+ * What the websites in a request's text are for. `alone` is the one a lookup starts from by itself: the whole text, or
+ * the latest answer. `earlier` is the latest one before an answer in other words.
+ */
+export function requestWebsites(input) {
+  const sites = input.split(ANSWER_JOIN).map(website), alone = sites.at(-1);
+  return { alone, earlier: alone ? null : sites.findLast(site => site !== null) ?? null };
 }
 function normalizedInput(body) {
   exactKeys(body, ['input', 'requestKey'], ['domain', 'careerUrl', 'scope']);
@@ -147,7 +186,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if (!columns.has('monitoring_boards_json')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_boards_json TEXT');
     if (!columns.has('monitoring_started_at')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_started_at INTEGER');
     // Why research ended unresolved without a model answer, as a code the browser words.
-    if (!columns.has('reason')) db.exec(`ALTER TABLE justup_company_requests ADD COLUMN reason TEXT CHECK(reason IN (${UNRESOLVED_REASONS.map(reason => `'${reason}'`).join(',')}))`);
+    if (!columns.has('reason')) db.exec(`ALTER TABLE justup_company_requests ADD COLUMN reason TEXT CHECK(reason IN (${[...UNRESOLVED_REASONS, ...QUESTION_REASONS].map(reason => `'${reason}'`).join(',')}))`);
   });
   // However a research task fails for good, its request stops waiting, so the same input can be requested again.
   tasks.onTerminalFailure?.('company_resolution', (task) => {
@@ -164,11 +203,20 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
   function view(found) {
     const candidate=found.candidate_json?JSON.parse(found.candidate_json):null,storedId=candidate?.companyId??null;
     const companyId=storedId?(feed.canonicalCompanyId?.(storedId)??storedId):null;
-    return { id: found.id, input: found.input_text, scope: found.scope, status: found.status,
-      companyId,setup:found.status==='accepted'&&companyId&&feed.companySetup?{...feed.companySetup(companyId,found),priority:found.acceptance_priority}:null,
+    // Shared progress of a company being added would tell its requester that someone else asked first.
+    const beingAdded=found.status==='accepted'&&companyId!==null&&feed.beingAdded?.(companyId)===true;
+    const setup=beingAdded?{companyId,revision:1,state:'queued',reason:'operator_handoff_pending',nextAction:'await_setup',updatedAt:new Date(found.created_at).toISOString()}
+      :found.status==='accepted'&&companyId&&feed.companySetup?feed.companySetup(companyId,found):null;
+    // A candidate the catalogue already has shows its public status, so the reader opens it instead of requesting it.
+    const listed=found.status==='candidate'&&companyId?feed.listedCompany?.(companyId):null;
+    // Shared progress from before this request would tell its requester that someone else asked first.
+    if(setup?.updatedAt&&Date.parse(setup.updatedAt)<found.created_at)setup.updatedAt=new Date(found.created_at).toISOString();
+    const { alone } = requestWebsites(found.input_text);
+    return { id: found.id, input: found.input_text, ...(alone ? { inputWebsite: alone.address } : {}), scope: found.scope, status: found.status,
+      companyId,setup:setup&&{...setup,priority:found.acceptance_priority},
       ...(found.monitoring_started_at == null ? {} : {monitoringStartedAt:new Date(found.monitoring_started_at).toISOString()}),
-      candidate:candidate?{...candidate,companyId}:null, previewRevision: found.preview_revision,
-      clarification: found.clarification, ...(found.status === 'unresolved' && found.reason ? { reason: found.reason } : {}),
+      candidate:candidate?{...candidate,companyId,...(beingAdded?{coverage:{state:'being_added'}}:listed?{coverage:listed.coverage,setup:listed.setup}:{})}:null, previewRevision: found.preview_revision,
+      clarification: found.clarification, ...(found.reason ? { reason: found.reason } : {}),
       taskId: found.task_id, createdAt: new Date(found.created_at).toISOString() };
   }
   const requireOwner = (ctx) => {
@@ -217,8 +265,11 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if (db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n >= maxPerOwner) {
       throw lastingLimit('The request limit has been reached.');
     }
-    const companies = feed.companies({ q: input.input, limit: 50 }).items;
-    const exact = companies.filter((company) => fold(company.name) === fold(input.input)).filter((company) => {
+    // An answer that repeats the first text is the full name, which the catalogue may have, and so may be a bare host such as E.ON.
+    const { lead, answer } = requestParts(input.input);
+    const name = answer !== null && (requestWebsites(input.input).alone?.bare || ` ${fold(answer)} `.includes(` ${fold(lead)} `)) ? answer : input.input;
+    const companies = feed.companies({ q: name, limit: 50 }).items;
+    const exact = companies.filter((company) => fold(company.name) === fold(name)).filter((company) => {
       if (!input.domain && !input.careerUrl) return true;
       try {
         const knownHost = new URL(validateCompanyUrl(company.websiteUrl, { official: true })).hostname;
@@ -256,8 +307,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         if (found.accept_key !== idempotencyKey) throw problem('idempotency_conflict', 409, 'This company was already confirmed.');
         // An exact retry of a preview accepted by an older server can establish
         // its catalogue identity once. Existing explicit follow choices win.
-        if(!candidate.companyId&&feed.publishCompany){
-          candidate.companyId=feed.publishCompany(candidate);
+        if(!candidate.companyId&&feed.requestCompany){
+          candidate.companyId=feed.requestCompany(candidate,ownerId);
           db.prepare('UPDATE justup_company_requests SET candidate_json=? WHERE owner_id=? AND id=?').run(JSON.stringify(candidate),ownerId,id);
           readingPreferences?.followAcceptedCompany(ownerId,candidate.companyId,locale);
           feed.ensureCompanySetup?.(candidate.companyId);
@@ -268,7 +319,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       }
       const used = db.prepare('SELECT id FROM justup_company_requests WHERE owner_id=? AND accept_key=?').get(ownerId, idempotencyKey);
       if (used) throw problem('idempotency_conflict', 409, 'This request key was already used.');
-      if(feed.publishCompany)candidate.companyId=feed.publishCompany(candidate);
+      if(feed.requestCompany)candidate.companyId=feed.requestCompany(candidate,ownerId);
       if(readingPreferences&&!candidate.companyId)throw problem('dependency_unavailable',503);
       db.prepare("UPDATE justup_company_requests SET status='accepted',accept_key=?,candidate_json=?,acceptance_priority=? WHERE owner_id=? AND id=? AND status='candidate' AND preview_revision=?")
         .run(idempotencyKey,JSON.stringify(candidate),priorityAccess(ownerId)?'premium':'standard',ownerId,id,body.previewRevision);
@@ -283,7 +334,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if(typeof body.requestKey!=='string'||!KEY.test(body.requestKey))throw problem('invalid_input');
     return transaction(db,()=>{
       if(!admitted(ownerId,locale))throw problem('policy_unavailable',503);
-      const company=feed.company(companyId),json=JSON.stringify({action:'priority',companyId:company.id});
+      const company=feed.company(companyId,{ownerId}),json=JSON.stringify({action:'priority',companyId:company.id});
       const key=db.prepare('SELECT * FROM justup_company_request_keys WHERE owner_id=? AND request_key=?').get(ownerId,body.requestKey);
       if(key) {
         if(key.input_json!==json)throw problem('idempotency_conflict',409);
@@ -318,6 +369,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     db.prepare('DELETE FROM justup_company_evidence WHERE owner_id=? AND request_id=?').run(ownerId, id);
     db.prepare('DELETE FROM justup_company_requests WHERE owner_id=? AND id=?').run(ownerId, id);
     records?.deleteReference(ownerId,id);
+    const companyId=found.status==='accepted'&&found.candidate_json?JSON.parse(found.candidate_json).companyId:null;
+    if(companyId&&feed.withdrawRequest?.(ownerId,companyId))readingPreferences?.forgetCompany(ownerId,companyId);
     return true;
   }
   const replayDeletion={company_request(id){const found=db.prepare('SELECT owner_id FROM justup_company_requests WHERE id=?').get(id);if(found)deleteRecord(found.owner_id,id);}};
@@ -393,6 +446,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       if (typeof model?.resolveCompany !== 'function' || (typeof model.available === 'function' && !model.available('company_resolution'))) throw problem('dependency_unavailable', 503);
       resolution = resolutionData(await model.resolveCompany({ input: found.input_text, domain: found.domain, careerUrl: found.career_url, scope: found.scope,...(task.payload.presentationLocale?{presentationLocale:task.payload.presentationLocale}:{}) },
         { signal, subject: { scope: 'account', id: task.ownerId } }));
+      reason = resolution.reason ?? null;
     } catch (error) {
       // A spend limit says when research resumes: the rolling 32-day limit or a daily one, which resets at 00:00 UTC.
       const spendLimit = error.code === 'budget_exhausted';
@@ -405,6 +459,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         if(!taskAdmitted(task))return {status:'failed',output:null,errorCode:'processing_unavailable'};
         if (!live(task, signal)) return { status: 'failed', output: null, errorCode: 'preview_conflict' };
         const current = row(task.ownerId, found.id);
+        if (resolution.candidate) resolution.candidate.companyId = feed.publishedMatch?.(resolution.candidate, task.ownerId) ?? null;
         if (!current || current.task_id !== task.id || current.status !== 'pending') return { status: 'failed', output: null, errorCode: 'preview_conflict' };
         db.prepare('UPDATE justup_company_requests SET status=?,candidate_json=?,preview_revision=preview_revision+1,clarification=?,reason=? WHERE owner_id=? AND id=? AND task_id=? AND status=\'pending\'')
           .run(resolution.status, resolution.candidate ? JSON.stringify(resolution.candidate) : null, resolution.clarification, reason, task.ownerId, found.id, task.id);

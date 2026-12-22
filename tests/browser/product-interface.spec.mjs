@@ -6,10 +6,10 @@ import { translate } from '../../web/src/i18n/messages.ts';
 test.beforeEach(async ({ page }) => { await page.setViewportSize({ width: 1280, height: 1100 }); });
 
 test('account access and billing disclosures follow the session rather than a preview label', async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ access: { kind: 'account', fullAccess: false, billingEnabled: true, description: 'Your membership has expired.' } }) });
+  await mockApi(page, { 'GET /session': session({ access: { kind: 'pending', fullAccess: false, billingEnabled: true, description: 'Payment status is being checked.' } }) });
   await page.goto('/');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await expect(page.locator('#account-access')).toHaveText('Your membership has expired.');
+  await expect(page.locator('#account-access')).toHaveText('Payment status is being checked.');
   await expect(page.locator('#settings-content')).not.toContainText('Payments are not enabled');
   await expect(page.locator('.edition-note')).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: /^Interface language/ })).toBeVisible();
@@ -132,34 +132,6 @@ for (const hidden of [{ count: 7, status: 'exact' }, { count: 3, status: 'lower_
     await expect(page.locator('.access-ghost')).toHaveCount(Math.min(4, hidden.count));
     await page.getByRole('link', { name: 'See Plus plans ↗', exact: true }).click();
     await expect(page.locator('#membership-page')).toBeVisible();
-  });
-}
-
-for (const requiresInvitation of [false, true, undefined]) {
-  test(`registration invitation requirement follows the server, defaulting closed: ${requiresInvitation}`, async ({ page }) => {
-    const authentication = { method: 'username_password', loginEnabled: true, registrationEnabled: true, reason: null, ...(requiresInvitation === undefined ? {} : { requiresInvitation }) };
-    let signedIn = false;
-    const calls = await mockApi(page, {
-      'GET /session': () => session({ user: signedIn ? { id: 'reader', username: 'tester' } : null, authentication }),
-      'POST /auth/register': () => { signedIn = true; return {}; },
-    });
-    await page.goto('/'); await page.locator('#header-sign-in').click();
-    await page.locator('#auth-register').check();
-    await page.locator('#auth-username').fill('tester'); await page.locator('#auth-password').fill('test-only-password');
-    if (requiresInvitation !== false) {
-      await expect(page.locator('#auth-invite')).toBeVisible();
-      await expect(page.locator('#auth-invite')).toHaveAttribute('required', '');
-      await page.locator('#auth-submit').click();
-      expect(calls.some(call => call.key === 'POST /auth/register')).toBe(false);
-      await page.locator('#auth-invite').fill('test-only-invitation');
-    } else {
-      await expect(page.locator('#auth-invite-field')).toBeHidden();
-      await expect(page.locator('#auth-invite')).not.toHaveAttribute('required', '');
-    }
-    await page.locator('#auth-submit').click();
-    await expect(page.locator('#sign-in-dialog')).not.toBeVisible();
-    const register = calls.find(call => call.key === 'POST /auth/register');
-    expect(register.body).toEqual({ username: 'tester', password: 'test-only-password', acceptance: { usageVersion: 'test-v1', locale: 'en', adultAndCapable: true }, ...(requiresInvitation !== false ? { inviteCode: 'test-only-invitation' } : {}) });
   });
 }
 

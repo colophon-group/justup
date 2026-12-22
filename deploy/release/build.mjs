@@ -1,26 +1,28 @@
-// Build the one release artifact from an exact commit: server, web build, units and pinned runtimes.
-// Runs off-host, reads no credential and contacts only the npm registry and the pinned download URLs.
+// Build the one release artifact from an exact commit and its web build: server, web files, units and pinned runtimes.
+// Runs off-host, reads no credential, runs no code of npm packages and contacts only the pinned download URLs.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { prepare } from '../../scripts/frontend-prepare.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { verifyArtifact } from '../../scripts/frontend-prepare.mjs';
+import { describeNotices } from '../../server/policy-proof.mjs';
 import { describeRelease, packRelease } from './release.mjs';
 
-export const RUNTIMES = JSON.parse(await readFile(new URL('./runtimes.json', import.meta.url), 'utf8'));
+// The checkout this script and the web build's rules come from. The release is built from it, whatever directory it is started in.
+const CHECKOUT = fileURLToPath(new URL('../../', import.meta.url));
 export const ARCHIVE = 'justup-release.tar.gz';
+export const POLICY_PROOF = 'policy-proof.json';
+export const SETTINGS_FILE = 'settings.json';
 const UNIT = /^deploy\/(?:[^/]+\/)+([^/]+\.(?:service|timer|slice|socket|mount))$/u;
 // Installed by root on the host: the deployment command, service users and login rule.
 const HOST_FILE = /^deploy\/host\/(justup[^/]*)$/u;
 // What runs on the host. The archive holds these modules, everything they reach and nothing else.
 export const ENTRY_POINTS = [
-  'server/main.mjs', 'server/runner.mjs', 'server/ingest.mjs', 'deploy/host/alert.mjs', 'deploy/host/backup.mjs', 'deploy/host/operator.mjs',
+  'server/main.mjs', 'server/runner.mjs', 'server/ingest.mjs', 'deploy/host/alert.mjs', 'deploy/host/network-probe.mjs', 'deploy/host/backup.mjs', 'deploy/host/operator.mjs',
   // Operator commands on the application database.
   'server/product-records-cli.mjs', 'scripts/company-requests/setup.mjs', 'scripts/hiring-wire/enqueue.mjs', 'scripts/hiring-wire/check-snapshot.mjs',
-  // Qualifies the JEV provider with the runner's key, limits and database; it refuses to run anywhere but the host.
-  'server/evals/jev-qualification-cli.mjs',
 ];
 
 async function place(root, path, bytes, mode = 0o644) {
@@ -108,11 +110,45 @@ async function unpack(bytes, members, scratch) {
   }));
 }
 
-// Tests pass their own runtimes, download and web build; the command line uses the pinned ones.
-export async function buildRelease(source, output, { cwd = process.cwd(), runtimes = RUNTIMES, download = fetchPinned, buildWeb = prepare, entryPoints = ENTRY_POINTS } = {}) {
+// The web build comes from another machine, because it runs the code of npm packages. Only what its manifest names is taken.
+async function placeWeb(root, web, sourceSha, treeSha) {
+  const release = await verifyArtifact(web);
+  if (release.sourceSha !== sourceSha || release.treeSha !== treeSha) throw new Error('The web build is from another commit');
+  for (const path of ['release.json', 'worker.mjs', ...release.assets.map(asset => `assets/${asset.path}`)]) await place(root, `web/${path}`, await readFile(join(web, path)));
+}
+
+// The proof of the notices in this web build. justup-deploy gives it to the API with the origin of the site.
+async function placePolicyProof(root, sourceSha) {
+  const { assetsSha256 } = JSON.parse(await readFile(join(root, 'web/release.json'), 'utf8'));
+  const notices = await describeNotices(path => readFile(join(root, 'web/assets', path), 'utf8'));
+  await place(root, POLICY_PROOF, `${JSON.stringify({ sourceCommit: sourceSha, assetsSha256, ...notices }, null, 2)}\n`);
+  return notices.noticesSha256;
+}
+
+// The settings of this commit, as data for justup-deploy. The module imports nothing.
+async function placeSettings(root, git, sourceSha) {
+  const source = git('show', `${sourceSha}:deploy/host/settings.mjs`).toString();
+  const { shippedSettings } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+  await place(root, SETTINGS_FILE, `${JSON.stringify(shippedSettings(), null, 2)}\n`);
+}
+
+// The build rules are the checkout's, so it has to be exactly the named commit. A release is
+// made from main; a pull request's build says that it is not.
+export function checkSource(git, sourceSha, unmerged) {
+  if (git('rev-parse', 'HEAD').toString().trim() !== sourceSha) throw new Error('Check out the named commit first: the build rules come from the checkout');
+  if (git('status', '--porcelain', '--untracked-files=no').length) throw new Error('Tracked files differ from the commit');
+  if (unmerged) return;
+  try { git('merge-base', '--is-ancestor', sourceSha, 'refs/remotes/origin/main'); } catch { throw new Error('The commit is not on origin/main as last fetched'); }
+}
+
+// `web` is what scripts/frontend-prepare.mjs made of the same commit.
+// Tests pass their own checkout, source check, runtimes and download; the command line uses the real ones.
+export async function buildRelease(source, web, output, { cwd = CHECKOUT, unmerged = false, check = checkSource, runtimes, download = fetchPinned, entryPoints = ENTRY_POINTS } = {}) {
   if (!/^[a-f0-9]{40}$/u.test(source)) throw new Error('Source must be an exact 40-character commit SHA');
-  const git = (...args) => execFileSync('git', args, { cwd, maxBuffer: 32 * 1024 * 1024 });
+  const git = (...args) => execFileSync('git', args, { cwd, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   const sourceSha = git('rev-parse', '--verify', `${source}^{commit}`).toString().trim();
+  check(git, sourceSha, unmerged);
+  runtimes ??= JSON.parse(git('show', `${sourceSha}:deploy/release/runtimes.json`).toString());
   const treeSha = git('rev-parse', `${sourceSha}^{tree}`).toString().trim();
   const out = join(await realpath(dirname(resolve(output))), basename(resolve(output)));
   const inside = relative(await realpath(cwd), out);
@@ -121,14 +157,17 @@ export async function buildRelease(source, output, { cwd = process.cwd(), runtim
   const scratch = await mkdtemp(join(tmpdir(), 'justup-release-build-'));
   try {
     const root = join(scratch, 'release');
+    await mkdir(root);
+    await placeWeb(root, web, sourceSha, treeSha);
     await placeSource(root, git, sourceSha, entryPoints);
+    await placeSettings(root, git, sourceSha);
     await importModules(join(root, 'app'));
     await placeRuntimes(root, runtimes, scratch, download);
-    await buildWeb(sourceSha, join(root, 'web'), cwd);
+    const noticesSha256 = await placePolicyProof(root, sourceSha);
     const versions = Object.fromEntries(Object.entries(runtimes).map(([name, { version }]) => [name, version]));
-    const release = await describeRelease(root, { sourceSha, treeSha, runtimes: versions });
+    const release = await describeRelease(root, { sourceSha, treeSha, runtimes: versions, unmerged });
     const archiveSha256 = await packRelease(root, join(out, ARCHIVE));
-    return { buildId: release.buildId, sourceSha, treeSha, runtimes: versions, archive: join(out, ARCHIVE), archiveSha256 };
+    return { buildId: release.buildId, onMain: !unmerged, sourceSha, treeSha, runtimes: versions, noticesSha256, archive: join(out, ARCHIVE), archiveSha256 };
   } catch (error) {
     await rm(out, { recursive: true, force: true });
     throw error;
@@ -138,6 +177,8 @@ export async function buildRelease(source, output, { cwd = process.cwd(), runtim
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   // Release files and directories are writable by their owner only.
   process.umask(0o022);
-  if (process.argv.length !== 4) throw new Error('Usage: node deploy/release/build.mjs <exact-commit> <new-output-directory>');
-  console.log(JSON.stringify(await buildRelease(process.argv[2], process.argv[3]), null, 2));
+  const args = process.argv.slice(2), unmerged = args[0] === '--unmerged';
+  if (unmerged) args.shift();
+  if (args.length !== 3) throw new Error('Usage: node deploy/release/build.mjs [--unmerged] <exact-commit> <web-build> <new-output-directory>');
+  console.log(JSON.stringify(await buildRelease(...args, { unmerged }), null, 2));
 }

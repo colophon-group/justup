@@ -10,7 +10,7 @@ read_when: Wiring the search runner, reviewing matching privacy or approving a r
 and every primary filter. It passes only that narrowed internal candidate list to
 matching. Neither provider failure nor insufficient evidence removes a requirement
 or substitutes unprocessed jobs. `feed.publicJob` supplies the final public
-projection; raw bodies, evidence hashes, scan counts and task output stay private.
+projection; descriptions, evidence hashes, scan counts and task output stay private.
 
 The AI filter is off unless the runner configures a JEV client. Every provider
 request is paid for from the shared spend ledger, which stops the filter before
@@ -19,9 +19,10 @@ the test suite.
 
 ## Compose the service
 
-Create `createMatchingService({db,feed,tasks,provider,ledger,config,now})`, then pass
-the instance to the intent service as `matching`. The runner passes the JEV client
-as `provider` and the spend ledger as `ledger`. Register
+Create `createMatchingService({db,feed,tasks,provider,descriptions,ledger,config,now})`,
+then pass the instance to the intent service as `matching`. The runner passes the JEV
+client as `provider`, the spend ledger as `ledger` and the reader of
+`server/descriptions.mjs` as `descriptions`; a provider needs one. Register
 `ai_match: (task, options) => matching.runTask(task, options)` with the shared
 runner. That runner must claim one global model task at a time and heartbeat its
 lease. Its 90-second task bound contains matching's 60-second work deadline.
@@ -82,7 +83,8 @@ the provider. The runner chooses the client from `jev` in its configuration:
 Any other value stops the runner at startup. The fake client, `createFakeJevClient`
 from `server/jev-fake.mjs`, cannot be selected by configuration. The local run
 passes it to `composeRunnerDependencies` as `jevClient`, a factory that receives the
-runner's spend ledger; tests pass it to the matching service directly.
+runner's spend ledger, with synthetic `descriptions`; tests pass both to the matching
+service directly.
 
 `timeoutMs` (default 15,000, at most 20,000) and `maxRetries` (0 or 1, default 1)
 apply to the live client. The API process never receives the key or a client.
@@ -165,7 +167,7 @@ Requests go only to `https://api.typesafe.ai/v1/systemone`, with redirects denie
 They contain the residual condition and the fixed judging rules once, in the
 shared `state`, plus one question per selected public posting with its title,
 company name and complete normalized body text. Owner, search and source job IDs,
-usernames, source URLs and private task metadata are omitted. Response parsing
+email addresses, source URLs and private task metadata are omitted. Response parsing
 requires the pinned model, exactly the requested opaque keys, complete three-way
 probability distributions, valid confidence and bounded integer usage. Replies
 are limited to 64 KiB and timeouts cover body reads. No heuristic classifier is
@@ -173,22 +175,25 @@ used when JEV is unavailable.
 
 The transport pins `jev-1.14.0` and leaves long context disabled. Recheck the current TypeSafe [model limits](https://docs.typesafe.ai/models), [Choice behavior](https://docs.typesafe.ai/primitives/choice), [API envelope](https://docs.typesafe.ai/api/system-one) and [request rules](https://docs.typesafe.ai/api/errors) before benchmarking. Confirm organization limits and actual account pricing privately; public documentation does not approve spending.
 
-The local planner is stricter: at most 24 candidates, 28,000 UTF-8 request bytes,
+The local planner is stricter: at most 9 candidates (`JEV_MAX_CANDIDATES`), 28,000 UTF-8 request bytes,
 14,000 bytes for one question with shared state and a reservation of twice the
 request bytes plus 1,024 input tokens. This is a conservative estimate, not an
 official tokenizer or measured usage. It stays below the documented default
 context limits under the estimator; the real benchmark must validate its margin.
-Missing, weak, truncated and oversized evidence resolves to insufficient evidence
-without a confident acceptance. Evidence is never cut down silently to fit.
+The runner reads descriptions in feed order, six at a time, until they fill one
+request ([descriptions](job-data.md#descriptions)). A description that cannot be read, is
+under 200 characters or does not fit one question resolves to insufficient evidence. A posting whose description was not asked for, because the host's rate or
+the time for reads was used up, stays undecided, and the scan pauses until the host can be asked again. No provider
+call starts in the last 15 seconds of a task. Evidence is never cut down silently to fit.
 An answer needs at least 0.9 selected-option probability and 0.85 confidence for
-accept/reject; otherwise it becomes insufficient evidence. This provisional
-policy is versioned and has not been calibrated on real model output.
+accept/reject; otherwise it becomes insufficient evidence. The
+thresholds are part of the classifier version.
 
 ## Ordering, recovery and retention
 
 A scan orders primary-filtered candidates by descending source first-observed
 time, then source ID, and stores them 1,000 at a time ahead of the first
-undecided one. At most 24 candidates form a request, and a work task sends one
+undecided one. At most 9 candidates form a request, and a work task sends one
 request. Adaptive byte/token planning can reduce the actual count.
 
 Checking follows the reader. A visible scan keeps `lookahead` accepted rows
@@ -224,14 +229,15 @@ version, expire after ten minutes and return 409 on stale state. Each scan keeps
 at most 64 live cursors. A new revision/import/classifier read cancels older scan
 tasks. The service caps scans at 96 globally and 16 per account.
 
-A verdict's identity is the canonical condition, the model-visible semantic
-evidence hash and the classifier/prompt version, with no owner. Everyone whose
+A verdict's identity is the canonical condition, the posting's ID, title and company
+name, and the classifier/prompt version, with no owner. A change of the description
+alone is not seen until the verdict expires. Everyone whose
 search has the same rewritten request reuses the verdict for the same posting
-version, within a batch and across searches and owners; freshness timestamps
-alone do not invalidate unchanged semantic evidence. `justup_match_verdicts`
+version, across searches and owners. `justup_match_verdicts`
 holds no owner data; `justup_match_verdict_links` records which owner's search
 uses each verdict, and a verdict is deleted once no search links it. Verdict and
-scan lifetimes are at most seven days, with 32,768 verdicts in total. Requests,
+scan lifetimes are at most seven days (one hour for a posting whose description was
+unavailable or missing), with 32,768 verdicts in total. Requests,
 verdict links and spend rows are private. The provider's actual retention terms and account
 settings remain a release inventory requirement: this implementation does not
 claim zero retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/legal).
@@ -241,7 +247,7 @@ claim zero retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/
 Run Node.js 24.24.0:
 
 ```sh
-node --test server/spend-ledger.test.mjs server/jev.test.mjs server/matching.test.mjs
+npm run test:node -- server/spend-ledger.test.mjs server/jev.test.mjs server/matching.test.mjs
 ```
 
 The focused suite uses fixed clocks, SQLite and the fake JEV client or fake
@@ -257,29 +263,29 @@ evidence/version invalidation, cancellation and private deletion. Concurrent
 reservations from separate SQLite connections never pass a limit. API-role tests
 also prove trusted-heartbeat queueing without credentials, an independent
 execution denial with no HTTP, and deletion of owner spend rows by the keyless
-API while app rows survive. Local results do not qualify a deployed provider.
+API while app rows survive.
 
-The manually reviewed synthetic development/held-out cases are in
-`server/evals/matching-cases-v1.json`. They include explicit positive, explicit
-negative, missing-evidence and embedded-instruction examples. Tests feed their
-expected labels through the fake protocol. They verify the harness and policy,
-and do not measure model accuracy.
+## Qualification
 
-No real-provider latency, token cost, acceptance rate or accuracy has
-been measured. Before public sharing, the runner's key and verified pricing must
-enable a bounded benchmark. The protected held-out command
-runs the six held-out cases three times through the ordinary JEV protocol. It
-groups cases by residual condition and makes at most six sequential calls without
-retries. The fixed synthetic excerpts share neutral context to meet the ordinary
-minimum evidence length. The report retains per-case decisions and variation,
-sample sizes, latency, reported token usage, known cost and reservations for
-completed calls. Its calls count against the app-wide JEV limits, with no owner.
-Its interruption field describes an unsuccessful attempt. Passing requires
-completed repeats, at least one accepted positive,
-perfect acceptance precision and no false acceptance on ambiguous cases. An
-interruption or universal abstention cannot qualify the provider.
+The live filter starts only with a recorded pass of its own version. `CLASSIFIER_VERSION` is the model, a hash of
+sample request batches with the planner's limits and the thresholds, and the version of the description text. A change
+to the rules, criteria, question layout, limits, thresholds or handling of the condition and posting text therefore
+changes it. The number of postings per request is fixed with it and is no operator setting; `matching` in the
+configuration takes `workMs` and `lookahead` only. The text version (`evidence-v1`) is the one part raised by hand, with
+the HTML conversion in `server/ingest.mjs`.
+
+`server/jev-qualification.json` holds the pass: classifier version, hash of the held-out cases, commit, date, number of
+calls, cost, and the counts of each round per posting language. `null` means that no run has passed. With `jev`
+configured, the runner stops at startup when the pass is missing, incomplete, below the mark or of another version, and
+its log says which of the two: "The live AI filter has no recorded evaluation pass." or "The recorded evaluation pass of
+the AI filter is invalid or for another version." `server/jev-qualification.mjs` holds the mark and this check. The same
+check runs in `server/evals/matching-eval.test.mjs`, there with the hash of the cases. That test is skipped with "NOT
+QUALIFIED" while no pass is recorded.
+
+`node server/evals/live-eval-cli.mjs matching --record` measures the filter and writes the file after a pass. The
+[evaluation guide](../server/evals/README.md#the-ai-filter) has the cases, the pass mark and the limits. It is not a
+measurement of real postings: the cases are synthetic.
 
 Also measure actual-slice acceptance, throughput,
 p50/p95 latency, priced usage, ready-buffer starvation and failure recovery.
-Agree numeric responsiveness and spending ceilings from that evidence. A model
-or prompt change requires a version change and rerunning those evaluations.
+Agree numeric responsiveness and spending ceilings from that evidence.

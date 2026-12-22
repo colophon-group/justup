@@ -8,9 +8,9 @@ import { pollTask } from "./tasks.ts";
 const search = { id: "s", revision: 1, query: "Library jobs", title: "Library", status: "ready", warnings: [], requirements: [] };
 const result = () => ({ searchId: "s", revision: 1, items: [], continuation: { state: "exhausted", cursor: null, retryAfterMs: null }, ai: { status: "not_required" } });
 const session = () => decodeSession({
-  user: null, visitor: { expiresAt: "2026-11-02T12:00:00.000Z" }, csrfToken: "test-only-csrf",
+  user: null, visitor: { id: "visitor-1", expiresAt: "2026-11-02T12:00:00.000Z" }, csrfToken: "test-only-csrf",
   access: { kind: "guest", fullAccess: false, billingEnabled: false }, capabilities: { search: true, visitorSearch: true },
-  authentication: { method: "username_password", loginEnabled: true, registrationEnabled: true, reason: null },
+  authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
   policies: { locale: "en", reviewedLocale: "en", fallback: false, reviewed: true, version: "test-only", privacyUrl: "/privacy.html", usageUrl: "/usage.html" },
 });
 
@@ -69,13 +69,26 @@ test("expired visitor authority never opens account sign-in or revokes a newer a
   const client = new ApiClient({ onVisitorExpired: () => visitors++, onSessionExpired: () => accounts++, fetch: async () => deferred });
   client.setSession(session());
   const request = assert.rejects(client.listSearches(undefined, "visitor"));
-  client.setSession({ ...session(), user: { id: "reader", username: "tester" }, visitor: null });
+  client.setSession({ ...session(), user: { id: "reader", email: "tester@example.test" }, visitor: null });
   release(expired()); await request;
   assert.equal(visitors, 0); assert.equal(accounts, 0);
   const visitor = new ApiClient({ onVisitorExpired: () => visitors++, onSessionExpired: () => accounts++, fetch: async () => expired() });
   visitor.setSession(session());
   await assert.rejects(visitor.listSearches(undefined, "visitor"));
   assert.equal(visitors, 1); assert.equal(accounts, 0);
+});
+test("a refused visitor request leaves ending or checking the session to its handler, and a check of the same visitor resumes the page", async () => {
+  let check = false, resumed = 0;
+  const client: ApiClient = new ApiClient({ onVisitorExpired: () => { if (check) client.suspendSession(); else client.setSession(null); },
+    fetch: async () => new Response(JSON.stringify({ error: { code: "unauthenticated", message: "Expired." } }), { status: 401 }) });
+  client.onSessionResumed(() => resumed++);
+  client.setSession(session());
+  await assert.rejects(client.listSearches(undefined, "visitor"));
+  client.setSession(session()); await Promise.resolve(); assert.equal(resumed, 0);
+  check = true;
+  await assert.rejects(client.listSearches(undefined, "visitor"));
+  assert.equal(client.isSessionSuspended(), true);
+  client.setSession(session()); await Promise.resolve(); assert.equal(resumed, 1);
 });
 test("workspace snapshots keep durable recovery records separate from editable drafts", () => {
   const snapshot = {
@@ -100,7 +113,7 @@ test("only an expected visitor workspace clear can inspect a stale hint without 
   assert.equal(visitorExpired, 0);
   await assert.rejects(client.getWorkspace("visitor"));
   assert.equal(visitorExpired, 1);
-  client.setSession({ ...session(), user: { id: "reader", username: "tester" }, visitor: null });
+  client.setSession({ ...session(), user: { id: "reader", email: "tester@example.test" }, visitor: null });
   await assert.rejects(client.request("/workspace", value => value, { method: "PATCH", body: {}, expectedVisitorReclamation: true }));
   assert.equal(accountExpired, 1);
 });

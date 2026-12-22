@@ -1,6 +1,7 @@
 // Same-browser account ownership contracts. The shared fixture reads a real context cookie on every request.
 import { expect, test } from '@playwright/test';
-import { completed, job, search, session, task } from './api-fixture.mjs';
+import { CODE, enterDeletionCode, requestDeletionCode, signInWithCode } from './sign-in.mjs';
+import { access, completed, job, search, session, task } from './api-fixture.mjs';
 
 const START = Date.parse('2026-11-01T12:00:00.000Z');
 const names = { alpha: 'Alpha', beta: 'Beta', visitor: 'Visitor' };
@@ -33,18 +34,20 @@ async function sharedAccounts(context, baseURL, options = {}) {
     if (owner && !deleted.has(owner) && !(state.deadlineKind === 'session' && state.now >= state.deadline)) return owner;
     return state.deadlineKind === 'visitor' && state.now < state.deadline ? 'visitor' : null;
   };
+  const accessOf = owner => {
+    if (!owner || owner === 'visitor') return access.visitor;
+    if (state.deadlineKind !== 'access') return { ...access.plus, until: null };
+    return state.now < state.deadline ? { ...access.plus, until: new Date(state.deadline).toISOString() } : access.paidEnded;
+  };
   const dto = owner => session({
-    user: owner && owner !== 'visitor' ? { id: owner, username: names[owner] } : null,
-    visitor: owner === 'visitor' ? { expiresAt: new Date(state.deadline).toISOString() } : null,
+    user: owner && owner !== 'visitor' ? { id: owner, email: `${names[owner]}@example.test` } : null,
+    visitor: owner === 'visitor' ? { id: 'visitor-1', expiresAt: new Date(state.deadline).toISOString() } : null,
     serverTime: new Date(state.now).toISOString(),
     expiresAt: owner && owner !== 'visitor' ? new Date(state.deadlineKind === 'session' ? state.deadline : START + 3_600_000).toISOString() : null,
     csrfToken: `csrf-${owner || 'guest'}`,
-    access: { kind: owner && owner !== 'visitor' ? 'account' : 'guest',
-      fullAccess: Boolean(owner && owner !== 'visitor' && !(state.deadlineKind === 'access' && state.now >= state.deadline)),
-      billingEnabled: false, until: state.deadlineKind === 'access' && state.now < state.deadline ? new Date(state.deadline).toISOString() : null,
-      description: state.deadlineKind === 'access' && state.now >= state.deadline ? 'Your paid period has ended.' : 'Current access.' },
+    access: accessOf(owner),
     capabilities: { search: true, visitorSearch: owner === 'visitor', companyRequests: false, follows: false, viewed: false, preferences: false, sse: false },
-    authentication: { method: 'username_password', loginEnabled: true, registrationEnabled: true, requiresInvitation: false, reason: null },
+    authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
   });
   const setOwner = async owner => {
     if (owner) await context.addCookies([{ url: baseURL, name: 'fixture_owner', value: owner }]);
@@ -69,19 +72,27 @@ async function sharedAccounts(context, baseURL, options = {}) {
       if (call.page === holdPage) { const gate = deferred(); held.push({ route, snapshot, gate }); await gate.promise; return; }
       await respond(route, snapshot); return;
     }
+    if (method === 'POST' && path === '/session/logout' && !owner) {
+      await respond(route, { error: { code: 'unauthenticated', message: 'Sign in to continue.' } }, 401); return;
+    }
     if (method !== 'GET' && headers['x-csrf-token'] !== `csrf-${owner || 'guest'}`) {
       await respond(route, { error: { code: 'csrf_invalid', message: 'Reconnect before saving.' } }, 403); return;
     }
-    if (method === 'POST' && path === '/auth/login') {
-      if (body.password !== 'test-only-password' || !names[body.username] || deleted.has(body.username)) {
+    if (method === 'POST' && path === '/auth/code') {
+      await respond(route, { requested: true }, 202, { 'Set-Cookie': `fixture_code=${body.email.split('@')[0]}; Path=/; SameSite=Lax` }); return;
+    }
+    if (method === 'POST' && path === '/account/deletion-code') { await respond(route, { requested: true }, 202); return; }
+    if (method === 'POST' && path === '/auth/session') {
+      const account = /(?:^|;\s*)fixture_code=([^;]+)/.exec(headers.cookie || '')?.[1];
+      if (body.code !== CODE || !names[account] || deleted.has(account)) {
         if (invalidLogin) { const gate = invalidLogin; invalidLogin = null; gate.started.resolve(); await gate.release.promise; }
-        await respond(route, { error: { code: 'invalid_credentials', message: 'Username or password is incorrect.' } }, 401); return;
+        await respond(route, { error: { code: 'code_invalid', message: 'Synthetic refusal.' } }, 400); return;
       }
-      await respond(route, {}, 200, { 'Set-Cookie': `fixture_owner=${body.username}; Path=/; SameSite=Lax` }); return;
+      await respond(route, {}, 200, { 'Set-Cookie': `fixture_owner=${account}; Path=/; SameSite=Lax` }); return;
     }
     if (method === 'POST' && path === '/session/logout' || method === 'DELETE' && path === '/account') {
-      if (method === 'DELETE' && body.password !== 'test-only-password') {
-        await respond(route, { error: { code: 'invalid_credentials', message: 'Password is incorrect.' } }, 401); return;
+      if (method === 'DELETE' && body.code !== CODE) {
+        await respond(route, { error: { code: 'code_invalid', message: 'Synthetic refusal.' } }, 400); return;
       }
       if (method === 'DELETE') deleted.add(owner);
       await respond(route, {}, 200, { 'Set-Cookie': 'fixture_owner=; Path=/; Max-Age=0; SameSite=Lax' }); return;
@@ -160,9 +171,11 @@ async function revealJob(page, selector, clock = false) {
     return page.locator(selector).isVisible();
   }, { timeout: 5000, intervals: [100, 150, 250] }).toBe(true);
 }
-async function signIn(page, username = 'beta', password = 'test-only-password') {
-  await page.locator('#header-sign-in').click(); await page.locator('#auth-username').fill(username);
-  await page.locator('#auth-password').fill(password); await page.locator('#auth-submit').click();
+async function signIn(page, account, code) {
+  await page.locator('#header-sign-in').click(); await fillSignIn(page, account, code);
+}
+async function fillSignIn(page, account = 'beta', code = CODE) {
+  await signInWithCode(page, { email: `${account}@example.test`, code });
 }
 async function signOut(page) {
   await page.locator('#account-open').click(); await page.locator('#logout').click();
@@ -211,26 +224,28 @@ test('failed deletion keeps both tabs signed in, and confirmed deletion clears t
   const [reader, account] = await openPages(context, baseURL, fixture);
   await reader.locator('#query').fill('An unsent Alpha edit');
   await account.locator('#account-open').click(); await account.locator('#delete-account').click();
-  await account.locator('#delete-password').fill('incorrect'); await account.locator('#confirm-delete-account').click();
-  await expect(account.locator('#delete-account-status')).toContainText('incorrect');
+  await requestDeletionCode(account); await enterDeletionCode(account, '00000000');
+  await expect(account.locator('#delete-account-status')).toContainText('Synthetic refusal.');
   await expect(reader.locator('#query')).toHaveValue('An unsent Alpha edit');
   await expect(reader.locator('[data-job="alpha-job"]')).toBeVisible();
   expect(await account.evaluate(() => window.__sentSessionMessages)).toEqual([]);
-  await account.locator('#delete-password').fill('test-only-password'); await account.locator('#confirm-delete-account').click();
+  await enterDeletionCode(account);
   await expect(account.locator('#confirmation')).toHaveText('Your account has been deleted.');
   await expect(reader.locator('#header-sign-in')).toBeVisible();
   await expect(reader.locator('[data-job="alpha-job"]')).toHaveCount(0);
   await expect(reader.locator('#query')).toHaveValue('');
   await expect(reader.locator('#confirmation')).toBeEmpty();
+  // An account ended in another tab did not expire: nothing asks this reader to sign in again.
+  await expect(reader.locator('#sign-in-dialog')).toBeHidden();
   expect(fixture.calls.filter(call => call.key === 'DELETE /account')).toHaveLength(2);
   noInterpretation(fixture.calls);
 });
 
-test('a delayed rejected login cannot revoke the account established in another tab', async ({ context, baseURL }) => {
+test('a delayed rejected sign-in cannot revoke the account established in another tab', async ({ context, baseURL }) => {
   const fixture = await sharedAccounts(context, baseURL, { owner: null });
   const [account, stale] = await openPages(context, baseURL, fixture);
   const rejected = fixture.holdInvalidLogin();
-  await signIn(stale, 'beta', 'incorrect'); await rejected.started;
+  await signIn(stale, 'beta', '00000000'); await rejected.started;
   await signIn(account, 'alpha');
   await revealJob(stale, '[data-job="alpha-job"]');
   rejected.release();
@@ -402,6 +417,66 @@ test('same-owner revalidation resumes the recorded task without interpreting a n
   expect(fixture.calls.filter(call => /^(?:POST|PATCH) \/(?:visitor\/)?searches(?:\/|$)/.test(call.key))).toEqual([]);
 });
 
+for (const travel of [0, 40]) test(`a deadline read that reaches the server 5 ms early and takes ${travel} ms still ends in sign-in`, async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL, { now: START + 1000, deadlineKind: 'session', deadline: START + 11_000 });
+  const [reader] = await openPages(context, baseURL, fixture, { clock: true });
+  const refreshed = reader.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/session');
+  await returnToTab(reader); await (await refreshed).finished();
+  await expect(reader.locator('#live-label')).toHaveText('LIVE EDITION');
+  const reads = () => fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length;
+  const before = reads();
+  fixture.state.now = START + 10_995; fixture.holdSessions(reader);
+  await reader.clock.runFor(10_000);
+  await expect.poll(reads).toBe(before + 1);
+  if (travel) await reader.clock.runFor(travel);
+  await fixture.releaseSessions();
+  await expect(reader.locator('#live-label')).toHaveText(travel ? 'CONNECTING' : 'LIVE EDITION');
+  await expect(reader.locator('#sign-in-dialog')).toBeHidden();
+  fixture.state.now = START + 11_000;
+  // The page clock is paused; advance it until the scheduled second read is made.
+  await expect.poll(async () => { await reader.clock.runFor(5); return reads(); }).toBe(before + 2);
+  await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+  await expect(reader.locator('#sign-in-form')).toBeVisible();
+  await expect(reader.locator('#service-notice')).toBeHidden();
+  expect(reads()).toBe(before + 2);
+});
+
+test('logging out of a session that is already over counts as signed out', async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader] = await openPages(context, baseURL, fixture);
+  await reader.locator('#account-open').click();
+  await context.clearCookies({ name: 'fixture_owner' });
+  await reader.locator('#logout').click();
+  await expect(reader.locator('#confirmation')).toHaveText('You’re signed out.');
+  await expect(reader.locator('#header-sign-in')).toBeVisible();
+  await expect(reader.locator('[data-job]')).toHaveCount(0);
+  await expect(reader.locator('#sign-in-dialog')).toBeHidden();
+  await expect(reader.locator('#service-notice')).toBeHidden();
+});
+
+for (const reachable of [true, false]) test(`an action refused for an expired session leads to a working sign-in ${reachable ? 'at once' : 'after reconnecting'}`, async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader] = await openPages(context, baseURL, fixture);
+  const dialog = reader.locator('#sign-in-dialog');
+  await context.clearCookies({ name: 'fixture_owner' });
+  if (!reachable) fixture.state.offlinePage = reader;
+  await reader.locator('#refresh-results').click();
+  await expect(reader.locator('[data-job]')).toHaveCount(0);
+  if (!reachable) {
+    await expect(reader.locator('#live-label')).toHaveText('SERVICE UNAVAILABLE');
+    await expect(dialog).toBeHidden();
+    fixture.state.offlinePage = null;
+    await reader.locator('#retry-session').click();
+  }
+  await expect(dialog).toBeVisible();
+  await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+  await expect(reader.locator('#service-notice')).toBeHidden();
+  await fillSignIn(reader, 'alpha');
+  await expect(dialog).toBeHidden();
+  await revealJob(reader, '[data-job="alpha-job"]');
+  await expect(reader.locator('#account-open .account-initials')).toBeVisible();
+});
+
 for (const kind of ['session', 'visitor', 'access']) {
   test(`${kind} deadline reconciles authoritative state without an extra grace period or polling`, async ({ context, baseURL }) => {
     const fixture = await sharedAccounts(context, baseURL, { owner: kind === 'visitor' ? null : 'alpha', now: START + 1000, deadlineKind: kind, deadline: START + 11_000 });
@@ -419,12 +494,16 @@ for (const kind of ['session', 'visitor', 'access']) {
     await reader.clock.runFor(1);
     if (kind === 'access') {
       await reader.locator('#account-open').click();
-      await expect(reader.locator('#account-access')).toHaveText('Your paid period has ended.');
+      await expect(reader.locator('#access-plan')).toHaveText('Paid access ended');
       await expect(reader.locator('#account-name')).toHaveText('Alpha');
       await expect(reader.locator('[data-job="alpha-job"]')).toHaveCount(0);
     } else {
       await expect(reader.locator('#header-sign-in')).toBeVisible();
       await expect(reader.locator('[data-job]')).toHaveCount(0);
+      if (kind === 'session') {
+        await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+        await expect(reader.locator('#sign-in-form')).toBeVisible();
+      } else await expect(reader.locator('#sign-in-dialog')).toBeHidden();
     }
     await expect.poll(() => fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length).toBeGreaterThan(before);
     const after = fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length;
@@ -433,3 +512,53 @@ for (const kind of ['session', 'visitor', 'access']) {
     noInterpretation(fixture.calls);
   });
 }
+
+const leadFields = page => [page.locator('#request-query'), page.locator('#request-scope')];
+async function typeLead(page, baseURL) {
+  await page.goto(new URL('/#request', baseURL).href);
+  const [input, scope] = leadFields(page);
+  await input.fill('Fjord Energy'); await scope.fill('The offshore wind division');
+}
+async function expectLead(page, kept) {
+  const [input, scope] = leadFields(page);
+  await expect(input).toHaveValue(kept ? 'Fjord Energy' : ''); await expect(scope).toHaveValue(kept ? 'The offshore wind division' : '');
+}
+
+for (const ending of ['deadline', 'refusal']) for (const account of ['alpha', 'beta'])
+  test(`a typed company request after a session ended by its ${ending} ${account === 'alpha' ? 'returns with the same account' : 'stays hidden from another account'}`, async ({ context, baseURL }) => {
+    const fixture = await sharedAccounts(context, baseURL, { deadlineKind: 'session' });
+    const [reader] = await openPages(context, baseURL, fixture);
+    await typeLead(reader, baseURL);
+    if (ending === 'deadline') {
+      fixture.state.now = fixture.state.deadline;
+      await returnToTab(reader);
+    } else {
+      await reader.getByRole('link', { name: 'Positions', exact: true }).click();
+      await context.clearCookies({ name: 'fixture_owner' });
+      await reader.locator('#refresh-results').click();
+    }
+    await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+    await expectLead(reader, false);
+    // The ended session's cookie must not name its account again once the deadline moves.
+    await context.clearCookies({ name: 'fixture_owner' });
+    fixture.state.deadline = fixture.state.now + 3_600_000;
+    await fillSignIn(reader, account);
+    await expect(reader.locator('#sign-in-dialog')).toBeHidden();
+    await expect(reader.locator('#account-open .account-initials')).toBeVisible();
+    await expectLead(reader, account === 'alpha');
+  });
+
+test('a company request typed signed out stays when another tab signs in and goes when it signs out', async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL, { owner: null });
+  const [reader, other] = await openPages(context, baseURL, fixture);
+  await typeLead(reader, baseURL);
+  await signIn(other, 'alpha');
+  await expect(reader.locator('#account-open .account-initials')).toBeVisible();
+  await expectLead(reader, true);
+  await other.locator('#account-open').click(); await other.locator('#logout').click();
+  await expect(reader.locator('#header-sign-in')).toBeVisible();
+  await expectLead(reader, false);
+  await signIn(other, 'alpha');
+  await expect(reader.locator('#account-open .account-initials')).toBeVisible();
+  await expectLead(reader, false);
+});

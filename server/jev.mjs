@@ -1,19 +1,22 @@
 // TypeSafe System One transport for the AI filter, and the only module that
 // names the provider: endpoint, model, price, key variable and spend limits.
 // Every attempt reserves its upper bound in the shared spend ledger first.
+import { createHash } from 'node:crypto';
 import { integerEnv } from './config.mjs';
 
 export const JEV_PROVIDER = 'typesafe';
 export const JEV_WORKLOAD = 'ai_filter';
 export const JEV_MODEL = 'jev-1.14.0';
-export const PROMPT_VERSION = 'justup-residual-v2';
-export const CLASSIFIER_VERSION = `${JEV_MODEL}/${PROMPT_VERSION}/evidence-v1/threshold-0.9`;
 export const JEV_ENDPOINT = 'https://api.typesafe.ai/v1/systemone';
 // Published price of jev-1.14.0: input tokens only, output is free.
 export const JEV_INPUT_NANODOLLARS_PER_TOKEN = 42;
 // TypeSafe's free monthly top-up. Spend at or past it would be paid.
 const TOP_UP_NANODOLLARS = 5_000_000_000;
 const MAX_REQUEST_BYTES = 28_000;
+const MAX_QUESTION_BYTES = 14_000;
+const MAX_INPUT_TOKENS = 60_000;
+/** Postings in one request at most: the largest request the evaluation sends, so live requests stay within what it measured. */
+export const JEV_MAX_CANDIDATES = 9;
 // TypeSafe's context window bounds what one request can be billed, whatever its
 // reservation. A request admitted just under the monthly limit can overrun it by
 // at most this before the halt stops JEV.
@@ -22,6 +25,8 @@ export const JEV_MAX_BILL_NANODOLLARS = JEV_CONTEXT_TOKENS * JEV_INPUT_NANODOLLA
 export const JEV_MAX_MONTHLY_LIMIT_NANODOLLARS = TOP_UP_NANODOLLARS - JEV_MAX_BILL_NANODOLLARS;
 const DEFAULT_LIMITS = { monthlyNanodollars: 4_500_000_000, dailyNanodollars: 500_000_000,
   visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000 };
+// An accept or reject below either value becomes insufficient evidence.
+const DECISION = { minimumConfidence: 0.85, minimumProbability: 0.9 };
 const CHOICES = ['accepted', 'rejected', 'insufficient_evidence'];
 const RETRYABLE = new Set([429, 500, 502, 503, 504, 529]);
 const SPEND_CODES = new Set(['budget_exhausted', 'budget_halted', 'budget_unavailable']);
@@ -75,15 +80,18 @@ export function canonicalCondition(value) {
   return value.normalize('NFC').replace(/\r\n?/gu, '\n').trim();
 }
 
-export function evidenceEligible(job) {
+// Whether a posting can be judged at all, before its description is read.
+export function listingEligible(job) {
   return typeof job?.id === 'string' && job.id.length > 0 && job.id.length <= 128
     && typeof job.title === 'string' && Buffer.byteLength(job.title) <= 4000
-    && typeof job.companyName === 'string' && Buffer.byteLength(job.companyName) <= 2000
-    && typeof job.bodyText === 'string' && [...job.bodyText].length >= 200
-    && job.evidence?.aiEligible === true && job.evidence?.truncated === false
-    && typeof job.evidenceHash === 'string' && job.evidenceHash.length > 0
-    && !['weak', 'missing', 'invalid'].includes(job.evidence?.quality);
+    && typeof job.companyName === 'string' && Buffer.byteLength(job.companyName) <= 2000;
 }
+// `bodyText` is the visible text of the description. Under 200 characters it says too little to judge.
+export const evidenceEligible = (job) => listingEligible(job) && typeof job.bodyText === 'string' && [...job.bodyText].length >= 200;
+
+/** The version of a posting a verdict belongs to: a hash of its ID, title and company name. Its description is
+ * read only for the check, so a change of the text alone is not seen until the verdict expires. */
+export const fingerprint = (job) => createHash('sha256').update(JSON.stringify([job.id, job.title, job.companyName])).digest('hex');
 
 // The fixed rules live once in the shared state; each question carries one posting.
 const sharedState = (query) => ({ query, rules: RULES });
@@ -96,13 +104,13 @@ function question(job) {
 
 // UTF-8 bytes times two plus framing is deliberately more conservative than an
 // ordinary token estimate. It is a reservation, not measured tokenizer output.
-export function planJevBatch(condition, jobs, { maxCandidates = 24, maxRequestBytes = MAX_REQUEST_BYTES,
-  maxQuestionBytes = 14_000, maxInputTokens = 60_000 } = {}) {
+export function planJevBatch(condition, jobs, { maxCandidates = JEV_MAX_CANDIDATES, maxRequestBytes = MAX_REQUEST_BYTES,
+  maxQuestionBytes = MAX_QUESTION_BYTES, maxInputTokens = MAX_INPUT_TOKENS } = {}) {
   const state = sharedState(canonicalCondition(condition));
-  if (!Array.isArray(jobs) || !Number.isInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > 24
+  if (!Array.isArray(jobs) || !Number.isInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > JEV_MAX_CANDIDATES
       || !Number.isInteger(maxRequestBytes) || maxRequestBytes < 1024 || maxRequestBytes > MAX_REQUEST_BYTES
-      || !Number.isInteger(maxQuestionBytes) || maxQuestionBytes < 1024 || maxQuestionBytes > 14_000
-      || !Number.isInteger(maxInputTokens) || maxInputTokens < 1 || maxInputTokens > 60_000) throw new JevError('invalid_request');
+      || !Number.isInteger(maxQuestionBytes) || maxQuestionBytes < 1024 || maxQuestionBytes > MAX_QUESTION_BYTES
+      || !Number.isInteger(maxInputTokens) || maxInputTokens < 1 || maxInputTokens > MAX_INPUT_TOKENS) throw new JevError('invalid_request');
   const selected = [], skipped = [], seen = new Set(), questions = Object.create(null);
   for (const job of jobs) {
     if (!evidenceEligible(job)) { skipped.push(job?.id); continue; }
@@ -123,6 +131,29 @@ export function planJevBatch(condition, jobs, { maxCandidates = 24, maxRequestBy
   return { request, selected, skipped, requestBytes: bytes(request), reservation: { inputTokens: bytes(request) * 2 + 1024 } };
 }
 
+// Identifies the prompt and the settings that decide a verdict: the hash of sample
+// batches as sent, the postings they skip, the limits and the thresholds. The
+// samples hold what a change to the text would alter: a condition and a posting
+// with mixed case, accents and line endings, a posting that just fits a question, the
+// longest title and company name, one posting past each limit and a full batch.
+const sample = (id, bodyText, fields = {}) => ({ id, title: 'Köchin / CHEF', companyName: 'Société Exemple', bodyText, ...fields });
+const SAMPLE_CONDITION = '  Keine Rufbereitschaft,\r\nE\u0301quipe  à ZÜRICH\r"Four-day" week ';
+const SAMPLE_TEXT = 'Première ligne\r\n\tZWEITE  Zeile <b>&amp;</b> E\u0301.\n'.repeat(5);
+const longText = (length) => 'Lange Zeile. '.repeat(1200).slice(0, length);
+// The longest description that fits one question.
+const ROOM = MAX_QUESTION_BYTES - bytes({ state: sharedState(canonicalCondition(SAMPLE_CONDITION)), question: question(sample('near', '')) });
+const SAMPLE_BATCHES = [
+  [sample('mixed', SAMPLE_TEXT), sample('short', 'x'.repeat(199)), sample('near', longText(ROOM)), sample('over', longText(ROOM + 1))],
+  [sample('long', SAMPLE_TEXT, { title: 'T'.repeat(4000), companyName: 'C'.repeat(2000) }),
+    sample('title', SAMPLE_TEXT, { title: 'T'.repeat(4001) }), sample('company', SAMPLE_TEXT, { companyName: 'C'.repeat(2001) })],
+  Array.from({ length: JEV_MAX_CANDIDATES + 1 }, (_, i) => sample(`${i}`, 'x'.repeat(200))),
+];
+export const PROMPT_VERSION = `justup-residual-${createHash('sha256').update(JSON.stringify([
+  SAMPLE_BATCHES.map((jobs) => { const { request, skipped } = planJevBatch(SAMPLE_CONDITION, jobs); return [request, skipped]; }),
+  MAX_REQUEST_BYTES, MAX_QUESTION_BYTES, MAX_INPUT_TOKENS, JEV_MAX_CANDIDATES, DECISION])).digest('hex').slice(0, 16)}`;
+// evidence-v1 names how a description becomes text (server/descriptions.mjs); raise it with that conversion.
+export const CLASSIFIER_VERSION = `${JEV_MODEL}/${PROMPT_VERSION}/evidence-v1`;
+
 // Usage alone, so an overrun is recorded even when the rest of a reply is invalid.
 const reportedInputTokens = (value) => integer(value?.usage?.input_tokens) ? value.usage.input_tokens : null;
 
@@ -138,10 +169,8 @@ export function parseJevResponse(value, selected) {
         || !exact(answer.probabilities, CHOICES) || !Object.values(answer.probabilities).every(probability)
         || Math.abs(Object.values(answer.probabilities).reduce((a, b) => a + b, 0) - 1) > 0.00001
         || answer.probabilities[answer.choice] + 0.00001 < Math.max(...Object.values(answer.probabilities))) throw new JevError('invalid_response');
-    // A provisional conservative threshold is versioned and must be evaluated
-    // on real provider output before this capability is approved for sharing.
-    const decision = answer.choice === 'insufficient_evidence' || answer.confidence < 0.85
-      || answer.probabilities[answer.choice] < 0.9 ? 'insufficient_evidence' : answer.choice;
+    const decision = answer.choice === 'insufficient_evidence' || answer.confidence < DECISION.minimumConfidence
+      || answer.probabilities[answer.choice] < DECISION.minimumProbability ? 'insufficient_evidence' : answer.choice;
     return { id, decision };
   });
   return { decisions, usage: { inputTokens: value.usage.input_tokens, outputTokens: value.usage.output_tokens } };

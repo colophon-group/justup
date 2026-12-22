@@ -1,6 +1,10 @@
 import { defineConfig } from '@playwright/test';
 
 const deployed = process.env.JUSTUP_SMOKE_URL;
+// Tests stay on this machine: the runner, its workers, the servers below and the browser. Only the checks of a deployed site
+// go out.
+const local = deployed ? null : await import('./tests/browser/stay-local.mjs');
+local?.guardBrowsers();
 // Playwright's automatic error-context markdown is independent of trace/media options.
 if (deployed) process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
 const port = Number(process.env.JUSTUP_TEST_PORT || '4183');
@@ -11,12 +15,15 @@ export default defineConfig({
   testDir: './tests/browser',
   testMatch: deployed ? '**/deployed.spec.mjs' : '**/*.spec.mjs',
   testIgnore: deployed ? [] : ['**/deployed.spec.mjs'],
-  workers: 1,
+  // Test files run side by side; the tests of one file run in order.
+  workers: process.env.CI ? 2 : 1,
   retries: 0,
   reporter: process.env.CI ? [['list'], ['github']] : 'list',
+  ...(local ? { globalTeardown: './tests/browser/stay-local.mjs' } : {}),
   use: {
     baseURL,
     browserName: 'chromium',
+    launchOptions: local ? { args: [local.LOCAL_ONLY] } : {},
     locale: 'en-US',
     trace: deployed ? 'off' : 'retain-on-failure',
     screenshot: deployed ? 'off' : 'only-on-failure',

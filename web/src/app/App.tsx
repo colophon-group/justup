@@ -1,17 +1,21 @@
 import { useFollows } from "../features/companies/useFollows.ts";
+import { useRequestedCompanies } from "../features/companies/useRequestedCompanies.ts";
 import { policyDocument } from "../i18n/policies.ts";
 import { useAccountLocale } from "../i18n/useAccountLocale.ts";
 import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClient, errorText, isAbortError } from "../api/client.ts";
 import type { CompanyRequestPrefill, Session } from "../api/types.ts";
-import { AccountButton, AccountControls, DEFAULT_SIGN_IN_REASON } from "../features/account/AccountControls.tsx";
+import { AccountButton, AccountControls } from "../features/account/AccountControls.tsx";
+import { DEFAULT_SIGN_IN_REASON } from "../features/account/SignInDialog.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
+import { canPrioritize, catalogueStatus, type CatalogueView } from "../features/companies/presentation.ts";
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
+import { UnsentLead } from "../features/companies/unsentLead.ts";
 import { MembershipPage } from "../features/account/MembershipPage.tsx";
-import { SearchWorkspace } from "../features/search/SearchWorkspace.tsx";
+import { SearchWorkspace, type WorkspaceBridge } from "../features/search/SearchWorkspace.tsx";
 import { useRoute, pageHref, navigate } from "./useRoute.ts";
 import { applyPublicMetadata, publicMetadata, type PublicDocumentState } from '../public/metadata.ts';
 import type { PublicBootstrap } from "../public/bootstrap.ts";
@@ -20,8 +24,10 @@ import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
-import { sessionOwner } from '../api/sessionOwner.ts';
-import { confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
+import { useSignedIn, type SignInAction } from './useSignedIn.ts';
+import { focusWhenLost, shown, useFocusAfterRemoval } from '../shared/useFocusAfterRemoval.ts';
+import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
+import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, retiredVisitor, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
 
 export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap | undefined }) {
   const { t, locale, explicitRequestLocale, notice: localizeNotice } = useInterfaceLocale();
@@ -30,16 +36,19 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const expiryHandler = useRef<() => void>(() => {});
   const visitorExpiryHandler = useRef<() => void>(() => {});
   const authenticationChanged = useRef<() => void>(() => {});
+  const guestTokenRenewed = useRef<(renewed: Pick<Session, 'csrfToken' | 'visitor'>) => void>(() => {});
+  const readerChanged = useRef<(next: Session) => void>(() => {});
   const ownAuthentication = useRef(false);
   const signalBus = useRef<ReturnType<typeof openSessionSignals> | null>(null);
   const [client] = useState(
-    () => new ApiClient({ onSessionExpired: () => expiryHandler.current(), onVisitorExpired: () => visitorExpiryHandler.current(), onAuthenticationChanged: () => authenticationChanged.current() }),
+    () => new ApiClient({ onSessionExpired: () => expiryHandler.current(), onVisitorExpired: () => visitorExpiryHandler.current(), onAuthenticationChanged: () => authenticationChanged.current(),
+      onGuestTokenRenewed: renewed => guestTokenRenewed.current(renewed), onReaderChanged: next => readerChanged.current(next) }),
   );
   useLayoutEffect(() => {
     client.setExplicitRequestLocale(explicitRequestLocale);
   }, [client, explicitRequestLocale]);
-  const workspaceBridge = useRef<{ flush: (signal?: AbortSignal) => Promise<void> } | null>(null);
-  const persistenceReady = useCallback((bridge: typeof workspaceBridge.current) => { workspaceBridge.current = bridge; }, []);
+  const workspaceBridge = useRef<WorkspaceBridge | null>(null);
+  const persistenceReady = useCallback((bridge: WorkspaceBridge | null) => { workspaceBridge.current = bridge; }, []);
   const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { await workspaceBridge.current?.flush(signal); }, []);
   const [session, setSession] = useState<Session | null>(null),
     [notice, setNotice] = useState("Connecting to the edition…"),
@@ -48,6 +57,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     [searchGeneration, setSearchGeneration] = useState(0);
   const [barrier, setBarrier] = useState<SessionBarrier>('open');
   const quarantined = barrier !== 'open';
+  // Reconnect was pressed and stays in place until the read ends.
+  const [reconnecting, setReconnecting] = useState(false);
+  useEffect(() => { if (!connecting) setReconnecting(false); }, [connecting]);
   // The last session read failed, so the session on screen is unconfirmed.
   const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
   const [sessionRequestStart, setSessionRequestStart] = useState({ wall: 0, monotonic: 0 });
@@ -58,14 +70,21 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const monitoringClock = positionsReady && session.serverTime
     ? {serverTime:Date.parse(session.serverTime),monotonic:sessionRequestStart.monotonic} : null;
   const heldFocus = useRef<{ element: HTMLElement | null; scroll: { left: number; top: number } | null; selection: [number | null, number | null] | null } | null>(null);
-  const consumedDeadline = useRef<string | null>(null);
+  // The confirmed session whose deadline already led to a read. A newly confirmed one gets its own.
+  const consumedDeadline = useRef<Session | null>(null);
   const ownershipUncertain = useRef(false);
   // The account may have changed since the last confirmed session (another tab, a sign-in here, a refused result stream, a restored page); only a successful read settles it.
   const ownerInDoubt = useRef(false);
   const networkReturned = useRef(false);
+  // The session the server refused. The next successful read asks the reader to sign in again.
+  const refusedSession = useRef<Session | null>(null);
   const [companyPrefill, setCompanyPrefill] =
     useState<CompanyRequestPrefill | null>(null);
+  const [unsentLead] = useState(() => new UnsentLead());
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
+  const [catalogueView, setCatalogueView] = useState<CatalogueView | null>(null);
+  const trackRequests = useCallback(() => setCatalogueView("requested"), []);
+  const catalogueViewOpened = useCallback(() => setCatalogueView(null), []);
 
   const [dialog, setDialog] = useState<AccountDialog>(null),
     [signInReason, setSignInReason] = useState(DEFAULT_SIGN_IN_REASON);
@@ -82,12 +101,22 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const publicPage = initialPublicPage?.route.locale === route.locale && initialPublicPage.route.page === route.page && (route.page !== "company" || (initialPublicPage.route.page === "company" && initialPublicPage.route.id === route.id)) ? initialPublicPage : undefined;
   const [companyDocument, setCompanyDocument] = useState<{ id: string; state: PublicDocumentState } | null>(null);
   const companyDocumentChanged = useCallback((id: string, state: PublicDocumentState) => setCompanyDocument({ id, state }), []);
+  // Public HTML does not know a company that is still being added for the reader; signed in, the page asks again.
+  const notFound = route.page === "invalid" || publicPage?.outcome === "not-found" && !(route.page === "company" && session?.user);
   const [editionTime] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
   const editionZone = interactive ? undefined : 'UTC';
   const topLink = useRef<HTMLAnchorElement>(null),
-    mainRef = useRef<HTMLElement>(null);
+    mainRef = useRef<HTMLElement>(null),
+    accountButton = useRef<HTMLButtonElement>(null),
+    signInOpener = useRef<HTMLElement | null>(null),
+    justSignedIn = useRef(false);
   const focusMain = useCallback(() => mainRef.current?.focus({ preventScroll: true }), []);
-  const openSignIn = useCallback((reason = DEFAULT_SIGN_IN_REASON) => {
+  // What the reader pressed that asked for the open sign-in. Kept in this page's memory only.
+  const askedAction = useRef<SignInAction | null>(null);
+  const openSignIn = useCallback((reason = DEFAULT_SIGN_IN_REASON, action?: SignInAction) => {
+    askedAction.current = action ?? null;
+    const opener = document.activeElement;
+    signInOpener.current = opener instanceof HTMLElement && opener !== document.body ? opener : null;
     setSignInReason(reason);
     setDialog("sign-in");
   }, []);
@@ -95,6 +124,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     heldFocus.current = null;
     ownershipUncertain.current = false;
     ownerInDoubt.current = false;
+    refusedSession.current = null;
     setBarrier('open');
     client.setSession(null);
     sessionRef.current = null;
@@ -104,22 +134,29 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     setDialog(null);
   }, [client]);
   expiryHandler.current = () => {
-    requestGeneration.current++;
-    sessionRequest.current?.abort();
+    const refused = sessionRef.current;
     clearPrivate();
-    setConnecting(false);
-    setNotice("Your session expired. Reconnect before signing in again.");
-    setSignInReason("Your session expired. Reconnect before signing in again.");
-    setDialog("sign-in");
+    refusedSession.current = refused;
+    void refreshSession();
   };
+  /** Whether this page's own deletion can be why the server no longer knows its visitor. If someone else may have used the browser since, it is not. */
+  const mayHaveRetiredVisitor = useCallback(() => {
+    const previous = sessionRef.current;
+    return previous !== null && !ownerInDoubt.current && !expiredSessionSnapshot(previous, sessionStartedRef.current)
+      && workspaceBridge.current?.mayRetireVisitor() === true;
+  }, []);
   visitorExpiryHandler.current = () => {
+    // One check per deletion: if the server refuses again after it, the session is over.
+    if (mayHaveRetiredVisitor() && workspaceBridge.current?.visitorRefused()) { void refreshSession(); return; }
     requestGeneration.current++;
     sessionRequest.current?.abort();
+    unsentLead.clear();
     clearPrivate();
     setConnecting(false);
     setNotice("Your visitor search session expired. Reconnect to start a new search.");
   };
-  const refreshSession = useCallback(async (expectedReclamation = false, recoveryUsername?: string) => {
+  /** Resolves with the session it confirmed, or null when the read failed or a newer one replaced it. */
+  const refreshSession = useCallback(async (expectedReclamation = false, recoveryEmail?: string): Promise<Session | null> => {
     const generation = ++requestGeneration.current;
     sessionRequest.current?.abort();
     const previous = sessionRef.current;
@@ -127,7 +164,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     if (previous && !keepVisitorEditor) ownershipUncertain.current = true;
     const localAuthentication = ownAuthentication.current;
     ownAuthentication.current = false;
-    if (recoveryUsername) ownerInDoubt.current = true;
+    if (recoveryEmail) ownerInDoubt.current = true;
     networkReturned.current = false;
     const nextBarrier = sessionBarrier(previous, { keepEditor: keepVisitorEditor, ownerInDoubt: ownerInDoubt.current, requestStarted: sessionStartedRef.current, now: Date.now() });
     if (previous && !keepVisitorEditor && !heldFocus.current) {
@@ -139,37 +176,58 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     setBarrier(nextBarrier);
     const controller = new AbortController();
     sessionRequest.current = controller;
-    const started = { wall: Date.now(), monotonic: performance.now() };
+    let started = { wall: Date.now(), monotonic: performance.now() };
     setConnecting(true);
     if (!previous) setNotice("Connecting to the edition…");
     try {
-      const next = await client.getSession(controller.signal);
-      if (generation !== requestGeneration.current || controller.signal.aborted)
-        return;
+      const superseded = () => generation !== requestGeneration.current || controller.signal.aborted;
+      let next = await client.getSession(controller.signal);
+      if (superseded()) return null;
+      // The deadline passed while the answer travelled, but not yet on the server. Read once more when it has.
+      const left = sessionDeadlineRemaining(next, started.wall, started.wall) ?? 0;
+      if (left > 0 && expiredSessionSnapshot(next, started.wall)) {
+        await new Promise(resolve => setTimeout(resolve, left));
+        if (superseded()) return null;
+        started = { wall: Date.now(), monotonic: performance.now() };
+        next = await client.getSession(controller.signal);
+        if (superseded()) return null;
+      }
       if (expiredSessionSnapshot(next, started.wall)) {
         if (nextBarrier === 'inert') setBarrier('hidden');
         throw new Error("Your session expired. Reconnect before signing in again.");
       }
-      const changedOwner = sessionOwner(previous) !== sessionOwner(next);
+      const refused = refusedSession.current;
+      // The server still names the session it just refused. Asking again would repeat the refusal.
+      if (refused && sessionOwner(refused) === sessionOwner(next) && refused.csrfToken === next.csrfToken) {
+        refusedSession.current = null;
+        throw new Error("The service is unavailable. Please try again.");
+      }
+      const keepsReader = sameReader(previous, next, ownerInDoubt.current);
       // A retired owned visitor intentionally receives a new unallocated hint
       // and CSRF seed. Preserve that local editor only for this owned renewal.
-      const reclaimedVisitor = keepVisitorEditor && previous && !previous.user && !next.user && next.visitor === null;
-      const sameGuestBootstrap = previous && !previous.user && !next.user && !previous.visitor && next.visitor && previous.csrfToken === next.csrfToken;
-      const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryUsername, previous);
+      // A check that runs by itself, or after one that failed, can be the first to see it after a deletion here.
+      const reclaimedVisitor = (keepVisitorEditor || mayHaveRetiredVisitor()) && retiredVisitor(previous, next);
+      const accountExpired = !next.user && Boolean(refused?.user || accountSessionExpired(previous, next));
+      const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryEmail, previous);
       if (previous && !previous.user && next.user && (localAuthentication || recoveredAuthentication)) {
         heldFocus.current = null;
         // Search handoff must reload the merged server workspace, while a
         // company lead prepared by this visitor remains in its own editor.
         setSearchGeneration((value) => value + 1);
         setDialog(null);
-      } else if (previous && changedOwner && !reclaimedVisitor && !sameGuestBootstrap) {
+      } else if (previous && !keepsReader && !reclaimedVisitor) {
         heldFocus.current = null;
         setEpoch((value) => value + 1);
         setCompanyPrefill(null);
+        // Signed out elsewhere, or another visitor. An expired account finds its lead again after signing in.
+        if (!next.user && !accountExpired) unsentLead.clear();
         setDialog(null);
       }
+      justSignedIn.current = !!next.user && (localAuthentication || recoveredAuthentication);
+      if (accountExpired) openSignIn("Your session expired. Sign in again.");
+      refusedSession.current = null;
       sessionRef.current = next;
-      client.setSession(next, Boolean(reclaimedVisitor || sameGuestBootstrap));
+      client.setSession(next, keepsReader);
       setSession(next);
       setSessionRequestStart(started);
       sessionStartedRef.current = started.wall;
@@ -178,7 +236,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       ownershipUncertain.current = false;
       ownerInDoubt.current = false;
       setNotice("");
+      // For a reader who is still the same, the client resumes the workspace itself.
+      if (reclaimedVisitor && !expectedReclamation && !keepsReader) workspaceBridge.current?.visitorRetired();
       if (recoveredAuthentication) signalBus.current?.notify();
+      return next;
     } catch (error) {
       if (generation === requestGeneration.current && !isAbortError(error)) {
         setSessionCheckFailed(true);
@@ -186,12 +247,19 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         // The network came back while this read was already under way.
         if (networkReturned.current) void refreshSession();
       }
+      return null;
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
-  }, [client]);
-  const recoverAuthentication = useCallback((username: string) => refreshSession(false, username), [refreshSession]);
+  }, [client, mayHaveRetiredVisitor, openSignIn, unsentLead]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
+  // The next session read compares against these. Nothing on screen depends on them, so the page is not rendered again.
+  guestTokenRenewed.current = renewed => { if (sessionRef.current) sessionRef.current = { ...sessionRef.current, ...renewed }; };
+  readerChanged.current = next => {
+    // A visitor retired by a deletion here is not another reader. The check that follows decides again.
+    if (!(mayHaveRetiredVisitor() && retiredVisitor(sessionRef.current, next))) ownerInDoubt.current = true;
+    void refreshSession();
+  };
   useLayoutEffect(() => {
     if (quarantined || !heldFocus.current) return;
     const held = heldFocus.current, generation = requestGeneration.current;
@@ -204,6 +272,15 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     }
     if (held.scroll) window.scrollTo({ ...held.scroll, behavior: 'instant' });
   }, [quarantined, session]);
+  // Back to the control that opened the sign-in, or to the account button if it is gone.
+  useLayoutEffect(() => {
+    if (!justSignedIn.current) return;
+    justSignedIn.current = false;
+    const opener = signInOpener.current;
+    signInOpener.current = null;
+    focusWhenLost(() => opener && shown(opener) ? opener : accountButton.current);
+  }, [session]);
+  const keepFocus = useFocusAfterRemoval();
   useEffect(() => {
     let queued = false;
     const resume = () => {
@@ -230,10 +307,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     if (!session || barrier === 'hidden') return;
     const delay = nextSessionDeadline(session, sessionStartedAt, Date.now());
     if (delay === null) return;
-    const key = JSON.stringify([sessionOwner(session), session.user ? session.expiresAt : session.visitor?.expiresAt, session.access.fullAccess ? session.access.until : null]);
-    if (consumedDeadline.current === key) return;
+    if (consumedDeadline.current === session) return;
     const timer = setTimeout(() => {
-      if ((sessionDeadlineRemaining(session, sessionStartedAt, Date.now()) ?? Infinity) <= 0) consumedDeadline.current = key;
+      if ((sessionDeadlineRemaining(session, sessionStartedAt, Date.now()) ?? Infinity) <= 0) consumedDeadline.current = session;
       void refreshSession();
     }, delay);
     return () => clearTimeout(timer);
@@ -244,15 +320,15 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     await refreshSession(true);
     const next = sessionRef.current;
     if (requestGeneration.current !== generation || !next || next === previous || next.user || !next.capabilities.visitorSearch
-      || next.visitor !== null && previous?.csrfToken !== next.csrfToken
-      || previous?.visitor && next.visitor && previous.visitor.expiresAt !== next.visitor.expiresAt)
+      || next.visitor !== null && !sameReader(previous, next))
       throw new Error("Reconnect the saved workspace before continuing.");
   }, [refreshSession]);
   const signedOut = useCallback(async () => {
+    unsentLead.clear();
     clearPrivate();
     navigate(pageHref("jobs", route.locale));
     await refreshSession();
-  }, [clearPrivate, refreshSession, route.locale]);
+  }, [clearPrivate, refreshSession, route.locale, unsentLead]);
   useEffect(() => {
     void refreshSession();
     return () => {
@@ -289,11 +365,27 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   useEffect(() => {
     const previous = previousPage.current;
     previousPage.current = route;
-    // The private request workflow owns focus when opening an editable company lead.
-    if (route.page !== 'request' && (previous.page !== route.page || (route.page === 'company' && previous.page === 'company' && previous.id !== route.id))) focusMain();
+    // A lead brought along has taken the focus in its field.
+    if (!(route.page === 'request' && document.activeElement?.closest('#request-page')) && (previous.page !== route.page || (route.page === 'company' && previous.page === 'company' && previous.id !== route.id))) focusMain();
   }, [route, focusMain]);
   const interfaceLanguage = useAccountLocale(client, session);
   const follows = useFollows(client, session);
+  const place = route.page === 'company' ? `company/${route.id}` : route.page;
+  const reportCompany = route.page === 'company' && companyDocument?.id === route.id ? companyDocument.state.company : undefined;
+  // The catalogue and the report of a company being set up show priority requests.
+  const requestsView = route.page === 'companies' || reportCompany && canPrioritize(catalogueStatus(reportCompany, locale, null)) ? place : null;
+  // The server follows a company when it accepts a priority request for it.
+  const requests = useRequestedCompanies(client, session, requestsView, follows.retry);
+  const proveAddress = useSignedIn({ client, session, asked: askedAction, place, follows, requests });
+  const signedIn = useCallback(async (email: string) => {
+    proveAddress(email);
+    setDialog(null);
+    await refreshSession();
+  }, [proveAddress, refreshSession]);
+  const recoverAuthentication = useCallback(async (email: string) => {
+    proveAddress(email);
+    await refreshSession(false, email);
+  }, [proveAddress, refreshSession]);
   const previousLocale = useRef({ locale, explicitRequestLocale });
   useEffect(() => {
     if (previousLocale.current.locale === locale && previousLocale.current.explicitRequestLocale === explicitRequestLocale) return;
@@ -331,7 +423,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               onClick={() => openSignIn()}
             >{t("Sign in")}</button>
           )}
-          <AccountButton session={barrier === 'hidden' ? null : session} onOpen={() => setDialog("settings")} />
+          <AccountButton session={barrier === 'hidden' ? null : session} onOpen={() => setDialog("settings")} buttonRef={accountButton} />
         </header>
         <div className="masthead">
           <a className="brand" href={pageHref("jobs", locale)} aria-label={t("Justup home")}>
@@ -349,7 +441,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             </span>
           </span>
         </div>
-        <HiringWire client={client} connected={!!session} generation={epoch} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
+        <HiringWire client={client} connected={!!session} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
         <main ref={mainRef} id="main" tabIndex={-1}>
           <div
             id="service-notice"
@@ -358,11 +450,18 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             hidden={!notice}
           >
             <p>{localizeNotice(notice)}</p>
-            {!connecting ? (
+            {!connecting || reconnecting ? (
               <button
                 id="retry-session"
                 className="button outline"
-                onClick={() => void refreshSession()}
+                aria-disabled={connecting}
+                aria-busy={connecting}
+                onClick={event => {
+                  if (connecting) return;
+                  keepFocus(event, () => mainRef.current);
+                  setReconnecting(true);
+                  void refreshSession();
+                }}
               >{t("Reconnect")}</button>
             ) : null}
           </div>
@@ -380,24 +479,28 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onCompanyRequest={requestCompany}
             onPersistenceReady={persistenceReady}
             onVisitorRebootstrap={rebootstrapVisitor}
-            onLiveInvalidated={reason => { if (reason === 'authority_lost') ownerInDoubt.current = true; void refreshSession(); }}
+            onLiveInvalidated={reason => { if (reason === 'authority_lost' && !mayHaveRetiredVisitor()) ownerInDoubt.current = true; void refreshSession(); }}
           /> : null}
           {interactive || route.page === "companies" ? <CompaniesPage
             key={`companies-${epoch}`}
             follows={follows}
+            requests={requests}
             client={client}
             session={session}
             onSignIn={openSignIn}
             onCompanyRequest={requestCompany}
+            openView={catalogueView}
+            onViewOpened={catalogueViewOpened}
             active={route.page === "companies" && publicPage?.outcome !== "unavailable"}
             initialCompanies={publicPage?.companies}
             initialCatalogue={publicPage?.catalogue}
             monitoringClock={monitoringClock}
           /> : null}
-          {route.page === "company" && publicPage?.outcome !== "unavailable" && publicPage?.outcome !== "not-found" ? (
+          {route.page === "company" && publicPage?.outcome !== "unavailable" && !notFound ? (
             <CompanyPage
               key={`${epoch}:${route.id}`}
               follows={follows}
+              requests={requests}
               signedIn={!!session?.user}
               onSignIn={openSignIn}
               fullAccess={session?.access.fullAccess === true}
@@ -412,15 +515,17 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
           ) : null}
           {interactive ? <CompanyRequestPage
             key={`request-${epoch}`}
-            onAccepted={follows.retry}
+            onFollowsChanged={follows.retry}
             client={client}
             session={session}
             active={route.page === "request"}
             monitoringClock={monitoringClock}
             onSignIn={openSignIn}
             accountEpoch={epoch}
+            unsent={unsentLead}
             prefill={companyPrefill}
             onPrefillConsumed={consumePrefill}
+            onTrackRequests={trackRequests}
           /> : null}
           {route.page === "membership" ? <MembershipPage
             key={`membership-${epoch}`}
@@ -431,7 +536,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onSessionRefresh={refreshSession}
           /> : null}
           {publicPage?.outcome === "unavailable" ? <section className="page empty-state"><h1>{t('Coverage temporarily unavailable')}</h1><p>{t('The company directory could not be verified. Please try again shortly.')}</p><a className="button outline" href={pageHref(route.page === "company" ? "company" : "companies", locale, route.page === "company" ? route.id : undefined)}>{t('Try again')}</a><a href={pageHref("jobs", locale)}>{t("← Back to search")}</a></section> : null}
-          {route.page === "invalid" || publicPage?.outcome === "not-found" ? (
+          {notFound ? (
             <section className="page empty-state">
               <h1>{t("Page not found.")}</h1>
               <a className="button dark" href={pageHref("jobs", locale)}>{t("Back to search ↗")}</a>
@@ -455,6 +560,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         onDialogChange={setDialog}
         onSignIn={openSignIn}
         onSessionRefresh={refreshSession}
+        onSignedIn={signedIn}
         onAuthenticationRecovery={recoverAuthentication}
         onSignedOut={signedOut}
         motionChoice={motionChoice}

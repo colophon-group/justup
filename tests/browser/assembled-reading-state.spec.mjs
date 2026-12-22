@@ -1,5 +1,6 @@
 // Retained browser/Worker -> actual follow/viewed/options HTTP routes and isolated SQLite.
 import { expect, test } from '@playwright/test';
+import { CODE, enterSignInCode, READER, requestSignInCode, signInWithCode } from './sign-in.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { companySetupCommand } from '../../scripts/company-requests/setup.mjs';
@@ -8,10 +9,9 @@ test.use({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 1100 } });
 let runtime;
 test.beforeEach(async () => { runtime = await startVisitorRuntime(); });
 test.afterEach(async () => { await runtime?.close(); });
-const password = 'Synthetic-local-account-password';
-async function login(page, username = 'assembled-reader') {
-  await page.locator('#header-sign-in').click(); await page.locator('#auth-username').fill(username);
-  await page.locator('#auth-password').fill(password); await page.locator('#auth-submit').click();
+const SECOND_READER = 'second-reader@example.test';
+async function login(page, email = READER) {
+  await page.locator('#header-sign-in').click(); await signInWithCode(page, { email, code: runtime.codeFor });
   await expect(page.locator('#header-sign-in')).toBeHidden();
 }
 async function logout(page) {
@@ -20,16 +20,22 @@ async function logout(page) {
 }
 async function company(page) { await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Companies', exact: true }).click(); }
 async function positions(page) { await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Positions', exact: true }).click(); }
+// The crawler's ID of a listed company, which the catalogue already leads to `companyId`.
+function linkedSource(companyId) {
+  const id = randomUUID();
+  runtime.db.prepare("INSERT INTO justup_company_aliases VALUES(?,?,'assembled.example.org',1)").run(id, companyId);
+  return id;
+}
 function secondCompany() {
   const at = Date.now();
   // A sweep is complete: it carries the runtime's seeded listing again next to the new company.
   const seeded = JSON.parse(runtime.app.store.db.prepare("SELECT data_json FROM justup_jobs WHERE id='assembled-engineer'").get().data_json);
   runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs: [{
-    ...seeded, active: true, reserved: false, hasContent: true, bodyText: null, lastObserved: new Date(at).toISOString(),
-    evidence: { ...seeded.evidence, metadataFetchedAt: new Date(at).toISOString() } }, {
+    ...seeded, active: true, reserved: false, hasContent: true, lastObserved: new Date(at).toISOString(),
+    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString() } }, {
     id: 'other-engineer', companyId: 'other', companyName: 'Other Company', companySlug: 'other', title: 'Engineer elsewhere', sourceUrl: 'https://example.org/careers/other', active: true, reserved: false, hasContent: true,
-    firstObserved: new Date(at - 4 * 86400000).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText: null,
-    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString(), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false },
+    firstObserved: new Date(at - 4 * 86400000).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null,
+    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString() },
   }] });
 }
 test('follows filter real saved results; unfollow refreshes revisions without changing raw draft; source viewing survives a new session', async ({ page, browser }) => {
@@ -51,6 +57,7 @@ test('follows filter real saved results; unfollow refreshes revisions without ch
   await posting.evaluate(link => { window.readingHeld = { row: link.closest('[data-job]'), link, height: link.closest('[data-job]').getBoundingClientRect().height }; });
   // Real native target=_blank navigation opens a page while the same-origin POST records the outbound event.
   await posting.focus(); await expect(posting).toBeFocused();
+  await page.context().route('https://example.org/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
   const popupPromise = page.waitForEvent('popup'); await posting.click(); const popup = await popupPromise; await popup.close();
   await page.bringToFront(); await expect(page.locator('[data-job="assembled-engineer"]')).toHaveClass(/viewed/); await expect(posting).toBeFocused();
   expect(await posting.evaluate(link => ({ same: link === window.readingHeld.link, row: link.closest('[data-job]') === window.readingHeld.row, height: link.closest('[data-job]').getBoundingClientRect().height === window.readingHeld.height }))).toEqual({ same: true, row: true, height: true });
@@ -95,7 +102,7 @@ test('lost follow and option acknowledgements reconcile committed state without 
   expect(runtime.calls.filter(call => call.method === 'PATCH' && call.path.endsWith('/options'))).toHaveLength(1); expect(runtime.modelCalls()).toBe(1);
 });
 for(const order of [[0,1],[1,0]])test(`competing logout bootstraps in order ${order.join('-')} permit the next account and fence a held follow reply`, async ({ page, context }) => {
-  await runtime.app.auth.register({ username: 'second-reader', password });
+  runtime.app.auth.signIn({ email: SECOND_READER });
   await page.goto(runtime.origin); await login(page); await company(page);
   const other = await context.newPage(); await other.goto(runtime.origin); await expect(other.locator('#header-sign-in')).toBeHidden();
   const held = runtime.holdNext('PATCH', '/follows/assembled');
@@ -120,14 +127,15 @@ for(const order of [[0,1],[1,0]])test(`competing logout bootstraps in order ${or
     // Both metadata reads are complete; no reload or additional canonical read.
     await expect(page.locator('#live-label')).toHaveText('LIVE EDITION'); await expect(other.locator('#live-label')).toHaveText('LIVE EDITION');
     expect(runtime.calls.filter(call=>call.path==='/api/v1/session').length-before).toBe(2);
-    await other.locator('#header-sign-in').click(); await other.locator('#auth-username').fill('second-reader');
-    await other.locator('#auth-password').fill('Wrong synthetic password'); await other.locator('#auth-submit').click();
-    await expect(other.locator('#auth-password')).toHaveValue(''); await expect(other.locator('#auth-submit')).toBeEnabled();
-    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/login').map(call=>call.status)).toEqual([200,401]);
+    await other.locator('#header-sign-in').click(); await requestSignInCode(other, SECOND_READER);
+    const code = await runtime.codeFor(SECOND_READER), wrong = code === CODE ? '87654321' : CODE;
+    await enterSignInCode(other, wrong);
+    await expect(other.locator('#auth-status')).toContainText('That code didn’t work'); await expect(other.locator('#sign-in-confirm')).toBeEnabled();
+    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/session').map(call=>call.status)).toEqual([200,400]);
     expect(runtime.calls.filter(call=>call.path==='/api/v1/session').length-before).toBe(2);
-    await other.locator('#auth-password').fill(password); await other.locator('#auth-submit').click();
+    await enterSignInCode(other, code);
     await expect(other.locator('#header-sign-in')).toBeHidden(); await expect(page.locator('#header-sign-in')).toBeHidden();
-    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/login').map(call=>call.status)).toEqual([200,401,200]);
+    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/session').map(call=>call.status)).toEqual([200,400,200]);
     await expect(page.locator('[data-company="assembled"]').getByRole('button', { name: 'Follow Assembled Company', exact: true })).toBeEnabled();
     held.release();
     await expect(page.locator('[data-company="assembled"]').getByRole('button', { name: 'Follow Assembled Company', exact: true })).toBeEnabled();
@@ -138,7 +146,7 @@ for(const order of [[0,1],[1,0]])test(`competing logout bootstraps in order ${or
 });
 
 for(const seeded of [false,true])for(const releasing of ['logout','next-login'])test(`a ${seeded?'live-visitor':'unseeded'} session reply canceled by account invalidation cannot publish cookies after ${releasing}`,async ({page,context})=>{
-  await runtime.app.auth.register({username:'second-reader',password});
+  runtime.app.auth.signIn({email:SECOND_READER});
   let held;
   const other=await context.newPage();
   try {
@@ -154,14 +162,14 @@ for(const seeded of [false,true])for(const releasing of ['logout','next-login'])
     await expect(page.locator('#header-sign-in')).toBeHidden();
     await logout(other);await expect(page.locator('#header-sign-in')).toBeVisible();
     await expect(page.locator('#live-label')).toHaveText('LIVE EDITION');await expect(other.locator('#live-label')).toHaveText('LIVE EDITION');
-    if(releasing==='next-login'){await login(other,'second-reader');await expect(page.locator('#header-sign-in')).toBeHidden();}
+    if(releasing==='next-login'){await login(other,SECOND_READER);await expect(page.locator('#header-sign-in')).toBeHidden();}
     const cookies=await context.cookies(runtime.origin),reads=runtime.calls.filter(call=>call.path==='/api/v1/session').length;
     held.release();await held.finished;
     expect(JSON.stringify(await context.cookies(runtime.origin))===JSON.stringify(cookies)).toBe(true);
     expect(runtime.calls.filter(call=>call.path==='/api/v1/session')).toHaveLength(reads);
-    if(releasing==='logout'){await login(other,'second-reader');await expect(page.locator('#header-sign-in')).toBeHidden();}
-    const current=await (await other.request.get(runtime.origin+'/api/v1/session')).json();expect(current.user.username).toBe('second-reader');
-    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/login').map(call=>call.status)).toEqual([200,200]);
+    if(releasing==='logout'){await login(other,SECOND_READER);await expect(page.locator('#header-sign-in')).toBeHidden();}
+    const current=await (await other.request.get(runtime.origin+'/api/v1/session')).json();expect(current.user.email).toBe(SECOND_READER);
+    expect(runtime.calls.filter(call=>call.path==='/api/v1/auth/session').map(call=>call.status)).toEqual([200,200]);
     expect(runtime.db.prepare('SELECT count(*) n FROM justup_visitors WHERE handed_to IS NULL').get().n).toBe(0);expect(runtime.modelCalls()).toBe(0);
     expect(JSON.stringify((await (await other.request.get(runtime.origin+'/api/v1/workspace')).json()).state.drafts)).not.toContain('Prior visitor');
   } finally {held?.release();await other.close();}
@@ -183,7 +191,10 @@ test('a stale same-choice success reconciles another session’s invalidated fol
   const device = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const bootstrap = await (await device.request.get(runtime.origin + '/api/v1/session')).json();
-    const signedIn = await device.request.post(runtime.origin + '/api/v1/auth/login', { headers: { Origin: runtime.origin, 'X-CSRF-Token': bootstrap.csrfToken }, data: { username: 'assembled-reader', password } });
+    const headers = { Origin: runtime.origin, 'X-CSRF-Token': bootstrap.csrfToken };
+    const requested = await device.request.post(runtime.origin + '/api/v1/auth/code', { headers, data: { email: READER, acceptance: { usageVersion: bootstrap.policies.version, locale: 'en', adultAndCapable: true } } });
+    expect(requested.status()).toBe(202);
+    const signedIn = await device.request.post(runtime.origin + '/api/v1/auth/session', { headers, data: { code: await runtime.codeFor(READER) } });
     expect(signedIn.status()).toBe(200);
     const session = await (await device.request.get(runtime.origin + '/api/v1/session')).json();
     const remote = await device.request.patch(runtime.origin + '/api/v1/follows/assembled', { headers: { Origin: runtime.origin, 'X-CSRF-Token': session.csrfToken }, data: { followed: true, expectedRevision: 0 } });
@@ -202,6 +213,7 @@ test('a stale same-choice success reconciles another session’s invalidated fol
 
 test('accepted known-company requests refresh shared follows and searches while preserving explicit unfollow', async ({ page }) => {
   await runtime.close(); runtime = await startVisitorRuntime({ knownCompanyRequests: true });
+  runtime.app.feed.ensureCompanySetup('assembled'); runtime.grantPlus(); // Still being set up, so a Plus reader can request its priority.
   await page.goto(runtime.origin); await login(page); await page.locator('#followed-only').check();
   await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
   await expect(page.locator('#search-status')).toContainText('Search saved.');
@@ -210,7 +222,7 @@ test('accepted known-company requests refresh shared follows and searches while 
     await company(page); await page.getByRole('link', { name: 'Request a company +', exact: true }).click();
     await page.locator('#request-query').fill('Assembled Company'); await page.locator('#request-scope').fill(scope);
     await page.locator('#request-form button[type=submit]').click();
-    await page.locator('#accept-company').click(); await expect(page.locator('#request-page')).toContainText('On the record.');
+    await page.locator('#accept-company').click(); await expect(page.locator('#request-page')).toContainText('Assembled Company is in the catalogue.');
     await company(page); await page.locator('[data-company="assembled"] .company-name').click();
   };
   await requestCompany('First known-company scope');
@@ -219,7 +231,6 @@ test('accepted known-company requests refresh shared follows and searches while 
   await page.locator('[data-job="assembled-engineer"] .job-company').click();
   await page.locator('#company-page').getByRole('button', { name: 'Unfollow Assembled Company', exact: true }).click();
   await expect(page.locator('#company-page').getByRole('button', { name: 'Follow Assembled Company', exact: true })).toBeEnabled();
-  await page.reload(); // Start a separate request; the accepted request itself remains durable.
   await requestCompany('Second scope after explicit unfollow');
   await expect(page.locator('#company-page').getByRole('button', { name: 'Follow Assembled Company', exact: true })).toBeEnabled();
   await positions(page); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#query')).toHaveValue(raw);
@@ -229,6 +240,7 @@ test('accepted known-company requests refresh shared follows and searches while 
 test('a company monitoring update survives reload and links to positions for that company', async ({page}) => {
   await runtime.close();
   runtime = await startVisitorRuntime({knownCompanyRequests:true});
+  runtime.app.feed.ensureCompanySetup('assembled'); runtime.grantPlus(); // Still being set up, so a Plus reader can request its priority.
   secondCompany();
   await page.goto(runtime.origin + '/#request');
   await login(page);
@@ -240,7 +252,7 @@ test('a company monitoring update survives reload and links to positions for tha
   await expect(update.getByRole('link', {name:'In the company catalogue'})).toBeVisible();
   await expect(update.getByText('Monitoring setup pending')).toBeVisible();
   const request = runtime.db.prepare('SELECT id,scope FROM justup_company_requests').get();
-  const companyId = 'assembled', sourceCompanyId = randomUUID(), boardId = randomUUID(), revision = randomUUID();
+  const companyId = 'assembled', sourceCompanyId = linkedSource(companyId), boardId = randomUUID(), revision = randomUUID();
   const at = Date.now();
   const raw = Buffer.from(JSON.stringify({
     schemaVersion:1, sourceVersion:'jobseek-monitoring-v1', companyId:sourceCompanyId, boardId, revision,
@@ -248,10 +260,10 @@ test('a company monitoring update survives reload and links to positions for tha
     verifiedAt:new Date(at-1000).toISOString(), expiresAt:new Date(at+60_000).toISOString()
   })+'\n');
   const entry = {boardId,revision,sha256:createHash('sha256').update(raw).digest('hex'),receiptBase64:raw.toString('base64')};
-  const approval = {schemaVersion:1,companyId,expectedRevision:1,sourceCompanyId,receipts:[entry],requests:[request]};
+  const approval = {schemaVersion:2,companyId:sourceCompanyId,expectedRevision:1,sourceCompanyId,company:null,receipts:[entry],requests:[request]};
   const path = realpathSync(runtime.db.prepare('PRAGMA database_list').get().file);
-  expect(companySetupCommand({env:{JUSTUP_DB_PATH:path},args:['apply-monitoring'],
-    stdin:()=>Buffer.from(JSON.stringify(approval))})).toEqual({companyId,revision:2,changed:true});
+  expect(companySetupCommand({env:{JUSTUP_DB_PATH:path},args:['record-monitoring',sourceCompanyId,sourceCompanyId],
+    stdin:()=>Buffer.from(JSON.stringify(approval))})).toEqual({event:'record_monitoring',companyId:sourceCompanyId,catalogueId:companyId,revision:2,changed:true});
   await page.reload();
   await expect(update.getByText('Monitoring confirmed')).toBeVisible();
   await expect(update.getByText('Engineering', {exact:true})).toBeVisible();
@@ -269,7 +281,7 @@ test('a company monitoring update survives reload and links to positions for tha
 });
 
 test('company positions wait for session authority and monitoring expires with a skewed browser clock', async ({page}) => {
-  const companyId = 'assembled', sourceCompanyId = randomUUID(), boardId = randomUUID(), revision = randomUUID();
+  const companyId = 'assembled', sourceCompanyId = linkedSource(companyId), boardId = randomUUID(), revision = randomUUID();
   const at = Date.now();
   const raw = Buffer.from(JSON.stringify({
     schemaVersion:1, sourceVersion:'jobseek-monitoring-v1', companyId:sourceCompanyId, boardId, revision,
@@ -277,10 +289,10 @@ test('company positions wait for session authority and monitoring expires with a
     verifiedAt:new Date(at-1000).toISOString(), expiresAt:new Date(at+7000).toISOString()
   })+'\n');
   const entry = {boardId,revision,sha256:createHash('sha256').update(raw).digest('hex'),receiptBase64:raw.toString('base64')};
-  const approval = {schemaVersion:1,companyId,expectedRevision:0,sourceCompanyId,receipts:[entry],requests:[]};
+  const approval = {schemaVersion:2,companyId:sourceCompanyId,expectedRevision:0,sourceCompanyId,company:null,receipts:[entry],requests:[]};
   const path = realpathSync(runtime.db.prepare('PRAGMA database_list').get().file);
-  expect(companySetupCommand({env:{JUSTUP_DB_PATH:path},args:['apply-monitoring'],
-    stdin:()=>Buffer.from(JSON.stringify(approval))})).toEqual({companyId,revision:1,changed:true});
+  expect(companySetupCommand({env:{JUSTUP_DB_PATH:path},args:['record-monitoring',sourceCompanyId,sourceCompanyId],
+    stdin:()=>Buffer.from(JSON.stringify(approval))})).toEqual({event:'record_monitoring',companyId:sourceCompanyId,catalogueId:companyId,revision:1,changed:true});
   await page.addInitScript(() => {
     const clock = Date.now;
     Date.now = () => clock() - 86_400_000;

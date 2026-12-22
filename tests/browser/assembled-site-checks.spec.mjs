@@ -1,11 +1,11 @@
 // The deployed site's smoke checks, proved here against the built app on the real server.
 import { createHash } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
+import { assembledOrigin, startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 import { PAGES, checkCompanyPages, checkVisitorSearch, checkWording } from './site-checks.mjs';
 
 const DAY = 86_400_000;
-test.use({ ignoreHTTPSErrors: true, baseURL: `https://127.0.0.1:${process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204}` });
+test.use({ ignoreHTTPSErrors: true, baseURL: assembledOrigin });
 let runtime;
 test.beforeEach(async () => { runtime = await startVisitorRuntime({ interpretIntent: () => ({ title: 'Engineering',
   configuration: { schemaVersion: 1, residualAi: null, filters: { companyInclude: null, companyExclude: null, titleAny: ['engineer'], locations: null, workplaces: null,

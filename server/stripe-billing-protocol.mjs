@@ -73,6 +73,8 @@ export function stripeEventReference(event, {accountId} = {}) {
     if (!id(chargeId, 'ch')) fail();
     return {eventId:event.id, kind:'charge', resourceId:chargeId, customerId:null};
   }
+  // Justup always sells to a customer; anything else in this Stripe account is not its business.
+  if (value.customer == null) return null;
   const customerId = objectId(value.customer);
   if (!id(customerId,'cus')) fail();
   return {eventId:event.id, kind:shape[0], resourceId:value.id, customerId};
@@ -84,7 +86,7 @@ export function stripeHostedUrl(kind, value) {
   try {url = new URL(value);} catch {fail();}
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.href !== value) fail();
   if (kind === 'checkout') {
-    if (url.hostname !== 'checkout.stripe.com' || !/^\/c\/pay\/cs_test_[A-Za-z0-9]+$/.test(url.pathname)
+    if (url.hostname !== 'checkout.stripe.com' || !/^\/[cg]\/pay\/cs_test_[A-Za-z0-9]+$/.test(url.pathname)
         || url.search) fail();
   } else if (kind === 'portal') {
     if (url.hostname !== 'billing.stripe.com' || url.hash) fail();
@@ -94,39 +96,51 @@ export function stripeHostedUrl(kind, value) {
       if ([...url.searchParams.keys()].join(',') !== 'secret'
           || !/^test_[A-Za-z0-9_-]+$/.test(url.searchParams.get('secret') ?? '')) fail();
     } else fail();
+  } else if (kind === 'invoice') {
+    if (url.hostname !== 'invoice.stripe.com' || !/^\/i\/acct_[A-Za-z0-9]+\/test_[A-Za-z0-9_-]+$/.test(url.pathname) || url.hash) fail();
   } else fail();
   return value;
 }
 
+// Where Stripe sends the reader back: the membership page in their language. `billing=return` only asks the
+// page to have the payment checked; it says nothing about the outcome.
+const RETURN = '?billing=return#membership';
+// The reader's language, in which Stripe shows its pages.
+const LOCALES = ['en','de','fr','it','es'];
+export function stripeReturnUrl(origin, locale) {
+  return returnUrl(`${origin}/${locale === 'en' ? '' : `${locale}/`}${RETURN}`);
+}
 function returnUrl(value) {
   if (typeof value !== 'string') fail();
   let url;
   try {url = new URL(value);} catch {fail();}
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.pathname !== '/'
-      || url.search || url.hash || url.href !== value) fail();
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || !/^\/(?:(?:de|fr|it|es)\/)?$/.test(url.pathname)
+      || url.search + url.hash !== RETURN || url.href !== value) fail();
   return url.href;
 }
 
-export function stripeCheckoutFields({plan, prices, customerId, billingReference, returnTo, expiresAt, now = Date.now()} = {}) {
+export function stripeCheckoutFields({plan, prices, customerId, billingReference, returnTo, locale, expiresAt, now = Date.now()} = {}) {
   priceIds(prices);
-  if (!['weekly','monthly'].includes(plan) || !id(customerId,'cus') || !ref(billingReference)
+  if (!['weekly','monthly'].includes(plan) || !id(customerId,'cus') || !ref(billingReference) || !LOCALES.includes(locale)
       || !Number.isSafeInteger(now) || !timestamp(expiresAt)
       || expiresAt * 1000 < now + 30 * 60_000 || expiresAt * 1000 > now + 31 * 60_000) fail();
   return {
-    mode:'subscription', customer:customerId, client_reference_id:billingReference,
+    mode:'subscription', locale, customer:customerId, client_reference_id:billingReference,
     'metadata[justup_reference]':billingReference,
     'subscription_data[metadata][justup_reference]':billingReference,
     'line_items[0][price]':prices[plan], 'line_items[0][quantity]':'1',
-    'payment_method_types[0]':'card', allow_promotion_codes:'false',
+    'allowed_payment_method_types[0]':'card', allow_promotion_codes:'false',
     'managed_payments[enabled]':'false',
+    // The price is charged in its own currency, never converted to the reader's.
+    'adaptive_pricing[enabled]':'false',
     'automatic_tax[enabled]':'false', success_url:returnUrl(returnTo), cancel_url:returnUrl(returnTo),
     expires_at:String(expiresAt),
   };
 }
 
-export function stripePortalFields({customerId, configurationId, returnTo} = {}) {
-  if (!id(customerId,'cus') || !id(configurationId,'bpc')) fail();
-  return {customer:customerId, configuration:configurationId, return_url:returnUrl(returnTo)};
+export function stripePortalFields({customerId, configurationId, returnTo, locale} = {}) {
+  if (!id(customerId,'cus') || !id(configurationId,'bpc') || !LOCALES.includes(locale)) fail();
+  return {customer:customerId, locale, configuration:configurationId, return_url:returnUrl(returnTo)};
 }
 
 function subscriptionEvidence(subscription, binding, prices) {
@@ -152,7 +166,8 @@ function subscriptionEvidence(subscription, binding, prices) {
 }
 
 // Invoice aggregate dates do not define service. Exactly one non-prorated line,
-// one successful on-Stripe payment and its current unrefunded charge must agree.
+// one successful on-Stripe payment and its current charge must agree. `refunded` means the whole charge was
+// given back; a partial refund leaves the period paid. `disputed` stays true after the bank has decided.
 export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,binding,prices,now=Date.now()} = {}) {
   const {item,offer} = subscriptionEvidence(subscription,binding,prices);
   if (!Number.isSafeInteger(now) || now <= 0) fail();
@@ -163,7 +178,7 @@ export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,b
       || objectId(invoice.parent.subscription_details?.subscription) !== binding.subscriptionId
       || !['subscription_create','subscription_cycle'].includes(invoice.billing_reason)
       || invoice.amount_due !== offer.amount || invoice.amount_paid !== offer.amount
-      || invoice.amount_remaining !== 0 || invoice.post_payment_credit_notes_amount !== 0
+      || invoice.amount_remaining !== 0 || !integer(invoice.post_payment_credit_notes_amount)
       || invoice.pre_payment_credit_notes_amount !== 0) fail();
   const line = oneItem(invoice.lines), parent = line?.parent?.subscription_item_details;
   if (!plain(line) || line.object !== 'line_item' || line.livemode !== false
@@ -187,12 +202,45 @@ export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,b
   testObject(charge,'charge',objectId(paymentIntent.latest_charge),'ch');
   if (objectId(charge.customer) !== binding.customerId || objectId(charge.payment_intent) !== paymentIntent.id
       || charge.currency !== offer.currency || charge.amount !== offer.amount || charge.amount_captured !== offer.amount
-      || charge.paid !== true || charge.captured !== true || charge.refunded !== false
-      || charge.amount_refunded !== 0 || charge.disputed !== false || charge.status !== 'succeeded') fail();
-  return {invoiceId:invoice.id,paidThroughAt:line.period.end * 1000};
+      || charge.paid !== true || charge.captured !== true || typeof charge.refunded !== 'boolean'
+      || !integer(charge.amount_refunded) || charge.refunded !== (charge.amount_refunded === charge.amount)
+      || typeof charge.disputed !== 'boolean' || charge.status !== 'succeeded') fail();
+  return {invoiceId:invoice.id,chargeId:charge.id,paidThroughAt:line.period.end * 1000,refunded:charge.refunded,disputed:charge.disputed};
 }
 
-export function stripeEntitlementSnapshot({subscription,settledPeriods=[],binding,prices,observedAt} = {}) {
+const latest = periods => periods.reduce((newest, period) => !newest || period.paidThroughAt > newest.paidThroughAt ? period : newest, null);
+
+/** Stripe can still renew or collect this subscription. */
+export const stripeSubscriptionLive = subscription => !['canceled','incomplete_expired'].includes(subscription.status);
+
+/** The subscription will not renew after its current period. A later `cancel_at` lets it renew until then. */
+export const stripeRenewalStopped = subscription => !stripeSubscriptionLive(subscription)
+  || subscription.cancel_at_period_end === true
+  || subscription.cancel_at != null && subscription.cancel_at <= subscription.items?.data?.[0]?.current_period_end;
+
+/** A renewal that stays unpaid this long after the paid period is given up: little of its time would be left. */
+export const STRIPE_GIVE_UP_MS = {weekly:3 * DAY, monthly:14 * DAY};
+
+/**
+ * What a refund or dispute asks of a live subscription. A full refund of the current period ends it at once. A
+ * dispute, on this period or an earlier one, lets the paid period run out and stops the renewal; if that period is
+ * over, the next one is already being charged and the subscription ends at once. So does one whose renewal failed
+ * and stayed unpaid too long, or was cancelled before.
+ */
+export function stripeRequiredStop({subscription,settledPeriods=[],earlierDispute=false,now} = {}) {
+  if (!Number.isSafeInteger(now)) fail();
+  if (!stripeSubscriptionLive(subscription)) return null;
+  const newest = latest(settledPeriods), item = subscription.items?.data?.[0], owed = ['past_due','unpaid'].includes(subscription.status);
+  if (newest?.refunded) return 'now';
+  if (owed && now >= (newest?.paidThroughAt ?? item.current_period_start * 1000) + STRIPE_GIVE_UP_MS[item.price.recurring.interval === 'week' ? 'weekly' : 'monthly']) return 'now';
+  // The reader does not want this renewal, and Stripe would go on trying to charge it.
+  if (owed && stripeRenewalStopped(subscription)) return 'now';
+  if (!earlierDispute && !settledPeriods.some(period => period.disputed)) return null;
+  if (!newest || newest.paidThroughAt <= now) return 'now';
+  return stripeRenewalStopped(subscription) ? null : 'at_period_end';
+}
+
+export function stripeEntitlementSnapshot({subscription,settledPeriods=[],newestInvoice=null,binding,prices,observedAt} = {}) {
   const {plan} = subscriptionEvidence(subscription,binding,prices);
   if (!Number.isSafeInteger(observedAt) || observedAt <= 0 || !Array.isArray(settledPeriods)
       || settledPeriods.length > 2) fail();
@@ -202,30 +250,29 @@ export function stripeEntitlementSnapshot({subscription,settledPeriods=[],bindin
         || !Number.isSafeInteger(period.paidThroughAt) || period.paidThroughAt <= 0
         || period.paidThroughAt > observedAt + 62 * DAY) fail();
   }
-  const paidThroughAt = settledPeriods.length ? Math.max(...settledPeriods.map(value => value.paidThroughAt)) : null;
-  const canKeepPaidPeriod = ['active','past_due','canceled'].includes(subscription.status);
-  const status = !canKeepPaidPeriod ? 'ended' : subscription.status === 'past_due' ? 'past_due'
-    : subscription.status === 'canceled' || subscription.cancel_at_period_end ? 'cancelled' : 'active';
+  const newest = latest(settledPeriods), paidThroughAt = newest?.paidThroughAt ?? null;
+  const canKeepPaidPeriod = ['active','past_due','unpaid','canceled'].includes(subscription.status) && !newest?.refunded;
+  // A first payment that is still open is owed like a failed renewal. A renewal not attempted yet is still being
+  // billed, also when the reader has already cancelled the period it pays for.
+  const owed = ['incomplete','past_due','unpaid'].includes(subscription.status) && !newest?.refunded;
+  const beingBilled = subscription.status === 'active' && ['draft','open'].includes(newestInvoice?.status) && newestInvoice.attempt_count === 0;
+  const status = owed ? 'past_due' : !canKeepPaidPeriod ? 'ended'
+    : stripeRenewalStopped(subscription) && !beingBilled ? 'cancelled' : 'active';
   return {accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt,status,plan,
     paidThroughAt:status === 'ended' ? null : paidThroughAt};
 }
 
+// Nothing can charge the customer any more: no checkout can be paid and no subscription is live.
 // A caller must compare closure revision and session again in its final SQL
 // transaction. This pure predicate is not an authorization or deletion receipt.
 export function stripeTerminationReady({closingRevision,proof,binding,now=Date.now()} = {}) {
-  const completeList = value => plain(value) && value.object === 'list' && value.has_more === false
-    && Array.isArray(value.data) && value.data.length <= 32;
-  if (!integer(closingRevision) || closingRevision < 1 || !plain(proof) || !plain(binding)
-      || proof.closureRevision !== closingRevision || proof.unresolvedOperations !== 0
-      || !integer(now) || !integer(proof.verifiedAt) || proof.verifiedAt > now || now-proof.verifiedAt > 30_000
-      || !id(binding.customerId,'cus') || !ref(binding.billingReference)
-      || !plain(proof.customer) || proof.customer.object !== 'customer' || proof.customer.livemode !== false
-      || proof.customer.id !== binding.customerId || proof.customer.metadata?.justup_reference !== binding.billingReference
-      || !completeList(proof.checkouts) || !completeList(proof.subscriptions)) return false;
-  if (proof.checkouts.data.some(value => !plain(value) || value.object !== 'checkout.session'
-      || value.livemode !== false || objectId(value.customer) !== binding.customerId
-      || !id(value.id,'cs_test') || !['expired','complete'].includes(value.status))) return false;
-  return proof.subscriptions.data.every(value => plain(value) && value.object === 'subscription'
-    && value.livemode === false && objectId(value.customer) === binding.customerId
-    && id(value.id,'sub') && value.status === 'canceled');
+  const empty = value => plain(value) && value.object === 'list' && value.has_more === false
+    && Array.isArray(value.data) && value.data.length === 0;
+  return integer(closingRevision) && closingRevision >= 1 && plain(proof) && plain(binding)
+    && proof.closureRevision === closingRevision && proof.unresolvedOperations === 0
+    && integer(now) && integer(proof.verifiedAt) && proof.verifiedAt <= now && now-proof.verifiedAt <= 30_000
+    && id(binding.customerId,'cus') && ref(binding.billingReference)
+    && plain(proof.customer) && proof.customer.object === 'customer' && proof.customer.livemode === false
+    && proof.customer.id === binding.customerId && proof.customer.metadata?.justup_reference === binding.billingReference
+    && empty(proof.openCheckouts) && empty(proof.liveSubscriptions);
 }

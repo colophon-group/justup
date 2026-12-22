@@ -42,18 +42,21 @@ Run it again to start over; stop `npm run local` first. The store holds invented
 
 - 600 postings first seen over the last 14 days, in nine countries, with salaries in CHF, EUR, GBP, SEK
   and USD. Posting links point to `example.test` hosts.
-- 36 companies: 30 imported, 6 requested by the `plus` account, with setup pending, in progress, blocked
-  and monitoring.
+- 36 companies: 30 imported, and 6 requested by the `plus` account. Two of the six are monitored and in the
+  catalogue; only `plus` sees the other four, as "Being added".
 - One published Hiring Wire edition, and two weeks of report history per imported company in the API's
   company reports. The report page shows no history section. Career-page links point to `example.com`
   hosts.
 
-| Account | Password | Access |
-| --- | --- | --- |
-| (not signed in) | | Visitor: postings older than 48 hours. |
-| `new-reader` | `local-password` | Signed up, not verified. |
-| `free-week` | `local-password` | Free week active; one saved search. |
-| `plus` | `local-password` | Paid access active; one saved search and six company requests. |
+To sign in, enter one of these addresses and then the code that `npm run local` prints in its terminal. Any
+other address creates a new account the same way.
+
+| Account | Access |
+| --- | --- |
+| (not signed in) | Visitor: postings older than 48 hours. |
+| `new-reader@example.test` | New account; the free week is not started. |
+| `free-week@example.test` | Free week active; one saved search. |
+| `plus@example.test` | Paid access active; one saved search and six company requests. |
 
 What is fake in a local run:
 
@@ -62,7 +65,7 @@ What is fake in a local run:
   and "remote"; any other text searches for engineers. "mentioning …" adds an AI filter condition, which the
   fake JEV client accepts when a description contains its words. A requested company resolves to the typed
   name.
-- **Email.** Verification mail is printed in the `npm run local` output instead of being sent.
+- **Email.** Sign-in and deletion codes are printed in the `npm run local` output instead of being sent.
 - **Payments.** Billing is off; the `plus` account's paid month is recorded directly in the access ledger.
 - **Notices.** The Privacy and Usage notices are treated as reviewed so that sign-in works.
 
@@ -79,12 +82,14 @@ The assembled browser suite runs the built interface, the real API and SQLite to
 | `npm run typecheck` | Strict TypeScript over the web app. |
 | `npm run build` | Typecheck, client build and the server-rendering Worker bundle. |
 | `npm run test:web` | Web unit tests. |
+| `npm run test:node -- <files>` | The named Node test files. |
 | `npm run test:server` | Every `server/**/*.test.mjs`. |
 | `npm run test:deployment` | Worker and artifact checks (run `npm run build` first). |
 | `npm run test:browser` | Playwright journeys against the built app (`npx playwright install chromium` once). |
 | `npm test` | All of the above. |
 
-A single server file runs with `node --test server/auth.test.mjs`.
+A single server file runs with `npm run test:node -- server/auth.test.mjs`. These commands refuse every connection to another machine
+([tests stay local](docs/development-process.md#tests-stay-local)); a plain `node --test` does not.
 
 ## Learn more
 

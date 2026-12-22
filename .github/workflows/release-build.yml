@@ -1,44 +1,105 @@
-# Build and verify the release artifact without deployment credentials; nothing is uploaded or deployed.
+# Build and verify the release without deployment credentials. ci.yml calls this for a pull request that is no draft.
+# A push to main keeps the archive, which is the one an operator deploys; a manual run makes it again for an older
+# commit on main. Nothing is deployed here.
 name: Release build
+# A manual run belongs to the head of main in GitHub's lists, so the title names the commit it builds.
+run-name: Release build ${{ inputs.commit || github.sha }}
 
 on:
-  pull_request:
-    branches:
-      - main
-    types:
-      - opened
-      - reopened
-      - synchronize
-      - ready_for_review
+  workflow_call:
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The full SHA of a commit on main
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+env:
+  COMMIT: ${{ inputs.commit || github.sha }}
+
 jobs:
-  release-build:
-    name: Build and verify release
+  # The only job that runs the code of npm packages. The archive is put together on another machine.
+  web:
+    name: Build the web files
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.commit || github.sha }}
+          # To find out whether the commit is on main.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.24.0'
           package-manager-cache: false
+      # Before any code of the commit runs: its own build script could lack this check.
+      - name: Require a commit on main
+        if: github.event_name != 'pull_request'
+        run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          git merge-base --is-ancestor "$COMMIT" refs/remotes/origin/main
+      - name: Build the web files from the exact commit
+        run: node scripts/frontend-prepare.mjs "$COMMIT" "$RUNNER_TEMP/web"
+      - name: Hand the web files to the release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: justup-web-build
+          path: ${{ runner.temp }}/web
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  release-build:
+    name: Build and verify release
+    needs: web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          # To find out whether the commit is on main.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      # Before any code of the commit runs: its own build script could lack this check.
+      - name: Require a commit on main
+        if: github.event_name != 'pull_request'
+        run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          git merge-base --is-ancestor "$COMMIT" refs/remotes/origin/main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: justup-web-build
+          path: ${{ runner.temp }}/web
       - name: Build the release from the exact commit
-        run: node deploy/release/build.mjs "$GITHUB_SHA" "$RUNNER_TEMP/release" > "$RUNNER_TEMP/build.json"
+        env:
+          UNMERGED: ${{ github.event_name == 'pull_request' && '--unmerged' || '' }}
+        run: node deploy/release/build.mjs ${UNMERGED:+"$UNMERGED"} "$COMMIT" "$RUNNER_TEMP/web" "$RUNNER_TEMP/release" > "$RUNNER_TEMP/build.json"
       - name: Verify the extracted release
         run: |
           mkdir "$RUNNER_TEMP/extracted"
           tar -xzf "$RUNNER_TEMP/release/justup-release.tar.gz" -C "$RUNNER_TEMP/extracted"
           node deploy/release/release.mjs "$RUNNER_TEMP/extracted"
-          node --input-type=module -e "
-            import { verifyArtifact } from './scripts/frontend-prepare.mjs';
-            console.log((await verifyArtifact(process.env.RUNNER_TEMP + '/extracted/web')).artifactSha256);"
-          { echo '### Release build'; echo '```json'; cat "$RUNNER_TEMP/build.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '### Release build'; echo '```json'; cat "$RUNNER_TEMP/build.json"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the archive of a commit on main
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: justup-release
+          path: ${{ runner.temp }}/release/justup-release.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 30

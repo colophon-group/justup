@@ -1,12 +1,14 @@
 // The scoped feed uses the same freshness and access rules as the main feed.
 import {useEffect, useRef, useState} from 'react';
-import {isAbortError, type ApiClient} from '../../api/client.ts';
+import {ApiError, isAbortError, type ApiClient} from '../../api/client.ts';
 import type {CompanyPositionsPage} from '../../api/types.ts';
 import {useInterfaceLocale} from '../../i18n/LocaleProvider.tsx';
 import {JobRow} from '../search/JobRow.tsx';
+import {useFocusAfterRemoval} from '../../shared/useFocusAfterRemoval.ts';
 
 export function CompanyPositions({client, companyId}: {client:ApiClient; companyId:string}) {
   const {t} = useInterfaceLocale();
+  const keepFocus = useFocusAfterRemoval();
   const [request, setRequest] = useState<{cursor:string | null}>();
   const [page, setPage] = useState<CompanyPositionsPage>();
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle');
@@ -41,7 +43,7 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
       if (request.cursor && result.continuation.state === 'open' && result.continuation.cursor === request.cursor)
         throw new Error('Position continuation did not advance.');
       setPage(previous => {
-        if (!request.cursor || !previous || result.continuation.state === 'paused') return result;
+        if (!previous || (!request.cursor && result.continuation.state !== 'paused')) return result;
         const known = new Set(previous.items.map(item => item.id));
         return {...result, items:[...previous.items,...result.items.filter(item => !known.has(item.id))]};
       });
@@ -49,7 +51,13 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
     }).catch(error => {
       if (controller.signal.aborted) return;
       if (isAbortError(error)) {interrupted.current = true;return;}
-      setPage(undefined);setState('failed');
+      const code = error instanceof ApiError ? error.code : null, status = error instanceof ApiError ? error.status : null;
+      // Rows already shown stay until others replace them, unless this reader may no longer see them.
+      // The cursor of a company goes stale only when the reader's access changes.
+      if (code === 'stale_cursor' || status === 401 || status === 403) setPage(undefined);
+      // The list starts again after a cursor that no longer fits.
+      if (request.cursor && (code === 'stale_cursor' || code === 'invalid_cursor')) {setRequest({cursor:null});return;}
+      setState('failed');
     });
     return () => controller.abort();
   }, [client,companyId,request]);
@@ -60,14 +68,15 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
     {page?.items.length ? <div className="position-rows">{page.items.map(item =>
       <JobRow key={item.id} job={item} onCompanyPage viewed={item.viewed === true} animated={false} reducedMotion />)}</div> : null}
     {unavailable ? <><p role="status">{t('Positions are temporarily unavailable.')}</p>
-      <button className="text-link" onClick={() => setRequest({cursor:null})}>{t('Try again')}</button></> : null}
+      <button className="text-link" onClick={event => {keepFocus(event,() => section.current);setRequest(previous => ({cursor:previous?.cursor ?? null}));}}>{t('Try again')}</button></> : null}
     {state === 'ready' && page?.continuation.state === 'exhausted' && !page.items.length
       ? <p>{t('No positions in the current sample.')}</p> : null}
-    {state === 'idle' ? <button className="text-link" onClick={() => {
+    {state === 'idle' ? <button className="text-link" onClick={event => {
+      keepFocus(event,() => section.current);
       history.replaceState(history.state,'','#positions');
       setRequest({cursor:null});
     }}>{t('View positions')}</button> : null}
-    {page?.continuation.state === 'open' ? <button className="text-link" disabled={state === 'loading'}
-      onClick={() => setRequest({cursor:page.continuation.cursor})}>{t('More positions')}</button> : null}
+    {page?.continuation.state === 'open' && !unavailable ? <button className="text-link" disabled={state === 'loading'}
+      onClick={event => {keepFocus(event,() => section.current);setRequest({cursor:page.continuation.cursor});}}>{t('More positions')}</button> : null}
   </section>;
 }

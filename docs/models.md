@@ -8,7 +8,7 @@ read_when: Composing the runner, changing a model, prompt, price or spend limit,
 | Task | Runs on | Module |
 | --- | --- | --- |
 | Search interpretation | Claude Messages API | `server/anthropic.mjs`, called from `server/intent.mjs` |
-| Hiring Wire editorial | Claude Messages API, with in-process tools | `server/anthropic.mjs`, called from `server/hiring-wire-editorial.mjs` |
+| Hiring Wire editorial | Claude Messages API | `server/anthropic.mjs`, called from `server/hiring-wire-editorial.mjs` |
 | Company resolution | Claude Code with web search, behind the harness | `server/harness.mjs`, `server/harness-claude-code.mjs`, called from `server/company-resolution.mjs` |
 
 `server/anthropic.mjs` is the only module that names the Claude provider: endpoint, models, prices, key variable and spend
@@ -19,7 +19,7 @@ does the same for company research.
 Use Node 24.24.0. These modules use Node built-ins only. Run the provider-free contracts with:
 
 ```sh
-node --test server/anthropic.test.mjs server/spend-ledger.test.mjs server/harness-claude-code.test.mjs server/company-resolution.test.mjs
+npm run test:node -- server/anthropic.test.mjs server/spend-ledger.test.mjs server/harness-claude-code.test.mjs server/company-resolution.test.mjs
 ```
 
 The service contracts are `server/intent.test.mjs`, `server/hiring-wire*.test.mjs`, `server/companies.test.mjs` and
@@ -28,17 +28,17 @@ The service contracts are `server/intent.test.mjs`, `server/hiring-wire*.test.mj
 
 ## The Claude adapter
 
-`createModelClient({ledger,apiKey,models})` returns `{available(workload),call(request),modelFor(workload)}`. A call
-names its workload, a system prompt, the input, the output JSON schema and, for Wire, the tools it may run. It
-returns `{data,usage,costNanodollars,model,durationMs,turns}`, where `model` is the one the reply names. A reply naming
+`createModelClient({ledger,apiKey,models})` returns `{available(workload),dailyLimitReached(workload),call(request),modelFor(workload)}`. A call
+names its workload, a system prompt, the input and the output JSON schema. It is one request and
+returns `{data,usage,costNanodollars,model,durationMs}`, where `model` is the one the reply names. A reply naming
 another model than the request is settled at its reported usage and fails as `invalid_output`. A failed call that
 was billed carries `{model,usage,costNanodollars}` on the error as `spent`, so execution records keep the cost.
 Callers cannot choose a model, endpoint or price.
 
-| Workload | Model | Output tokens | Deadline | Requests | Prompt cache |
-| --- | --- | --- | --- | --- | --- |
-| `search_intent` | `claude-haiku-5-5` | 2,000 | 30 s | 1 | No |
-| `hiring_wire` | `claude-haiku-5-5` | 4,000 | 90 s | 13 (twelve tool calls) | System prompt and newest message |
+| Workload | Model | Output tokens | Deadline |
+| --- | --- | --- | --- |
+| `search_intent` | `claude-haiku-5-5` | 2,000 | 30 s |
+| `hiring_wire` | `claude-haiku-5-5` | 4,000 | 90 s |
 
 `JUSTUP_ANTHROPIC_SEARCH_MODEL` and `JUSTUP_ANTHROPIC_WIRE_MODEL` may name another priced model. Prices are pinned
 with each model, in nanodollars per token:
@@ -50,8 +50,8 @@ with each model, in nanodollars per token:
 
 The listed input price holds up to 100,000 input tokens, so a request whose bound exceeds that is refused before it
 is sent. Output uses the provider's structured JSON output; the adapter strips the schema keywords the decoder does
-not accept and validates the full schema on the reply. A refusal, a `max_tokens` stop, any other stop reason, an
-unknown tool or a schema failure is `invalid_output`. Validation issues carry paths and rule codes only, never
+not accept and validates the full schema on the reply. A refusal, a `max_tokens` stop, any other stop reason or a schema
+failure is `invalid_output`. Validation issues carry paths and rule codes only, never
 output text; the intent service uses them for its one repair.
 
 Each request first reserves its upper bound in the spend ledger: (request bytes + 1,024) at the higher of the input
@@ -113,7 +113,8 @@ imports the limits, never the key.
 Intent receives bounded query/prior-search/capability/repair data without account or billing identifiers or posting
 bodies. Every user requirement must be accounted for as an ordinary filter, residual matching condition, nonbinding
 preference or unsatisfied requirement. There is no posting-description filter: a condition on the description is a
-residual AI condition when the AI filter is available, and unsatisfied otherwise. The strict schema and compiler
+residual AI condition when the AI filter is available, and unsatisfied otherwise. That condition leaves out words a
+filter already covers. The strict schema and compiler
 reject unsupported values, conflicts, missing/unrelated primary bindings and unavailable residual matching. At most
 one repair is allowed. A model failure or invalid repair preserves the last accepted search and current draft; a
 valid zero result remains valid.
@@ -130,15 +131,17 @@ a bounded company-request prefill, which requires the user's form action and nev
 
 ## Hiring Wire
 
-The editorial offers the model five in-process tools over fixed aggregate facts and a declarative selection recipe;
-see [Hiring Wire](hiring-wire.md). The adapter rejects a reply from a model other than the one it requested; the edition's receipt must name the
+One call a week chooses among computed candidates and writes a phrase for each in every interface language; it never
+supplies a figure ([Hiring Wire](hiring-wire.md#the-editorial-call)). The adapter rejects a reply from a model other than the one it requested; the edition's receipt must name the
 configured Wire model and is stored with the edition. A provider failure or spend refusal leaves the edition unpublished as `dependency_unavailable`.
 
 ## Resolve a company
 
 Known catalogue identities use zero inference calls. Unknown official sites remain unknown. Other requests send exactly `{input,domain,careerUrl,scope}` as bounded task JSON to `resolveCompanyIdentity` in `server/company-resolution.mjs`. Ambiguous names return clarification; no candidate is accepted from a guessed domain or search result alone.
 
-A whole public HTTPS URL or bare hostname in the normal input field becomes an explicit official-site hint. It skips discovery, fetches at most two logical official pages, and makes one grounded decision. The grounded decision has no tools. Conflicting sites ask for clarification; unsafe/private/ATS-only sites cannot bypass validation.
+`input` is the reader's first text, then each answer to a question, joined with ` — `. An answer that contains the first text, or a hostname without scheme or path, is taken as the full name and looked up in the catalogue before any research. The found name must appear in `input` or contain the first text, unless the official domain is a website the reader typed.
+
+When the whole text or the latest answer is a public HTTPS URL or a hostname, with or without a path, it is looked up alone: the model sees no other text and the site gives the name. Punctuation after it and a `#` part are dropped. It skips discovery, fetches at most two logical official pages, and makes one grounded decision. The grounded decision has no tools. Conflicting sites ask for clarification; unsafe/private/ATS-only sites cannot bypass validation. A hostname without scheme or path that cannot be read may be a name with a dot in it, such as J.Crew; it is then researched as a name, with the whole text. A website followed by an answer in other words is researched the same way.
 
 Name-only requests use the private `company-discovery.schema.json` stage. The model can search current web evidence and return one `discovered_domain`, one or two official source URLs, or clarification/unresolved. Discovery may make one WebSearch call; each source URL must be safe and match the proposed official domain. These model-returned URLs are discovery hints, not verified provenance. The runner then inspects the domain through its existing trusted HTTPS fetcher and asks for a grounded final decision. Discovery failure stops the task; there is no broader tool or guessed-domain fallback.
 
@@ -223,12 +226,12 @@ A discovery with one search has cost about 0.012 USD; the claude process peaks a
 
 ## Evaluate
 
-`server/evals/model-eval.mjs` validates the fixed cases. `intent-cases-v1.json` holds 20 synthetic search requests and two repeat observations; its
-two description cases expect an AI condition, never a filter. `company-cases-v1.json` holds 18 public
+`server/evals/model-eval.mjs` validates the fixed cases. `intent-cases-v1.json` holds 30 synthetic search requests, ten of them in the
+five interface languages, and two repeat observations; description cases expect an AI condition, never a filter. `company-cases-v1.json` holds 18 public
 company-identity requests. Name-only company cases must return the expected official domain or its bare-host or `www`
 variant, with verified evidence.
 
-`server/evals/live-eval-cli.mjs` runs the search, Wire and company evaluations live on the production code path
-and stops below a spend ceiling (default 1 USD). The company evaluation runs Claude Code from
+`server/evals/live-eval-cli.mjs` runs the search, Wire, company and AI filter evaluations live on the production code path
+and stops below a spend ceiling (default 1 USD, for the AI filter 0.30 USD). The company evaluation runs Claude Code from
 `JUSTUP_CLAUDE_CODE_PATH`. The command is local and never runs in CI; CI runs the same evaluators on the fake
 clients. See [evals](../server/evals/README.md#run-a-live-evaluation).
