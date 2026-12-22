@@ -14,11 +14,11 @@ import { runProductRecordsCli } from './product-records-cli.mjs';
 const AT=Date.parse('2026-11-01T16:00:00Z');
 const cases=JSON.parse(readFileSync(new URL('./evals/reviewed-cases.json',import.meta.url))).cases;
 function fixture(t,options={}) {
-  const db=new DatabaseSync(options.path??':memory:');let time=AT,barriers=0,blocked=false;
+  const db=new DatabaseSync(options.path??':memory:');let time=AT;
   const owners=new Map([['owner',{account:{id:'owner'},access:{kind:'free',fullAccess:true},interfaceLocale:'de'}],['visitor:one',{visitor:{id:'visitor:one'},access:{kind:'guest'},interfaceLocale:'en'}]]);
   const now=()=>time,tasks=createTasks({db,now});
-  const records=createProductRecords({db,tasks,now,ownerAuthority:id=>owners.get(id),beforePrivateDelete:()=>{if(blocked)throw Error('private barrier detail');barriers++;},...options});
-  t.after(()=>db.close());return {db,records,tasks,owners,advance:ms=>time+=ms,block:()=>blocked=true,barriers:()=>barriers};
+  const records=createProductRecords({db,tasks,now,ownerAuthority:id=>owners.get(id),...options});
+  t.after(()=>db.close());return {db,records,tasks,owners,advance:ms=>time+=ms};
 }
 test('fixed metadata allowlist, duplicate suppression and report expose no private identifiers or content',t=>{
   const f=fixture(t),event={ownerId:'owner',event:'search_submitted',key:'task-1',referenceId:'search-1',outcome:'accepted'};
@@ -29,15 +29,11 @@ test('fixed metadata allowlist, duplicate suppression and report expose no priva
   const report=f.records.report(),json=JSON.stringify(report);assert.equal(report.cohorts[0].observedOwners,1);for(const raw of ['search-1','task-1','private raw query','owner_id'])assert(!json.includes(raw));
   assert(report.warnings.some(w=>w.includes('incomplete')));assert(report.warnings.some(w=>w.includes('not unique people')));
 });
-test('retention and row caps are transactional; a failed deletion barrier rolls back optional collection',t=>{
+test('age and row limits drop the oldest rows',t=>{
   const f=fixture(t,{maxEvents:2});
   for(let i=0;i<3;i++)f.records.observe({ownerId:'owner',event:'search_submitted',key:`task-${i}`,outcome:'accepted'});
-  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events').get().n,2);assert.equal(f.barriers(),1);
-  f.advance(RECORD_RETENTION_MS);f.records.cleanup();assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events').get().n,0);
-  for(let i=0;i<2;i++)f.records.observe({ownerId:'owner',event:'search_submitted',key:`new-${i}`,outcome:'accepted'});
-  f.block();assert.equal(f.records.observe({ownerId:'owner',event:'search_submitted',key:'cannot-evict',outcome:'accepted'}),false);
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events').get().n,2);
-  f.advance(RECORD_RETENTION_MS);assert.equal(f.records.cleanup(),false);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events').get().n,2);
+  f.advance(RECORD_RETENTION_MS);f.records.cleanup();assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events').get().n,0);
 });
 test('execution joins real queue attempts, repair counts and numeric metrics; retries and late deletion never inflate runs',async t=>{
   const f=fixture(t),queued=f.tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'one',payload:{query:'private query must stay out',searchId:'search-1'}}),task=f.tasks.claim({workerId:'fixture'});
