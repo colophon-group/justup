@@ -1,11 +1,13 @@
 // Restores of real SQLite files and journals: the signed copies that justup-deploy makes, and the files it then puts in place.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { openDeletionJournal } from '../../server/deletion-journal.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
@@ -67,9 +69,28 @@ test('never is refused for a backup that knows somebody who has begun to buy, be
   assert.equal(existsSync(site.ready), false);
 });
 
+test('never is refused for a backup from before the opening while the present database knows better', async t => {
+  const site = host(t), never = { plusOpenedAt: openingDate('never') };
+  site.running(start, () => {});
+  await site.backUp(start);
+  site.running(start + HOUR, ({ db }) => db.exec("CREATE TABLE justup_billing_accounts(account_id TEXT, customer_id TEXT, subscription_id TEXT); INSERT INTO justup_billing_accounts VALUES('a',NULL,NULL)"));
+  await assert.rejects(site.restore(start + HOUR, never), { code: 'plus_has_opened' });
+  assert.equal(existsSync(site.ready), false);
+  // A database that cannot be read says nothing.
+  writeFileSync(join(site.state, DATABASE), 'damaged');
+  assert.equal((await site.restore(start + HOUR, never)).set, SET);
+});
+
 test('the opening date of a restore is a UTC second or never', () => {
   assert.deepEqual(['never', '2026-01-02T08:00:00Z'].map(openingDate), [null, '2026-01-02T08:00:00Z']);
-  for (const word of [undefined, '', 'Never', '2026-01-02', '2026-02-30T08:00:00Z', '2026-01-02T08:00:00.000Z']) assert.throws(() => openingDate(word), { code: 'opening_date_invalid' });
+  for (const word of [undefined, '', 'Never', '2026-01-02', '2026-02-30T08:00:00Z', '2026-01-02T24:00:00Z', '1970-01-01T00:00:00Z', '2026-01-02T08:00:00.000Z']) assert.throws(() => openingDate(word), { code: 'opening_date_invalid' });
+});
+
+test('the program that a restore starts takes the set, the key and the opening date in this order', () => {
+  const program = fileURLToPath(new URL('./operator.mjs', import.meta.url)), key = 'a'.repeat(64), opened = '2026-01-02T08:00:00Z';
+  const said = (...words) => { const { status, stdout } = spawnSync(process.execPath, [program, 'restore', ...words], { encoding: 'utf8' }); return [status, JSON.parse(stdout).error]; };
+  for (const words of [[SET, key, '2026-01-02'], [SET, opened, key], [key, 'never', SET]]) assert.deepEqual(said(...words), [1, 'opening_date_invalid'], words.join(' '));
+  for (const words of [[SET, key], [SET, key, 'never', opened]]) assert.deepEqual(said(...words), [1, 'unknown_command'], words.join(' '));
 });
 
 test('without the live journal the newest signed copy that covers the set is used', async t => {

@@ -1625,23 +1625,25 @@ def root_work(host: Host, arguments: list):
     if command == "start-backups" and values in (["new-installation"], ["restored"]):
         return lambda: host.start_backups(values[0])
     if command == "restore-opened" and len(values) in (1, 2) and re.fullmatch(r"[a-f0-9]{64}", values[0]):
-        opened = opening_date(*values[1:])
+        opened = opening_date(host, *values[1:])
         return lambda: host.restore_opened(values[0], opened)
     raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program> | check-network | start-ingest | "
                   "start-backups new-installation|restored | restore-opened <backup-public-key> <plus-opened-at>")
 
 
-def opening_date(word=None) -> str:
-    """When Plus opened. A backup can be older than that and there is no default, so the operator states it."""
+def opening_date(host: Host, word=None) -> str:
+    """When Plus opened. A backup can be older than that and there is no default, so the operator states it. A planned opening is never."""
     if word == "never":
         return word
     try:
-        if re.fullmatch(r"[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}Z", word or ""):
-            datetime.datetime.fromisoformat(word[:-1])
-            return word
+        # Some versions of Python read 24:00 as the next day. The program of the release does not.
+        if re.fullmatch(r"[0-9]{4}(-[0-9]{2}){2}T(?!24)[0-9]{2}(:[0-9]{2}){2}Z", word or ""):
+            at = datetime.datetime.fromisoformat(word[:-1]).replace(tzinfo=datetime.timezone.utc)
+            if 0 < at.timestamp() and at <= host.clock():
+                return word
     except ValueError:
         pass
-    raise Refused("State when Plus opened, as 2027-01-15T08:00:00Z, or never, after the backup; nothing was done")
+    raise Refused("State when Plus opened, as 2026-01-15T08:00:00Z, or never when it has not opened yet; nothing was done")
 
 
 def remote_work(host: Host, request: str, stream):
@@ -1662,7 +1664,7 @@ def remote_work(host: Host, request: str, stream):
     if match := re.fullmatch(r"restore ([0-9]{8}T[0-9]{6}Z) ([0-9]{8}T[0-9]{6}Z)(?: ([^ ]+))?(?: ([0-9]{8}T[0-9]{6}Z))?", request):
         if match[1] != match[2]:
             raise Refused("The two names differ; nothing was done")
-        opened = opening_date(match[3])
+        opened = opening_date(host, match[3])
         return lambda: host.restore_backup(match[1], opened, match[4] or "")
     if match := re.fullmatch(r"accept-drop ([0-9]{1,9}) ([0-9]{1,9})", request):
         return lambda: host.accept_drop(int(match[1]), int(match[2]))

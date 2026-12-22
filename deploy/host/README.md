@@ -311,9 +311,10 @@ delete `opened` and the downloaded objects at once.
 ssh justup-deploy@<host> restore <set> <set> <plus-opened-at>
 ```
 
-`<plus-opened-at>` says when Plus [opened](../../docs/account-billing.md), as `2027-01-15T08:00:00Z`, or is `never`. A backup can be older than the opening, so
-there is no default. A word that is neither is refused before anything stops. `never` is refused with `plus_has_opened`
-when the backup knows somebody who has begun to buy; the old database then runs again.
+`<plus-opened-at>` says when Plus [opened](../../docs/account-billing.md), as `2026-01-15T08:00:00Z`, or is `never`, also when the opening is only planned. A backup
+can be older than the opening, so there is no default. A word that is neither, or a time to come, is refused before anything
+stops. `never` is refused with `plus_has_opened` when the backup or the present database knows somebody who has begun to buy; the old database then runs again,
+unless an earlier restore has not ended; then Justup stays stopped.
 
 `justup-deploy` copies the set and the latest journal to where only root and the restore can reach them and checks the
 room, all before it stops anything. The restore then checks signature, age and content, repeats the deletions from the

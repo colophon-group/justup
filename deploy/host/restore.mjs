@@ -35,6 +35,7 @@ export const soldIn = path => reading(path, db => ['justup_billing_accounts WHER
 // Somebody has begun to buy, so Plus has opened.
 const openedIn = path => reading(path, db => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get()
   && db.prepare('SELECT 1 FROM justup_billing_accounts LIMIT 1').get()));
+const openedNow = path => { try { return openedIn(path); } catch { return false; } };
 
 // Asked before anything stops, on a host without a Stripe key: 'found', 'none', or 'unknown' when the present database is
 // not the later state of the backup or cannot be read, so that nothing shows who paid after the backup.
@@ -60,7 +61,8 @@ export async function restore({ state, live, work, name, publicKey, plusOpenedAt
   await unpack(set);
   const database = join(set, DATABASE), wanted = journalIdentity(database), present = liveIdentity(join(state, DATABASE));
 
-  if (plusOpenedAt === null && openedIn(database)) refuse('plus_has_opened');
+  // A backup from before the opening does not know it, but the present database may.
+  if (plusOpenedAt === null && (openedIn(database) || present !== null && present === wanted && openedNow(join(state, DATABASE)))) refuse('plus_has_opened');
 
   // The live journal knows every deletion, also when its database is damaged or gone. A copy counts only when there is no
   // live journal, or when root brings the backup to a host whose own journal is that of another database, such as the
