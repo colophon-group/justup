@@ -71,13 +71,13 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   // returns up to `limit` rows after `position`, the last row served, so a page
   // continues whatever a sweep added or withdrew since. The cursor is bound to
   // `scope` and the reader's access.
-  function page(kind, scope, { viewer, cursor, limit }, read, project = publicJob) {
+  function page(kind, scope, { viewer, cursor, limit }, read) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
     const at = now(), coverage = coverageAt(at), bound = { ...scope, access: access(viewer) };
     const position = cursor == null ? null : cursors.read(cursor, kind, bound), result = { asOf: new Date(at).toISOString(), coverage, ai: { status: 'not_required' } };
     if (coverage.stale) return { ...result, items: [], continuation: { cursor, state: 'paused', retryAfterMs: 5000 } };
     const found = read({ ...bounds(viewer, at), position, limit: limit + 1 }), shown = found.slice(0, limit), last = shown.at(-1), more = found.length > limit;
-    return { ...result, items: shown.map((row) => project(storedJob(row))), continuation: {
+    return { ...result, items: shown.map((row) => publicJob(storedJob(row))), continuation: {
       cursor: more ? cursors.issue(kind, bound, { first: last.first_seen_at, id: last.id }) : null, state: more ? 'open' : 'exhausted', retryAfterMs: null } };
   }
   function companyRows(sources, { lower, upper, position, limit }) {
@@ -117,7 +117,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const id=canonicalId(source.id),known=requests.published(id);
     // A company without a posting in the source window of that sweep has no listings to date.
     const listed=verifiedAt!==null&&Date.parse(verifiedAt)-source.newest_posting_at<=SOURCE_WINDOW_MS;
-    return { id, name:known?.name??source.name, slug: source.slug, logoUrl: null,
+    return { id, name:source.name, slug: source.slug, logoUrl: null,
       websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot', verifiedAt: listed?verifiedAt:null }, setup:readSetup(id), history: null,
       evidence: [{ source: 'jobseek_public', url: typeof source.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.slug)
         ? `https://jseek.co/en/company/${source.slug}` : 'https://jseek.co/' }] };
@@ -178,12 +178,10 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   }
   /** When the newest posting this reader may see was first observed, or null. */
   const newestVisible = (viewer) => db.prepare(`SELECT first_seen_at AS at FROM justup_jobs WHERE ${SHOWN} ${ORDER} LIMIT 1`).get(bounds(viewer, now()))?.at ?? null;
-  /** One page of a company's postings, including those of an approved source company tracked for it. */
+  /** One page of a company's postings. */
   function companyPositions(id, { viewer = null, cursor = null, limit = 12 }) {
-    const { id: companyId, name } = company(id);
-    // The position stays right when the tracked sources change, so the cursor is not bound to them.
-    return page('positions', { companyId }, { viewer, cursor, limit }, (range) => companyRows(sourceCompanyIds(db, [companyId, ...setup.positionSources(companyId, now())]), range),
-      (job) => publicJob(job.companyId === companyId ? job : { ...job, companyId, companyName: name }));
+    const { id: companyId } = company(id);
+    return page('positions', { companyId }, { viewer, cursor, limit }, (range) => companyRows(sourceCompanyIds(db, [companyId]), range));
   }
   return { cursors, searchResults, hiddenCount, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, window: (viewer) => bounds(viewer, now()), newestVisible, companyJobs, visibleIds, publicJob, generation };
 }

@@ -20,6 +20,12 @@ async function logout(page) {
 }
 async function company(page) { await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Companies', exact: true }).click(); }
 async function positions(page) { await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Positions', exact: true }).click(); }
+// The crawler's ID of a listed company, which the catalogue already leads to `companyId`.
+function linkedSource(companyId) {
+  const id = randomUUID();
+  runtime.db.prepare("INSERT INTO justup_company_aliases VALUES(?,?,'assembled.example.org',1)").run(id, companyId);
+  return id;
+}
 function secondCompany() {
   const at = Date.now();
   // A sweep is complete: it carries the runtime's seeded listing again next to the new company.
@@ -245,7 +251,7 @@ test('a company monitoring update survives reload and links to positions for tha
   await expect(update.getByRole('link', {name:'In the company catalogue'})).toBeVisible();
   await expect(update.getByText('Monitoring setup pending')).toBeVisible();
   const request = runtime.db.prepare('SELECT id,scope FROM justup_company_requests').get();
-  const companyId = 'assembled', sourceCompanyId = randomUUID(), boardId = randomUUID(), revision = randomUUID();
+  const companyId = 'assembled', sourceCompanyId = linkedSource(companyId), boardId = randomUUID(), revision = randomUUID();
   const at = Date.now();
   const raw = Buffer.from(JSON.stringify({
     schemaVersion:1, sourceVersion:'jobseek-monitoring-v1', companyId:sourceCompanyId, boardId, revision,
@@ -253,10 +259,10 @@ test('a company monitoring update survives reload and links to positions for tha
     verifiedAt:new Date(at-1000).toISOString(), expiresAt:new Date(at+60_000).toISOString()
   })+'\n');
   const entry = {boardId,revision,sha256:createHash('sha256').update(raw).digest('hex'),receiptBase64:raw.toString('base64')};
-  const approval = {schemaVersion:1,companyId,expectedRevision:1,sourceCompanyId,receipts:[entry],requests:[request]};
+  const approval = {schemaVersion:2,companyId:sourceCompanyId,expectedRevision:1,sourceCompanyId,company:null,receipts:[entry],requests:[request]};
   const path = realpathSync(runtime.db.prepare('PRAGMA database_list').get().file);
-  expect(companySetupCommand({env:{JUSTUP_DB_PATH:path},args:['apply-monitoring'],
-    stdin:()=>Buffer.from(JSON.stringify(approval))})).toEqual({companyId,revision:2,changed:true});
+  expect(companySetupCommand({env:{JUSTUP_DB_PATH:path},args:['record-monitoring',sourceCompanyId,sourceCompanyId],
+    stdin:()=>Buffer.from(JSON.stringify(approval))})).toEqual({event:'record_monitoring',companyId:sourceCompanyId,catalogueId:companyId,revision:2,changed:true});
   await page.reload();
   await expect(update.getByText('Monitoring confirmed')).toBeVisible();
   await expect(update.getByText('Engineering', {exact:true})).toBeVisible();
@@ -274,7 +280,7 @@ test('a company monitoring update survives reload and links to positions for tha
 });
 
 test('company positions wait for session authority and monitoring expires with a skewed browser clock', async ({page}) => {
-  const companyId = 'assembled', sourceCompanyId = randomUUID(), boardId = randomUUID(), revision = randomUUID();
+  const companyId = 'assembled', sourceCompanyId = linkedSource(companyId), boardId = randomUUID(), revision = randomUUID();
   const at = Date.now();
   const raw = Buffer.from(JSON.stringify({
     schemaVersion:1, sourceVersion:'jobseek-monitoring-v1', companyId:sourceCompanyId, boardId, revision,
@@ -282,10 +288,10 @@ test('company positions wait for session authority and monitoring expires with a
     verifiedAt:new Date(at-1000).toISOString(), expiresAt:new Date(at+7000).toISOString()
   })+'\n');
   const entry = {boardId,revision,sha256:createHash('sha256').update(raw).digest('hex'),receiptBase64:raw.toString('base64')};
-  const approval = {schemaVersion:1,companyId,expectedRevision:0,sourceCompanyId,receipts:[entry],requests:[]};
+  const approval = {schemaVersion:2,companyId:sourceCompanyId,expectedRevision:0,sourceCompanyId,company:null,receipts:[entry],requests:[]};
   const path = realpathSync(runtime.db.prepare('PRAGMA database_list').get().file);
-  expect(companySetupCommand({env:{JUSTUP_DB_PATH:path},args:['apply-monitoring'],
-    stdin:()=>Buffer.from(JSON.stringify(approval))})).toEqual({companyId,revision:1,changed:true});
+  expect(companySetupCommand({env:{JUSTUP_DB_PATH:path},args:['record-monitoring',sourceCompanyId,sourceCompanyId],
+    stdin:()=>Buffer.from(JSON.stringify(approval))})).toEqual({event:'record_monitoring',companyId:sourceCompanyId,catalogueId:companyId,revision:1,changed:true});
   await page.addInitScript(() => {
     const clock = Date.now;
     Date.now = () => clock() - 86_400_000;

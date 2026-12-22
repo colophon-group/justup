@@ -50,16 +50,13 @@ test('pages of a search without filters cover each reader\'s window in order and
   assert.ok(f.expected(READERS.full).length > f.expected(READERS.guest).length);
 });
 
-test('company pages cover merged and separately tracked source companies', (t) => {
+test('company pages cover merged source companies', (t) => {
   const f = setup(t);
-  f.db.prepare("INSERT INTO justup_company_monitoring VALUES('board','company-9','company-10','rev','sha',?1,?1,?2)")
-    .run(WINDOW_AT, WINDOW_AT + 86_400_000);
-  for (const [id, included] of [['company-0', ['company-0']], ['company-1', ['company-0']], ['company-7', ['company-7']], ['company-9', ['company-9', 'company-10']], ['company-39', ['company-39']]]) {
+  for (const [id, included] of [['company-0', ['company-0']], ['company-1', ['company-0']], ['company-7', ['company-7']], ['company-9', ['company-9']], ['company-39', ['company-39']]]) {
     for (const viewer of Object.values(READERS)) {
-      const name = f.feed.company(id).name, companyId = f.feed.canonicalCompanyId(id);
       const expected = f.expected(viewer).filter((job) => included.includes(job.companyId));
       const { items } = walk(f, (options) => f.feed.companyPositions(id, { viewer, ...options }), 5, [...BY_COMPANY, ...BY_ID]);
-      assert.deepEqual(items, expected.map((job) => f.feed.publicJob(job.companyId === companyId ? job : { ...job, companyId, companyName: name })), id);
+      assert.deepEqual(items, expected.map(f.feed.publicJob), id);
     }
   }
 });
