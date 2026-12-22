@@ -21,6 +21,10 @@ const HOUR_MS = 3_600_000;
 export const STALE_LISTINGS = 'Listings are out of date. Results return with the next update.';
 export const SWEEP_TTL_MS = 3 * HOUR_MS;
 export const SOURCE_TTL_MS = 12 * HOUR_MS;
+// Whether the source itself was still moving when the sweep finished. A sweep of
+// a stalled source succeeds, but its listings are older than the sweep.
+export const sourceWasCurrent = (run, sourceTtlMs = SOURCE_TTL_MS) =>
+  run.newest_source_at != null && run.finished_at - run.newest_source_at < sourceTtlMs;
 // Results are current while the last successful sweep is recent and the source
 // itself still moves: a sweep of a stalled source "succeeds" with old data.
 export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS } = {}) {
@@ -142,10 +146,17 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       state: more ? 'open' : 'exhausted', retryAfterMs: null,
     }, ai: { status: 'not_required' }, coverage: currentCoverage };
   }
+  // When the imported listings were last brought up to date; null when the last sweep read a stalled source.
+  function listingsUpdatedAt() {
+    const run=latest();
+    return run&&sourceWasCurrent(run,sourceTtlMs)?new Date(run.finished_at).toISOString():null;
+  }
   function companyDto(source) {
-    const id=canonicalId(source.id),known=requests.published(id);
+    const id=canonicalId(source.id),known=requests.published(id),verifiedAt=listingsUpdatedAt();
+    // A company without a posting in the source window of that sweep has no listings to date.
+    const listed=verifiedAt!==null&&Date.parse(verifiedAt)-source.newest_posting_at<=SOURCE_WINDOW_MS;
     return { id, name:known?.name??source.name, slug: source.slug, logoUrl: null,
-      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot' }, setup:setup.publicSnapshot(id), history: null,
+      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot', verifiedAt: listed?verifiedAt:null }, setup:setup.publicSnapshot(id), history: null,
       evidence: [{ source: 'jobseek_public', url: typeof source.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.slug)
         ? `https://jseek.co/en/company/${source.slug}` : 'https://jseek.co/' }] };
   }
