@@ -7,6 +7,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { digest } from '../../scripts/frontend-prepare.mjs';
+import { describeNotices } from '../../server/policy-proof.mjs';
 import { describeRelease, verifyRelease } from '../release/release.mjs';
 import { SITE, checkSite, deploySite, missingRecords, previousVersion, rollbackSite, smokeSite } from './site.mjs';
 
@@ -25,12 +26,14 @@ function dns(changes = {}) {
 }
 const cloudflare = (...domains) => async () => Response.json({ success: true, result: domains });
 
+const notice = (path, text = 'text') => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
+
 async function release(t) {
   const root = await mkdtemp(join(tmpdir(), 'justup-site-test-')); t.after(() => rm(root, { recursive: true, force: true }));
-  const page = Buffer.from('<h1>Justup</h1>'), worker = Buffer.from('export default {};'), sourceSha = commit('a'), treeSha = commit('b');
+  const proof = await describeNotices(notice), page = Buffer.from('<h1>Justup</h1>'), worker = Buffer.from('export default {};'), sourceSha = commit('a'), treeSha = commit('b');
   const assets = [{ path: 'index.html', sha256: digest(page), bytes: page.length }], assetsSha256 = digest(JSON.stringify(assets)), workerSha256 = digest(worker);
   const web = { sourceSha, treeSha, assetsSha256, workerSha256, artifactSha256: digest(JSON.stringify({ assetsSha256, workerSha256 })), assets };
-  for (const [name, content] of [['web/assets/index.html', page], ['web/worker.mjs', worker], ['web/release.json', JSON.stringify(web)]]) {
+  for (const [name, content] of [['web/assets/index.html', page], ['web/worker.mjs', worker], ['web/release.json', JSON.stringify(web)], ['policy-proof.json', JSON.stringify(proof)]]) {
     await mkdir(dirname(join(root, name)), { recursive: true });
     await writeFile(join(root, name), content); await chmod(join(root, name), 0o644);
   }
@@ -55,7 +58,14 @@ function recorder(answer = () => '') {
 function worker() {
   const versions = [], deployments = [];
   const serve = (...ids) => deployments.push({ created_on: new Date(Date.UTC(2026, 0, 2, 0, deployments.length)).toISOString(), versions: ids.map(version_id => ({ version_id, percentage: 100 / ids.length })) });
-  return { get active() { return deployments.at(-1).versions[0].version_id; }, serve, deploy(letter) {
+  // The notices are the same in every release unless `texts` names another text for a version.
+  const request = ({ texts = {}, api = () => assert.fail('With the same notices sign-in may be open') } = {}) => async url => {
+    const { pathname } = new URL(url), active = versions.find(version => version.id === deployments.at(-1).versions[0].version_id);
+    if (pathname === '/api/v1/version') return api();
+    if (pathname === '/__release/version') return Response.json({ sourceSha: active.annotations['workers/message']?.slice(7) });
+    return new Response(notice(pathname.slice(1), texts[active.id]));
+  };
+  return { request, get active() { return deployments.at(-1).versions[0].version_id; }, serve, deploy(letter) {
     serve(id(versions.length + 1));
     versions.push({ id: id(versions.length + 1), metadata: { created_on: new Date(Date.UTC(2026, 0, 1, 0, versions.length)).toISOString() },
       annotations: letter ? { 'workers/message': `Justup ${commit(letter)}` } : {} });
@@ -125,8 +135,34 @@ test('a hostname that something else serves is refused', async t => {
   await assert.rejects(attempt(taken, cloudflare()), /already has a DNS record/u);
   await assert.rejects(attempt(taken, async () => new Response('', { status: 403 })), /Cloudflare answered 403/u);
   assert.deepEqual(calls, []);
-  await attempt(taken, cloudflare({ hostname, service: 'justup-preview' }));
+  const owned = cloudflare({ hostname, service: 'justup-preview' });
+  await attempt(taken, async url => new URL(url).hostname === hostname ? new Response(notice(new URL(url).pathname.slice(1))) : owned());
   assert.equal(calls.length, 2);
+});
+
+test('other notices are not put under an open sign-in', async t => {
+  const { root, buildId } = await release(t), { calls, run } = recorder(), owned = cloudflare({ hostname: 'preview.justup.work', service: 'justup-preview' });
+  let text, api;
+  const request = async url => {
+    const { hostname, pathname } = new URL(url);
+    if (hostname === 'api.cloudflare.com') return owned();
+    return pathname === '/api/v1/version' ? api() : new Response(notice(pathname.slice(1), text));
+  };
+  const attempt = options => deploySite(root, buildId, { env, run, resolver: dns(), request, ...options }), uploads = () => calls.filter(({ args }) => args[0] === 'deploy').length;
+  text = 'other text'; api = () => Response.json({ open: true });
+  await assert.rejects(attempt(), /Deploy the release on the host first/u);
+  await assert.rejects(attempt({ hostClosed: true }), /Deploy the release on the host first/u, 'The API says otherwise');
+  // The Worker while the API restarts, a wrong ingress secret, no answer, another page, an answer without the state.
+  const unknown = [() => new Response('', { status: 503 }), () => new Response('', { status: 403 }), () => { throw new TypeError('fetch failed'); }, () => new Response('<h1>'), () => Response.json({}), () => Response.json({ open: 'false' })];
+  for (const answer of unknown) { api = answer; await assert.rejects(attempt(), /repeat this command with --host-closed/u); }
+  assert.deepEqual(calls, []);
+  for (const answer of unknown) { api = answer; await attempt({ hostClosed: true }); }
+  api = () => Response.json({ open: false });
+  await attempt();
+  assert.equal(uploads(), unknown.length + 1);
+  text = 'text'; api = () => assert.fail('With the same notices sign-in may be open');
+  await attempt();
+  assert.equal(uploads(), unknown.length + 2);
 });
 
 test('credentials and the ingress secret are checked before anything runs', async t => {
@@ -147,7 +183,7 @@ test('names of other products are refused', async () => {
 });
 
 test('a rollback names its version, and a repeated one changes nothing', async () => {
-  const site = worker(), { calls, run } = recorder(site.answer), back = version => rollbackSite(version, { env, run });
+  const site = worker(), { calls, run } = recorder(site.answer), back = version => rollbackSite(version, { env, run, request: site.request() });
   for (const letter of ['a', 'b', 'c', 'c']) site.deploy(letter);
   const before = site.deployments.length;
   await assert.rejects(back(), { message: `Name the version to return to. Before the active one served ${commit('b')}: rollback ${id(2)}` });
@@ -159,6 +195,22 @@ test('a rollback names its version, and a repeated one changes nothing', async (
   site.serve(id(2), id(4));
   assert.equal((await back(id(2))).changed, true, 'Two versions shared the traffic');
   await assert.rejects(back('--name=murmur'), /version ID is a UUID/u);
+});
+
+test('a rollback to other notices fails unless sign-in is closed, and is carried out all the same', async () => {
+  const closed = () => Response.json({ open: false });
+  const attempt = async (options, version = id(1)) => {
+    const site = worker(), { run } = recorder(site.answer);
+    site.deploy('a'); site.deploy(); site.deploy('b');
+    try { return await rollbackSite(version, { env, run, request: site.request(options), limits: { seconds: 0 } }); } finally { assert.equal(site.active, version); }
+  };
+  const texts = { [id(3)]: 'new text' };
+  assert.equal((await attempt()).changed, true);
+  assert.equal((await attempt({ texts, api: closed })).changed, true);
+  for (const api of [() => Response.json({ open: true }), () => new Response('', { status: 503 })]) {
+    await assert.rejects(attempt({ texts, api }), /Roll the host back now/u);
+    await assert.rejects(attempt({ api }, id(2)), /could not be compared/u, 'The version names no commit');
+  }
 });
 
 test('the release named as the one before was never rolled back', () => {

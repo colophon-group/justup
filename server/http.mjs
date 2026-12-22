@@ -292,6 +292,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         sourceCommit: config.sourceCommit ?? null, schemaVersion: SCHEMA_VERSION, buildIdentity: config.buildIdentity ?? null,
         runner: (typeof config.readiness === 'function' ? config.readiness().runner : null) ?? { ready: false, identity: null },
         importGeneration: feed.generation(),
+        // Whether search and sign-in are open in any language. New notices reach the site only while they are not.
+        open: POLICY_LOCALES.some(locale => policies(locale).reviewed),
       });
       if (method === 'GET' && ['/workspace/events','/visitor/workspace/events'].includes(path)) {
         if (!liveResults) throw problem('dependency_unavailable', 503);

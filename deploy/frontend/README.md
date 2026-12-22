@@ -37,8 +37,9 @@ command for it. It changes only that Worker and its public hostname, and refuses
 
 ```sh
 node deploy/frontend/site.mjs check
-node deploy/frontend/site.mjs deploy <extracted-release> <build-id>
+node deploy/frontend/site.mjs deploy <extracted-release> <build-id> [--host-closed]
 node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
+node deploy/frontend/site.mjs notices <extracted-release> <build-id>
 node deploy/frontend/site.mjs health
 node deploy/frontend/site.mjs rollback <version-id>
 ```
@@ -49,13 +50,19 @@ node deploy/frontend/site.mjs rollback <version-id>
 - `deploy` runs the same check first. It verifies the [release](../release/README.md) against the build ID, which
   is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
   record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
+  A release with other notices than the site serves is refused until the API says that sign-in is closed: the
+  [host](../host/README.md#new-notices) comes first and closes it. When the site cannot reach the API, for example after
+  a change of the ingress secret, look at `status` on the host, and add `--host-closed` only when it says `"open": false`.
 - `smoke` compares every served file with the release.
+- `notices` needs no credential. It compares the served privacy and usage notices with the release in every language.
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
   [ingest sweep](../../docs/job-data.md) and exits with 1 when the last ingest run failed or was refused, the API no
   longer calls the listings current or has paused them, or the API or runner is not ready.
 - `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
   one that served before the active release, never one that was itself rolled back. It reads the last ten versions and
-  deployments; the Cloudflare dashboard lists older ones. Roll the host back as well when the release changed the API.
+  deployments; the Cloudflare dashboard lists older ones. When the release changed the API or the
+  notices, roll the host back first. The command compares the served notices before and after; when they changed, or could
+  not be compared, and the API does not say that sign-in is closed, it exits with 1 after the rollback.
 
 A version keeps the ingress secret it was uploaded with. Rolling back past a change of that secret closes the API,
 unless the host is rolled back to the same secret; after a leaked secret, deploy again instead.

@@ -28,6 +28,25 @@ function headAssets(document) {
   assert.fail('Unexpected markup in generated document head');
 }
 
+// Reads one site within 60 seconds in total, 10 per answer. An answer with another status, a redirect included, is
+// refused, and so is a body above the limit; reading stops there.
+export function siteReader(origin, fetchRemote = globalThis.fetch, { seconds = 60, answerSeconds = 10 } = {}) {
+  const base = httpsOrigin(origin), deadline = Date.now() + seconds * 1000;
+  return async (path, { status = 200, limit = 25 * 1024 * 1024 } = {}) => {
+    assert.ok(Date.now() < deadline, 'Smoke deadline exceeded');
+    const result = await fetchRemote(`${base}${path}`, { redirect: 'manual', signal: AbortSignal.timeout(Math.min(answerSeconds * 1000, deadline - Date.now())), cache: 'no-store' });
+    if (result.status !== status) await result.body?.cancel();
+    assert.equal(result.status, status, `Expected ${status}: ${path}`);
+    const parts = []; let size = 0;
+    for await (const part of result.body ?? []) {
+      size += part.length;
+      assert.ok(size <= limit, `Answer above ${limit} bytes: ${path}`);
+      parts.push(part);
+    }
+    return new Response(Buffer.concat(parts), { status, headers: result.headers });
+  };
+}
+
 export async function smoke(origin, artifact, fetchRemote = globalThis.fetch) {
   origin = httpsOrigin(origin);
   const release = JSON.parse(await readFile(join(artifact, 'release.json'), 'utf8'));
@@ -42,11 +61,9 @@ export async function smoke(origin, artifact, fetchRemote = globalThis.fetch) {
     assert.equal(config.vars.API_ORIGIN, undefined, 'Disabled API cannot configure an upstream');
   }
   assert.equal(config.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: origin, apiOrigin: apiDisabled ? null : httpsOrigin(config.vars.API_ORIGIN), apiPrefix: '/api/v1', deploymentMode })), 'Runtime configuration identity differs from its settings');
-  const deadline = Date.now() + 60_000;
+  const read = siteReader(origin, fetchRemote);
   const get = async (path, status = 200) => {
-    assert.ok(Date.now() < deadline, 'Smoke deadline exceeded');
-    const result = await fetchRemote(`${origin}${path}`, { redirect: 'manual', signal: AbortSignal.timeout(Math.min(10_000, deadline - Date.now())), cache: 'no-store' });
-    assert.equal(result.status, status, `Expected ${status}: ${path}`);
+    const result = await read(path, { status });
     if (deploymentMode === 'preview' || path.startsWith('/api/') || path.startsWith('/__release/')) assert.match(result.headers.get('X-Robots-Tag') || '', /noindex/, `Missing noindex: ${path}`);
     return result;
   };

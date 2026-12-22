@@ -164,18 +164,6 @@ class DeployTest(unittest.TestCase):
         status = tool.handle(self.host, [], "rollback", None)
         self.assertEqual((status["current"]["buildId"], status["previous"]["buildId"]), (RELEASES[0][1], RELEASES[1][1]))
 
-    def test_the_same_build_opens_after_a_closed_first_deployment_and_a_rollback_closes_it(self):
-        self.install()
-        closed = replaced("api.env", "JUSTUP_POLICIES_REVIEWED=true", "JUSTUP_POLICIES_REVIEWED=false")
-        reviewed = lambda: tool.settings((self.host.link("current") / "config/api.env").read_bytes())["JUSTUP_POLICIES_REVIEWED"]
-        self.deploy(config=closed)
-        self.assertEqual(reviewed(), "false")
-        status = self.deploy()
-        self.assertEqual((status["current"]["buildId"], status["previous"]["buildId"]), (RELEASES[0][1], RELEASES[0][1]))
-        self.assertEqual(reviewed(), "true")
-        tool.handle(self.host, [], "rollback", None)
-        self.assertEqual(reviewed(), "false")
-
     def test_an_unhealthy_release_gives_way_to_the_one_before(self):
         self.install()
         self.deploy(0)
@@ -293,6 +281,132 @@ class DeployTest(unittest.TestCase):
         tool.handle(self.host, [], "rollback", None)
         self.assertEqual(self.active_proof(), first)
 
+    def request_open(self, build):
+        return tool.handle(self.host, [], f"open {build}", None)
+
+    def runs_open(self):
+        return tool.CLOSED not in (self.host.link("current") / "identity.env").read_text()
+
+    def test_new_notices_wait_for_the_site_and_unchanged_ones_do_not(self):
+        self.install()
+        # The first release: no site serves its notices yet.
+        self.assertEqual(self.deploy(0)["open"], False)
+        self.assertFalse(self.runs_open())
+        # An update before the site was checked still waits.
+        self.assertEqual(self.deploy(1)["open"], False)
+        with self.assertRaisesRegex(tool.Refused, "Only the release that runs"):
+            self.request_open(RELEASES[0][1])
+        self.commands.clear()
+        self.assertEqual(self.request_open(RELEASES[1][1])["open"], True)
+        self.assertTrue(self.runs_open())
+        self.assertEqual([command for command in self.commands if command[1] == "restart"], [("systemctl", "restart", tool.SERVICES[0])])
+        self.assertEqual(self.deploy(0)["open"], True)
+        self.assertEqual(tool.handle(self.host, [], "rollback", None)["open"], True)
+        self.assertEqual(self.deploy_kind("changed", config=approving("changed"))["open"], False)
+        self.assertEqual(self.request_open(BUILDS["changed"][1])["open"], True)
+        # The way back has other notices too, although this release was open before.
+        self.assertEqual(tool.handle(self.host, [], "rollback", None)["open"], False)
+        self.assertEqual(self.request_open(RELEASES[1][1])["open"], True)
+
+    def test_no_deployment_or_rollback_opens_a_closed_site(self):
+        self.install()
+        closed = replaced("api.env", "REVIEWED=true", "REVIEWED=false")
+        self.deploy(0)
+        self.assertEqual(self.request_open(RELEASES[0][1])["open"], True)
+        # Closed by the configuration, with the same notices: the way back to the open release stays closed.
+        self.assertEqual(self.deploy(1, config=closed)["open"], False)
+        self.assertEqual(tool.handle(self.host, [], "rollback", None)["open"], False)
+        self.assertFalse(self.runs_open())
+        self.assertEqual(self.request_open(RELEASES[0][1])["open"], True)
+        # Closed by the mark, as a request to close sets it.
+        self.host.set_closed(self.host.link("current"), True)
+        self.assertEqual(self.host.status()["open"], False)
+        self.assertEqual(self.deploy(1)["open"], False)
+        self.assertEqual(tool.handle(self.host, [], "rollback", None)["open"], False)
+        # A release that fails leaves the closed one closed.
+        self.broken.add(RELEASES[1][1])
+        with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
+            self.deploy(1)
+        self.assertEqual(self.host.status()["open"], False)
+
+    def test_a_failed_activation_returns_to_an_open_release_as_it_was(self):
+        self.install()
+        self.deploy(0)
+        self.request_open(RELEASES[0][1])
+        self.broken.add(BUILDS["changed"][1])
+        with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
+            self.deploy_kind("changed", config=approving("changed"))
+        self.assertEqual(self.host.status()["open"], True)
+
+    def cut_off(self, work):
+        """The host stops while a new release starts: nothing after that takes effect."""
+        class Reboot(BaseException):
+            pass
+
+        def start(slot):
+            self.host.set_link("current", slot)
+            raise Reboot
+
+        self.host.start, self.host.restore = start, lambda *args: None
+        with self.assertRaises(Reboot):
+            work()
+        self.host = self.make_host()
+        self.assertTrue(self.host.activating())
+
+    def test_after_a_closed_activation_was_cut_off_nothing_returns_open(self):
+        def rollback():
+            self.assertEqual(tool.handle(self.host, [], "rollback", None)["open"], False)
+
+        def failed_deployment():
+            self.broken.add(RELEASES[1][1])
+            with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
+                self.deploy(1)
+
+        def deployment():
+            self.assertEqual(self.deploy(1)["open"], False)
+            rollback()
+
+        for way_back in (rollback, failed_deployment, deployment):
+            with self.subTest(way_back.__name__):
+                self.setUp()
+                self.install()
+                self.deploy(0)
+                self.request_open(RELEASES[0][1])
+                self.cut_off(lambda: self.deploy_kind("changed", config=approving("changed")))
+                with self.assertRaisesRegex(tool.Refused, "cut off"):
+                    self.request_open(BUILDS["changed"][1])
+                way_back()
+                status = self.host.status()
+                self.assertEqual((status["current"]["buildId"], status["open"], status["activating"]), (RELEASES[0][1], False, False))
+                self.assertEqual(self.request_open(RELEASES[0][1])["open"], True)
+
+    def test_a_cut_off_activation_with_the_same_notices_leaves_an_open_site_open(self):
+        self.install()
+        self.deploy(0)
+        self.request_open(RELEASES[0][1])
+        self.cut_off(lambda: self.deploy(1))
+        self.assertEqual(tool.handle(self.host, [], "rollback", None)["open"], True)
+
+    def test_an_api_that_does_not_open_healthily_is_closed_again(self):
+        self.install()
+        self.deploy(0)
+        self.broken.add(RELEASES[0][1])
+        with self.assertRaisesRegex(tool.Refused, "closed again"):
+            self.request_open(RELEASES[0][1])
+        self.host.version = mock.Mock(side_effect=tool.Interrupted(15))
+        self.assertFalse(self.runs_open())
+        self.commands.clear()
+        with self.assertRaises(tool.Interrupted):
+            self.request_open(RELEASES[0][1])
+        self.assertFalse(self.runs_open())
+        self.assertEqual(self.commands, [("systemctl", "restart", tool.SERVICES[0])] * 2)
+
+    def test_the_configuration_can_keep_the_site_closed(self):
+        self.install()
+        self.assertEqual(self.deploy(0, config=replaced("api.env", "REVIEWED=true", "REVIEWED=false"))["open"], False)
+        with self.assertRaisesRegex(tool.Refused, "configuration keeps the site closed"):
+            self.request_open(RELEASES[0][1])
+
     def test_a_missing_stale_or_foreign_proof_is_refused_before_anything_changes(self):
         self.install()
         self.deploy(0)
@@ -303,6 +417,25 @@ class DeployTest(unittest.TestCase):
             with self.subTest(kind), self.assertRaisesRegex(tool.Refused, message):
                 self.deploy_kind(kind, config=approving(kind))
         self.assertEqual((self.active_proof(), self.slots()), (before, slots))
+        self.assertEqual([command for command in self.commands if command[0] == "systemctl"], [])
+
+    def test_a_release_that_is_not_on_main_is_refused(self):
+        self.install()
+        archive, build, _ = BUILDS["unmerged"]
+        self.commands.clear()
+        with self.assertRaisesRegex(tool.Refused, "not on main"):
+            self.deploy_kind("unmerged")
+        directory = Path(tempfile.mkdtemp(prefix="release-", dir=self.root))
+        with tarfile.open(archive) as opened:
+            opened.extractall(directory, filter="data")
+        with self.assertRaisesRegex(tool.Refused, "not on main"):
+            self.host.install(str(directory), build)
+        # Without its mark the release has another build ID.
+        manifest = json.loads((directory / "release.json").read_text())
+        del manifest["unmerged"]
+        with self.assertRaisesRegex(tool.Refused, "does not match"):
+            tool.read_manifest(json.dumps(manifest).encode(), build)
+        self.assertEqual(self.slots(), [])
         self.assertEqual([command for command in self.commands if command[0] == "systemctl"], [])
 
     def test_changed_units_need_root(self):
@@ -555,7 +688,7 @@ class DeployTest(unittest.TestCase):
             tool.check_unit("cloudflared.service", api)
 
     def test_a_remote_request_cannot_install_or_pass_other_commands(self):
-        for words in ("", "install /tmp/x " + "a" * 64, "status; id", "deploy", "rollback now", "deploy ABC"):
+        for words in ("", "install /tmp/x " + "a" * 64, "status; id", "deploy", "rollback now", "deploy ABC", "open", "open ABC"):
             with self.subTest(words), self.assertRaisesRegex(tool.Refused, "Send one of"):
                 tool.handle(self.host, [], words, None)
 

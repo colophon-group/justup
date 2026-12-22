@@ -6,12 +6,14 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { smoke } from '../../scripts/frontend-smoke.mjs';
+import { siteReader, smoke } from '../../scripts/frontend-smoke.mjs';
+import { POLICY_PROOF } from '../release/build.mjs';
 import { verifyRelease } from '../release/release.mjs';
 import { describeHealth, readHealth } from './health.mjs';
+import { differingNotices, sameNotices, servedNotices, signIn } from './notices.mjs';
 
 const ZONE = 'justup.work';
-const USAGE = 'Usage: node deploy/frontend/site.mjs check | deploy <extracted-release> <build-id> | smoke <extracted-release> <build-id> | health | rollback [version-id]';
+const USAGE = 'Usage: node deploy/frontend/site.mjs check | deploy <extracted-release> <build-id> [--host-closed] | smoke <extracted-release> <build-id> | notices <extracted-release> <build-id> | health | rollback [version-id]';
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 export const SITE = JSON.parse(await readFile(new URL('./site.json', import.meta.url), 'utf8'));
 
@@ -47,6 +49,7 @@ function credentials(env) {
 }
 
 // Wrangler takes over an existing DNS record or another Worker's hostname without asking, so that is refused here.
+// Returns whether this Worker already serves the hostname.
 async function checkHostname(site, { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID }, resolver, request) {
   const { hostname } = new URL(site.publicOrigin);
   const response = await request(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/workers/domains?hostname=${hostname}`,
@@ -55,6 +58,7 @@ async function checkHostname(site, { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
   const owner = (await response.json()).result.find(domain => domain.hostname === hostname);
   if (owner && owner.service !== site.worker) throw new Error(`${hostname} belongs to the Worker ${owner.service}`);
   if (!owner && (await resolver.resolve4(hostname).catch(absent)).length) throw new Error(`${hostname} already has a DNS record that is not this Worker's. Remove it first.`);
+  return owner !== undefined;
 }
 
 async function inPrivateDirectory(use) {
@@ -70,22 +74,36 @@ function wranglerIn(home, secrets, env, run) {
 }
 
 // A configured copy of the release's web build. The release itself stays as it was verified.
-async function configuredWeb(directory, buildId, site, home) {
-  const root = resolve(directory), release = await verifyRelease(root), web = join(home, 'web');
+// A version takes a moment to reach the place that answers here.
+async function servesCommit(read, commit, { seconds = 60, pauseMs = 2000 } = {}) {
+  for (const deadline = Date.now() + seconds * 1000; ;) {
+    try { if ((await (await read('/__release/version')).json()).sourceSha === commit) return true; } catch { /* Not yet. */ }
+    if (Date.now() + pauseMs >= deadline) return false;
+    await new Promise(done => setTimeout(done, pauseMs));
+  }
+}
+
+async function namedRelease(directory, buildId) {
+  const root = resolve(directory), release = await verifyRelease(root);
   if (release.buildId !== buildId) throw new Error(`The release has the build ID ${release.buildId}`);
+  return { root, release };
+}
+async function configuredWeb(directory, buildId, site, home) {
+  const { root, release } = await namedRelease(directory, buildId), web = join(home, 'web');
   await cp(join(root, 'web'), web, { recursive: true });
   execFileSync(process.execPath, [path('../../scripts/frontend-configure.mjs'), web, site.worker, site.publicOrigin, site.apiOrigin, site.deploymentMode], { stdio: 'pipe' });
   return { web, release };
 }
 
-export async function deploySite(directory, buildId, { site = SITE, env = process.env, run = execute, resolver = publicResolver(), request = fetch } = {}) {
+export async function deploySite(directory, buildId, { site = SITE, env = process.env, run = execute, resolver = publicResolver(), request = fetch, hostClosed = false } = {}) {
   const secret = env.JUSTUP_TRUSTED_INGRESS_SECRET, secrets = credentials(env);
   if (!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u.test(secret ?? '')) throw new Error('Set JUSTUP_TRUSTED_INGRESS_SECRET to the value the API has');
   const missing = await missingRecords(site, resolver);
   if (missing.length) throw new Error(`DNS is not ready:\n${missing.join('\n')}`);
-  await checkHostname(site, secrets, resolver, request);
+  const serves = await checkHostname(site, secrets, resolver, request);
   return inPrivateDirectory(async home => {
     const { web, release: { sourceSha } } = await configuredWeb(directory, buildId, site, home);
+    if (serves) await refuseUnderOpenSignIn(directory, site, request, hostClosed);
     const secretsFile = join(home, 'secrets.json');
     await writeFile(secretsFile, JSON.stringify({ API_INGRESS_SECRET: secret }), { flag: 'wx', mode: 0o600 });
     // Code and secret are one version: both go live together, and a rollback returns both.
@@ -116,7 +134,7 @@ export function previousVersion(versions, deployments) {
 
 // The operator names the version, so that a command sent twice changes nothing the second time. Without a name it only says
 // which one served before.
-export async function rollbackSite(versionId, { site = SITE, env = process.env, run = execute } = {}) {
+export async function rollbackSite(versionId, { site = SITE, env = process.env, run = execute, request = fetch, limits } = {}) {
   checkSite(site);
   if (versionId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(versionId)) throw new Error('A version ID is a UUID');
   const secrets = credentials(env);
@@ -128,12 +146,38 @@ export async function rollbackSite(versionId, { site = SITE, env = process.env, 
       throw new Error(`Name the version to return to. Before the active one served ${commitOf(before)}: rollback ${before.id}`);
     }
     const active = deployments.toSorted((a, b) => a.created_on.localeCompare(b.created_on)).at(-1)?.versions ?? [], changed = active.length !== 1 || active[0].version_id !== versionId;
-    if (changed) wrangler('rollback', versionId, ...named, '--yes', '--message', 'Return to an earlier release');
+    if (changed) {
+      const reader = () => siteReader(site.publicOrigin, request), before = await servedNotices(reader());
+      const commit = commitOf(list('versions').find(version => version.id === versionId) ?? {});
+      wrangler('rollback', versionId, ...named, '--yes', '--message', 'Return to an earlier release');
+      const same = commit && await servesCommit(reader(), commit, limits) && sameNotices(before, await servedNotices(reader()));
+      // The rollback itself is never held up: it may be the way out of a broken site.
+      if (!same && await signIn(reader()) !== 'closed') throw new Error(`The site is back at ${versionId}, but its notices changed or could not be compared, and it does not say that sign-in is closed. Roll the host back now, and see that its status says "open": false.`);
+    }
     return { worker: site.worker, version: versionId, changed };
   });
 }
 
 // Compares every served file with the release.
+const proofOf = async root => JSON.parse(await readFile(join(root, POLICY_PROOF), 'utf8'));
+
+// The host closes sign-in by itself when it gets a release with other notices, so the host comes first. hostClosed is the
+// operator's word for it when the site cannot reach the API; it does not count against an API that says it is open.
+async function refuseUnderOpenSignIn(directory, { publicOrigin }, request, hostClosed) {
+  const problems = await differingNotices(await proofOf(resolve(directory)), siteReader(publicOrigin, request));
+  const state = problems.length ? await signIn(siteReader(publicOrigin, request)) : 'closed';
+  if (state === 'open') throw new Error('Sign-in is open under other notices than those of this release. Deploy the release on the host first; it closes sign-in.');
+  if (state === 'unknown' && !hostClosed) throw new Error('This release has other notices than the site serves, and the site does not say that sign-in is closed. Deploy the release on the host first. When its status says "open": false, repeat this command with --host-closed.');
+}
+
+// The check before a host opens: does the site serve exactly the notices of this release, in every language? It only reads.
+export async function checkNotices(directory, buildId, { site = SITE, request = fetch, limits } = {}) {
+  const { publicOrigin } = checkSite(site), { root, release } = await namedRelease(directory, buildId);
+  const problems = await differingNotices(await proofOf(root), siteReader(publicOrigin, request, limits));
+  if (problems.length) throw new Error(`Do not open: ${publicOrigin} does not serve the notices of this release.\n${problems.join('\n')}`);
+  return { publicOrigin, sourceSha: release.sourceSha, next: `open ${buildId}` };
+}
+
 export async function smokeSite(directory, buildId, { site = SITE, request = fetch } = {}) {
   checkSite(site);
   return inPrivateDirectory(async home => smoke(site.publicOrigin, (await configuredWeb(directory, buildId, site, home)).web, request));
@@ -159,8 +203,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
       const missing = await missingRecords(SITE, publicResolver());
       console.log(missing.length ? missing.join('\n') : 'All DNS records are present.');
       process.exitCode = missing.length ? 1 : 0;
-    } else if (command === 'deploy' && args.length === 2) print(await deploySite(...args));
+    } else if (command === 'deploy' && (args.length === 2 || args.length === 3 && args[2] === '--host-closed')) print(await deploySite(args[0], args[1], { hostClosed: args.length === 3 }));
     else if (command === 'smoke' && args.length === 2) print(await smokeSite(...args));
+    else if (command === 'notices' && args.length === 2) print(await checkNotices(...args));
     else if (command === 'health' && !args.length) {
       const health = describeHealth(await readHealth(checkSite(SITE).publicOrigin));
       print(health); process.exitCode = health.healthy ? 0 : 1;
