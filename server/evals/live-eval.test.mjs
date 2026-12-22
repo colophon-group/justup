@@ -168,9 +168,18 @@ test('company resolution is scored for the official domain, ambiguity and verifi
   assert.equal(pass.status, 'pass'); assert.equal(pass.accuracy, 1); assert.equal(pass.repeat.consistent, true);
   // The local fake research resolves every typed name, ambiguous ones included, through the real checks and ledger.
   const research = createFakeCompanyResearch({ db }), meter = companyMeter();
-  const guessed = await evaluateCompanies({ model: createCompanyResolver({ ...research, onMetric: meter.onMetric }), db, meter });
+  let refused = 0;
+  const fetchPage = meter.watchFetch(async (url, options) => {
+    if (refused++ === 0) throw Object.assign(new Error('refused'), { code: 'invalid_output', reason: 'status 403' });
+    return research.fetchPage(url, options);
+  });
+  const guessed = await evaluateCompanies({ model: createCompanyResolver({ ...research, fetchPage, onMetric: meter.onMetric }), db, meter });
   assert.equal(guessed.status, 'fail'); assert.equal(guessed.guessedAmbiguous, 2); assert.ok(guessed.accuracy < 1);
-  assert.equal(guessed.modelCalls, 20); assert.ok(guessed.costNanodollars > 0); assert.equal(guessed.ledger.recordedNanodollars, guessed.costNanodollars);
+  // The first case's only page is refused, so it ends unresolved before any model call.
+  assert.equal(guessed.modelCalls, 19); assert.ok(guessed.costNanodollars > 0); assert.equal(guessed.ledger.recordedNanodollars, guessed.costNanodollars);
+  // Each case carries its own cost and the pages the fetcher refused, with the reason.
+  assert.equal(guessed.cases.reduce((sum, row) => sum + row.costNanodollars, 0), guessed.costNanodollars);
+  assert.deepEqual(guessed.cases.flatMap((row) => row.fetchFailures).map(({ code, reason }) => [code, reason]), [['invalid_output', 'status 403']]);
   const failing = await evaluateCompanies({ model: { available: () => true, resolveCompany: async () => { throw Object.assign(new Error('x'), { code: 'task_timeout' }); } }, db });
   assert.deepEqual(failing.cases[0].failures, ['resolution_task_timeout']);
 });
