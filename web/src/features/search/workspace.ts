@@ -29,6 +29,18 @@ export const queryText = (state: Workspace): string =>
   state.drafts[draftKey(state.selectedId)] ??
   selectedSearch(state)?.query ??
   "";
+// The question a search waits with. It belongs to one revision and one text.
+const waitingProposal = (search: Search | undefined, query: string): SearchProposal | null =>
+  search?.proposal && search.proposal.searchId === search.id && search.proposal.expectedRevision === search.revision
+    && search.proposal.query.trim() === query.trim() ? search.proposal : null;
+// Opening a tab shows what its search waits for, and nothing of the tab before.
+function opened(state: Workspace, selectedId: string | null): Workspace {
+  const next = { ...state, selectedId, status: "", busy: false };
+  return { ...next, proposal: waitingProposal(selectedSearch(next), queryText(next)) };
+}
+// A search keeps its place among the tabs; a new one comes last.
+const withSearch = (searches: Search[], search: Search): Search[] =>
+  searches.some(item => item.id === search.id) ? searches.map(item => item.id === search.id ? search : item) : [...searches, search];
 export function savedWorkspace(state: Workspace, omitEmptyNew = false): SavedWorkspaceState {
   const ids = new Set(state.searches.map(search => search.id));
   return {
@@ -72,6 +84,7 @@ export type Action =
   | { type: "restored"; searches: Search[]; saved: SavedWorkspaceState; preserveLocal: boolean; defaultSelection?: boolean; authoritative?: boolean }
   | { type: "submitted"; search: Search; previousId: string | null }
   | { type: "optionsSaved"; search: Search }
+  | { type: "followsChanged"; search: Search }
   | { type: "taskFailed"; id: string }
   | { type: "editing" }
   | { type: "query"; value: string }
@@ -104,8 +117,7 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
         : action.saved.activeSearchId ?? (action.defaultSelection && drafts.new === undefined ? merged.selectedId : null);
       const selected = merged.searches.find(search => search.id === selectedId);
       const query = drafts[draftKey(selectedId)] ?? selected?.query ?? "";
-      const proposal = selected?.proposal && selected.proposal.expectedRevision === selected.revision && selected.proposal.query === query
-        ? selected.proposal : null;
+      const proposal = waitingProposal(selected, query);
       return { ...merged, drafts, selectedId: selected?.id ?? null,
         proposal: action.preserveLocal && selected?.status !== "unavailable" && state.proposal?.query === query ? state.proposal : proposal };
     }
@@ -115,17 +127,17 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
         drafts[action.search.id] = drafts.new ?? action.search.query;
         delete drafts.new;
       } else if (drafts[key] === undefined) drafts[key] = action.search.query;
-      return { ...state, searches: [...state.searches.filter(search => search.id !== action.search.id), action.search], selectedId: action.search.id, drafts };
+      return { ...state, searches: withSearch(state.searches, action.search), selectedId: action.search.id, drafts };
     }
-    case "optionsSaved": {
+    case "optionsSaved":
+    case "followsChanged": {
       const previous = state.searches.find(search => search.id === action.search.id);
       if (!previous || previous.revision > action.search.revision) return state;
-      const candidate = action.search.proposal;
-      const query = state.drafts[draftKey(action.search.id)] ?? action.search.query;
-      const proposal = candidate && candidate.searchId === action.search.id && candidate.expectedRevision === action.search.revision && candidate.query === query ? candidate : null;
-      return { ...state, searches: state.searches.map(search => search.id === action.search.id ? action.search : search),
-        proposal: state.selectedId === action.search.id ? proposal : state.proposal,
-        status: state.selectedId === action.search.id ? "Search options saved." : state.status };
+      const next = { ...state, searches: withSearch(state.searches, action.search) };
+      if (state.selectedId !== action.search.id) return next;
+      // A changed follow has ended the check of this search on the server.
+      if (action.type === "followsChanged") return opened(next, action.search.id);
+      return { ...next, proposal: waitingProposal(action.search, queryText(next)), status: "Search options saved." };
     }
     case "taskFailed":
       return { ...state, searches: state.searches.map(search => search.id === action.id && search.draft
@@ -169,35 +181,15 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
         proposal: null,
       };
     case "select":
-      return {
-        ...state,
-        selectedId: action.id,
-        proposal: null,
-        status: "",
-        busy: false,
-      };
+      return opened(state, action.id);
     case "new":
-      return {
-        ...state,
-        selectedId: null,
-        drafts: { ...state.drafts, new: state.drafts.new ?? "" },
-        proposal: null,
-        status: "",
-        busy: false,
-      };
+      return opened({ ...state, drafts: { ...state.drafts, new: state.drafts.new ?? "" } }, null);
     case "discardNew": {
       if (!hasUnsavedTab(state)) return state;
       const drafts = { ...state.drafts };
       delete drafts.new;
       if (state.selectedId !== null) return { ...state, drafts };
-      return {
-        ...state,
-        drafts,
-        selectedId: state.searches.at(-1)?.id ?? null,
-        proposal: null,
-        status: "",
-        busy: false,
-      };
+      return opened({ ...state, drafts }, state.searches.at(-1)?.id ?? null);
     }
     case "status":
       return {
@@ -206,7 +198,8 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
         ...(action.busy === undefined ? {} : { busy: action.busy }),
       };
     case "proposal":
-      return { ...state, proposal: action.proposal, status: "", busy: false };
+      return { ...state, proposal: action.proposal, status: "", busy: false,
+        searches: state.searches.map(search => search.id === action.proposal.searchId ? { ...search, proposal: action.proposal } : search) };
     case "accepted": {
       const drafts = { ...state.drafts },
         previousKey = draftKey(action.previousId);
@@ -222,10 +215,7 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
       }
       return {
         ...state,
-        searches: [
-          ...state.searches.filter((search) => search.id !== action.search.id),
-          action.search,
-        ],
+        searches: withSearch(state.searches, action.search),
         selectedId: action.search.id,
         drafts,
         proposal: null,
@@ -244,16 +234,7 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
       // The neighbouring tab takes the selection: the next saved search, else
       // the unsaved tab listed after the saved ones, else the previous search.
       const next = searches[index] ?? (drafts.new !== undefined ? undefined : searches.at(-1));
-      return {
-        ...state,
-        searches,
-        drafts,
-        deletedIds,
-        selectedId: next?.id ?? null,
-        proposal: null,
-        status: "",
-        busy: false,
-      };
+      return opened({ ...state, searches, drafts, deletedIds }, next?.id ?? null);
     }
   }
 }

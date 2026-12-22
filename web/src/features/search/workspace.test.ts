@@ -364,3 +364,19 @@ test("a search that waits for a decision shows its question whenever its tab is 
   const unsaved = workspaceReducer(stored(1), { type: "new" });
   assert.equal(unsaved.proposal, null); assert.equal(workspaceReducer(unsaved, { type: "discardNew" }).proposal?.proposalId, "p-b");
 });
+test("an edited search keeps its place among the tabs", () => {
+  const start = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b"), search("c")] });
+  const order = (state: typeof start) => state.searches.map(item => item.id);
+  const sent = workspaceReducer(start, { type: "submitted", search: { ...search("a"), draft: { query: "Archive jobs", taskId: "t" } }, previousId: "a" });
+  assert.deepEqual(order(sent), ["a", "b", "c"]);
+  assert.deepEqual(order(workspaceReducer(sent, { type: "accepted", search: search("a", 2, "Archive jobs"), previousId: "a", submitted: "Archive jobs", acceptedText: "Search saved." })), ["a", "b", "c"]);
+});
+test("a changed follow ends the running check of its search", () => {
+  let state = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b")] });
+  state = workspaceReducer(state, { type: "status", text: "Checking every requirement…", busy: true });
+  const changed = { ...search("a", 2), draft: { query: "Archive jobs", taskId: null, status: "interrupted" } } as Search;
+  const ended = workspaceReducer(state, { type: "followsChanged", search: changed });
+  assert.equal(ended.busy, false); assert.equal(ended.status, ""); assert.equal(ended.searches[0]?.draft?.status, "interrupted");
+  const elsewhere = workspaceReducer(state, { type: "followsChanged", search: search("b", 2) });
+  assert.equal(elsewhere.busy, true); assert.equal(elsewhere.status, state.status); assert.equal(elsewhere.searches[1]?.revision, 2);
+});

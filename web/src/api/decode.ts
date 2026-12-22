@@ -878,6 +878,9 @@ export function decodeCompanyRequest(value: unknown): CompanyRequest {
 export function decodeTask(value: unknown): Task {
   const o = record(value, "task"),
     status = text(o.status, "task status");
+  // Another change of the same search ended this check. For the reader it failed and can be sent again.
+  if (status === "cancelled") return { id: text(o.id, "task identity"), kind: text(o.kind, "task kind"), status: "failed", result: null,
+    error: { code: "task_cancelled", message: "Your earlier check was interrupted. Submit this text when you want to try again.", retryable: true } };
   if (
     !["pending", "running", "succeeded", "warning", "failed"].includes(status)
   )
@@ -938,8 +941,6 @@ export function decodeRequestSubmission(value: unknown): RequestSubmission {
 }
 export const decodeSearchList = (value: unknown): Search[] =>
   list(record(value).items, decodeSearch, "search list");
-export const decodeCompanyList = (value: unknown): Company[] =>
-  list(record(value).items, decodeCompany, "company list");
 export const decodeRequestList = (value: unknown): CompanyRequest[] =>
   list(record(value).items, decodeCompanyRequest, "request list");
 

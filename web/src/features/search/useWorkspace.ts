@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
-import { pollTask, TaskFailure } from "../../api/tasks.ts";
+import { pollTask, SEARCH_CHECK, TaskFailure } from "../../api/tasks.ts";
 import type { Search, SearchOptions, SearchScope, SearchSubmission, Session, TaskResult } from "../../api/types.ts";
 import {
   emptyWorkspace,
@@ -17,7 +17,14 @@ interface Mutation {
   attempted?: boolean;
   submittedText?: string;
 }
-interface Operation { controller: AbortController; token: symbol }
+interface Operation { controller: AbortController; token: symbol; taskId?: string }
+const INTERRUPTED = "Your earlier check was interrupted. Submit this text when you want to try again.";
+// A check that failed, was cancelled or whose record is deleted has no result to wait for.
+const checkEnded = (error: unknown): boolean => error instanceof TaskFailure || error instanceof ApiError && error.status === 404;
+function checkErrorText(error: unknown): string {
+  if (error instanceof ApiError && error.code === "task_pending") return "This check is taking longer than usual. Press Search to see whether it has finished.";
+  return error instanceof ApiError && error.status === 404 ? INTERRUPTED : errorText(error);
+}
 export function useWorkspace(
   client: ApiClient,
   session: Session | null,
@@ -49,6 +56,17 @@ export function useWorkspace(
     operation.current?.controller.abort();
     operation.current = null;
   }, []);
+  // Leaving a tab stops reading its check. Opening the tab again reads it on; it is never submitted again.
+  const leaveTab = useCallback(() => {
+    const taskId = operation.current?.taskId;
+    cancel();
+    if (taskId) resumedTasks.current.delete(taskId);
+  }, [cancel]);
+  // The next press of Search submits the text anew.
+  const endCheck = useCallback((searchId: string, taskId: string) => {
+    for (const [key, value] of mutations.current) if (value.submission?.task?.id === taskId) mutations.current.delete(key);
+    apply({ type: "taskFailed", id: searchId });
+  }, [apply]);
   const userId = session?.user?.id;
   const scope: SearchScope | null = session?.user ? "account" : session?.capabilities.visitorSearch ? "visitor" : null;
   const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, state, current, serial, apply });
@@ -81,12 +99,12 @@ export function useWorkspace(
   // Opening the tab that is already selected keeps its running request.
   const select = (id: string) => {
     if (current.current.selectedId === id) return;
-    cancel();
+    leaveTab();
     apply({ type: "select", id });
   };
   const newSearch = () => {
     if (current.current.selectedId === null && current.current.drafts.new !== undefined) return;
-    cancel();
+    leaveTab();
     apply({ type: "new" });
   };
   const discardNew = () => {
@@ -112,30 +130,28 @@ export function useWorkspace(
     const draft = search.draft;
     if (!scope || !draft?.taskId) return;
     cancel();
-    const active = { controller: new AbortController(), token: Symbol("resumed search") };
+    const active = { controller: new AbortController(), token: Symbol("resumed search"), taskId: draft.taskId };
     operation.current = active; resumedTasks.current.add(draft.taskId);
     const displayed = queryText(current.current);
     const submitted = displayed.trim() === draft.query ? displayed : draft.query;
     apply({ type: "status", text: "Checking the existing search…", busy: true });
     try {
-      const result = await pollTask(client, draft.taskId, active.controller.signal, scope);
+      const result = await pollTask(client, draft.taskId, active.controller.signal, scope, SEARCH_CHECK);
       applyResult(active, result, search.id, search.revision, submitted, search.id);
     } catch (error) {
       if (active === operation.current && !isAbortError(error)) {
-        if (error instanceof TaskFailure) apply({ type: "taskFailed", id: search.id });
-        apply({ type: "status", text: errorText(error), busy: false });
+        if (checkEnded(error)) endCheck(search.id, draft.taskId);
+        apply({ type: "status", text: checkErrorText(error), busy: false });
       }
     } finally {
       if (active === operation.current) { operation.current = null; apply({ type: "busy", value: false }); }
     }
-  }, [client, scope, cancel, apply, applyResult]);
+  }, [client, scope, cancel, apply, applyResult, endCheck]);
   const submit = async () => {
     if (optionsOperation.current) return;
+    // The page itself says when search is unavailable, and stops saying it when it returns.
     if (!session || !scope || !session.capabilities.search) {
-      apply({
-        type: "status",
-        text: "Search interpretation is unavailable right now. Your accepted searches remain available.",
-      });
+      if (session) apply({ type: "status", text: "" });
       return;
     }
     const snapshot = current.current,
@@ -147,7 +163,7 @@ export function useWorkspace(
       await resume(search); return;
     }
     cancel();
-    const active = {
+    const active: Operation = {
       controller: new AbortController(),
       token: Symbol("submission"),
     };
@@ -192,7 +208,8 @@ export function useWorkspace(
       if (search && mutation.submission.search.id !== search.id)
         throw new ApiError(409, "unexpected_search", "The service returned a different search. Please reconnect.");
       if (mutation.submission.task) {
-        resumedTasks.current.add(mutation.submission.task.id);
+        active.taskId = mutation.submission.task.id;
+        resumedTasks.current.add(active.taskId);
         apply({ type: "submitted", search: { ...mutation.submission.search, draft: { query, taskId: mutation.submission.task.id } }, previousId: snapshot.selectedId });
       } else if (!search && mutation.submission.search.status !== "ready") {
         apply({ type: "submitted", search: mutation.submission.search, previousId: snapshot.selectedId });
@@ -210,6 +227,7 @@ export function useWorkspace(
             mutation.submission.task.id,
             active.controller.signal,
             scope,
+            SEARCH_CHECK,
           )
         : { search: mutation.submission.search };
       if (active !== operation.current) return;
@@ -223,14 +241,11 @@ export function useWorkspace(
         await persistence.refreshAfterCreate(undefined, mutation.submittedText);
         if (active !== operation.current) return;
       }
-      if (error instanceof TaskFailure) {
-        for (const [key, value] of mutations.current) if (value === mutation) mutations.current.delete(key);
-        if (mutation.submission) apply({ type: "taskFailed", id: mutation.submission.search.id });
-      }
+      if (active.taskId && mutation.submission && checkEnded(error)) endCheck(mutation.submission.search.id, active.taskId);
       if (scope === "visitor" && error instanceof ApiError && error.code === "task_limit") setAccountSuggested(true);
       apply({
         type: "status",
-        text: `${errorText(error)}${search ? " The last accepted revision and its results are unchanged." : ""}`,
+        text: `${active.taskId ? checkErrorText(error) : errorText(error)}${search ? " The last accepted revision and its results are unchanged." : ""}`,
         busy: false,
       });
     } finally {
@@ -299,7 +314,7 @@ export function useWorkspace(
       const local = current.current.searches.find(search => search.id === remote.id);
       if (local && remote.revision > local.revision && (ids === null ? local.options?.followedOnly : ids.includes(remote.id))) {
         if (current.current.selectedId === remote.id) cancel();
-        apply({ type: 'optionsSaved', search: remote });
+        apply({ type: 'followsChanged', search: remote });
       }
     }
   }, [client, scope, cancel, apply]);
@@ -379,11 +394,11 @@ export function useWorkspace(
     ...persistence,
     flush: flushForAuthentication,
     recover: async (draftId: string, action: "use" | "discard") => {
-      cancel(); apply({ type: "busy", value: false });
+      leaveTab(); apply({ type: "busy", value: false });
       return persistence.recover(draftId, action);
     },
     resolveConflict: (choice: "local" | "saved") => {
-      cancel(); apply({ type: "busy", value: false });
+      leaveTab(); apply({ type: "busy", value: false });
       persistence.resolveConflict(choice);
     },
     scope,
