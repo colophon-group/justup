@@ -17,6 +17,7 @@ import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
 import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
 import { createEmailVerificationApi } from './email-verification.mjs';
+import { expireRestoredVisitors } from './visitor.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
 
 // Providers billed per call, whose spend the shared ledger limits.
@@ -213,6 +214,7 @@ export async function prepareRestoredDatabase({ dbPath, authFactory } = {}) {
     const result = auth.invalidateAllSessions();
     if (result && typeof result.then === 'function' || !Number.isSafeInteger(result?.sessionsDeleted) || result.sessionsDeleted < 0
         || store.db.isTransaction) throw new Error('Restored session invalidation failed.');
+    expireRestoredVisitors(store.db);
     // The spend ledger is now as old as the backup. Paid providers stay off until an
     // operator has compared each provider's console with the ledger and cleared the halt.
     const ledger = createSpendLedger({ db: store.db });
