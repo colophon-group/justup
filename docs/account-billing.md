@@ -120,9 +120,11 @@ Without a well-formed signature header of the last five minutes, a request is re
 the answer is 429. A request with such a header is never counted and never refused for its
 address, because Stripe sends the events of every account from the same addresses, and only
 the body shows whose secret signed it. The API reads at most 16 bodies at once, each for at
-most 5 seconds. When all places are taken, the body begun first is ended with 503. Stripe
-sends an event again after any such answer. Without configured billing the address
-does not exist: 404, before anything is read.
+most 5 seconds. When all places are taken, the address that holds the most of them, the new
+request counted, has the body it began first ended with 503. Slow senders at about 16
+addresses at once can therefore still delay an event. Stripe sends an event again after any
+such answer. Without configured billing the address does not exist: 404, before anything is
+read.
 
 ### When the state is checked
 

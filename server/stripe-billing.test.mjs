@@ -432,6 +432,17 @@ test('slow bodies cannot hold every place: the oldest gives up its own, and a re
   assert.deepEqual((await Promise.all(answers)).sort(),[...Array(15).fill(400),503,503]);await Promise.all(held.map(request=>request.closed));
 });
 
+test('slow bodies from one address never end the body of another',async t=>{
+  const secret=Buffer.alloc(32,7).toString('base64url'),from=ip=>({headers:{'X-Justup-Ingress':secret,'X-Justup-Client-IP':ip}});
+  const f=await fixture(t,{storage:{trustedIngressSecret:secret}});f.start();await f.work();f.paid();const route=await webhookRoute(f),body=Buffer.alloc(1000,' ');
+  let ended=0;const flood=()=>Array.from({length:16},()=>{const request=route.slow({body,signature:wellFormed(f)},from('192.0.2.1'));void request.answer.then(status=>{if(status===503)ended++;});return request;});
+  const until=async count=>{while(ended<count)await new Promise(resolve=>setTimeout(resolve,5));};
+  const slow=flood(),real=route.slow(f.notification('evt_Ours'),from('198.51.100.1'));
+  // Every place is taken once the first slow body has ended. The next sixteen each end another one.
+  await until(1);slow.push(...flood());await until(17);
+  real.finish();assert.equal(await real.answer,200);real.drop();slow.forEach(request=>request.drop());
+});
+
 test('a signed event whose body arrives in two parts is accepted',async t=>{
   const f=await fixture(t);f.start();await f.work();f.paid();const route=await webhookRoute(f),request=route.slow(f.notification());
   await new Promise(resolve=>setTimeout(resolve,50));request.finish();assert.equal(await request.answer,200);request.drop();

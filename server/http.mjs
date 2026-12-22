@@ -70,17 +70,21 @@ async function readBody(req, maxBytes) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw problem('invalid_json');
   return body;
 }
-// Reads webhook bodies, a bounded number at once. When all places are taken, the body begun first gives up its own:
-// a real event arrives at once, so whoever sends slowly keeps none waiting.
+// Reads webhook bodies, a bounded number at once. When all places are taken, the site that holds the most, the new
+// request counted, gives up the body it began first. Slow bodies from one site therefore never end another site's.
 function createWebhookReader(maxMs) {
   const unfinished=new Set();
-  return async function read(req){
+  return async function read(req,site){
     if(!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type']??'')
         ||Number(req.headers['content-length']??0)>262_144)throw problem('invalid_json');
-    const place={chunks:[],over:false};let timer;
+    const place={site,chunks:[],over:false};let timer;
     const ended=new Promise((_,reject)=>{place.end=reject;timer=setTimeout(()=>reject(problem('invalid_json')),maxMs);});
-    if(unfinished.size>=WEBHOOK_BODIES){const [oldest]=unfinished;unfinished.delete(oldest);oldest.end(Object.assign(problem('billing_unavailable',503),{retryAfter:5}));}
     unfinished.add(place);
+    if(unfinished.size>WEBHOOK_BODIES){
+      const held=new Map();for(const {site} of unfinished)held.set(site,(held.get(site)??0)+1);
+      const most=Math.max(...held.values()),given=[...unfinished].find(({site})=>held.get(site)===most);
+      unfinished.delete(given);given.end(Object.assign(problem('billing_unavailable',503),{retryAfter:5}));
+    }
     async function readAll(){
       let bytes=0;
       for await(const chunk of req){if(place.over)continue;bytes+=chunk.length;if(bytes>262_144)throw problem('invalid_json');place.chunks.push(chunk);}
@@ -178,7 +182,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if(method!=='POST'||[...url.searchParams].length)refuse(problem('not_found',404));
         if(req.headers.origin!==undefined||req.headersDistinct?.['stripe-signature']?.length!==1)refuse(problem('invalid_provider_signature',400));
         try{billing.checkWebhook(signature);}catch(error){refuse(error);}
-        const result=await billing.handleWebhook({body:await readWebhook(req),signature});
+        const result=await billing.handleWebhook({body:await readWebhook(req,clientSite(network)),signature});
         return finish(result.status,result.body);
       }
       const explicitLocale=req.headers['x-justup-locale'];
