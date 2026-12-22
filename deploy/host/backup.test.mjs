@@ -606,7 +606,7 @@ test('in a new shell without the functions, no step of the restore without a jou
   const { run, site, accounts } = await restorable(t, ['stays']), text = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
   const part = text.slice(text.indexOf('\n### When the journal is lost everywhere\n'), text.indexOf('\n## justup-deploy\n'));
   const steps = [...part.matchAll(/^ *```sh\n([^]*?)^ *```$/gmu)].map(([, script]) => script).filter(script => /\$\{?(?:state|aside)\b/u.test(script));
-  assert.equal(steps.length, 9);
+  assert.equal(steps.length, 10);
   for (const step of steps) {
     assert.notEqual(run(step, '').status, 0, step);
     assert.deepEqual([accounts(), readdirSync(join(site.volume, 'restore')), readdirSync(join(site.volume, 'journal'))], [['stays'], [], []]);
@@ -647,13 +647,22 @@ test('an unfinished restore without any journal is undone without deleting a dat
   works(undoing('mv -T /srv/justup_preview/journal/')); rmSync(join(site.state, DATABASE)); works(start);
   // An earlier attempt left the same deletion, and a line that was cut off is none.
   const again = undoing('begun-*.jsonl'), begun = join(site.volume, 'restore', aside('begun-')[0]), secret = join(site.volume, 'root-only');
-  writeFileSync(join(site.volume, 'restore/begun-20260101T000000Z.jsonl'), readFileSync(begun, 'utf8') + '{"at":1,"ki');
+  writeFileSync(join(site.volume, 'restore/begun-20260101T000000Z.jsonl'), readFileSync(begun, 'utf8') + '{"at":1,"kind":"other","id":"a"}\n{"at":1,"ki');
   // A service could have left a link to what only root may read.
   writeFileSync(secret, '{"at":1,"kind":"account","id":"secret"}\n'); const link = join(site.volume, 'restore/begun-20260101T000001Z.jsonl'), before = readFileSync(site.journalPath, 'utf8');
   symlinkSync(secret, link);
   assert.notEqual(run(again).status, 0); assert.equal(readFileSync(site.journalPath, 'utf8'), before);
   rmSync(link);
+  // A journal that cannot be written is an error, and nothing counts as added.
+  chmodSync(site.journalPath, 0o400); assert.notEqual(run(again).status, 0); chmodSync(site.journalPath, 0o640);
   assert.equal(works(again).trim(), '1');
+  assert.equal(works(again).trim(), '0', 'what the journal has is not added again');
+  // The same for a damaged journal that a restore from the bucket has replaced.
+  const [entry] = readFileSync(site.journalPath, 'utf8').trim().split('\n').slice(-1);
+  writeFileSync(join(site.volume, 'restore/journal-20260101T000000Z.jsonl'), `damaged\n${entry}\n{"at":2,"kind":"account","id":"later"}\n`);
+  const text = readFileSync(new URL('./README.md', import.meta.url), 'utf8'), [makeUp] = /^: .* add_deletions \$aside\/journal-.*$/mu.exec(text);
+  assert.equal(works(makeUp).trim(), '1');
+  assert.match(readFileSync(site.journalPath, 'utf8'), /"id":"later"\}\n$/u);
   assert.match(works(prepare), /"deletionsRepeated":1/u);
   works(finish);
   assert.deepEqual([accounts(), aside('old'), aside('replaced-').length], [['stays'], [], 1]);

@@ -233,6 +233,15 @@ hand_over() {   # copies for the API's user, which as_api shows it as /var/tmp
   rm -rf $aside/work && install -d -o justup-preview-api -g justup-preview-api -m 700 $aside/work &&
     cp -RP "$@" $aside/work/ && chown -RP justup-preview-api: $aside/work
 }
+add_deletions() {   # add_deletions <moved journal>...: adds what the journal in use lacks, and prints how many lines
+  hand_over "$@" && as_api /bin/sh -euc '
+    cd /var/tmp; name="[A-Za-z0-9_.:-]{1,128}"
+    grep -hE "^\{(\"at\":[0-9]+,\"kind\":\"(account|search|company_request|recovered_draft)\",\"id\"|\"kept\"):\"$name\"\}$" ./*.jsonl > found || [ $? = 1 ]
+    sort -u found > sorted
+    grep -vxFf "$JUSTUP_DELETION_JOURNAL_PATH" sorted > added || [ $? = 1 ]
+    cat added >> "$JUSTUP_DELETION_JOURNAL_PATH"
+    wc -l < added'
+}
 ```
 
 ### Set up the keys and the bucket
@@ -380,7 +389,8 @@ A refused restore ends with one of these words:
 | `too_old_or_from_the_future` | It is older than the deletions that a journal keeps | Restore a newer set |
 | `database_other_release` | It has the schema of another release | [Deploy](#deploy) a release with that schema, then restore |
 | `journal_missing`, `journal_older_than_database`, `journal_does_not_cover_set` | This host has no journal, and no signed copy of it covers the set | Put the latest copy from the bucket into `backups/journal`, or restore another set |
-| `journal_copy_lacks_known_deletions` | The present database knows a deletion that the copy lacks, or that the journal on this host lacks because it is an older copy | Move the one on this host out, if there is one, and bring a later copy |
+| `journal_copy_lacks_known_deletions` | The present database knows a deletion that the copy lacks | Bring a later copy of the journal. Without one, move a damaged journal that you took out back into `journal/` and follow [this section](#when-the-journal-is-lost-everywhere): its step 3 takes over every deletion that can still be read |
+| `live_journal_lacks_known_deletions` | The journal on this host lacks a deletion that its database knows, because it is an older copy | Move it out and bring a later copy. Without one, follow [this section](#when-the-journal-is-lost-everywhere) |
 | `live_journal_damaged` | The journal on this host cannot be read, so every set is refused | Move it out and bring its latest copy, or follow [this section](#when-the-journal-is-lost-everywhere) |
 | `live_journal_does_not_cover_set` | The journal on this host is older than the set | Move it out and bring its latest copy, or restore an earlier set |
 | `live_journal_of_another_database` | The journal on this host began after the set, or belongs to another installation. It repeats deletions that the set does not know | Restore a set taken after the time that the answer names. Without one, the owner decides what is given up; only then move the journal out of `journal/` as root, keep it, and send the request again |
@@ -480,7 +490,13 @@ After losing the host:
 
 ### Make up for what came after the last copies
 
-After losing the host, what happened after the last copies is missing:
+After losing the host, or with a journal from the bucket, what happened after the last copies is missing. When you moved a damaged
+journal out of this host, begin with the deletions that can still be read in it. While nothing runs, this adds those that the
+journal in use lacks, and the steps for deletions below repeat them:
+
+```sh
+: ${aside:?} && stopped && add_deletions $aside/journal-*.jsonl
+```
 
 - **Deletions** made after the journal copy are back. `journalCopiedAt` in the answer to `restore-opened` is the time of the
   copy. Look for proven deletions since then as in step 4 of the [next section](#when-the-journal-is-lost-everywhere), add them
@@ -514,13 +530,14 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    When this fails and `$aside/set` is there, it is the set of an earlier restore: delete it with `rm -r $aside/set` and repeat
    the command.
 
-   A new host has no `current`, which the functions need. There, first [create a database](#install-as-root), deploy the closed
-   configuration and [stop Justup](#stop-justup) again. Move the journal of that empty database out, or step 3 refuses it, and
-   copy the opened set to `restore/set` with `scp -r` as [above](#restore):
+   A new host has no `current`, which the functions need. There, first do the [installation](#install-as-root), steps 1 and 2, with
+   a release that has the [schema epoch](../../docs/schema.md) of the set. Create a database as described there, deploy the
+   closed configuration and [stop Justup](#stop-justup) again. Move the journal of that empty database out, or step 3 refuses it,
+   and copy the opened set to `restore/set` with `scp -r` as [above](#restore). `<backupPublicKey>` below is that of the lost host:
 
    ```sh
-   install -d -m 700 /srv/justup_preview/restore && rm -f /srv/justup_preview/restore/checked &&
-     mv -T /srv/justup_preview/journal/deletion-journal.jsonl /srv/justup_preview/restore/empty-journal.jsonl
+   : ${aside:?} && stopped && install -d -m 700 $aside && rm -f $aside/checked &&
+     mv -T /srv/justup_preview/journal/deletion-journal.jsonl $aside/empty-journal-$(date -u +%Y%m%dT%H%M%SZ).jsonl
    ```
 
    Check it, as the API's user on a copy. Go on only when the `set` it prints is the one you chose:
@@ -695,9 +712,7 @@ command prints how many lines it added; they count as added in step 4. The files
 a link in their place:
 
 ```sh
-: ${aside:?} && stopped && hand_over $aside/begun-*.jsonl && as_api /bin/sh -euc '
-  grep -hE "^\{\"(at|kept)\":.*\}$" /var/tmp/begun-*.jsonl > /var/tmp/found || [ $? = 1 ]
-  sort -u /var/tmp/found | tee -a "$JUSTUP_DELETION_JOURNAL_PATH" | wc -l'
+: ${aside:?} && stopped && add_deletions $aside/begun-*.jsonl
 ```
 
 ## justup-deploy
