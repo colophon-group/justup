@@ -39,7 +39,7 @@ const SAFE_ERRORS = new Map([
   ['not_found', 'Not found.'], ['rate_limit', 'Too many requests. Try again later.'],
   ['task_limit', TASK_ERROR_MESSAGES.task_limit], ['search_limit', TASK_ERROR_MESSAGES.search_limit],
   ['model_budget_exhausted', TASK_ERROR_MESSAGES.model_budget_exhausted], ['idempotency_conflict', 'This request key was already used.'],
-  ['stale_cursor', 'This feed changed. Reload it and try again.'], ['invalid_cursor', 'Invalid cursor.'],
+  ['stale_cursor', 'This list changed. Reload it and try again.'], ['invalid_cursor', 'Invalid cursor.'],
   ['invalid_limit', 'Invalid page size.'], ['invalid_query', 'Invalid query.'],
   ['dependency_unavailable', 'This feature is temporarily unavailable.'],
   ['revision_conflict', 'This search changed. Reload it and try again.'],
@@ -306,11 +306,6 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
         const result = await auth.deleteAccount(token, confirmCode({ purpose: 'delete_account', accountId: viewer.account.id }));
         res.setHeader('Set-Cookie', [cookieName, codeCookie].map(name => cookie(name, '', now()))); return finish(200, result);
-      }
-      if (method === 'GET' && path === '/jobs') {
-        const rawLimit = url.searchParams.get('limit');
-        const pageLimit = rawLimit == null ? 12 : /^\d{1,2}$/.test(rawLimit) ? Number(rawLimit) : NaN;
-        return finish(200, feed.list({ viewer, cursor: url.searchParams.get('cursor'), limit: pageLimit }));
       }
       if (method === 'GET' && path === '/companies') {
         if ([...url.searchParams.keys()].some(key => !['q', 'limit', 'cursor'].includes(key))

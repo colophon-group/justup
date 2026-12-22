@@ -1,7 +1,7 @@
 // How a snapshot of the first results changes the rows a page holds; browser journeys own DOM and motion evidence.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { jobOrder, NO_MEMORY, reconcileLive } from './liveFeed.ts';
+import { jobOrder, NO_MEMORY, recheckAfterMs, reconcileLive, withoutNew } from './liveFeed.ts';
 import { decodeLiveSnapshot } from '../../api/liveResults.ts';
 // `row(5)` was first observed five hours before `row(0)`, so feed order is numeric.
 const row = (hours: number, id = `r${String(hours).padStart(3, '0')}`) => ({ id, firstObserved: new Date(Date.UTC(2026, 10, 1) - hours * 3_600_000).toISOString(), title: id, company: { id: 'c', name: 'Company' }, sourceUrl: 'https://example.test/jobs/' + id, locations: [], employmentTypes: [], salary: null });
@@ -94,4 +94,28 @@ test('first-observed order retains submillisecond precision and normalizes UTC s
   const at = (id: string, firstObserved: string) => ({ id, firstObserved });
   const items = [at('a', '2026-11-01T12:00:00.000000001Z'), at('z', '2026-11-01T12:00:00.000000002+00:00'), at('same-b', '2026-11-01T12:00:00Z'), at('same-a', '2026-11-01T12:00:00.000Z')];
   assert.deepEqual(ids(items.sort(jobOrder)), ['z', 'a', 'same-a', 'same-b']);
+});
+test('nothing is new while the listings are not current, and rows seen meanwhile stay unmarked afterwards', () => {
+  const aged = (snapshot: ReturnType<typeof event>) => ({ ...snapshot, page: { ...snapshot.page, coverage: { current: false } } });
+  const marks = (jobs: { id: string; isNew?: boolean }[]) => ids(jobs.filter(job => job.isNew));
+  const first = start([], [row(5)]);
+  const marked = reconcileLive(first.jobs, event(rows(4, 6), { basis: 'two' }), first.memory, true);
+  assert.deepEqual(marks(marked.jobs), ['r004']);
+  const later = reconcileLive(marked.jobs, aged(event(rows(3, 6), { basis: 'three' })), marked.memory, true);
+  assert.deepEqual([later.arrivals, later.joined, marks(later.jobs)], [[], ['r003'], []]);
+  // A partial snapshot also takes the mark from the held rows outside it.
+  const partial = reconcileLive(marked.jobs, aged(event([row(3)], { state: 'pending', basis: 'three' })), marked.memory, true);
+  assert.deepEqual([ids(partial.jobs), marks(partial.jobs)], [['r003', 'r004', 'r005'], []]);
+  const updated = reconcileLive(later.jobs, event(rows(2, 6), { basis: 'four' }), later.memory, true);
+  assert.deepEqual([updated.arrivals, marks(updated.jobs)], [['r002'], ['r002']]);
+  assert.deepEqual(marks(withoutNew(marked.jobs)), []); assert.equal(withoutNew(first.jobs), first.jobs);
+});
+test('a page asks again when the server says the listings change, and each minute while they are not current', () => {
+  const asOf = '2026-11-02T12:00:00Z', at = (changesAt: string | null, current: boolean) => recheckAfterMs(asOf, { current, ...(changesAt ? { changesAt } : {}) });
+  assert.equal(at('2026-11-02T14:30:00Z', true), 9_000_000);
+  assert.equal(at('2026-11-02T11:59:00Z', true), 0);
+  assert.equal(at('2026-11-02T20:00:00Z', false), 60_000);
+  assert.equal(at('2026-11-02T12:00:10Z', false), 10_000);
+  assert.equal(at(null, false), 60_000);
+  assert.equal(at(null, true), null); assert.equal(recheckAfterMs(asOf, undefined), null);
 });

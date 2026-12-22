@@ -373,7 +373,7 @@ test('a requested company lists the posts of its source, also while monitoring h
   assert.equal(positions.items[0].company.id,f.id);
   assert.equal(positions.items[0].id,'role-1');
   assert.equal(positions.continuation.state,'open');
-  assert.equal(f.feed.list().items[0].company.id,sourceCompanyId);
+  assert.equal(f.feed.searchResults({}, { scope: {} }).items[0].company.id,sourceCompanyId);
   f.advance(500);
   apply({...approval,expectedRevision:2,requests:[],
     receipts:[sourceReceipt(sourceCompanyId,board,revision,f.now(),false)]});

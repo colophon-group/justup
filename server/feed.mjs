@@ -1,9 +1,11 @@
 // Public projections and time/access filtering for the swept job feed.
 // Pages, companies and single postings are read by index; every read applies the
 // source window, the reader's access and the freshness gate, then publicJob.
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { createCursors } from './cursors.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, problem } from './store.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
+import { countMatches, matchingIds, searchPage } from './job-search.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
 import {initializeRequestedCompanies,createRequestedCompanies} from './requested-companies.mjs';
 
@@ -17,28 +19,28 @@ export function publicJob(job) {
   };
 }
 const HOUR_MS = 3_600_000;
-export const STALE_LISTINGS = 'Listings are out of date. Results return with the next update.';
-export const SWEEP_TTL_MS = 3 * HOUR_MS;
-export const SOURCE_TTL_MS = 12 * HOUR_MS;
-// Whether the source itself was still moving when the sweep finished. A sweep of
-// a stalled source succeeds, but its listings are older than the sweep.
-export const sourceWasCurrent = (run, sourceTtlMs = SOURCE_TTL_MS) =>
-  run.newest_source_at != null && run.finished_at - run.newest_source_at < sourceTtlMs;
-// Results are current while the last successful sweep is recent and the source
-// itself still moves: a sweep of a stalled source "succeeds" with old data.
-export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS } = {}) {
-  const verifiedAt = run?.finished_at ?? null;
-  const stale = verifiedAt == null || verifiedAt > at || at - verifiedAt >= sweepTtlMs
-    || run.newest_source_at == null || at - run.newest_source_at >= sourceTtlMs;
-  const coverage = { kind: 'imported_snapshot', verifiedAt: verifiedAt == null ? null : new Date(verifiedAt).toISOString(), stale };
+const STALE_LISTINGS = 'Listings are out of date. Results return with the next update.';
+export const CURRENT_TTL_MS = 3 * HOUR_MS;
+export const SWEEP_TTL_MS = DAY_MS;
+// The age of the listings counts from the source's last change that the last
+// successful sweep read: the newest discovery or change among its postings. A
+// failed sweep and a sweep of a source that stands still both leave it running.
+// Listings are `current` at first, then still served with that time, and
+// `stale`, which pauses results, from `sweepTtlMs`. `changesAt` is when the
+// state changes next unless a sweep reads a newer change.
+export function sweepCoverage(run, at, { currentTtlMs = CURRENT_TTL_MS, sweepTtlMs = SWEEP_TTL_MS } = {}) {
+  const updated = run?.newest_source_at ?? null, age = at - updated;
+  const iso = (value) => value == null ? null : new Date(value).toISOString();
+  const stale = updated == null || age < 0 || age >= sweepTtlMs, current = !stale && age < currentTtlMs;
+  const coverage = { kind: 'imported_snapshot', verifiedAt: iso(updated), current, stale,
+    changesAt: stale ? null : iso(updated + (current ? Math.min(currentTtlMs, sweepTtlMs) : sweepTtlMs)) };
   if (stale) return { ...coverage, state: 'import_unavailable', description: STALE_LISTINGS };
-  // Coverage is complete when the sweep shows every posting the source found in the window.
-  return run.found != null && run.seen >= run.found ? coverage : { ...coverage, state: 'limited_coverage' };
+  return coverage;
 }
-export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS, cursorTtlMs = 10 * 60_000 }) {
+export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), currentTtlMs = CURRENT_TTL_MS, sweepTtlMs = SWEEP_TTL_MS }) {
   const window = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;
-  if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS) || !window(cursorTtlMs, DAY_MS)
-      || Buffer.byteLength(cursorSecret) < 32) throw new TypeError('Invalid feed configuration.');
+  if (!db || !window(currentTtlMs, DAY_MS) || !window(sweepTtlMs, DAY_MS)) throw new TypeError('Invalid feed configuration.');
+  const cursors = createCursors({ secret: cursorSecret });
   initializeCompanyIdentities(db);
   initializeCompanyProgress(db);
   initializeRequestedCompanies(db);
@@ -48,7 +50,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   const latest = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
   const generation = () => latest()?.generation ?? null;
   const access = (viewer) => viewer?.account?.id && viewer.access?.fullAccess === true ? 'account' : 'guest';
-  const coverageAt = (at, run = latest()) => sweepCoverage(run, at, { sweepTtlMs, sourceTtlMs });
+  const coverageAt = (at, run = latest()) => sweepCoverage(run, at, { currentTtlMs, sweepTtlMs });
   const coverage = () => coverageAt(now());
   function ingestStatus() {
     const row = (status) => db.prepare(`SELECT * FROM justup_ingest_runs ${status ? 'WHERE status=?' : ''} ORDER BY id DESC LIMIT 1`).get(...(status ? [status] : [])) ?? null;
@@ -65,24 +67,40 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   // can prefer the feed-order index and walk the whole window.
   const BY_COMPANY = 'INDEXED BY justup_jobs_company', BY_ID = 'INDEXED BY sqlite_autoindex_justup_jobs_1';
   const storedJob = (row) => ({ ...JSON.parse(row.data_json), companyId: canonicalId(row.company_id) });
-  // At most `limit` postings in feed order, after `position` when one is given:
-  // of the whole window, or of the given source companies.
-  function pageRows(viewer, at, { position, sources, limit }) {
-    const visible = bounds(viewer, at), first = position?.first ?? visible.upper + 1;
-    const values = { lower: visible.lower, upper: Math.min(visible.upper, first), first, id: position?.id ?? '', limit };
-    const shown = `${SHOWN} AND (first_seen_at<$first OR id>$id)`;
-    return sources
-      ? db.prepare(`SELECT j.company_id,j.data_json FROM json_each($sources) s CROSS JOIN justup_jobs j ${BY_ID} ON j.id IN
-          (SELECT id FROM justup_jobs ${BY_COMPANY} WHERE company_id=s.value AND ${shown} ${ORDER} LIMIT $limit)
-          ORDER BY j.first_seen_at DESC,j.id LIMIT $limit`).all({ ...values, sources: JSON.stringify(sources) })
-      : db.prepare(`SELECT company_id,data_json FROM justup_jobs INDEXED BY justup_jobs_listed WHERE ${shown} ${ORDER} LIMIT $limit`).all(values);
+  // One page of postings for this reader, newest first and then by ID. `read`
+  // returns up to `limit` rows after `position`, the last row served, so a page
+  // continues whatever a sweep added or withdrew since. The cursor is bound to
+  // `scope` and the reader's access.
+  function page(kind, scope, { viewer, cursor, limit, most = 50 }, read) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > most) throw problem('invalid_limit');
+    const at = now(), coverage = coverageAt(at), bound = { ...scope, access: access(viewer) };
+    const position = cursor == null ? null : cursors.read(cursor, kind, bound), result = { asOf: new Date(at).toISOString(), coverage, ai: { status: 'not_required' } };
+    if (coverage.stale) return { ...result, items: [], continuation: { cursor, state: 'paused', retryAfterMs: 5000 } };
+    const found = read({ ...bounds(viewer, at), position, limit: limit + 1 }), shown = found.slice(0, limit), last = shown.at(-1), more = found.length > limit;
+    return { ...result, items: shown.map((row) => publicJob(storedJob(row))), continuation: {
+      cursor: more ? cursors.issue(kind, bound, { first: last.first_seen_at, id: last.id }) : null, state: more ? 'open' : 'exhausted', retryAfterMs: null } };
+  }
+  function companyRows(sources, { lower, upper, position, limit }) {
+    const first = position?.first ?? upper + 1;
+    return db.prepare(`SELECT j.id,j.first_seen_at,j.company_id,j.data_json FROM json_each($sources) s CROSS JOIN justup_jobs j ${BY_ID} ON j.id IN
+        (SELECT id FROM justup_jobs ${BY_COMPANY} WHERE company_id=s.value AND ${SHOWN} AND (first_seen_at<$first OR id>$id) ${ORDER} LIMIT $limit)
+      ORDER BY j.first_seen_at DESC,j.id LIMIT $limit`).all({ lower, upper: Math.min(upper, first), first, id: position?.id ?? '', limit, sources: JSON.stringify(sources) });
+  }
+  /** One page of the postings that match a search's primary filters. `scope` names the search, its revision and owner; `most` is the largest `limit`. */
+  const searchResults = (filters, { viewer = null, scope, cursor = null, limit = 12, most }) => page('search', scope, { viewer, cursor, limit, most }, (range) => searchPage(db, filters, range));
+  /** Which of these postings match a search's primary filters and may be seen by this reader. */
+  const matchingResults = (filters, ids, { viewer = null } = {}) => matchingIds(db, filters, ids, bounds(viewer, now()));
+  /** How many matches readers without full access do not see yet: those first observed in the last 48 hours. */
+  function hiddenCount(filters) {
+    const at = now();
+    return coverageAt(at).stale ? null : countMatches(db, filters, { after: at - 2 * DAY_MS, upper: at });
   }
   // At most `limit` postings of one public company that every reader may see at
   // `at`, in feed order, after the posting `after` when one is given.
   function companyJobs(companyId, { at, after = null, limit }) {
     if (coverageAt(at).stale) return [];
     const position = after && { first: Date.parse(after.firstObserved), id: after.id };
-    return pageRows(null, at, { position, limit, sources: sourceCompanyIds(db, [companyId]) })
+    return companyRows(sourceCompanyIds(db, [companyId]), { ...bounds(null, at), position, limit })
       .map((row) => ({ ...JSON.parse(row.data_json), companyId }));
   }
   // Which of these postings this reader may see.
@@ -100,54 +118,10 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const lower=at-(restrictedLatest?2:14)*DAY_MS;
     return db.prepare(`SELECT * FROM justup_jobs WHERE listed=1 AND first_seen_at${restrictedLatest?'>':'>='}? AND first_seen_at<=?
       ORDER BY first_seen_at DESC, id ASC`).all(lower, upper)
-      .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id),bodyText: r.body_text, evidenceHash: r.evidence_hash }));
+      .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id) }));
   }
   const eligibleJobs = ({ viewer = null } = {}) => eligibleAt(viewer, now());
-  function sign(value) { return createHmac('sha256', cursorSecret).update(value).digest('base64url'); }
-  function encode(value) {
-    const data = Buffer.from(JSON.stringify(value)).toString('base64url');
-    return `${data}.${sign(data)}`;
-  }
-  // Keyset cursors on (first observed, id) survive sweeps: a page continues
-  // after the last row served, whatever the sweep added or withdrew since.
-  function decode(cursor, viewer, companyId) {
-    if (typeof cursor !== 'string' || cursor.length > 2048) throw problem('invalid_cursor');
-    const [data, signature, extra] = cursor.split('.');
-    if (!data || !signature || extra) throw problem('invalid_cursor');
-    const expected = Buffer.from(sign(data)), actual = Buffer.from(signature);
-    if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) throw problem('invalid_cursor');
-    let parsed;
-    try { parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')); } catch { throw problem('invalid_cursor'); }
-    if (parsed.v !== 2 || typeof parsed.id !== 'string' || !Number.isSafeInteger(parsed.first)
-        || !Number.isSafeInteger(parsed.createdAt)) throw problem('invalid_cursor');
-    if ((parsed.companyId ?? null) !== companyId
-        || parsed.access !== access(viewer) || now() - parsed.createdAt >= cursorTtlMs || parsed.createdAt > now()) {
-      throw problem('stale_cursor', 409, 'This feed changed. Reload it and try again.');
-    }
-    return parsed;
-  }
-  function list({ viewer = null, cursor = null, limit = 12 } = {}, company = null) {
-    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
-    const at = now(), currentCoverage = coverageAt(at);
-    const companyId = company?.id ?? null;
-    const position = cursor == null ? null : decode(cursor, viewer, companyId);
-    if (currentCoverage.stale) return { asOf: new Date(at).toISOString(), items: [],
-      continuation: { cursor, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'not_required' }, coverage: currentCoverage };
-    const matches = pageRows(viewer, at, { position, limit: limit + 1, sources: company && sourceCompanyIds(db, [companyId]) }).map(storedJob);
-    const page = matches.slice(0, limit), last = page.at(-1), more = matches.length > limit;
-    const items = page.map(publicJob);
-    return { asOf: new Date(at).toISOString(), items, continuation: {
-      cursor: more ? encode({ v: 2, access: access(viewer), ...(company ? {companyId} : {}),
-        createdAt: position?.createdAt ?? at, first: Date.parse(last.firstObserved), id: last.id }) : null,
-      state: more ? 'open' : 'exhausted', retryAfterMs: null,
-    }, ai: { status: 'not_required' }, coverage: currentCoverage };
-  }
-  // When the imported listings were last brought up to date; null when the last sweep read a stalled source.
-  function listingsUpdatedAt() {
-    const run=latest();
-    return run&&sourceWasCurrent(run,sourceTtlMs)?new Date(run.finished_at).toISOString():null;
-  }
-  function companyDto(source,readSetup=setup.publicSnapshot,verifiedAt=listingsUpdatedAt()) {
+  function companyDto(source,readSetup=setup.publicSnapshot,verifiedAt=coverage().verifiedAt) {
     const id=canonicalId(source.id),known=requests.published(id);
     // A company without a posting in the source window of that sweep has no listings to date.
     const listed=verifiedAt!==null&&Date.parse(verifiedAt)-source.newest_posting_at<=SOURCE_WINDOW_MS;
@@ -158,7 +132,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   }
   // privateCompanies: unpublished companies of the one account that reads this page.
   function catalogue(privateCompanies=[]) {
-    const found = new Map(),readSetup=setup.publicReader(),verifiedAt=listingsUpdatedAt();
+    const found = new Map(),readSetup=setup.publicReader(),{verifiedAt}=coverage();
     for (const source of db.prepare('SELECT * FROM justup_companies ORDER BY newest_posting_at DESC, id').all()) {
       const id=canonicalId(source.id);
       if (!found.has(id)) found.set(id,companyDto(source,readSetup,verifiedAt));
@@ -175,31 +149,15 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     // Accepted public identities can change between imports. Bind the cursor to
     // both the import and the allowlisted catalogue, never to account state.
     const generation = createHash('sha256').update(JSON.stringify([latest()?.generation ?? null, all])).digest('hex');
-    const scope = privateScope ? 'account_companies' : 'public_companies';
-    const owner = privateScope ? sign(`account_companies:${privateScope.ownerId}`) : null;
+    const kind = privateScope ? `companies:${privateScope.view}:${privateScope.ownerId}` : 'companies';
     const membership = privateScope ? new Set(privateScope.companyIds.map(canonicalId)) : null;
     const membershipGeneration = membership ? createHash('sha256').update(JSON.stringify([...membership].sort())).digest('hex') : null;
-    let position = null;
-    if (cursor != null) {
-      if (typeof cursor !== 'string' || cursor.length > 2048) throw problem('invalid_cursor');
-      const [data, signature, extra] = cursor.split('.');
-      if (!data || !signature || extra) throw problem('invalid_cursor');
-      const actual = Buffer.from(signature), expected = Buffer.from(sign(data));
-      if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) throw problem('invalid_cursor');
-      try { position = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')); } catch { throw problem('invalid_cursor'); }
-      if (position?.v !== 1 || position.scope !== scope || typeof position.id !== 'string'
-          || typeof position.q !== 'string' || !Number.isSafeInteger(position.createdAt)) throw problem('invalid_cursor');
-      if (privateScope && (position.owner !== owner || position.view !== privateScope.view)) throw problem('invalid_cursor');
-      if (position.generation !== generation || position.q !== needle || position.membershipGeneration !== (membershipGeneration ?? undefined)
-          || at - position.createdAt >= cursorTtlMs || position.createdAt > at) throw problem('stale_cursor', 409);
-    }
+    const scope = { generation, membershipGeneration, q: needle }, position = cursor == null ? null : cursors.read(cursor, kind, scope);
     const matching = all.filter(company => (!membership || membership.has(company.id)) && company.name.toLocaleLowerCase('en').includes(needle));
     const start = position ? matching.findIndex(company => company.id === position.id) + 1 : 0;
     if (position && !start) throw problem('invalid_cursor');
     const items = matching.slice(start, start + limit), more = matching.length > start + limit;
-    return { items, coverage: coverageAt(at), nextCursor: more ? encode({ v: 1, scope,
-      ...(privateScope ? {owner,view:privateScope.view,membershipGeneration} : {}),
-      generation, q: needle, createdAt: position?.createdAt ?? at, id: items.at(-1).id }) : null };
+    return { items, coverage: coverageAt(at), nextCursor: more ? cursors.issue(kind, scope, { id: items.at(-1).id }) : null };
   }
   const companies = ({q='',cursor=null,limit=20}={}) => companyPage({q,cursor,limit});
   function accountCompanies({ownerId,view,companyIds,...options}) {
@@ -226,6 +184,10 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     if(!candidate.domain)throw problem('preview_conflict',409);
     return requests.join(candidate,ownerId);
   }
-  const companyPositions = (id, options) => list(options,company(id));
-  return { list, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, window: (viewer) => bounds(viewer, now()), companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  /** One page of a company's postings. */
+  function companyPositions(id, { viewer = null, cursor = null, limit = 12 }) {
+    const { id: companyId } = company(id);
+    return page('positions', { companyId }, { viewer, cursor, limit }, (range) => companyRows(sourceCompanyIds(db, [companyId]), range));
+  }
+  return { cursors, searchResults, matchingResults, hiddenCount, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }

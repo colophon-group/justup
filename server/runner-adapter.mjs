@@ -19,6 +19,7 @@ import { createProductRecords } from './product-records.mjs';
 import { SOURCE_COVERAGE_VERSIONS } from './source-coverage.mjs';
 import { createSignInMailer,validateSignInMailConfig } from './sign-in-codes.mjs';
 import { createStripeBillingRunner,validateStripeBillingConfig } from './stripe-billing.mjs';
+import { createDescriptionReader,descriptionConfigFromEnv } from './descriptions.mjs';
 import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.mjs';
 import { assertJevQualified,JEV_QUALIFICATION } from './jev-qualification.mjs';
 import { tidy } from './maintenance.mjs';
@@ -55,7 +56,7 @@ export function runnerIdentity(env=process.env){
   return {sourceCommit,buildIdentity};
 }
 // Every key runner.json may have.
-export const RUNNER_KEYS=Object.freeze(['dbPath','sharedState','runnerStatusPath','anthropic','harness','jev','matching','sweepTtlMs','sourceTtlMs','hiringWire','sourceCoverage','signInMail','stripeBilling']);
+export const RUNNER_KEYS=Object.freeze(['dbPath','sharedState','runnerStatusPath','anthropic','harness','jev','matching','sweepTtlMs','hiringWire','sourceCoverage','signInMail','stripeBilling']);
 export function bindRunnerConfig(config,env=process.env){
   const identity=runnerIdentity(env);
   if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(k=>!RUNNER_KEYS.includes(k))||typeof config.dbPath!=='string'||!isAbsolute(config.dbPath)||!isAbsolute(runnerStatusPath(config))||!validWireConfiguration(config.hiringWire)||!validSourceCoverage(config.sourceCoverage)||!validJevConfiguration(config.jev)||!validModelClientConfiguration(config.anthropic)||!validHarnessConfiguration(config.harness))throw new Error('Runner configuration is unavailable.');
@@ -122,13 +123,13 @@ export async function createRunnerDependencies(){
 // configuration and limits and gets the live Claude, Claude Code harness and JEV
 // clients and the Resend client. The local launcher (server/local-runtime.mjs)
 // passes factories for the fake model client, fake company research (harness and
-// evidence fetcher) and fake JEV client over the runner's ledger, and its console
-// mail client.
-export async function composeRunnerDependencies({config,jevLimits,modelLimits,modelClient,companyResearch,jevClient,mailClient}){
+// evidence fetcher) and fake JEV client over the runner's ledger, synthetic job
+// descriptions, and its console mail client.
+export async function composeRunnerDependencies({config,jevLimits,modelLimits,modelClient,companyResearch,jevClient,descriptions,mailClient}){
   const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs')]);
   const store=openStore(config.dbPath,{sharedState:config.sharedState===true});let heartbeatTimer,cleanupTimer,mailTimer;
   try{
-    const feed=createFeed({db:store.db,sweepTtlMs:config.sweepTtlMs,sourceTtlMs:config.sourceTtlMs}),tasks=createTasks({db:store.db});
+    const feed=createFeed({db:store.db,sweepTtlMs:config.sweepTtlMs}),tasks=createTasks({db:store.db});
     const identity=createVisitorIdentity({db:store.db,config:{dbPath:config.dbPath,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity},accessForAccount:createAccessReader({db:store.db})});
     const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
     const records=createProductRecords({db:store.db,tasks,ownerAuthority:identity.principal});
@@ -138,7 +139,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const client=modelClient?modelClient({ledger}):createModelProvider({config:config.anthropic,ledger});
     const research=companyResearch?companyResearch({ledger}):{harness:createHarnessProvider({config:config.harness,ledger})};
     const companyModel=createCompanyResolver({harness:research.harness,...(research.fetchPage?{fetchPage:research.fetchPage}:{}),onMetric:records.onModelMetric});
-    const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:jev,config:{matching:config.matching}});
+    const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:jev,descriptions:descriptions??createDescriptionReader(descriptionConfigFromEnv()),config:{matching:config.matching}});
     const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,client,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model:companyModel,readingPreferences,...ownership,records});
     const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,client});
     const signInMail=createSignInMailer({db:store.db,config:config.signInMail,client:mailClient,logger:event=>console.warn(JSON.stringify(event))});

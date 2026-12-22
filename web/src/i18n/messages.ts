@@ -268,8 +268,8 @@ export const messages = {
     "Questa chiave di richiesta è già stata utilizzata.",
     "Esta clave de solicitud ya se ha utilizado."
   ],
-  "This feed changed. Reload it and try again.": [
-    "Diese Ergebnisliste hat sich geändert. Lade sie neu und versuche es erneut.",
+  "This list changed. Reload it and try again.": [
+    "Diese Liste hat sich geändert. Lade sie neu und versuche es erneut.",
     "Cette liste a changé. Rechargez-la et réessayez.",
     "Questo elenco è cambiato. Ricaricalo e riprova.",
     "Esta lista ha cambiado. Recárgala e inténtalo de nuevo."
@@ -1399,18 +1399,6 @@ export const messages = {
     "Pour certains postes, les informations disponibles n’ont pas permis de confirmer une correspondance.",
     "Per alcune posizioni, le informazioni disponibili non erano sufficienti a confermare una corrispondenza.",
     "En algunas ofertas faltaba información para confirmar que cumplían los requisitos."
-  ],
-  "Search coverage is limited.": [
-    "Die Suche deckt nur einen Teil der Stellen ab.",
-    "La couverture de la recherche est limitée.",
-    "La copertura della ricerca è limitata.",
-    "La cobertura de la búsqueda es limitada."
-  ],
-  "No matches in the available listings.": [
-    "Keine Treffer unter den verfügbaren Stellen.",
-    "Aucun résultat parmi les offres disponibles.",
-    "Nessuna offerta tra gli annunci disponibili.",
-    "No hay coincidencias entre las ofertas disponibles."
   ],
   "There may be more matches.": [
     "Es könnte weitere Treffer geben.",

@@ -274,7 +274,7 @@ test('changing posting languages after a lost deletion of the only search keeps 
 test('Check again after a lost deletion of the only search keeps the text written since', async ({ page }) => {
   const text = 'Engineer in Lugano';
   await openSearch(page);
-  runtime.app.store.db.prepare('UPDATE justup_ingest_runs SET finished_at=finished_at-?').run(30 * 86400000);
+  runtime.app.store.db.prepare('UPDATE justup_ingest_runs SET newest_source_at=newest_source_at-?').run(30 * 86400000);
   await page.locator('#refresh-results').click();
   await expect(page.locator('#resume-results')).toBeVisible();
   await writeAfterLostDeletion(page, text);

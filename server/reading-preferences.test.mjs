@@ -7,13 +7,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createHash } from 'node:crypto';
 import { openStore,DAY_MS } from './store.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createIntentService,intentModelInput,primaryFilter } from './intent.mjs';
 import { createMatchingService } from './matching.mjs';
+import { fakeDescriptions } from './jev-fake.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createCompanyService } from './companies.mjs';
 import { publishRequest } from './company-test-fixtures.mjs';
@@ -23,6 +23,7 @@ import { skipRestoredBilling } from './restored-billing.mjs';
 import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions } from './reading-preferences.mjs';
 import { MAX_POSTING_LANGUAGES } from './language-tags.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
+const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),iso=n=>new Date(n).toISOString();
 const FIELDS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
@@ -32,8 +33,7 @@ function modelOutput({filters={},ai=false}={}) {
 }
 function snapshot(rows) {
   return {schemaVersion:1,snapshotAt:iso(AT),verifiedAt:iso(AT),observations:[],jobs:rows.map(([id,companyId,locales],i)=>{
-    const bodyText=`Role ${id}. `+'We offer a documented four day working week with regular office hours and a predictable schedule. '.repeat(4),sha=createHash('sha256').update(bodyText).digest('hex');
-    return {id,companyId,companyName:companyId==='alpha'?'Alpha':'Beta',companySlug:companyId,title:'Engineer',sourceUrl:`https://example.org/jobs/${id}`,active:true,reserved:false,hasContent:true,firstObserved:iso(AT-3*DAY_MS-i*60_000),lastObserved:iso(AT),locales,locations:[],employmentTypes:[],seniority:null,salary:null,bodyText,evidence:{source:'jobseek_public',metadataFetchedAt:iso(AT),bodyFetchedAt:iso(AT),bodyUrl:`https://example.org/jobs/${id}`,bodySha256:sha,textSha256:sha,bodyBytes:Buffer.byteLength(bodyText),normalizationVersion:1,truncated:false}};
+    return {id,companyId,companyName:companyId==='alpha'?'Alpha':'Beta',companySlug:companyId,title:'Engineer',sourceUrl:`https://example.org/jobs/${id}`,active:true,reserved:false,hasContent:true,firstObserved:iso(AT-3*DAY_MS-i*60_000),lastObserved:iso(AT),locales,locations:[],employmentTypes:[],seniority:null,salary:null,evidence:{source:'jobseek_public',metadataFetchedAt:iso(AT)}};
   })};
 }
 function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]],model,provider,path=':memory:'}={}) {
@@ -41,7 +41,7 @@ function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-un
   const db=store.db,feed=createFeed({db,now:()=>AT}),tasks=createTasks({db,now:()=>AT}),owners=new Set(['alice','bob']);
   const ownerAuthority=id=>owners.has(id)?{account:{id},access:{fullAccess:true,kind:'account'}}:null;
   const reading=createReadingPreferencesService({db,feed,ownerAuthority,now:()=>AT});
-  const matching=createMatchingService({db,feed,tasks,ownerAuthority,readingPreferences:reading,now:()=>AT,provider:provider??{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))})}});
+  const matching=createMatchingService({db,feed,tasks,ownerAuthority,readingPreferences:reading,now:()=>AT,descriptions:DESCRIPTIONS,provider:provider??{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))})}});
   let interpretations=0;
   const intent=createIntentService({db,feed,tasks,ownerAuthority,readingPreferences:reading,matching,now:()=>AT,client:createFakeModelClient({db,answers:{search_intent:input=>{interpretations++;return model?model(input):modelOutput();}}}),recordDeletion:()=>{}});
   const companies=createCompanyService({db,feed,tasks,readingPreferences:reading,now:()=>AT,model:{resolveCompany:async()=>({data:{status:'candidate',candidate:{name:'New Company',domain:'newcompany.com',websiteUrl:'https://newcompany.com/',evidenceUrls:['https://newcompany.com/about']},clarification:null},evidenceVerified:true})}});
@@ -133,17 +133,6 @@ test('conflicting selected and query languages produce honest zero without dropp
   assert.equal(f.interpretations(),1);
 });
 
-test('the compiler catalogue canonicalises a stored row that still holds an older tag',async t=>{
-  let seen;
-  const f=fixture(t,{model:input=>{seen=input.capabilities.values.postingLanguages;return modelOutput();}});
-  // A row written before tags were canonical keeps them until the next sweep rewrites it.
-  f.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locales',json('[\"iw\"]')) WHERE id='a-fr'").run();
-  const options=(await f.route('GET','/search-options')).body.postingLanguages.map(item=>item.id);
-  assert.ok(options.includes('he'));assert.ok(!options.includes('iw'));
-  await f.create();
-  assert.ok(seen.includes('he'));assert.ok(!seen.includes('iw'));
-});
-
 test('a selected language matches its regional and script variants, and offers stay separate per tag',async t=>{
   const rows=[['a-de','alpha',['de']],['a-de-CH','alpha',['de-CH']],['a-de-AT','alpha',['de-AT']],['a-zh-TW','alpha',['zh-Hant-TW']],['a-sr','alpha',['sr']],['a-sr-RS','alpha',['sr-Latn-RS']]];
   const f=fixture(t,{rows});
@@ -220,7 +209,7 @@ test('follow and option changes fence late interpretation, matching pages and cl
   const f=fixture(t,{model:()=>holdInterpret?new Promise(r=>{finishInterpret=r;}):modelOutput({ai:true}),provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:()=>new Promise(r=>{finishClassify=r;})}});
   f.follow('alpha',true,0);const search=await f.create({followedOnly:true,postingLanguages:['en']});
   await f.route('GET',`/searches/${search.id}/results?revision=1`);
-  const running=f.run('ai_match');await Promise.resolve();assert(finishClassify);
+  const running=f.run('ai_match');await new Promise(setImmediate);assert(finishClassify);
   const changed=f.follow('alpha',false,1);assert.deepEqual(changed.invalidatedSearchIds,[search.id]);
   finishClassify({decisions:[{id:'a-en',decision:'accepted'}]});await running;
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_scans').get().n,0);
@@ -345,7 +334,7 @@ test('live snapshots share canonical filtering without cursors, scroll advanceme
   const pendingCount=taskCount();await f.live();assert.equal(taskCount(),pendingCount);
   await f.run('ai_match');const accepted=await f.live();
   assert.equal(accepted.items.length,4);assert.equal(f.db.prepare('SELECT delivered FROM justup_match_scans').get().delivered,0);
-  for(const table of ['justup_search_cursors','justup_search_delegate_cursors','justup_match_cursors'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
+  for(const table of ['justup_search_delegate_cursors','justup_match_cursors'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
   const next=snapshot([['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]]),newJob=snapshot([['new','alpha',['en']]]).jobs[0];newJob.firstObserved=iso(AT-DAY_MS);next.jobs.push(newJob);f.store.importSnapshot(next);
   const older=accepted.items.map(j=>j.id),shown=ids=>f.route('POST',`/searches/${search.id}/results/shown`,{revision:1,ids}),updated=await f.live();
   assert.deepEqual(updated.items,[]);assert.equal(updated.continuation.state,'pending');

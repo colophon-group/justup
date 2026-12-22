@@ -102,6 +102,8 @@ test('experience and workplace summaries count only structured labels on eligibl
     items: [{ min: 5, max: null, count: 2 }, { min: null, max: 2, count: 1 }, { min: 2.5, max: 4, count: 1 }] });
   assert.deepEqual(report.workplaceMix, { state: 'available', sampleSize: 6, labelledSampleSize: 3, unknownSampleSize: 3,
     items: [{ mode: 'hybrid', count: 1 }, { mode: 'onsite', count: 1 }, { mode: 'remote', count: 2 }] });
+  f.setNow(AT + DAY_MS - 1);
+  assert.equal((await f.reports.report('company-1')).experienceMix.state, 'available');
   f.setNow(AT + DAY_MS);
   const stale = await f.reports.report('company-1');
   assert.deepEqual(stale.experienceMix, { state: 'unavailable' });
@@ -128,7 +130,7 @@ test('hiring footprint counts direct country IDs only in eligible public company
 
   f.setNow(AT + 1);
   const remaining = ['unmapped', 'recent', 'other-company'].map(id => JSON.parse(f.db.prepare('SELECT data_json FROM justup_jobs WHERE id=?').get(id).data_json))
-    .map(row => ({ ...row, lastObserved: iso(AT + 1), active: true, reserved: false, hasContent: true, bodyText: null, evidence: { ...row.evidence, metadataFetchedAt: iso(AT + 1) } }));
+    .map(row => ({ ...row, lastObserved: iso(AT + 1), active: true, reserved: false, hasContent: true, evidence: { source: 'jobseek_public', metadataFetchedAt: iso(AT + 1) } }));
   f.load(remaining, { observations: ['multiple', 'swiss'].map(id => ({ id, active: false, observedAt: iso(AT + 1), reserved: false })) });
   assert.deepEqual((await f.reports.report('company-1')).hiringFootprint, {
     state: 'unknown', source: 'jobseek_direct_country_locations_v1', sampleSize: 1,
@@ -344,7 +346,7 @@ test('the scheduled ingest preserves source reports separately from a request sh
   const f = fixture(t, []), id = listRequestedCompany(f, { name: 'Example', domain: 'employer.example', websiteUrl: 'https://employer.example/', evidenceUrls: ['https://employer.example/about'] });
   const reading = createReadingPreferencesService({ db: f.db, feed: f.feed, now: f.now, ownerAuthority: owner => ({ account: { id: owner }, access: { fullAccess: true } }) });
   reading.followAcceptedCompany('synthetic-owner', id);
-  const source = createFakeSource({ jobs: [sourceDocument('posting-1', AT - 3 * DAY_MS, { last_seen_at: AT / 1000 })],
+  const source = createFakeSource({ jobs: [sourceDocument('posting-1', AT - 3 * DAY_MS, { company_id: 'company-1', last_seen_at: AT / 1000 })],
     companies: [{ id: 'company-1', name: 'Example', slug: 'example', website: 'https://employer.example/' }] });
   await runIngest({ store: f.store, now: f.now, client: createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, now: f.now, sleep: async () => {} }) });
   assert.equal(f.feed.company('company-1').id, 'company-1'); assert.equal(f.feed.companies().items.length, 2);

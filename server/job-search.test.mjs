@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DAY_MS, openStore } from './store.mjs';
 import { primaryFilter } from './intent.mjs';
-import { evidenceKey } from './jev.mjs';
+import { fingerprint } from './jev.mjs';
 import { generatedJobs, misleadStatistics, openWindowStore, postingAccess, READERS, recordReads, seededRandom, sweepWindow, windowJobs, WINDOW_AT } from './fixtures/window-store.mjs';
 
 const HOUR = 3_600_000, FULL = READERS.full, GUEST = READERS.guest;
@@ -19,7 +19,7 @@ test('random filters give the postings, order, pages and counts of the filter de
     companyInclude: Array.from({ length: 41 }, (_, index) => `company-${index}`), companyExclude: Array.from({ length: 12 }, (_, index) => `company-${index}`),
     titleAny: ['engineer', 'ENGINEER ', 'ux', 'ＵＸ', 'qa', 'k', '"it"', '"', 'data eng', 'OR', '*', 'absent title', 'cook', '99', 'lead -'],
     locations: ['Berlin, Germany', 'Germany', 'germany', 'France', 'United States', 'Remote', 'Nowhere', 'Berlin'],
-    workplaces: ['onsite', 'remote', 'hybrid'], employmentTypes: ['full_time', 'part_time', 'contract', 'volunteer'],
+    workplaces: ['onsite', 'remote', 'hybrid'], employmentTypes: ['full_time', 'part_time', 'contract', 'volunteer', 'full_or_part'],
     postingLanguages: ['en', 'de', 'de-CH', 'pt', 'pt-BR', 'fr', 'no', 'nb', 'xx'], seniority: ['entry', 'senior', 'lead', 'intern'],
   };
   const choose = (list) => Array.from({ length: 1 + Math.floor(random() ** 2 * 4) }, () => list[Math.floor(random() * list.length)]);
@@ -85,11 +85,11 @@ function searchState(db) {
   for (const row of feed) assert.equal(find.get(`"${row.title_fold.replaceAll('"', '""')}"`, row.seq).n, 1, row.title_fold);
   assert.deepEqual(db.prepare('SELECT rowid FROM justup_job_titles ORDER BY rowid').all().map((row) => row.rowid), feed.map((row) => row.seq).sort((a, b) => a - b));
   return { feed: feed.map(({ seq, ...row }) => row),
-    sets: db.prepare('SELECT kind,values_json FROM justup_value_sets ORDER BY kind,values_json').all().map((row) => ({ ...row })),
+    sets: db.prepare('SELECT kind,values_json,name FROM justup_value_sets ORDER BY kind,values_json').all().map((row) => ({ ...row })),
     members: db.prepare(`SELECT m.kind,s.values_json,m.value,m.observed FROM justup_value_set_members m JOIN justup_value_sets s ON s.id=m.set_id AND s.kind=m.kind ORDER BY m.kind,s.values_json,m.value`).all().map((row) => ({ ...row })) };
 }
 
-test('sweeps that add, change, describe, withdraw, close, relist and prune keep the tables equal to a new build', (t) => {
+test('sweeps that add, change, withdraw, close, relist and prune keep the tables equal to a new build', (t) => {
   const store = openStore(); t.after(() => store.close());
   const random = seededRandom(23), all = generatedJobs(420, 12, random);
   let at = WINDOW_AT, listed = all.slice(0, 300), waiting = all.slice(300);
@@ -104,47 +104,38 @@ test('sweeps that add, change, describe, withdraw, close, relist and prune keep 
       .map((job, index) => index % 13 !== round ? job : { ...job, title: `${job.title} ${round}`, companyId: `company-${round % 5}`,
         locations: [{ id: null, name: `Town ${round}, Austria`, workplace: 'hybrid', geoType: 'city' }], locales: ['de-AT'], seniority: null });
     away = [...away.filter((job) => !returning.includes(job)), ...leaving];
-    // Descriptions are read some sweeps after their posting and change now and
-    // then; a sweep that reads none keeps what is stored.
-    const described = new Set(listed.filter((job, index) => index % 11 === round).map((job) => job.id));
-    listed = listed.map((job) => described.has(job.id) ? { ...job, bodyText: `Text ${round}. `.repeat(job.id.length % 2 ? 40 : 5) } : job);
-    sweepWindow(store, listed.map((job, index) => described.has(job.id) || index % 5 === 0 || returning.some((back) => back.id === job.id) ? job : { ...job, bodyText: null }), at, leaving.filter((_, index) => index % 2).map((job) => ({ id: job.id, active: false, reserved: false, observedAt: new Date(at).toISOString() })));
+    sweepWindow(store, listed, at, leaving.filter((_, index) => index % 2).map((job) => ({ id: job.id, active: false, reserved: false, observedAt: new Date(at).toISOString() })));
     seen.withdrawn += leaving.length; seen.relisted += returning.length;
     seen.pruned = all.length - waiting.length - store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n;
     const rebuilt = openStore();
     try { sweepWindow(rebuilt, listed, at); assert.deepEqual(searchState(store.db), searchState(rebuilt.db), `round ${round}`); } finally { rebuilt.close(); }
   }
-  const keys = store.db.prepare('SELECT count(evidence_key) AS some,count(*) AS n FROM justup_job_feed').get();
-  assert.ok(keys.some > 10 && keys.some < keys.n);
   for (const [name, count] of Object.entries(seen)) assert.ok(count > 0, name);
 });
 
-test('an unchanged sweep and an unreadable description change no search row', (t) => {
+test('an unchanged sweep changes no search row', (t) => {
   const store = openStore(); t.after(() => store.close());
   const jobs = generatedJobs(40, 5, seededRandom(3)).filter((job) => Date.parse(job.firstObserved) > WINDOW_AT - 13 * DAY_MS);
   sweepWindow(store, jobs, WINDOW_AT);
   const rows = () => store.db.prepare('SELECT * FROM justup_job_feed').all(), before = rows();
   sweepWindow(store, jobs, WINDOW_AT + HOUR);
-  const sweep = store.beginSweep(WINDOW_AT + 2 * HOUR), at = new Date(WINDOW_AT + 2 * HOUR).toISOString();
-  sweep.stage(jobs.map((job) => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: at } })));
-  sweep.describe(jobs[0].id, { bodyText: null, evidence: { ...jobs[0].evidence, bodyFetchedAt: at, bodyError: 'body_missing' } });
-  sweep.commit({ verifiedAt: WINDOW_AT + 2 * HOUR, found: jobs.length }); sweep.discard();
   assert.deepEqual(rows(), before);
 });
 
-test('a new description changes only the evidence key, which follows what the AI filter would judge', (t) => {
-  const store = openStore(); t.after(() => store.close());
+test('every search row has the key of the posting version a verdict belongs to', (t) => {
+  const store = openWindowStore({ count: 300 }); t.after(() => store.close());
+  const rows = store.db.prepare('SELECT f.evidence_key AS key,j.data_json AS json FROM justup_job_feed f JOIN justup_jobs j ON j.id=f.id').all();
+  assert.ok(rows.length > 200);
+  for (const { key, json } of rows) assert.equal(key, fingerprint(JSON.parse(json)));
+  const one = openStore(); t.after(() => one.close());
   const job = { ...generatedJobs(1, 1, seededRandom(1))[0], firstObserved: new Date(WINDOW_AT - DAY_MS).toISOString() };
-  const row = () => ({ ...store.db.prepare('SELECT * FROM justup_job_feed').get() }), text = 'Repairs glacier instruments. '.repeat(10);
-  sweepWindow(store, [job], WINDOW_AT); const bare = row(); assert.equal(bare.evidence_key, null);
-  sweepWindow(store, [{ ...job, bodyText: text }], WINDOW_AT + HOUR); const first = row();
-  assert.match(first.evidence_key, /^[a-f0-9]{64}$/u); assert.deepEqual({ ...first, evidence_key: null }, bare);
-  sweepWindow(store, [{ ...job, bodyText: text }], WINDOW_AT + 2 * HOUR); assert.deepEqual(row(), first);
-  sweepWindow(store, [{ ...job, bodyText: `${text}!` }], WINDOW_AT + 3 * HOUR); const edited = row(); assert.notEqual(edited.evidence_key, first.evidence_key);
-  sweepWindow(store, [{ ...job, title: 'Renamed' }], WINDOW_AT + 4 * HOUR); assert.notEqual(row().evidence_key, edited.evidence_key);
-  sweepWindow(store, [{ ...job, bodyText: 'Too short.' }], WINDOW_AT + 5 * HOUR); assert.equal(row().evidence_key, null);
-  const stored = store.db.prepare('SELECT data_json,body_text,evidence_hash FROM justup_jobs').get();
-  assert.equal(evidenceKey({ ...JSON.parse(stored.data_json), bodyText: stored.body_text, evidenceHash: stored.evidence_hash }), null);
+  let at = WINDOW_AT;
+  const key = (fields) => { sweepWindow(one, [{ ...job, ...fields }], at += HOUR); return one.db.prepare('SELECT evidence_key AS key FROM justup_job_feed').get().key; };
+  const first = key({});
+  assert.match(first, /^[a-f0-9]{64}$/u);
+  assert.equal(key({ employmentTypes: ['contract'], seniority: null, locales: ['pl'] }), first);
+  assert.notEqual(key({ title: 'Renamed' }), first); assert.notEqual(key({ companyName: 'Renamed' }), first);
+  assert.equal(key({}), first);
 });
 
 test('a refused sweep leaves the search tables unchanged', (t) => {
@@ -199,3 +190,13 @@ test('a search folds each term once and no title, and an oversized term matches 
 });
 
 test('titles and terms fold width, case and surrounding space', () => assert.equal(fold(' ＵＸ Lead '), 'ux lead'));
+
+test('a posting for full or part time answers both searches', (t) => {
+  const store = openWindowStore(); t.after(() => store.close());
+  const jobs = windowJobs(store.db, FULL, WINDOW_AT + 60_000), either = jobs.filter((job) => job.employmentTypes.includes('full_or_part'));
+  assert.ok(either.length);
+  for (const type of ['full_time', 'part_time', 'full_or_part', 'contract']) {
+    const found = new Set(searchPage(store.db, { employmentTypes: [type] }, { ...bounds(FULL, WINDOW_AT + 60_000), limit: 10_000 }).map((row) => row.id));
+    assert.equal(either.filter((job) => found.has(job.id)).length, type === 'contract' ? 0 : either.length, type);
+  }
+});
