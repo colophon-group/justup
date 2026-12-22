@@ -146,47 +146,47 @@ test('names of other products are refused', async () => {
   assert.deepEqual(calls, []);
 });
 
-test('a rollback reaches the release before, also after a repeated deployment, and a second one goes further', async () => {
-  const site = worker(), { calls, run } = recorder(site.answer);
+test('a rollback names its version, and a repeated one changes nothing', async () => {
+  const site = worker(), { calls, run } = recorder(site.answer), back = version => rollbackSite(version, { env, run });
   for (const letter of ['a', 'b', 'c', 'c']) site.deploy(letter);
-  assert.deepEqual(await rollbackSite(undefined, { env, run }), { worker: 'justup-preview', version: id(2) });
+  const before = site.deployments.length;
+  await assert.rejects(back(), { message: `Name the version to return to. Before the active one served ${commit('b')}: rollback ${id(2)}` });
+  assert.equal(site.deployments.length, before);
+  assert.deepEqual(await back(id(2)), { worker: 'justup-preview', version: id(2), changed: true });
   assert.deepEqual(calls.at(-1).args.slice(0, 5), ['rollback', id(2), '--name', 'justup-preview', '--yes']);
-  await rollbackSite(undefined, { env, run });
-  assert.equal(site.active, id(1));
-  await assert.rejects(rollbackSite(undefined, { env, run }), /no earlier release/u);
-  assert.equal(site.active, id(1));
-  site.deploy('d'); await rollbackSite(undefined, { env, run });
-  assert.equal(site.active, id(1), 'What served before, not the abandoned releases between');
+  assert.deepEqual(await back(id(2)), { worker: 'justup-preview', version: id(2), changed: false });
+  assert.deepEqual([site.active, site.deployments.length], [id(2), before + 1]);
+  site.serve(id(2), id(4));
+  assert.equal((await back(id(2))).changed, true, 'Two versions shared the traffic');
+  await assert.rejects(back('--name=murmur'), /version ID is a UUID/u);
 });
 
-test('a rollback never returns to a release that was rolled back', async () => {
-  const site = worker(), { run } = recorder(site.answer), back = () => rollbackSite(undefined, { env, run });
+test('the release named as the one before was never rolled back', () => {
+  const site = worker(), before = () => previousVersion(site.versions, site.deployments).id;
   for (const letter of ['a', 'b', 'c']) site.deploy(letter);
-  await back(); assert.equal(site.active, id(2));
-  site.deploy('d');
-  await back(); assert.equal(site.active, id(2));
-  await back(); assert.equal(site.active, id(1));
+  assert.equal(before(), id(2));
+  site.serve(id(2)); assert.equal(before(), id(1));
+  site.deploy('d'); assert.equal(before(), id(2));
+  site.serve(id(1)); assert.throws(before, /no earlier release/u);
 });
 
 test('a rollback goes no further than the history is sure', () => {
   const site = worker();
   for (const letter of ['a', 'b', 'c']) site.deploy(letter);
   site.serve(id(2)); site.deploy('d');
-  assert.equal(previousVersion(site.versions, site.deployments.slice(2)), id(2), 'The list may begin at an abandoned release');
+  assert.equal(previousVersion(site.versions, site.deployments.slice(2)).id, id(2), 'The list may begin at an abandoned release');
   assert.throws(() => previousVersion(site.versions, site.deployments.slice(2, 4)), /no earlier release/u);
   site.serve(id(1), id(4));
   assert.throws(() => previousVersion(site.versions, site.deployments), /no earlier release/u, 'Two versions share the traffic');
 });
 
-test('a rollback takes a named version and guesses nothing', async () => {
-  const site = worker(), { calls, run } = recorder(site.answer);
+test('versions without a commit are never named as the one before', () => {
+  const site = worker();
   site.deploy('a'); site.deploy(); site.deploy('b');
-  await rollbackSite(id(2), { env, run });
-  assert.deepEqual(calls.map(({ args }) => args[0]), ['npm', 'rollback']);
-  assert.throws(() => previousVersion(site.versions, site.deployments), /no earlier release/u, 'The active version names no commit');
+  assert.equal(previousVersion(site.versions.toReversed(), site.deployments.toReversed()).id, id(1), 'The lists come in any order');
   assert.throws(() => previousVersion([], site.deployments), /no earlier release/u, 'The active version is not listed');
-  assert.equal(previousVersion(site.versions.toReversed(), site.deployments.slice(0, 3).toReversed()), id(1), 'A version without a commit is skipped');
-  await assert.rejects(rollbackSite('--name=murmur', { env, run }), /version ID is a UUID/u);
+  site.serve(id(2));
+  assert.throws(() => previousVersion(site.versions, site.deployments), /no earlier release/u, 'The active version names no commit');
 });
 
 test('the smoke test runs only the deployed checks, records nothing and starts no local server', () => {
