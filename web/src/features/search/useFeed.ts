@@ -2,8 +2,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
-import { jobOrder, reconcileLive, type LiveBaseline } from "./liveFeed.ts";
-import type { LiveSnapshot } from "../../api/liveResults.ts";
+import { jobOrder, NO_MEMORY, reconcileLive } from "./liveFeed.ts";
+import { SHOWN_ROWS_LIMIT, type LiveSnapshot } from "../../api/liveResults.ts";
 import type { Job, ResultPage, Search, SearchScope } from "../../api/types.ts";
 interface Feed {
   key: string;
@@ -14,7 +14,8 @@ interface Feed {
   coverage: ResultPage["coverage"];
   bufferVersion: number;
   immediateIds: ReadonlySet<string>;
-  arrivalBatch: { sequence: number; count: number } | null;
+  // Rows added while the reader is here: new ones, and others that joined later.
+  arrivalBatch: { sequence: number; count: number; joined: number } | null;
   received: boolean;
   loading: boolean;
   error: string | null;
@@ -33,6 +34,7 @@ const emptyFeed = (key: string): Feed => ({
   loading: false,
   error: null,
 });
+const QUESTION_RETRY_MS = 5000;
 export function useFeed(
   client: ApiClient,
   search: Search | undefined,
@@ -47,7 +49,9 @@ export function useFeed(
     inFlight = useRef(false),
     initialized = useRef(false),
     controller = useRef<AbortController | null>(null);
-  const baseline = useRef<LiveBaseline | null>(null);
+  const memory = useRef(NO_MEMORY);
+  // The held rows the server is being asked about, without those a later snapshot delivered.
+  const question = useRef<{ ids: Set<string>; controller: AbortController } | null>(null);
   const before = useRef(beforeUpdate); before.current = beforeUpdate;
   const seenIds = useRef(new Set<string>()),
     seenCursors = useRef(new Set<string>());
@@ -56,18 +60,47 @@ export function useFeed(
   const feedRef = useRef(feed), publishedFeed = useRef(feed);
   // Canonical HTTP and SSE writes share one publication barrier. True arrivals
   // accumulate only until their rows commit, independently of later Viewed state.
-  const deferredCommit = useRef(false), pendingArrivals = useRef(new Set<string>()), arrivalSequence = useRef(0);
+  const deferredCommit = useRef(false), pendingArrivals = useRef(new Set<string>()), pendingJoined = useRef(new Set<string>()), arrivalSequence = useRef(0);
   const updateFeed = useCallback((change: (current: Feed) => Feed, render = true) => {
     let updated = change(feedRef.current);
     if (render && !deferredCommit.current) {
       const currentIds = new Set(updated.jobs.map(job => job.id));
-      const arrivals = [...pendingArrivals.current].filter(id => currentIds.has(id));
-      if (arrivals.length) updated = { ...updated, arrivalBatch: { sequence: ++arrivalSequence.current, count: arrivals.length } };
-      pendingArrivals.current.clear();
+      const committed = (pending: Set<string>) => [...pending].filter(id => currentIds.has(id)).length;
+      const count = committed(pendingArrivals.current), joined = committed(pendingJoined.current);
+      if (count || joined) updated = { ...updated, arrivalBatch: { sequence: ++arrivalSequence.current, count, joined } };
+      pendingArrivals.current.clear(); pendingJoined.current.clear();
       feedRef.current = updated;
       if (updated !== publishedFeed.current) { publishedFeed.current = updated; setFeed(updated); }
     } else feedRef.current = updated;
   }, []);
+  // The last page held rows the reader already has: larger pages pass them sooner.
+  const skipping = useRef(false);
+  // While the AI filter still had rows to check, rows it accepts are additions the reader did not page to.
+  const awaitsMore = (current: Feed) => current.received && current.continuation.state === "pending";
+  const ask = useCallback((ids: string[]) => {
+    question.current?.controller.abort(); question.current = null;
+    if (!search || !ids.length) return;
+    const asked = { ids: new Set(ids), controller: new AbortController() }; question.current = asked;
+    const run = async () => {
+      while (asked.ids.size) {
+        const part = [...asked.ids].slice(0, SHOWN_ROWS_LIMIT);
+        const matching = await client.getMatchingRows(search.id, search.revision, part, asked.controller.signal, scope);
+        if (question.current !== asked) return;
+        const gone = new Set(part.filter(id => asked.ids.has(id) && !matching.has(id)));
+        for (const id of part) asked.ids.delete(id);
+        if (!gone.size) continue;
+        for (const id of gone) seenIds.current.delete(id);
+        if (!deferredCommit.current) before.current();
+        updateFeed(current => current.key === key ? { ...current, jobs: current.jobs.filter(job => !gone.has(job.id)),
+          immediateIds: new Set([...current.immediateIds].filter(id => !gone.has(id))) } : current);
+      }
+    };
+    // A failed question removes nothing. It is repeated once, and the next connection asks again.
+    void run().catch(async () => {
+      await new Promise(resolve => window.setTimeout(resolve, QUESTION_RETRY_MS));
+      if (question.current === asked) await run();
+    }).catch(() => {}).finally(() => { if (question.current === asked) question.current = null; });
+  }, [client, key, scope, search?.id, search?.revision, updateFeed]);
   const load = useCallback(
     async (cursor: string | null, replace = false, metadataOnly = false) => {
       if (!search || !key || inFlight.current) return;
@@ -90,6 +123,7 @@ export function useFeed(
           cursor,
           request.signal,
           scope,
+          (cursor ? skipping.current : !replace && feedRef.current.jobs.length > 0) ? 50 : 12,
         );
         if (epoch !== generation.current || request.signal.aborted) return;
         if (page.searchId !== search.id || page.revision !== search.revision)
@@ -136,13 +170,16 @@ export function useFeed(
         )
           throw new Error("The service returned an unreadable response. Please retry.");
         if (next && next !== cursor) seenCursors.current.add(next);
+        skipping.current = !replace && page.items.some(job => seenIds.current.has(job.id));
+        for (const job of page.items) question.current?.ids.delete(job.id);
         const fresh = page.items.filter((job) => {
-          if (baseline.current?.complete && !baseline.current.accepted.has(job.id)) return false;
           if (!replace && seenIds.current.has(job.id)) return false;
           seenIds.current.add(job.id);
           return true;
         });
         if (replace) seenIds.current = new Set(fresh.map(job => job.id));
+        if (awaitsMore(feedRef.current)) for (const job of fresh) pendingJoined.current.add(job.id);
+        memory.current = { ...memory.current, seen: new Set([...memory.current.seen, ...fresh.map(job => job.id)]) };
         if (!deferredCommit.current) before.current();
         updateFeed((current) =>
           current.key === key
@@ -192,13 +229,15 @@ export function useFeed(
     interrupted.current = null;
     seenIds.current.clear();
     seenCursors.current.clear();
-    baseline.current = null;
-    deferredCommit.current = false; pendingArrivals.current.clear(); arrivalSequence.current = 0;
+    memory.current = NO_MEMORY;
+    question.current?.controller.abort(); question.current = null;
+    deferredCommit.current = false; pendingArrivals.current.clear(); pendingJoined.current.clear(); arrivalSequence.current = 0;
     updateFeed(() => emptyFeed(key));
     if (active && key) void load(null);
     return () => {
       generation.current++;
       controller.current?.abort();
+      question.current?.controller.abort(); question.current = null;
       inFlight.current = false;
     };
   }, [key, load, updateFeed]);
@@ -263,34 +302,34 @@ export function useFeed(
     receive: (event: LiveSnapshot, deferred = false) => {
       const current = feedRef.current;
       if (current.key !== key) return;
-      const reconciled = reconcileLive(current.jobs, event, baseline.current);
+      const unavailable = event.page.coverage?.stale === true || event.page.coverage?.state === 'import_unavailable';
+      const ended = current.continuation.state === 'exhausted', snapshot = event.page.continuation;
+      const reconciled = unavailable ? { jobs: [], arrivals: [], joined: [], memory: memory.current, ask: [], restart: false }
+        : reconcileLive(current.jobs, event, memory.current, ended);
       deferredCommit.current = deferred;
       if (!deferred) before.current();
       generation.current++; controller.current?.abort(); inFlight.current = false;
-      baseline.current = reconciled.baseline;
+      memory.current = reconciled.memory;
+      if (reconciled.ask) ask(reconciled.ask);
+      else for (const job of event.page.items) question.current?.ids.delete(job.id);
       seenIds.current = new Set(reconciled.jobs.map(job => job.id));
-      const unavailable = event.page.coverage?.stale === true || event.page.coverage?.state === 'import_unavailable';
       for (const id of reconciled.arrivals) pendingArrivals.current.add(id);
+      if (awaitsMore(current)) for (const id of reconciled.joined) pendingJoined.current.add(id);
       const currentIds = new Set(reconciled.jobs.map(job => job.id));
-      pendingArrivals.current = new Set([...pendingArrivals.current].filter(id => currentIds.has(id)));
       const immediateIds = new Set([...current.immediateIds, ...reconciled.arrivals].filter(id => currentIds.has(id)));
-      const snapshotContinuation = event.page.continuation;
-      // The stream carries a bounded prefix. Keep an exhausted client exhausted
-      // when the whole scan has settled and every retained result is loaded.
-      const allMatchesLoaded = !unavailable && snapshotContinuation.state === 'open' && event.reconciliation.complete &&
-        ['not_required', 'complete', 'insufficient_evidence'].includes(event.page.ai.status) &&
-        event.reconciliation.retainedItemIds.every(id => currentIds.has(id));
-      const continuation: Feed['continuation'] = allMatchesLoaded || snapshotContinuation.state === 'exhausted'
+      // The stream carries only the first results, so paging keeps its own place and end below them.
+      const continuation: Feed['continuation'] = snapshot.state === 'exhausted' || snapshot.state === 'open' && ended && !reconciled.restart
         ? { state: 'exhausted', cursor: null, retryAfterMs: null }
-        : { ...snapshotContinuation, cursor: current.continuation.cursor };
-      const updated = { ...current, received: true, loading: false, jobs: unavailable ? [] : reconciled.jobs, immediateIds,
+        : { ...snapshot, cursor: unavailable || reconciled.restart ? null : current.continuation.cursor };
+      const updated = { ...current, received: true, loading: false, jobs: reconciled.jobs, immediateIds,
         continuation, ai: event.page.ai, coverage: event.page.coverage,
         hiddenMatches: unavailable ? { status: 'unavailable' as const, count: null } : event.page.hiddenMatches, error: null };
       updateFeed(() => updated, !deferred);
     },
     flush: publishDeferred,
     invalidate: () => {
-      deferredCommit.current = false; pendingArrivals.current.clear();
+      deferredCommit.current = false; pendingArrivals.current.clear(); pendingJoined.current.clear();
+      question.current?.controller.abort(); question.current = null;
       generation.current++; controller.current?.abort(); inFlight.current = false;
       updateFeed(() => ({ ...emptyFeed(key), continuation: { state: 'paused', cursor: null, retryAfterMs: null } }));
     },
@@ -300,6 +339,8 @@ export function useFeed(
       generation.current++;
       controller.current?.abort();
       inFlight.current = false;
+      // Withdrawn rows leave with the replaced list, or with the answer about the held ones.
+      if (!replace) ask(feedRef.current.jobs.map(job => job.id));
       void load(null, replace);
     },
   };
