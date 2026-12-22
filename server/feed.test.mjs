@@ -172,7 +172,7 @@ test('public catalogue pages cover all identities in stable name and canonical I
   for (const key of ['accountId', 'followed', 'requester', 'scope', 'bodyText']) assert.equal(serialized.includes(key), false);
 });
 
-test('catalogue cursors reject tampering, private feed scope, filter changes and every generation change', t => {
+test('catalogue cursors reject tampering, private feed scope, filter changes and age', t => {
   const { s, feed, add, advance } = setup(t);
   add([['a', 3], ['b', 4]]);
   listRequestedCompany({db:s.db,feed}, { name: 'Zed', domain: 'zed.example', websiteUrl: 'https://zed.example/', evidenceUrls: [] });
@@ -182,10 +182,8 @@ test('catalogue cursors reject tampering, private feed scope, filter changes and
   assert.throws(() => feed.list({ cursor }), { code: 'invalid_cursor' });
   assert.throws(() => feed.companies({ q: 'Zed', cursor }), { code: 'stale_cursor', status: 409 });
   listRequestedCompany({db:s.db,feed}, { name: 'Alpha', domain: 'alpha.example', websiteUrl: 'https://alpha.example/', evidenceUrls: [] });
-  assert.throws(() => feed.companies({ cursor }), { code: 'stale_cursor' });
-  const next = feed.companies({ limit: 1 }).nextCursor;
   add([['a', 3], ['b', 4]]);
-  assert.throws(() => feed.companies({ cursor: next }), { code: 'stale_cursor' });
+  assert.deepEqual(feed.companies({ cursor }).items.map((company) => company.name), ['Zed']);
   const expires = feed.companies({ limit: 1 }).nextCursor;
   advance(10 * 60_000);
   assert.throws(() => feed.companies({ cursor: expires }), { code: 'stale_cursor' });

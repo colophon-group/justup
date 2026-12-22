@@ -81,6 +81,32 @@ test('catalogue and company search: a requested company is in neither, for other
   assert.deepEqual(await f.get('/companies?limit=1'),before);
 });
 
+test('catalogue order, cursors and search are those of a catalogue without the request, for every reader',async t=>{
+  const [f,plain]=[await fixture(t),await fixture(t)],others=[['aster','Aster'],['zebra','Zebra']].map(([id,name])=>({id:`${id}-job`,companyId:id,companyName:name}));
+  const own=[await f.request('alice'),await f.request('alice',candidate('Aster',{domain:'aster.example.org',websiteUrl:'https://aster.example.org/',evidenceUrls:['https://aster.example.org/']}))].map(({companyId})=>companyId);
+  for(const each of [f,plain]){each.advance(60_000);each.sweep(others);}
+  const stored=({db})=>db.prepare('SELECT * FROM justup_catalogue ORDER BY position').all();
+  assert.deepEqual(stored(f).map(row=>[row.position,row.id]),[[1,'aster'],[2,'listed'],[3,'zebra']]);assert.deepEqual(stored(f),stored(plain));
+  for(const viewer of [null,'bob','alice']) {
+    for(const q of ['quillmoss','quillmoss.example.org','aster.example.org'])assert.deepEqual((await f.get(`/companies?q=${q}`,viewer)).body.items,[],q);
+    let cursor='';
+    for(const expected of ['aster','listed','zebra']) {
+      const page=await f.get(`/companies?limit=1${cursor}`,viewer);
+      assert.deepEqual(page,await plain.get(`/companies?limit=1${cursor}`,viewer));assert.deepEqual(page.body.items.map(item=>item.id),[expected]);
+      cursor=`&cursor=${page.body.nextCursor}`;
+    }
+  }
+  // The requester's own list has them in the same order and finds them by address.
+  const first=(await f.get('/account/companies?view=requested&limit=1','alice')).body,second=(await f.get(`/account/companies?view=requested&limit=1&cursor=${first.nextCursor}`,'alice')).body;
+  assert.deepEqual([...first.items,...second.items].map(item=>item.id),[own[1],own[0]]);assert.equal(second.nextCursor,null);
+  assert.deepEqual((await f.get('/account/companies?view=requested&q=aster.example.org','alice')).body.items.map(item=>item.id),[own[1]]);
+  assert.equal((await f.get(`/account/companies?view=requested&limit=1&cursor=${first.nextCursor}`,'bob')).status,400);
+  assert.equal((await f.get(`/companies?limit=1&cursor=${first.nextCursor}`)).status,400);
+  // From publication on a page that was already open reaches it.
+  const open=(await f.get('/companies?limit=2')).body;f.recordMonitoring(own[0]);
+  assert.deepEqual((await f.get(`/companies?cursor=${open.nextCursor}`)).body.items.map(item=>item.name),['Quillmoss','Zebra']);
+});
+
 test('company address, positions and report: everyone else gets the answer for a company that does not exist',async t=>{
   const f=await fixture(t),{companyId}=await f.request('alice');
   for(const viewer of [null,'bob'])for(const suffix of ['','/positions','/report']) {

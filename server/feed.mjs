@@ -2,7 +2,8 @@
 // Pages, companies and single postings are read by index; every read applies the
 // source window, the reader's access and the freshness gate, then publicJob.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { DAY_MS, SOURCE_WINDOW_MS, problem } from './store.mjs';
+import { DAY_MS, SOURCE_WINDOW_MS, problem, transaction } from './store.mjs';
+import { accountCataloguePage, cataloguePage } from './catalogue.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
 import {initializeRequestedCompanies,createRequestedCompanies} from './requested-companies.mjs';
@@ -141,36 +142,21 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       state: more ? 'open' : 'exhausted', retryAfterMs: null,
     }, ai: { status: 'not_required' }, coverage: currentCoverage };
   }
-  function companyDto(source,readSetup=setup.publicSnapshot) {
+  function companyDto(source) {
     const id=canonicalId(source.id),known=requests.published(id);
     return { id, name:known?.name??source.name, slug: source.slug, logoUrl: null,
-      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot' }, setup:readSetup(id), history: null,
+      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot' }, setup:setup.publicSnapshot(id), history: null,
       evidence: [{ source: 'jobseek_public', url: typeof source.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.slug)
         ? `https://jseek.co/en/company/${source.slug}` : 'https://jseek.co/' }] };
-  }
-  // privateCompanies: unpublished companies of the one account that reads this page.
-  function catalogue(privateCompanies=[]) {
-    const found = new Map(),readSetup=setup.publicReader();
-    for (const source of db.prepare('SELECT * FROM justup_companies ORDER BY newest_posting_at DESC, id').all()) {
-      const id=canonicalId(source.id);
-      if (!found.has(id)) found.set(id,companyDto(source,readSetup));
-    }
-    for(const company of requests.allPublished())if(!found.has(company.id))found.set(company.id,{...company,setup:readSetup(company.id)});
-    for(const company of privateCompanies)if(!found.has(company.id))found.set(company.id,company);
-    return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, 'en') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
   function companyPage({ q = '', cursor = null, limit = 20, privateScope = null } = {}) {
     if (typeof q !== 'string' || q.length > 100 || /[\u0000-\u001f\u007f]/u.test(q)) throw problem('invalid_query');
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
-    const needle = q.trim().toLocaleLowerCase('en'), at = now();
-    const all = catalogue(privateScope?.companyIds.map(id => requests.privateTo(privateScope.ownerId, canonicalId(id))).filter(Boolean));
-    // Accepted public identities can change between imports. Bind the cursor to
-    // both the import and the allowlisted catalogue, never to account state.
-    const generation = createHash('sha256').update(JSON.stringify([latest()?.generation ?? null, all])).digest('hex');
+    const text = q.trim().toLocaleLowerCase('en'), at = now();
     const scope = privateScope ? 'account_companies' : 'public_companies';
     const owner = privateScope ? sign(`account_companies:${privateScope.ownerId}`) : null;
-    const membership = privateScope ? new Set(privateScope.companyIds.map(canonicalId)) : null;
-    const membershipGeneration = membership ? createHash('sha256').update(JSON.stringify([...membership].sort())).digest('hex') : null;
+    // The cursor holds the last company served, so a page continues after its
+    // place in the order whatever changed in the catalogue since.
     let position = null;
     if (cursor != null) {
       if (typeof cursor !== 'string' || cursor.length > 2048) throw problem('invalid_cursor');
@@ -179,19 +165,21 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       const actual = Buffer.from(signature), expected = Buffer.from(sign(data));
       if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) throw problem('invalid_cursor');
       try { position = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')); } catch { throw problem('invalid_cursor'); }
-      if (position?.v !== 1 || position.scope !== scope || typeof position.id !== 'string'
+      if (position?.v !== 2 || position.scope !== scope || typeof position.id !== 'string' || typeof position.name !== 'string'
           || typeof position.q !== 'string' || !Number.isSafeInteger(position.createdAt)) throw problem('invalid_cursor');
       if (privateScope && (position.owner !== owner || position.view !== privateScope.view)) throw problem('invalid_cursor');
-      if (position.generation !== generation || position.q !== needle || position.membershipGeneration !== (membershipGeneration ?? undefined)
-          || at - position.createdAt >= cursorTtlMs || position.createdAt > at) throw problem('stale_cursor', 409);
+      if (position.q !== text || at - position.createdAt >= cursorTtlMs || position.createdAt > at) throw problem('stale_cursor', 409);
     }
-    const matching = all.filter(company => (!membership || membership.has(company.id)) && company.name.toLocaleLowerCase('en').includes(needle));
-    const start = position ? matching.findIndex(company => company.id === position.id) + 1 : 0;
-    if (position && !start) throw problem('invalid_cursor');
-    const items = matching.slice(start, start + limit), more = matching.length > start + limit;
-    return { items, coverage: coverageAt(at), nextCursor: more ? encode({ v: 1, scope,
-      ...(privateScope ? {owner,view:privateScope.view,membershipGeneration} : {}),
-      generation, q: needle, createdAt: position?.createdAt ?? at, id: items.at(-1).id }) : null };
+    const criteria = { text, last: position, limit: limit + 1 }, ownerId = privateScope?.ownerId ?? null;
+    let rows;
+    if (privateScope) {
+      const ids = [...new Set(privateScope.companyIds.map(canonicalId))];
+      rows = accountCataloguePage(db, { ...criteria, ids, own: ids.map(id => requests.privateTo(ownerId, id)).filter(Boolean) });
+    } else rows = transaction(db, () => cataloguePage(db, criteria), 'DEFERRED');
+    const page = rows.slice(0, limit), last = page.at(-1);
+    return { items: page.map(({ id }) => company(id, { ownerId })), coverage: coverageAt(at), nextCursor: rows.length > limit ? encode({ v: 2, scope,
+      ...(privateScope ? {owner,view:privateScope.view} : {}),
+      q: text, createdAt: position?.createdAt ?? at, name: last.name, id: last.id }) : null };
   }
   const companies = ({q='',cursor=null,limit=20}={}) => companyPage({q,cursor,limit});
   function accountCompanies({ownerId,view,companyIds,...options}) {

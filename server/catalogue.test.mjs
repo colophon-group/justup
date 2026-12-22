@@ -1,0 +1,104 @@
+// The company catalogue over real SQLite: its order, its search, and pages that
+// continue while sweeps change it. Who sees a requested company is covered in
+// requested-companies.test.mjs.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { openStore, DAY_MS } from './store.mjs';
+import { createFeed } from './feed.mjs';
+import { updateCatalogue } from './catalogue.mjs';
+import { listRequestedCompany } from './company-test-fixtures.mjs';
+import { openWindowStore, postingAccess, recordReads, WINDOW_AT } from './fixtures/window-store.mjs';
+
+const AT = Date.parse('2026-11-01T12:00:00Z'), MINUTE = 60_000;
+const ids = (page) => page.items.map((company) => company.id);
+function fixture(t) {
+  const store = openStore(); t.after(() => store.close());
+  let clock = AT;
+  const feed = createFeed({ db: store.db, now: () => clock, cursorSecret: 'x'.repeat(32) });
+  // One sweep, a minute after the last, with one posting of each company [id, name, official host].
+  function sweep(companies) {
+    clock += MINUTE;
+    const at = new Date(clock).toISOString();
+    store.importSnapshot({ schemaVersion: 1, snapshotAt: at, verifiedAt: at, observations: [],
+      companyIdentities: companies.filter(([, , host]) => host).map(([companyId, , officialDomain]) => ({ companyId, officialDomain })),
+      jobs: companies.map(([companyId, companyName]) => ({ id: `job-${companyId}`, companyId, companyName, companySlug: null, title: 'Engineer',
+        sourceUrl: `https://jobs.example.org/${companyId}`, active: true, reserved: false, hasContent: true, firstObserved: new Date(AT - 3 * DAY_MS).toISOString(), lastObserved: at,
+        locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText: null,
+        evidence: { source: 'jobseek_public', metadataFetchedAt: at, bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false } })) });
+  }
+  function walk(options = {}) {
+    const found = []; let cursor = null;
+    do { const page = feed.companies({ ...options, cursor }); found.push(...ids(page)); cursor = page.nextCursor; } while (cursor);
+    return found;
+  }
+  return { db: store.db, feed, sweep, walk, advance: (ms) => { clock += ms; } };
+}
+
+test('pages hold every matching company once, in name order and by ID for equal names', (t) => {
+  const f = fixture(t), names = ['Zürich Labs', 'zebra', 'Ångström', 'apple', 'Apple', 'Élan', 'elan', 'Same', 'Same', 'Same', '3M', '北京', 'O’Neil', 'ONeil', 'İstanbul Works'];
+  const companies = Array.from({ length: 60 }, (_, index) => [`c${String(59 - index).padStart(2, '0')}`, `${names[index % names.length]}${index % 4 ? '' : ` ${index}`}`]);
+  f.sweep(companies);
+  for (const q of ['', 'SAME', 'e', ' apple ', 'zü', 'nothing here']) {
+    const expected = companies.filter(([, name]) => name.toLocaleLowerCase('en').includes(q.trim().toLocaleLowerCase('en')))
+      .sort(([a, x], [b, y]) => x.localeCompare(y, 'en') || (a < b ? -1 : 1)).map(([id]) => id);
+    for (const limit of [1, 7, 50]) assert.deepEqual(f.walk({ q, limit }), expected, `${q} by ${limit}`);
+  }
+});
+
+test('a cursor continues at its place after sweeps that add, rename and drop companies', (t) => {
+  const f = fixture(t), base = [['a', 'Alder'], ['b', 'Birch'], ['d', 'Damson'], ['e', 'Elm']];
+  f.sweep(base);
+  const first = f.feed.companies({ limit: 2 });
+  assert.deepEqual(ids(first), ['a', 'b']);
+  f.sweep([...base, ['before', 'Aspen'], ['after', 'Cedar']]);
+  assert.deepEqual(ids(f.feed.companies({ limit: 2, cursor: first.nextCursor })), ['after', 'd']);
+  // The last company served moves to the end: the rows it stood before are still served.
+  f.sweep([['b', 'Zelkova'], ['d', 'Damson']]);
+  const next = f.feed.companies({ limit: 2, cursor: first.nextCursor });
+  assert.deepEqual(ids(next), ['after', 'd']);
+  assert.deepEqual(ids(f.feed.companies({ limit: 2, cursor: next.nextCursor })), ['e', 'b']);
+});
+
+test('a company with several sources has one row, named as on its page', (t) => {
+  const f = fixture(t), sources = [['a', 'Alder', 'alder.example.org'], ['b', 'Birch', 'birch.example.org']];
+  f.sweep(sources);
+  assert.deepEqual(f.walk(), ['a', 'b']);
+  f.db.exec("UPDATE justup_company_aliases SET company_id='a' WHERE source_company_id='b'");
+  f.sweep(sources);
+  assert.deepEqual(f.walk(), ['a']);
+  for (const host of ['alder.example.org', 'birch.example.org']) assert.deepEqual(f.walk({ q: host }), ['a']);
+  const [row] = f.feed.companies().items;
+  assert.deepEqual(row, f.feed.company('a')); assert.deepEqual(f.walk({ q: row.name }), ['a']);
+});
+
+test('a web address finds the company with that official host, and a plain word only names', (t) => {
+  const f = fixture(t);
+  f.sweep([['acme', 'Acme', 'www.acme-group.example.org'], ['other', 'Other', 'notacme-group.example.org'], ['dotted', 'Example.org Partners'], ['umlaut', 'Muller', 'xn--mller-kva.example.org']]);
+  const listed = listRequestedCompany(f, { name: 'Quillmoss', domain: 'quillmoss.example.net', websiteUrl: 'https://quillmoss.example.net/', evidenceUrls: [] });
+  for (const q of ['acme-group.example.org', 'www.acme-group.example.org', 'https://www.Acme-Group.example.org/careers?x=1', 'acme-group.example', 'acme-group.']) assert.deepEqual(f.walk({ q }), ['acme'], q);
+  assert.deepEqual(f.walk({ q: 'müller.example.org' }), ['umlaut']);
+  assert.deepEqual(f.walk({ q: 'quillmoss.example.net' }), [listed]);
+  assert.deepEqual(new Set(f.walk({ q: 'example.org' })), new Set(['acme', 'other', 'dotted', 'umlaut']));
+  for (const q of ['group', 'net', 'https://', 'www.']) assert.deepEqual(f.walk({ q }), [], q);
+});
+
+test('a sweep that changes no company leaves the catalogue unwritten', (t) => {
+  const f = fixture(t), written = () => f.db.prepare('SELECT total_changes() AS n').get().n;
+  f.sweep([['a', 'Alder'], ['b', 'Birch']]);
+  const before = written(); updateCatalogue(f.db); assert.equal(written(), before);
+  f.db.exec("UPDATE justup_companies SET name='Aspen' WHERE id='b'"); updateCatalogue(f.db);
+  assert.ok(written() > before + 1); assert.deepEqual(f.walk({ q: 'aspen' }), ['b']);
+});
+
+test('a page reads its own rows, however many companies there are', (t) => {
+  const store = openWindowStore(); t.after(() => store.close());
+  const recorded = recordReads(store.db), feed = createFeed({ db: recorded.db, now: () => WINDOW_AT + MINUTE, cursorSecret: 'x'.repeat(32) });
+  const { nextCursor } = feed.companies({ limit: 5 });
+  recorded.reads();
+  assert.equal(feed.companies({ limit: 5, cursor: nextCursor }).items.length, 5);
+  for (const { sql, rows } of recorded.reads()) {
+    assert.ok(rows <= 6, `${rows} rows: ${sql}`);
+    assert.deepEqual(postingAccess(store.db, sql), [], sql);
+    for (const { detail } of store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all()) assert.doesNotMatch(detail, /^SCAN justup_(?:companies|catalogue|company_aliases)/u, sql);
+  }
+});

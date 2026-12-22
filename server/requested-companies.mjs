@@ -2,6 +2,7 @@
 // then on it is in the catalogue. Requesters share an entry without knowing it: until publication each account
 // has its own random handles for the company, and no answer contains the entry's ID or another account's wording.
 import {randomUUID} from 'node:crypto';
+import {updateCatalogue} from './catalogue.mjs';
 
 const fold=value=>value.normalize('NFKC').trim().toLocaleLowerCase('en');
 const hostOf=value=>value.toLowerCase().replace(/^www\./u,'');
@@ -29,6 +30,7 @@ export function initializeRequestedCompanies(db) {
 /** Puts a requested company into the catalogue for everyone; without effect for any other company. */
 export function publishRequestedCompany(db,id,at) {
   db.prepare('UPDATE justup_requested_companies SET published_at=? WHERE id=? AND published_at IS NULL').run(at,id);
+  updateCatalogue(db);
 }
 
 export function createRequestedCompanies({db}) {
