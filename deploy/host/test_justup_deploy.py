@@ -1266,6 +1266,13 @@ class DeployTest(unittest.TestCase):
         number = self.volume / "accepted-drop.env"
         self.assertEqual((number.read_text(), number.stat().st_mode & 0o777), ("JUSTUP_ACCEPTED_DROP=305\n", 0o600))
         self.assertEqual(self.commands[-1], ("systemctl", "start", "--no-block", tool.ACCEPT_DROP))
+        # A run in progress has written lines, and the loss over a day can be the larger one.
+        self.ingest_log = line({"stored": 1000, "expected": 1400, "received": 980, "distinct": 980, "malformed": 0, "missing": 30, "redated": 5})
+        self.ingest_log += '{"event":"ingest","status":"reading","page":100,"pages":1500}\n'
+        self.assertEqual(self.ask("accept-drop 1000 980")["accepted"], 425)
+        self.assertEqual(number.read_text(), "JUSTUP_ACCEPTED_DROP=425\n")
+        self.ingest_log = line(refused)
+        self.ask("accept-drop 1000 700")
         self.assertTrue({f"--unit={tool.INGEST[1]}", f"--unit={tool.ACCEPT_DROP}"} <= set(self.commands[-2]))
         self.ingest_log += '{"event":"ingest","status":"succeeded","found":990}\n'
         with self.assertRaisesRegex(tool.Refused, "was not refused"):

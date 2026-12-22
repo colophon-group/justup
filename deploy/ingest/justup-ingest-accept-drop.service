@@ -22,7 +22,8 @@ EnvironmentFile=/srv/justup_preview/current/config/ingest.env
 # How many postings the operator accepted. justup-deploy writes it as root, and it comes last, so no configuration overrides it.
 EnvironmentFile=/srv/justup_preview/accepted-drop.env
 # Never beside a backup: justup-backup.service has the reason. A backup should end within 40 minutes, so a longer wait fails.
-ExecStart=/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=2700 /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop ${JUSTUP_ACCEPTED_DROP}
+# A small space for new objects makes Node collect them early, which keeps a full sweep far below the limit.
+ExecStart=/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=2700 /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node --max-semi-space-size=4 server/ingest.mjs --accept-drop ${JUSTUP_ACCEPTED_DROP}
 # Also after a run that failed: a start by hand must not use the number again.
 ExecStopPost=+/usr/bin/rm -f /srv/justup_preview/accepted-drop.env
 # 45 minutes to wait and 60 to run. The run ends itself at JUSTUP_INGEST_DEADLINE_MS, counted from the end of the wait.

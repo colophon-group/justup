@@ -455,6 +455,7 @@ test('one lost request is not a problem', async () => {
 test('a log line keeps codes and counts only', () => {
   assert.equal(safeLogLine('plain text\n{"message":"reader@example.org"}\n'), null);
   assert.equal(safeLogLine(''), null);
+  assert.equal(safeLogLine('{"event":"ingest","status":"failed","error":"timeout"}\n{"event":"ingest","status":"reading","page":100}'), '{"event":"ingest","status":"failed","error":"timeout"}');
   assert.equal(safeLogLine('{"error":"timeout","found":"reader@example.org","refused":{"stored":1,"token":"secret"}}'), '{"error":"timeout","refused":{"stored":1}}');
 });
 

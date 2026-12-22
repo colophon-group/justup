@@ -318,10 +318,11 @@ export function safeLogLine(output) {
   const code = value => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/u.test(value), count = value => Number.isSafeInteger(value);
   for (const line of output.trimEnd().split('\n').reverse()) {
     let value; try { value = JSON.parse(line); } catch { continue; }
-    if (value === null || typeof value !== 'object') continue;
+    // A sweep also writes lines while it goes on; how it ended says more.
+    if (value === null || typeof value !== 'object' || value.event === 'ingest' && !['succeeded', 'failed'].includes(value.status)) continue;
     const safe = {};
     for (const key of ['event', 'status', 'error', 'code']) if (code(value[key])) safe[key] = value[key];
-    if (value.refused && typeof value.refused === 'object') safe.refused = Object.fromEntries(['stored', 'received', 'malformed', 'missing', 'redated'].filter(key => count(value.refused[key])).map(key => [key, value.refused[key]]));
+    if (value.refused && typeof value.refused === 'object') safe.refused = Object.fromEntries(['stored', 'expected', 'received', 'distinct', 'malformed', 'missing', 'redated'].filter(key => count(value.refused[key])).map(key => [key, value.refused[key]]));
     for (const key of ['found', 'durationMs']) if (count(value[key])) safe[key] = value[key];
     if (Object.keys(safe).length) return JSON.stringify(safe);
   }

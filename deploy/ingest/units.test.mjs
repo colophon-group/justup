@@ -23,7 +23,7 @@ test('the timer starts the one-shot service that runs the ingest module', () => 
   assert.deepEqual(service.get('Type'), ['oneshot']);
   const [command] = service.get('ExecStart'), [directory] = service.get('WorkingDirectory');
   assert.equal(directory, '/srv/justup_preview/current/app');
-  assert.match(command, / server\/ingest\.mjs$/u);
+  assert.match(command, / --max-semi-space-size=4 server\/ingest\.mjs$/u); assert.deepEqual(service.get('MemoryMax'), ['512M']);
   assert.ok(existsSync(new URL('../../server/ingest.mjs', import.meta.url)));
   assert.ok(service.get('Environment').includes('JUSTUP_SHARED_STATE=true'));
 });

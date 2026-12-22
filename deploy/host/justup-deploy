@@ -1157,7 +1157,8 @@ class Host:
                 value = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(value, dict) and value.get("event") == "ingest":
+            # A run also writes lines while it goes on. Only the last one says how it ended.
+            if isinstance(value, dict) and value.get("event") == "ingest" and value.get("status") in ("succeeded", "failed"):
                 last = value
         if last.get("error") != "sweep_incomplete":
             raise Refused("The last ingest was not refused for withdrawing too many listings")
@@ -1165,15 +1166,21 @@ class Host:
         if (refused.get("stored"), refused.get("received")) != (stored, received):
             raise Refused(f"The last ingest was refused with {refused.get('stored')} stored and {refused.get('received')} received listings; read its log line again")
         parts = [refused.get("missing"), refused.get("redated")]
-        if any(type(part) is not int or part < 0 for part in parts) or not sum(parts):
+        valid = all(type(part) is int and part >= 0 for part in parts)
+        drop = sum(parts) if valid else 0
+        # The run also compares with what the last day leads to expect. The number has to cover both losses.
+        expected, distinct = refused.get("expected"), refused.get("distinct")
+        if valid and type(expected) is int and type(distinct) is int:
+            drop = max(drop, expected - distinct + parts[1])
+        if not drop:
             raise Refused("The last ingest was not refused for listings that are missing from the source, so there is no drop to accept")
         if refused["redated"] > refused["missing"]:
             raise Refused(f"Of the listings that would go, {refused['redated']} only have another first observation and {refused['missing']} are missing; "
                           "accepting that hides them for up to 16 days, so nothing was done")
         # The unit reads the number from here. The request only repeats what the operator has read.
-        self.write(self.path(DROP_NUMBER), f"JUSTUP_ACCEPTED_DROP={sum(parts)}\n".encode(), 0o600)
+        self.write(self.path(DROP_NUMBER), f"JUSTUP_ACCEPTED_DROP={drop}\n".encode(), 0o600)
         self.systemctl("start", ACCEPT_DROP, wait=False)
-        return {"started": ACCEPT_DROP, "accepted": sum(parts), "found": last.get("found"), "refused": refused}
+        return {"started": ACCEPT_DROP, "accepted": drop, "found": last.get("found"), "refused": refused}
 
     def clear_halt(self, provider: str, reason: str) -> dict:
         self.open_release()
