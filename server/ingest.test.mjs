@@ -776,8 +776,8 @@ test('the command exits non-zero and records the failure when the source cannot 
   // A closed loopback port: the connection is refused locally, nothing leaves the machine.
   const env = { PATH: process.env.PATH, JUSTUP_DB_PATH: dbPath, JUSTUP_INGEST_KEY_URL: 'https://127.0.0.1:9/key',
     JUSTUP_INGEST_SEARCH_ORIGIN: 'https://127.0.0.1:9' };
-  // The arguments of the installed unit, with those an operator adds.
-  const [, unit] = /^ExecStart=\S+ (.+)$/mu.exec(readFileSync(new URL('../deploy/ingest/justup-ingest.service', import.meta.url), 'utf8'));
+  // The arguments that the installed unit gives node, with those an operator adds.
+  const [, unit] = /^ExecStart=.*\/runtime\/bin\/node (.+)$/mu.exec(readFileSync(new URL('../deploy/ingest/justup-ingest.service', import.meta.url), 'utf8'));
   const start = (...args) => spawnSync(process.execPath, [...unit.split(' '), ...args], { env, cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', timeout: 30_000 });
   for (const args of [['--accept'], ['--accept-drop'], ['--accept-drop', ''], ['--accept-drop', '0'], ['--accept-drop', '-1'], ['--accept-drop', '1e3'], ['--accept-drop', '1234567890'], ['--accept-drop', '5', '6']]) {
     assert.match(start(...args).stderr, /Usage: node server\/ingest\.mjs \[--accept-drop <postings>\]/, args.join(' '));
