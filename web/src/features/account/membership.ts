@@ -64,7 +64,7 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
       return {
         heading: 'Keep your edition coming.',
         box: { kind: 'status', eyebrow: state.legacy ? 'Welcome month' : 'Free week active', line: accessText(state, locale).body },
-        plans: true, action: billing ? 'checkout' : null, hint: freeHint,
+        plans: !state.paymentDue, action: !billing ? null : state.paymentDue ? 'manage' : 'checkout', hint: state.paymentDue ? null : freeHint,
       };
     default:
       return {

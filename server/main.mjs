@@ -15,6 +15,7 @@ import { validateTrustedIngressConfig } from './ingress.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
 import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
+import { assertRestoredBillingSettled } from './restored-billing.mjs';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createEmailVerificationApi } from './email-verification.mjs';
 import { expireRestoredVisitors } from './visitor.mjs';
@@ -34,7 +35,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
   services.push(createEmailVerificationApi({db:store.db,tasks,config,now,getAuth:()=>auth,
     availability:()=>config.readiness?.().capabilities?.emailVerification===true,processingAvailability:visitorAvailability}));
-  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,getAuth:()=>auth,
+  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
   services.push(billing);
   if (services.some((s) => !s || typeof s.then === 'function')) throw new TypeError('Service factories must synchronously return services.');
@@ -59,6 +60,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   if (path !== ':memory:' && !config.sharedState) mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
   const store = openStore(path, { sharedState: config.sharedState === true });
   try {
+    assertRestoredBillingSettled(store.db);
     const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now, report });
     let maintenanceReady=false;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
@@ -74,9 +76,9 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
       finally { for(const service of services)try{service.refreshAvailability?.();}catch{maintenanceReady=false;} }
       // An unusable journal is reported and shown by /health; it stops only deletions while the API runs.
       journal.maintain();
-      for (const service of services) for (const id of service.terminatedAccounts?.() ?? []) {
-        try { auth.finishDeletion(id); } catch { /* It stays confirmed; the next maintenance tries again. */ }
-      }
+      for (const service of services) try {
+        for (const id of service.terminatedAccounts?.() ?? []) try { auth.finishDeletion(id); } catch { /* It stays confirmed; see below. */ }
+      } catch { /* The next maintenance tries again. */ }
     }
     maintainAuth();
     const maintenanceTimer = setInterval(maintainAuth, 60_000); maintenanceTimer.unref();

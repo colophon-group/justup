@@ -78,8 +78,9 @@ searches, drafts and viewed postings into the account.
   the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
   plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
-  of the paid period. When a renewal payment failed and the paid period is over (`past_due`), it says so and
-  offers "Manage plan ↗", where the card is updated. An account that is not yet verified (`limited`) or whose payment or deletion is being
+  of the paid period. When a payment failed and no paid period runs (`past_due`, or `paymentDue` in a free
+  period), it says so and offers "Manage plan ↗", which then opens the unpaid invoice's own Stripe page, where
+  the reader pays with another card. An account that is not yet verified (`limited`) or whose payment or deletion is being
   settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
   back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
   when the server records the payment. While billing is off there is no button and no message

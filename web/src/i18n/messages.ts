@@ -447,7 +447,7 @@ export const messages = {
   ],
   "Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.": [
     "Dein Konto wird gelöscht. Das wird von selbst abgeschlossen, sobald feststeht, dass dir nichts mehr berechnet wird.",
-    "Votre compte est en cours de suppression. Elle se termine d’elle-même dès qu’il est certain que vous ne serez plus débité.",
+    "Votre compte est en cours de suppression. La suppression se termine d’elle-même dès qu’il est certain que vous ne serez plus débité.",
     "Il tuo account è in fase di eliminazione. L’operazione si conclude da sola non appena è certo che non ti verrà addebitato altro.",
     "Tu cuenta se está eliminando. El proceso termina solo en cuanto sea seguro que no se te volverá a cobrar."
   ],
@@ -456,6 +456,12 @@ export const messages = {
     "Votre dernier paiement a échoué. Mettez à jour votre moyen de paiement pour retrouver l’accès complet.",
     "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per riavere l’accesso completo.",
     "Tu último pago ha fallado. Actualiza tu método de pago para recuperar el acceso completo."
+  ],
+  "Your last payment failed. Update your payment method to keep full access after your free period.": [
+    "Deine letzte Zahlung ist fehlgeschlagen. Aktualisiere deine Zahlungsmethode, um auch nach deinem kostenlosen Zeitraum vollen Zugang zu haben.",
+    "Votre dernier paiement a échoué. Mettez à jour votre moyen de paiement pour garder l’accès complet après votre période gratuite.",
+    "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per mantenere l’accesso completo dopo il periodo gratuito.",
+    "Tu último pago ha fallado. Actualiza tu método de pago para mantener el acceso completo después de tu periodo gratuito."
   ],
   "Your subscription could not be stopped yet. Your account has not been deleted.": [
     "Dein Abo konnte noch nicht beendet werden. Dein Konto wurde nicht gelöscht.",
