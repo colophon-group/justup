@@ -126,8 +126,8 @@ to the operator and not retried. An account stays in `justup_billing_restored`
 until its check succeeds or nothing of it is paused any more. An account that is closing or has no customer is not
 checked. Customers and
 subscriptions created after the backup are missing from the restored database.
-`restored-billing.mjs` compares it with Stripe before the API opens: it links those
-whose `metadata.justup_reference` belongs to exactly one account and adds them to
+`restored-billing.mjs` compares it with Stripe before the API opens. It expires
+every open checkout, so that none is paid afterwards, then links those whose `metadata.justup_reference` belongs to exactly one account and adds them to
 the same list, and prints the others for the
 [operator](../server/README.md#operate-backups).
 

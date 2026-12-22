@@ -103,12 +103,17 @@ Restore in this order:
 6. Start the API, the queue runner and the ingest timer.
 7. Look up each account named in a `restored_subscription_unresolved` line in Stripe. `justup_billing_restored` lists every account whose check has not succeeded, with the last failure. Its paid access stays paused until a check succeeds.
 
-The comparison only reads from Stripe; it never charges, cancels or refunds. It links a customer, and its one live subscription, to the account that holds the same `justup_reference`, and the check that the API queues after its start then settles paid access. It prints `{restoredBilling:"checked",customersLinked,subscriptionsLinked,unmatchedSubscriptions:[{subscription,customer}],unmatchedCustomers}` with Stripe IDs only:
+The comparison changes one thing at Stripe: it expires every open checkout, so that nobody can pay for a checkout this database does not know. It never charges, cancels or refunds. It then links a customer, and its one live subscription, to the account that holds the same `justup_reference`, and the check that the API queues after its start settles paid access. It prints `{restoredBilling:"checked",customersLinked,subscriptionsLinked,unmatchedSubscriptions:[{subscription,customer}],unmatchedCustomers}` with Stripe IDs only:
 
-- `unmatchedSubscriptions` charge people who get no access for them. The reference is created with the account's first checkout, so a person whose first checkout came after the backup is always listed here. So is a person with two live subscriptions, or two paying customers. In Stripe, cancel the subscription, refund what was paid since the backup and tell the person to subscribe again. For two subscriptions of one customer, cancel one and run the command again.
-- `unmatchedCustomers` have no live subscription and are not charged. Most belong to deleted accounts. A checkout opened just before the restore can still be paid for about 30 minutes; the API then writes `stripe_customer_unknown` with the customer ID to stderr. Handle that person like the ones above.
+- Two or more `unmatchedSubscriptions` of the same `customer` come first in the list. Keep one, cancel and refund the others in Stripe, and run the command again: it links the one that is left if the account is known.
+- Every other entry of `unmatchedSubscriptions` charges a person who gets no access for it. The reference is created with the account's first checkout, so a person whose first checkout came after the backup is always listed here. In Stripe, cancel the subscription, refund what was paid since the backup and tell the person to subscribe again.
+- `unmatchedCustomers` have no live subscription and were not charged at the time of the comparison. Most belong to deleted accounts. Should one be charged later, the API writes `stripe_customer_unknown` with the customer ID to stderr; handle that person like the ones above.
 
-When Stripe cannot be read, the command changes nothing and can run again. It can also run again later, for example after correcting something in Stripe; subscriptions and checkouts that the API has handled since stay as they are. Where Stripe was never used, or to open the API without the comparison, record that with `node server/restored-billing.mjs --skip` as the API user, with `JUSTUP_DB_PATH` set. `justup_billing_restore` holds the outcome and its time.
+Delete the saved output when everything in it is handled.
+
+When Stripe cannot be read or a checkout cannot be expired, the command fails, the database stays as it is and the API stays closed; run it again. It can also run after the API has started, for example after correcting something in Stripe. It then expires no checkout, and subscriptions and checkouts that the API has handled since stay as they are.
+
+Where Stripe was never used, or to open the API without the comparison, record that with `node server/restored-billing.mjs --skip` as the API user, with `JUSTUP_DB_PATH` set. People who paid after the backup then stay charged without access, and nothing reports them before their next Stripe event, which can take a month. `--check` can still run later. `justup_billing_restore` holds the outcome and its time.
 
 A backup can be prepared only by a release with the same [schema epoch](../docs/schema.md). Restore an older one with the release that wrote it.
 

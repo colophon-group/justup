@@ -1,7 +1,7 @@
 // Compares a restored database with Stripe before the API opens. Read when changing
-// the restore steps or how a Stripe customer is linked to an account. It only reads
-// from Stripe: cancelling and refunding stay with the operator.
-import { createHash } from 'node:crypto';
+// the restore steps or how a Stripe customer is linked to an account. The one thing it
+// changes at Stripe is to expire open checkouts; cancelling and refunding stay with the operator.
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createStripeTestClient } from './account-provider-clients.mjs';
@@ -25,17 +25,35 @@ export function assertRestoredBillingSettled(db) {
 }
 export function skipRestoredBilling({ db, now = Date.now }) { transaction(db, () => settle(db, 'skipped', now)); }
 
+const referenceOf = value => typeof value.metadata?.justup_reference === 'string' ? value.metadata.justup_reference : null;
+// A checkout opened before the restore could be paid after the comparison, for a customer
+// or subscription this database does not know. One that is open no more is either expired
+// or completed, and then its subscription is in the list that is read next.
+async function expireOpenCheckouts(client) {
+  const open = async () => (await client.everyOpenCheckout()).filter(session => referenceOf(session) !== null);
+  // A refused session may just have been completed; the second list decides. The key is new
+  // for each run, because Stripe repeats a stored failure for the same one.
+  const run = randomUUID();
+  for (const session of await open()) try { await client.expireCheckout(session.id, { idempotencyKey: `justup/restore/${run}/${session.id}` }); } catch { /* See above. */ }
+  const left = (await open()).length;
+  if (left) throw new Error(`${left} open checkouts could not be expired.`);
+}
+
 // Links customers and live subscriptions that the backup does not know to the account
 // that holds their reference. Paid access follows from the ordinary restored check.
-// Returns the rest by Stripe ID. A failed read changes nothing.
+// Returns the rest by Stripe ID. A failure leaves the database as it is and can be repeated.
 export async function checkRestoredBilling({ db, client, now = Date.now }) {
   const before = restoreState(db);
   if (!before) throw new Error('This database was not restored from a backup.');
-  const customers = await client.everyCustomer(), subscriptions = await client.everyLiveSubscription();
+  let customers, subscriptions;
+  try {
+    // Once the API is open, the open checkouts are its own and settle through their events.
+    if (before.state === 'pending') await expireOpenCheckouts(client);
+    customers = await client.everyCustomer(); subscriptions = await client.everyLiveSubscription();
+  } catch (error) { throw new Error(`The comparison with Stripe failed: ${error.message} Nothing was changed in the database; run the command again.`, { cause: error }); }
   return transaction(db, () => {
     const byReference = db.prepare(`SELECT * FROM justup_billing_accounts WHERE billing_reference=?
       AND account_id IN (SELECT id FROM auth_accounts WHERE account_expires_at IS NULL OR account_expires_at>?)`);
-    const referenceOf = value => typeof value.metadata?.justup_reference === 'string' ? value.metadata.justup_reference : null;
     const count = values => { const counts = new Map(); for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1); return counts; };
     const perCustomer = count(subscriptions.map(value => idOf(value.customer))), owners = new Map();
     // The one customer of a reference, or among several the only one with a live subscription.
@@ -84,28 +102,32 @@ export async function checkRestoredBilling({ db, client, now = Date.now }) {
     }
     const unmatchedCustomers = customers.map(customer => customer.id).filter(id => !owners.has(id) && !perCustomer.has(id));
     // Charged and listed here, so their next event need not be reported again. A customer without a
-    // subscription may still pay an open checkout, and that has to be reported.
+    // subscription is not charged now; should that change, it has to be reported.
     const known = db.prepare('INSERT OR REPLACE INTO justup_billing_unknown_customers VALUES(?,?)');
     for (const id of new Set(unmatchedSubscriptions.map(value => value.customer).filter(id => !owners.has(id)))) known.run(id, now());
+    // Several of one customer come first and together: only one of them is to be cancelled.
+    unmatchedSubscriptions.sort((a, b) => perCustomer.get(b.customer) - perCustomer.get(a.customer) || (a.customer < b.customer ? -1 : a.customer > b.customer ? 1 : 0));
     settle(db, 'checked', now);
     return { customersLinked, subscriptionsLinked, unmatchedSubscriptions, unmatchedCustomers };
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const [mode, ...rest] = process.argv.slice(2);
-  if (rest.length || !['--check', '--skip'].includes(mode)) throw new Error('Usage: node server/restored-billing.mjs --check | --skip');
-  let config;
-  if (mode === '--check') {
-    // The queue runner's configuration holds the only Stripe key.
-    config = (await import('./runner-adapter.mjs')).readRunnerConfig();
-    if (config.stripeBilling?.enabled !== true) throw new Error('The runner configuration has no Stripe key.');
-  } else config = { dbPath: runtimeEnv(process.env, 'DB_PATH'), sharedState: booleanEnv(process.env, 'SHARED_STATE') };
+// readConfig and createClient are injected by tests; the runner's configuration holds the only Stripe key.
+export async function restoredBillingCommand({ args, env = process.env, createClient = createStripeTestClient, now,
+  readConfig = async () => (await import('./runner-adapter.mjs')).readRunnerConfig(undefined, env) }) {
+  const [mode] = args;
+  if (args.length !== 1 || !['--check', '--skip'].includes(mode)) throw new Error('Usage: node server/restored-billing.mjs --check | --skip');
+  const config = mode === '--check' ? await readConfig() : { dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE') };
+  if (mode === '--check' && config.stripeBilling?.enabled !== true) throw new Error('The runner configuration has no Stripe key.');
   if (!config.dbPath || !lstatSync(config.dbPath).isFile()) throw new Error('Name the restored application database at its live path.');
   process.umask(config.sharedState ? 0o007 : 0o077);
   const store = openStore(config.dbPath, { sharedState: config.sharedState === true });
   try {
-    if (mode === '--skip') { skipRestoredBilling({ db: store.db }); console.log(JSON.stringify({ restoredBilling: 'skipped' })); }
-    else console.log(JSON.stringify({ restoredBilling: 'checked', ...await checkRestoredBilling({ db: store.db, client: createStripeTestClient(config.stripeBilling) }) }, null, 2));
+    if (mode === '--check') return { restoredBilling: 'checked', ...await checkRestoredBilling({ db: store.db, client: createClient(config.stripeBilling), now }) };
+    skipRestoredBilling({ db: store.db, now });
+    return { restoredBilling: 'skipped' };
   } finally { store.close(); }
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)
+  console.log(JSON.stringify(await restoredBillingCommand({ args: process.argv.slice(2) }), null, 2));

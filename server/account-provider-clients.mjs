@@ -99,10 +99,10 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     return result;
   }
   // Every entry of the Stripe account, however many pages that takes.
-  async function every(path,prefix,options){
+  async function every(path,prefix,options,filter=''){
     const values=[];
     for(let last=null;;){
-      const page=await request(`${path}?limit=100${last?`&starting_after=${last}`:''}`,{...options,maxResponse:MAX_PAGE_RESPONSE,maxEntries:100});
+      const page=await request(`${path}?limit=100${filter}${last?`&starting_after=${last}`:''}`,{...options,maxResponse:MAX_PAGE_RESPONSE,maxEntries:100});
       if(page.object!=='list'||page.has_more&&!page.data.length||page.data.some(value=>!identifier(value.id,prefix)))throw failure();
       values.push(...page.data);if(!page.has_more)return values;
       if(page.data.at(-1).id===last)throw failure();last=page.data.at(-1).id;
@@ -133,6 +133,7 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     async everyCustomer(options){return every('customers','cus',options);},
     // Stripe leaves cancelled subscriptions out of this list, but not those that expired unpaid.
     async everyLiveSubscription(options){return (await every('subscriptions','sub',options)).filter(value=>!['canceled','incomplete_expired'].includes(value.status));},
+    async everyOpenCheckout(options){return every('checkout/sessions','cs_test',options,'&status=open');},
     async listCheckouts(customerId,options){requireId(customerId,'cus');return request(`checkout/sessions?customer=${customerId}&limit=32`,options);},
   };
 }
