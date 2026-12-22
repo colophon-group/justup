@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_BILL_NANODOLLARS, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
+import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_BILL_NANODOLLARS, JEV_MAX_RESERVATION_NANODOLLARS, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
 import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { qualifyJevHeldout } from './evals/jev-qualification.mjs';
@@ -51,6 +51,14 @@ test('startup refuses a monthly limit that leaves less than the largest bill bel
   const db = new DatabaseSync(':memory:');
   assert.throws(() => createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({ JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS: '4600000000' }) } }), /Invalid spend limits/);
   db.close();
+});
+
+test('startup refuses a daily limit whose share for readers without full access is below the largest batch', () => {
+  assert.equal(JEV_MAX_RESERVATION_NANODOLLARS, (28_000 * 2 + 1024) * 42);
+  const day = (value) => readJevLimits({ JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS: String(value) });
+  const smallest = JEV_MAX_RESERVATION_NANODOLLARS * 100 / 40;
+  assert.equal(day(smallest).dailyNanodollars, smallest);
+  assert.throws(() => day(smallest - 1), /could not check one batch/);
 });
 
 test('the key is read only from the supplied environment and must be present', () => {
@@ -157,7 +165,7 @@ test('usage above the reservation is charged, halts the provider and returns no 
 
 test('an exhausted limit or subject cap refuses before any network access', async (t) => {
   const jobs = [job()], bound = reservationFor(jobs);
-  const tight = { monthlyNanodollars: bound * 3, dailyNanodollars: bound * 2, visitorDailyNanodollars: bound, accountDailyNanodollars: bound * 2 };
+  const tight = { monthlyNanodollars: bound * 4, dailyNanodollars: bound * 3, visitorDailyNanodollars: bound, accountDailyNanodollars: bound * 2 };
   let calls = 0;
   // Each reply uses the whole reservation, so every call settles exactly at the bound.
   const g = fixture(t, async (_url, options) => { calls++; return Response.json({ ...response(JSON.parse(options.body)),
@@ -165,10 +173,13 @@ test('an exhausted limit or subject cap refuses before any network access', asyn
   const visitor = { scope: 'visitor', id: 'visitor:one' };
   await g.client.classify({ subject: visitor, condition: 'Four day week', jobs });
   await assert.rejects(g.client.classify({ subject: visitor, condition: 'Four day week', jobs }), { code: 'budget_exhausted' });
-  await g.client.classify({ subject: account, condition: 'Four day week', jobs });
+  await assert.rejects(g.client.classify({ subject: { scope: 'account', id: 'free' }, condition: 'Four day week', jobs }), { code: 'budget_exhausted', scope: 'share' });
+  const paid = { ...account, tier: 'paid' };
+  await g.client.classify({ subject: paid, condition: 'Four day week', jobs });
+  await g.client.classify({ subject: paid, condition: 'Four day week', jobs });
   assert.equal(g.client.available(), false);
-  await assert.rejects(g.client.classify({ subject: { scope: 'account', id: 'other' }, condition: 'Four day week', jobs }), { code: 'budget_exhausted' });
-  assert.equal(calls, 2);
+  await assert.rejects(g.client.classify({ subject: { scope: 'account', id: 'other', tier: 'paid' }, condition: 'Four day week', jobs }), { code: 'budget_exhausted', scope: 'day' });
+  assert.equal(calls, 3);
 });
 
 test('adaptive plans obey candidate/byte/token bounds and never truncate weak evidence', () => {

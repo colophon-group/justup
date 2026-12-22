@@ -440,6 +440,21 @@ test('a spent limit pauses the AI filter with the existing paused state and neve
   assert.equal(s.service.readiness().reason, 'dependency_unavailable');
 });
 
+test('a used-up share pauses only readers without paid access, and the month pauses with its own status', async (t) => {
+  const s = setup(t, { count: 30, matching: { batchSize: 5 }, decisions: () => 'rejected' });
+  for (const id of ['a', 'b']) s.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id, tier: 'trial' }, amountNanodollars: 175_000_000 });
+  let page = s.page(); // the default reader is in a free week
+  assert.equal((await s.run()).output.pause, 'free_checks_used'); assert.equal(s.calls(), 0);
+  page = s.page({ cursor: page.continuation.cursor });
+  assert.equal(page.continuation.state, 'paused'); assert.equal(page.ai.status, 'free_checks_used');
+  const access = { kind: 'paid', fullAccess: true }; s.setAccess(access);
+  s.page({ viewer: { ...viewer, access } }); assert.equal((await s.run()).output.pause, null); assert.equal(s.calls(), 1);
+
+  const m = setup(t, { count: 5, limits: { ...readJevLimits({}), monthlyNanodollars: 500_000_000 } });
+  m.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: null, amountNanodollars: 499_999_999 });
+  m.page(); assert.equal((await m.run()).output.pause, 'budget_exhausted_month');
+});
+
 test('a visitor is held to the visitor cap', async (t) => {
   const s = setup(t, { count: 30, matching: { batchSize: 5 }, decisions: () => 'rejected',
     limits: { ...readJevLimits({}), visitorDailyNanodollars: oneBatch() } });

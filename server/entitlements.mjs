@@ -48,6 +48,13 @@ function tableExists(db, name) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 }
 
+// How a reader's access counts for shared limits: 'paid', 'trial' (a free week)
+// or 'open' (everyone else, and any access that cannot be read).
+export function accessTier(access) {
+  if (access?.fullAccess !== true) return 'open';
+  return access.kind === 'free' && access.legacy !== true ? 'trial' : 'paid';
+}
+
 // Read-only callers, including background workers, must re-read this projection
 // at use time. Missing tables or an expired/deleted account never imply access.
 export function createAccessReader({ db, now = Date.now } = {}) {

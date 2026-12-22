@@ -148,6 +148,9 @@ test('the intent schema is stripped for the decoder and validated in full locall
 test('limits stay under the key, models come from the price table, and typical reservations are small', () => {
   assert.equal(readModelLimits({}).monthlyNanodollars, 40_000_000_000);
   assert.throws(() => readModelLimits({ JUSTUP_ANTHROPIC_MONTHLY_LIMIT_NANODOLLARS: '45000000001' }), /45 USD/u);
+  assert.deepEqual(readModelLimits({}).heldBackDailyNanodollars, { hiring_wire: 150_000_000 });
+  assert.throws(() => readModelLimits({ JUSTUP_ANTHROPIC_SEARCH_DAILY_LIMIT_NANODOLLARS: String(typicalReservationNanodollars('search_intent') * 2) }), /could not run one search/u);
+  assert.throws(() => readModelLimits({ JUSTUP_ANTHROPIC_WIRE_HELD_BACK_DAILY_LIMIT_NANODOLLARS: '1299000000' }), /could not run one search/u);
   assert.deepEqual(readModelChoice({ JUSTUP_ANTHROPIC_SEARCH_MODEL: 'claude-sonnet-5-5' }), { search_intent: 'claude-sonnet-5-5' });
   assert.throws(() => readModelChoice({ JUSTUP_ANTHROPIC_WIRE_MODEL: 'claude-haiku-4-5' }), /unpriced/u);
   assert.ok(typicalReservationNanodollars('search_intent') < 5_000_000);

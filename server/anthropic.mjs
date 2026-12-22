@@ -5,6 +5,7 @@
 // first. Runs in the runner only; the API process imports the limits and
 // constants, never the key.
 import { integerEnv, runtimeEnv } from './config.mjs';
+import { readerShare } from './spend-ledger.mjs';
 import { canonicalEnums, decoderSchema, validateModelData } from './model-output.mjs';
 
 export const ANTHROPIC_PROVIDER = 'anthropic';
@@ -31,7 +32,8 @@ export const WORKLOADS = Object.freeze({
 // least 5 USD below it, so reaching the key's limit is an alarm, not the brake.
 export const MAX_MONTHLY_LIMIT_NANODOLLARS = 45_000_000_000;
 const DEFAULT_LIMITS = Object.freeze({ monthlyNanodollars: 40_000_000_000, dailyNanodollars: 1_300_000_000,
-  visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000, visitorPoolDailyNanodollars: 500_000_000,
+  visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000,
+  heldBackDailyNanodollars: Object.freeze({ hiring_wire: 150_000_000 }),
   workloadDailyNanodollars: Object.freeze({ search_intent: 1_000_000_000, hiring_wire: 500_000_000, company_resolution: 600_000_000 }) });
 
 // Tokens never exceed the bytes they encode; this covers message framing.
@@ -64,7 +66,7 @@ export function readModelLimits(env = process.env) {
     dailyNanodollars: read('DAILY', DEFAULT_LIMITS.dailyNanodollars),
     visitorDailyNanodollars: read('VISITOR_DAILY', DEFAULT_LIMITS.visitorDailyNanodollars),
     accountDailyNanodollars: read('ACCOUNT_DAILY', DEFAULT_LIMITS.accountDailyNanodollars),
-    visitorPoolDailyNanodollars: read('VISITOR_POOL_DAILY', DEFAULT_LIMITS.visitorPoolDailyNanodollars),
+    heldBackDailyNanodollars: { hiring_wire: read('WIRE_HELD_BACK_DAILY', DEFAULT_LIMITS.heldBackDailyNanodollars.hiring_wire) },
     workloadDailyNanodollars: {
       search_intent: read('SEARCH_DAILY', DEFAULT_LIMITS.workloadDailyNanodollars.search_intent),
       hiring_wire: read('WIRE_DAILY', DEFAULT_LIMITS.workloadDailyNanodollars.hiring_wire),
@@ -73,6 +75,11 @@ export function readModelLimits(env = process.env) {
   };
   if (limits.monthlyNanodollars > MAX_MONTHLY_LIMIT_NANODOLLARS) {
     throw new Error('The model monthly limit must stay at or below 45 USD, under the key\'s 50 USD.');
+  }
+  // A share below one reservation would shut those readers out all day.
+  const smallest = Math.min(limits.workloadDailyNanodollars.search_intent, limits.dailyNanodollars - limits.heldBackDailyNanodollars.hiring_wire);
+  if (readerShare(smallest, 'open') < typicalReservationNanodollars('search_intent', readModelChoice(env))) {
+    throw new Error('The daily search limit is too small: readers without full access could not run one search.');
   }
   return limits;
 }
@@ -216,7 +223,7 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
   }
 
   // tools: [{name, description, inputSchema, run(args)}], run in this process.
-  // subject: {scope:'visitor'|'account', id} whose daily cap the spend counts against, or null.
+  // subject: the ledger subject (spendSubject) the spend counts against, or null.
   async function call({ workload, system, input, schema, tools = [], subject = null, signal } = {}) {
     const row = WORKLOADS[workload];
     if (!row || typeof system !== 'string' || !system || !plain(schema) || !Array.isArray(tools)

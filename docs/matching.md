@@ -99,7 +99,7 @@ disagree. A heartbeat without a version reports `aiMatching` as unavailable.
 
 `server/spend-ledger.mjs` keeps spend in SQLite, shared by every paid provider:
 `justup_model_spend` holds one row per provider, UTC day, scope (`app`, `visitor`,
-`account` or the anonymous `visitor_pool`), owner and workload, with the call count, outstanding reservations
+`account`, or the anonymous reader shares `open` and `trial`), owner and workload, with the call count, outstanding reservations
 and settled spend in nanodollars. JEV uses provider `typesafe` and workload
 `ai_filter`. The runner reads its limits at startup, in nanodollars:
 
@@ -116,8 +116,13 @@ any provider billing cycle of 31 days or less stays within the limit. The runner
 refuses to start with a monthly limit above 5 USD minus the largest single bill:
 TypeSafe's 65,536-token context at 42 nanodollars, 2,752,512 nanodollars, so the
 highest accepted limit is 4,997,247,488. One request admitted just under the limit
-can overrun it by at most that before the halt stops JEV. It also refuses a daily limit above the monthly one, or
-a per-visitor or per-account limit above the daily one.
+can overrun it by at most that before the halt stops JEV. It also refuses a daily limit above the monthly one,
+a per-visitor or per-account limit above the daily one, and a daily limit whose 40 % share is smaller than the
+largest batch reservation, 2,395,008 nanodollars.
+
+Readers share the day by their access: those without full access use at most 40 % (0.20 USD), they and readers in a
+free week together at most 70 % (0.35 USD), and paid readers whatever is left. [Model tasks](models.md#spend-limits)
+defines the shares.
 
 Every attempt, including a retry, works like this:
 
@@ -153,12 +158,18 @@ Restoring an older database rolls the ledger back to that backup's spend, so
 for every paid provider; clear it only after comparing the provider's usage with
 the ledger.
 
-When the rolling month or the day is spent, or a halt is recorded, the runner's heartbeat
+When the rolling month or the day is spent to the last nanodollar, or a halt is recorded, the runner's heartbeat
 reports `aiMatching:false` and scans pause with `ai.status:"dependency_unavailable"`.
-When one owner's cap is spent, that owner's scan pauses with
-`ai.status:"budget_exhausted"` and retries after a minute. Both show the browser's
-existing paused state ("Search paused. There may be more matches." with "Check
-again"). Searches without an AI requirement are unaffected.
+When a reservation does not fit a limit, that owner's scan pauses and retries after a minute. `ai.status` names the
+limit, and the browser words it with "Check again":
+
+| `ai.status` | Limit | Text |
+|---|---|---|
+| `free_checks_used` | The share of readers without paid access | Today’s free AI filter checks are used up. They are back at 01:00. |
+| `budget_exhausted` | The owner's daily limit, or the whole day for a paid reader | The AI filter has reached today’s limit. It is back at 01:00. |
+| `budget_exhausted_month`, `dependency_unavailable` | The rolling month, or an unavailable provider | Search paused. There may be more matches. |
+
+The time is 00:00 UTC in the reader's local time, 01:00 in a Swiss winter. Searches without an AI requirement are unaffected.
 
 ## Provider data and request limits
 

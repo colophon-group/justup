@@ -276,19 +276,24 @@ for (const width of [1411, 390]) {
   });
 }
 
-for (const [reason, text] of [['research_limit_day', 'Company research has reached today’s limit. Try again after 00:00 UTC.'],
-  ['research_limit_month', 'Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.']]) {
-  test(`a lookup stopped by the ${reason} spend limit says when research resumes`, async ({ page }) => {
-    let failed = false;
-    await readerApi(page, {
-      'POST /company-requests': { request: companyRequest({ status: 'pending', taskId: 'lookup-task' }), task: task('lookup-task', 'pending', null, 'company_resolution') },
-      'GET /tasks/lookup-task': () => { failed = true; return { ...task('lookup-task', 'failed', null, 'company_resolution'),
-        error: { code: 'company_research_limit', message: 'Company research has reached its spending limit.', retryable: false } }; },
-      'GET /company-requests': () => ({ items: failed ? [companyRequest({ status: 'unresolved', taskId: 'lookup-task', previewRevision: 1, reason })] : [] }),
+// 00:00 UTC is 17:00 in Phoenix all year.
+test.describe('spend limits', () => {
+  test.use({ timezoneId: 'America/Phoenix' });
+  for (const [reason, text] of [['research_limit_free', 'Today’s free company requests are used up. They are back at 17:00.'],
+    ['research_limit_day', 'Company research has reached today’s limit. Try again after 17:00.'],
+    ['research_limit_month', 'Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.']]) {
+    test(`a lookup stopped by the ${reason} spend limit says when research resumes`, async ({ page }) => {
+      let failed = false;
+      await readerApi(page, {
+        'POST /company-requests': { request: companyRequest({ status: 'pending', taskId: 'lookup-task' }), task: task('lookup-task', 'pending', null, 'company_resolution') },
+        'GET /tasks/lookup-task': () => { failed = true; return { ...task('lookup-task', 'failed', null, 'company_resolution'),
+          error: { code: 'company_research_limit', message: 'Company research has reached its spending limit.', retryable: false } }; },
+        'GET /company-requests': () => ({ items: failed ? [companyRequest({ status: 'unresolved', taskId: 'lookup-task', previewRevision: 1, reason })] : [] }),
+      });
+      await page.goto('/#request');
+      await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click();
+      await expect(page.locator('#request-content')).toContainText(text);
+      await expect(page.locator('#request-status')).toHaveText('');
     });
-    await page.goto('/#request');
-    await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click();
-    await expect(page.locator('#request-content')).toContainText(text);
-    await expect(page.locator('#request-status')).toHaveText('');
-  });
-}
+  }
+});

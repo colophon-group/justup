@@ -1,5 +1,5 @@
 // Interface copy only. Source job text and user queries never pass through this catalogue.
-import type { InterfaceLocale } from './locales.ts';
+import { dailyResetTime, type InterfaceLocale } from './locales.ts';
 
 export const messages = {
   "UNKNOWN": ["UNBEKANNT", "INCONNU", "SCONOSCIUTO", "DESCONOCIDO"],
@@ -307,6 +307,12 @@ export const messages = {
     "La recherche est en pause : Justup a atteint sa limite de lecture de nouvelles recherches. Vos recherches enregistrées et leurs résultats restent disponibles.",
     "La ricerca è in pausa: Justup ha raggiunto il limite per la lettura di nuove ricerche. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
     "La búsqueda está en pausa: Justup ha alcanzado su límite para leer nuevas búsquedas. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "Today’s free searches are used up. They are back at {time}. Your saved searches and their results still work.": [
+    "Die kostenlosen Suchen für heute sind aufgebraucht. Ab {time} Uhr gibt es wieder welche. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "Les recherches gratuites du jour sont épuisées. Elles reviennent à {time}. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Le ricerche gratuite per oggi sono esaurite. Tornano disponibili alle {time}. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Las búsquedas gratuitas de hoy se han agotado. Vuelven a estar disponibles a las {time}. Tus búsquedas guardadas y sus resultados siguen funcionando."
   ],
   "You have reached today's limit for new searches. Your saved searches and their results still work.": [
     "Du hast das heutige Limit für neue Suchen erreicht. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
@@ -1529,6 +1535,18 @@ export const messages = {
     "La verifica dei requisiti non è riuscita. Queste posizioni non sono incluse.",
     "La comprobación de requisitos ha fallado. Estas ofertas no se incluyen."
   ],
+  "Today’s free AI filter checks are used up. They are back at {time}.": [
+    "Die kostenlosen Prüfungen des KI-Filters für heute sind aufgebraucht. Ab {time} Uhr gibt es wieder welche.",
+    "Les vérifications gratuites du filtre IA du jour sont épuisées. Elles reviennent à {time}.",
+    "Le verifiche gratuite del filtro IA per oggi sono esaurite. Tornano disponibili alle {time}.",
+    "Las comprobaciones gratuitas del filtro de IA de hoy se han agotado. Vuelven a estar disponibles a las {time}."
+  ],
+  "The AI filter has reached today’s limit. It is back at {time}.": [
+    "Der KI-Filter hat sein Tageslimit erreicht. Ab {time} Uhr läuft er wieder.",
+    "Le filtre IA a atteint sa limite du jour. Il reprend à {time}.",
+    "Il filtro IA ha raggiunto il limite di oggi. Riprende alle {time}.",
+    "El filtro de IA ha alcanzado el límite de hoy. Se reanuda a las {time}."
+  ],
   "Search paused. There may be more matches.": [
     "Suche pausiert. Es könnte weitere Treffer geben.",
     "Recherche en pause. D’autres résultats sont possibles.",
@@ -1832,11 +1850,17 @@ export const messages = {
     "Quale azienda intendevi?",
     "¿A qué empresa te refieres?"
   ],
-  "Company research has reached today’s limit. Try again after 00:00 UTC.": [
-    "Die Firmenrecherche hat ihr Tageslimit erreicht. Versuche es nach 00:00 UTC erneut.",
-    "La recherche d’entreprises a atteint sa limite du jour. Réessayez après 00 h 00 UTC.",
-    "La ricerca delle aziende ha raggiunto il limite di oggi. Riprova dopo le 00:00 UTC.",
-    "La búsqueda de empresas ha alcanzado el límite de hoy. Vuelve a intentarlo después de las 00:00 UTC."
+  "Company research has reached today’s limit. Try again after {time}.": [
+    "Die Firmenrecherche hat ihr Tageslimit erreicht. Versuche es nach {time} Uhr erneut.",
+    "La recherche d’entreprises a atteint sa limite du jour. Réessayez après {time}.",
+    "La ricerca delle aziende ha raggiunto il limite di oggi. Riprova dopo le {time}.",
+    "La búsqueda de empresas ha alcanzado el límite de hoy. Vuelve a intentarlo después de las {time}."
+  ],
+  "Today’s free company requests are used up. They are back at {time}.": [
+    "Die kostenlosen Firmenanfragen für heute sind aufgebraucht. Ab {time} Uhr gibt es wieder welche.",
+    "Les demandes d’entreprises gratuites du jour sont épuisées. Elles reviennent à {time}.",
+    "Le richieste gratuite di aziende per oggi sono esaurite. Tornano disponibili alle {time}.",
+    "Las solicitudes gratuitas de empresas de hoy se han agotado. Vuelven a estar disponibles a las {time}."
   ],
   "Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.": [
     "Die Firmenrecherche hat das Limit von Justup für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut; jeden Tag um 00:00 UTC wird wieder Spielraum frei.",
@@ -2203,9 +2227,13 @@ export function translate(locale: InterfaceLocale, key: MessageKey, params: Reco
   const template = locale === 'en' ? key : messages[key][languageIndex[locale]];
   return template.replace(/\{([A-Za-z][A-Za-z0-9]*)\}/gu, (match, name: string) => params[name] === undefined ? match : String(params[name]));
 }
+// How the server's messages name the end of a daily limit; readers see their local time.
+export const DAILY_RESET = '00:00 UTC';
 // This helper is only for application-owned status and transport text, never job/model content.
 export function translateNotice(locale: InterfaceLocale, text: string): string {
   if (Object.hasOwn(messages, text)) return translate(locale, text as MessageKey);
+  const timed = text.replace(DAILY_RESET, '{time}');
+  if (timed !== text && Object.hasOwn(messages, timed)) return translate(locale, timed as MessageKey, { time: dailyResetTime(locale) });
   const prefixes = ['Saved searches unavailable.', 'Saved workspace unavailable.', 'Viewed status is not synced yet.'] as const;
   for (const prefix of prefixes) if (text.startsWith(prefix + ' '))
     return `${translate(locale, prefix)} ${translateNotice(locale, text.slice(prefix.length + 1))}`;

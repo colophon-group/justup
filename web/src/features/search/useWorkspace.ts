@@ -227,7 +227,7 @@ export function useWorkspace(
         for (const [key, value] of mutations.current) if (value === mutation) mutations.current.delete(key);
         if (mutation.submission) apply({ type: "taskFailed", id: mutation.submission.search.id });
       }
-      if (scope === "visitor" && error instanceof ApiError && error.code === "task_limit") setAccountSuggested(true);
+      setAccountSuggested(scope === "visitor" && error instanceof ApiError && error.code === "task_limit");
       apply({
         type: "status",
         text: `${errorText(error)}${search ? " The last accepted revision and its results are unchanged." : ""}`,

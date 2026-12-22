@@ -75,24 +75,38 @@ default below.
 | `DAILY_LIMIT_NANODOLLARS` | 1.30 USD | All workloads, per UTC day. |
 | `SEARCH_DAILY_LIMIT_NANODOLLARS` | 1.00 USD | Search interpretation, per UTC day. |
 | `WIRE_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | Hiring Wire, per UTC day. |
-| `VISITOR_POOL_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | All visitors together, per UTC day. |
+| `WIRE_HELD_BACK_DAILY_LIMIT_NANODOLLARS` | 0.15 USD | The part of the daily limit only the Hiring Wire may use. All other workloads together stay within the rest, 1.15 USD. |
 | `VISITOR_DAILY_LIMIT_NANODOLLARS` | 0.05 USD | One visitor, per UTC day. |
 | `COMPANY_DAILY_LIMIT_NANODOLLARS` | 0.60 USD | Company resolution, per UTC day. |
 | `ACCOUNT_DAILY_LIMIT_NANODOLLARS` | 0.25 USD | One account, per UTC day. |
 
-A reservation is refused at the first limit it would cross, in this order: halt, month, day, workload, visitor pool,
-subject. The runner enforces the limits when it dispatches a request. The API checks the same limits read-only when
+Readers share each daily limit by their current access (`spendSubject`). This holds for the day without the part held
+back for the Wire, for each workload's daily limit, and for the [AI filter](matching.md)'s day:
+
+| Readers | Most they may use together | Day (1.15 USD) | Search (1.00 USD) | Company resolution (0.60 USD) | AI filter (0.50 USD) |
+| --- | --- | --- | --- | --- | --- |
+| Without full access: visitors and accounts without a free week or paid access | 40 % | 0.46 USD | 0.40 USD | 0.24 USD | 0.20 USD |
+| The above and readers in a free week | 70 % | 0.805 USD | 0.70 USD | 0.42 USD | 0.35 USD |
+| Everyone, with paid access and former-Jobseek welcome months | 100 % | 1.15 USD | 1.00 USD | 0.60 USD | 0.50 USD |
+
+A subject without a tier counts as a reader without full access. Work for no reader (`subject:null`) counts against
+the day and its workload only. The runner and the API refuse to start when 40 % of the daily or search limit is
+smaller than one typical search reservation.
+
+A reservation is refused at the first limit it would cross, in this order: halt, month, day, workload, reader share,
+subject. For a reader without paid access, a full day, workload or share is one refusal, `share`. The runner enforces the limits when it dispatches a request. The API checks the same limits read-only when
 a search is submitted, using a typical search reservation, and refuses early:
 
 | Refusal | Code | Message |
 | --- | --- | --- |
-| Month, day, workload or visitor-pool limit | `model_budget_exhausted` (503) | Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work. |
+| Share of readers without paid access | `free_searches_used` (429) | Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work. |
+| Month, or the day or workload for a paid reader | `model_budget_exhausted` (503) | Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work. |
 | An account's daily limit | `search_limit` (429) | You have reached today's limit for new searches. Your saved searches and their results still work. |
 | A visitor's daily limit | `task_limit` (429) | The task limit has been reached. |
 | Halted provider | `dependency_unavailable` (503) | This feature is temporarily unavailable. |
 
 A daily refusal carries `Retry-After` until the next UTC day; a monthly refusal carries none. The browser translates these messages in
-all five languages and states a wait of more than an hour in hours.
+all five languages, shows 00:00 UTC in the reader's local time, and otherwise states a wait of more than an hour in hours.
 
 ## Configure the runner
 

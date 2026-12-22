@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { validateModelData } from './model-output.mjs';
 import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
 import { lastingLimit } from './store.mjs';
+import { spendSubject } from './spend-ledger.mjs';
 import { languageMatcher, languageRanges, postingLanguageTag } from './language-tags.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
@@ -163,8 +164,8 @@ export function primaryFilter({filters:f}) {
 }
 
 // Ledger refusals keep their meaning on the task: the day's or month's search
-// budget, or this owner's own daily share.
-const budgetCode=refusal=>refusal.scope==='visitor'?'task_limit':refusal.scope==='account'?'search_limit':'model_budget_exhausted';
+// budget, what the day leaves readers without paid access, or this owner's own daily limit.
+const budgetCode=refusal=>refusal.scope==='share'?'free_searches_used':refusal.scope==='visitor'?'task_limit':refusal.scope==='account'?'search_limit':'model_budget_exhausted';
 
 // One interpretation of a query: the model call, the compiler and at most one
 // repair. cache: {get(input), set(input, output)} or null. proceed() returns a
@@ -228,7 +229,6 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   const searchOptions=(owner,id)=>readingPreferences?.options(owner,id)??structuredClone(DEFAULT_SEARCH_OPTIONS);
   const configurationFor=(owner,search)=>readingPreferences?.configurationForSearch(owner,search)??search.configuration;
   const executionAvailable=()=>typeof client?.call==='function'&&client.available('search_intent');
-  const subjectOf=(owner,viewer)=>({scope:viewer?.visitor?'visitor':'account',id:owner});
   // The model input holds no owner identity, so identical input is shared across owners.
   // A hit is compiled again against the current catalogue like a fresh answer.
   const cacheKey=input=>hash({input,model:client.modelFor('search_intent'),prompt:INTENT_PROMPT_VERSION});
@@ -313,7 +313,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     if(!executionAvailable()) return {status:'failed',errorCode:'dependency_unavailable'};
     const accepted=r.accepted_json?JSON.parse(r.accepted_json):null;
     const caps=catalogueCapabilities();
-    const subject=subjectOf(task.ownerId,taskAuthority(task));
+    const subject=spendSubject(task.ownerId,taskAuthority(task));
     const result=await interpretQuery({client,query:task.payload.query,prior:accepted,capabilities:caps,explicitSearchOptions:searchOptions(task.ownerId,r.id),
       presentationLocale:task.payload.presentationLocale??readingPreferences?.preferences(task.ownerId).resolvedInterfaceLocale,subject,signal,records,
       cache:{get:input=>cached(cacheKey(input)),set:(input,raw)=>remember(cacheKey(input),raw,task.ownerId)},
@@ -491,7 +491,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     return null;
   }
   function admitBudget(owner,viewer){
-    const refusal=budget?.({subject:subjectOf(owner,viewer)});
+    const refusal=budget?.({subject:spendSubject(owner,viewer)});
     if(!refusal)return;
     if(refusal.code!=='budget_exhausted')throw err('dependency_unavailable',503);
     const code=budgetCode(refusal);
@@ -518,7 +518,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     if(body.options!==undefined){const value=readingPreferences?.validateOptions(body.options);if(!value)throw err('invalid_input');if(value.followedOnly)throw err('unauthenticated',401);}
     if(body.presentationLocale!==undefined&&!SUPPORTED_INTERFACE_LOCALES.includes(body.presentationLocale))throw err('invalid_input');
     if(!available())throw err('dependency_unavailable',503);
-    // No visitor exists yet: this checks the app's limits and the shared visitor pool.
+    // No visitor exists yet: this checks the app's limits and the share of readers without full access.
     admitBudget('new-visitor',{visitor:{}});
   }
   return {cleanup,transferOwner,admitVisitorCreation,snapshot,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,deleteAccountData,runTask};

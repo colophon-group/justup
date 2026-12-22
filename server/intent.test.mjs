@@ -256,8 +256,8 @@ test('identical model input is answered from the cache for ten minutes and compi
 });
 test('a search the budget cannot cover is refused at submission without a task',async t=>{
   let refusal=null;const asked=[];const f=fixture(undefined,{budget:input=>{asked.push(input);return refusal;}});t.after(()=>f.db.close());
-  await f.route('POST','/searches',{query:'backend',requestKey:'one'});assert.deepEqual(asked,[{subject:{scope:'account',id:'owner'}}]);
-  for(const [scope,code,status] of [['day','model_budget_exhausted',503],['month','model_budget_exhausted',503],['workload','model_budget_exhausted',503],['visitor_pool','model_budget_exhausted',503],['account','search_limit',429],['visitor','task_limit',429]]){
+  await f.route('POST','/searches',{query:'backend',requestKey:'one'});assert.deepEqual(asked,[{subject:{scope:'account',id:'owner',tier:'open'}}]);
+  for(const [scope,code,status] of [['day','model_budget_exhausted',503],['month','model_budget_exhausted',503],['workload','model_budget_exhausted',503],['share','free_searches_used',429],['account','search_limit',429],['visitor','task_limit',429]]){
     refusal={code:'budget_exhausted',scope};
     await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:`k-${scope}`}),e=>e.code===code&&e.status===status&&(scope==='month'?e.retryAfter===null:e.retryAfter>0),scope);
   }
@@ -272,6 +272,14 @@ test('the runner refuses at dispatch when the ledger has no room, with the same 
   const g=fixture(undefined,{},{...readModelLimits({}),workloadDailyNanodollars:{search_intent:tiny,hiring_wire:tiny}});t.after(()=>g.db.close());
   const b=await g.route('POST','/searches',{query:'backend',requestKey:'one'}),refused=await g.run(b.body.task.id);
   assert.deepEqual([refused.task.status,refused.task.errorCode],['failed','model_budget_exhausted']);
+  const h=fixture(undefined,{});t.after(()=>h.db.close());
+  h.ledger.reserve({provider:'anthropic',workload:'search_intent',subject:{scope:'account',id:'someone',tier:'trial'},amountNanodollars:250_000_000});
+  h.ledger.reserve({provider:'anthropic',workload:'search_intent',subject:{scope:'account',id:'someone-else'},amountNanodollars:250_000_000});
+  h.ledger.reserve({provider:'anthropic',workload:'search_intent',subject:{scope:'account',id:'a-third'},amountNanodollars:150_000_000});
+  const free=await h.route('POST','/searches',{query:'backend',requestKey:'one'}),used=await h.run(free.body.task.id);
+  assert.deepEqual([used.task.status,used.task.errorCode],['failed','free_searches_used'],'the 40 % is used up');
+  h.setAccess({kind:'paid',fullAccess:true});
+  const paid=await h.route('POST','/searches',{query:'backend',requestKey:'two'},'payer');assert.equal((await h.run(paid.body.task.id)).task.status,'succeeded');
   g.ledger.halt('anthropic','provider_auth');assert.equal(g.service.capabilities().search,false);
 });
 test('a billed answer the schema rejects still reports its cost to the execution record',async t=>{

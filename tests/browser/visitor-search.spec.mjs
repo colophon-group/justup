@@ -70,6 +70,39 @@ test('a visitor interpretation limit preserves the accepted search and unsent ed
   expect(calls.filter(call => call.key === 'PATCH /visitor/searches/search-1')).toHaveLength(1);
 });
 
+test.describe('when today’s free searches are used up', () => {
+  // 00:00 UTC is 17:00 in Phoenix all year.
+  test.use({ timezoneId: 'America/Phoenix' });
+  test('a visitor sees when they are back, in local time, and no sign-in', async ({ page }) => {
+    let refusal = { code: 'task_limit', message: 'The task limit has been reached.' };
+    await mockApi(page, {
+      'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+      'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
+      'PATCH /visitor/searches/search-1': () => ({ status: 429, body: { error: refusal } }),
+    });
+    await page.goto('/'); await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
+    await submit(page, 'Library jobs without night shifts');
+    await expect(page.locator('#visitor-sign-in')).toBeVisible();
+    refusal = { code: 'free_searches_used', message: 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.' };
+    await submit(page, 'Library jobs without weekend shifts');
+    await expect(page.locator('#search-status')).toContainText('Today’s free searches are used up. They are back at 17:00.');
+    await expect(page.locator('#search-status')).not.toContainText('Try again after');
+    await expect(page.locator('#visitor-sign-in')).toHaveCount(0);
+  });
+  for (const [status, text] of [['free_checks_used', 'Today’s free AI filter checks are used up. They are back at 17:00.'],
+    ['budget_exhausted', 'The AI filter has reached today’s limit. It is back at 17:00.'], ['budget_exhausted_month', 'Search paused. There may be more matches.']]) {
+    test(`the AI filter paused by ${status} says so under the results`, async ({ page }) => {
+      await mockApi(page, {
+        'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+        'GET /visitor/searches/search-1/results': { ...completed([]), continuation: { state: 'paused', cursor: 'next', retryAfterMs: 60_000 }, ai: { status } },
+      });
+      await page.goto('/');
+      await expect(page.locator('#feed-status')).toContainText(text);
+      await expect(page.locator('#resume-results')).toBeVisible();
+    });
+  }
+});
+
 test('a shared request-rate pause never suggests that signing in bypasses it', async ({ page }) => {
   await mockApi(page, {
     'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },

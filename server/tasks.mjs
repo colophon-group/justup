@@ -8,6 +8,8 @@ const SAFE_TASK_ERRORS = new Set(['processing_unavailable', 'task_failed', 'task
 export const TASK_ERROR_MESSAGES = Object.freeze({
   processing_unavailable: 'Processing is paused until current policy and data protections are available.',
   model_budget_exhausted: 'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
+  // The browser replaces "00:00 UTC" with the reader's local time.
+  free_searches_used: 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.',
   search_limit: 'You have reached today\'s limit for new searches. Your saved searches and their results still work.',
   task_limit: 'The task limit has been reached.',
   company_research_limit: 'Company research has reached its spending limit.',
@@ -176,7 +178,7 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
         || Object.keys(result).length !== 1 || !['search', 'request', 'proposal'].includes(Object.keys(result)[0]))) throw new TypeError('Task projections must contain one typed result.');
     return { id: task.id, kind: task.kind, status: task.status, createdAt: task.createdAt, updatedAt: task.updatedAt,
       result: completed ? result : null,
-      error: failed ? { code: SAFE_TASK_ERRORS.has(task.errorCode) ? task.errorCode : 'task_failed', message: TASK_ERROR_MESSAGES[task.errorCode] ?? 'This task could not finish.', retryable: RETRYABLE_TASK_ERRORS.has(task.errorCode) } : null };
+      error: failed ? { code: SAFE_TASK_ERRORS.has(task.errorCode) || Object.hasOwn(TASK_ERROR_MESSAGES, task.errorCode ?? '') ? task.errorCode : 'task_failed', message: TASK_ERROR_MESSAGES[task.errorCode] ?? 'This task could not finish.', retryable: RETRYABLE_TASK_ERRORS.has(task.errorCode) } : null };
   }
   return { enqueue, get, claim, heartbeat, complete, recover, onTerminalFailure, waitingAhead, pauseBackground, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView };
 }

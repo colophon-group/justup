@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { INTERFACE_LOCALES, formattingLocale, parseInterfaceLocale, resolveInterfaceLocale, resolvePresentationLocale } from './locales.ts';
+import { INTERFACE_LOCALES, dailyResetTime, formattingLocale, parseInterfaceLocale, resolveInterfaceLocale, resolvePresentationLocale } from './locales.ts';
 import { messages, translate, translateNotice, translateCount, type MessageKey } from './messages.ts';
 import { salaryText, metadataText } from '../features/search/format.ts';
 
@@ -47,6 +47,24 @@ test('structured values format locally while unknown source and model text remai
   assert.equal(translateNotice('de', 'The request timed out. Please try again. Try again after 9 hours. Reference: abc.'), `${translateNotice('de', 'The request timed out. Please try again.')} Versuche es nach 9 Stunden erneut. Referenz: abc.`);
 });
 
+
+test('daily limits name the next 00:00 UTC as the reader\'s local time, in every language', () => {
+  const winter = Date.parse('2026-12-22T10:00:00Z');
+  assert.equal(dailyResetTime('de', winter, 'Europe/Zurich'), '01:00');
+  assert.equal(dailyResetTime('de', Date.parse('2026-07-01T10:00:00Z'), 'Europe/Zurich'), '02:00');
+  assert.equal(dailyResetTime('en', winter, 'America/New_York'), '19:00');
+  // The clock goes back on 25 October at 01:00 UTC: the next reset, not today's offset, decides.
+  assert.equal(dailyResetTime('en', Date.parse('2026-10-25T12:00:00Z'), 'Europe/Zurich'), '01:00');
+  assert.equal(dailyResetTime('en', Date.parse('2026-12-22T00:00:00Z'), 'UTC'), '00:00');
+  const server = 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.';
+  const key = 'Today’s free searches are used up. They are back at {time}. Your saved searches and their results still work.' as const;
+  for (const locale of INTERFACE_LOCALES) {
+    const text = translateNotice(locale, server);
+    assert.equal(text, translate(locale, key, { time: dailyResetTime(locale) }));
+    assert.doesNotMatch(text, /UTC|\{time\}/u);
+  }
+  assert.ok(translateNotice('de', `${server} Reference: abc.`).endsWith('Referenz: abc.'));
+});
 
 test('guest cookie contains only an explicit supported presentation choice', async () => {
   const { readGuestLocale, serializeGuestLocale } = await import('./guestPreference.ts');

@@ -234,15 +234,26 @@ test('research spends against the requesting account, and a spend limit says whe
   let options;
   const f = fixture(t, { model: { async resolveCompany(_input, given) { options = given; throw Object.assign(new Error('limit'), { code: 'budget_exhausted' }); } } });
   const created = await f.create(body()), outcome = await f.service.runTask(f.claim(created.body.task.id));
-  assert.deepEqual(options.subject, { scope: 'account', id: 'owner-a' });
+  assert.deepEqual(options.subject, { scope: 'account', id: 'owner-a', tier: 'open' }, 'access that cannot be read counts as none');
   assert.equal(outcome.status, 'failed'); assert.equal(outcome.errorCode, 'company_research_limit');
   const [item] = (await f.service.route(f.ctx('GET'))).body.items;
   assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_limit_day'); assert.equal(item.clarification, null);
-  for (const [scope, reason] of [['month', 'research_limit_month'], ['workload', 'research_limit_day'], ['account', 'research_limit_day']]) {
+  for (const [scope, reason] of [['month', 'research_limit_month'], ['workload', 'research_limit_day'], ['share', 'research_limit_free'], ['account', 'research_limit_day']]) {
     const g = fixture(t, { model: { async resolveCompany() { throw Object.assign(new Error('limit'), { code: 'budget_exhausted', scope }); } } });
     const again = await g.create(body(scope)); await g.service.runTask(g.claim(again.body.task.id));
     assert.equal((await g.service.route(g.ctx('GET'))).body.items[0].reason, reason, scope);
   }
+});
+test('a request table that knows fewer reasons keeps its rows and accepts the new one', async (t) => {
+  const f = fixture(t, { model: { async resolveCompany() { throw Object.assign(new Error('limit'), { code: 'budget_exhausted' }); } } });
+  const created = await f.create(body()); await f.service.runTask(f.claim(created.body.task.id));
+  f.db.exec(`ALTER TABLE justup_company_requests ADD COLUMN old TEXT CHECK(old IN ('research_limit_day','research_limit_month','research_unavailable'));
+    UPDATE justup_company_requests SET old=reason; ALTER TABLE justup_company_requests DROP COLUMN reason; ALTER TABLE justup_company_requests RENAME COLUMN old TO reason;`);
+  assert.throws(() => f.db.exec("UPDATE justup_company_requests SET reason='research_limit_free'"), /CHECK/);
+  createCompanyService({ db: f.db, feed: { companies: () => ({ items: [] }) }, tasks: f.tasks });
+  assert.equal(f.db.prepare('SELECT reason FROM justup_company_requests').get().reason, 'research_limit_day');
+  f.db.exec("UPDATE justup_company_requests SET reason='research_limit_free'");
+  assert.throws(() => f.db.exec("UPDATE justup_company_requests SET reason='other'"), /CHECK/);
 });
 test('new request key retries unresolved research and deletion purges every attempt',async t=>{
   let down=true;const f=fixture(t,{model:{resolveCompany:async()=>{if(down)throw Error('offline');return candidate();}}});
