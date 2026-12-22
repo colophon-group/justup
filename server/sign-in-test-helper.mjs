@@ -6,9 +6,12 @@ const CODE_KEY = 'synthetic-sign-in-code-key-0123456789';
 export const SIGN_IN_CONFIG = Object.freeze({ signInCodeKey: CODE_KEY,
   readiness: () => ({ ready: true, runner: { ready: true, identity: 'synthetic-runner' }, capabilities: { signInCodes: true } }) });
 
-export function createCodeMailbox({ db, now = Date.now, client, maxDaily = 1000, maxMonthly = 1000 }) {
+// Waiting moves the clock, so pauses are measurable and take no time.
+export function instantClock() { let at = 0; return { clock: () => at, wait: async ms => { at += ms; } }; }
+
+export function createCodeMailbox({ db, now = Date.now, client, logger, maxDaily = 1000, maxMonthly = 20_000 }) {
   const mails = [];
-  const mailer = createSignInMailer({ db, now, wait: async () => {}, config: { codeKey: CODE_KEY, maxDaily, maxMonthly },
+  const mailer = createSignInMailer({ db, now, logger, ...instantClock(), config: { codeKey: CODE_KEY, maxDaily, maxMonthly },
     client: client ?? { async sendCode(mail) { mails.push(mail); return { sent: true }; } } });
   return { mails, mailer,
     // The newest code sent to an address, or to anyone.

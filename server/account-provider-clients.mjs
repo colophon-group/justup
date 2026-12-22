@@ -40,7 +40,11 @@ async function requestJson(fetchImpl,url,options,{signal}={}) {
     if(controller.signal.aborted)throw failure();
     const response=await fetchImpl(url,{...options,redirect:'error',signal:controller.signal});
     if(controller.signal.aborted)throw failure();
-    if(!response?.ok||!response.body)throw failure(response?.status===429?'provider_rate_limit':'provider_unavailable');
+    if(response?.status===429){
+      const seconds=Number(response.headers.get('retry-after')??1);
+      throw Object.assign(failure('provider_rate_limit'),{retryAfterMs:Number.isFinite(seconds)?Math.min(60,Math.max(1,seconds))*1000:1000});
+    }
+    if(!response?.ok||!response.body)throw failure();
     const length=response.headers.get('content-length');
     if(length!==null&&(!/^\d+$/.test(length)||Number(length)>MAX_RESPONSE))throw failure();
     const chunks=[];let bytes=0;
@@ -48,7 +52,7 @@ async function requestJson(fetchImpl,url,options,{signal}={}) {
     const result=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
     if(!plain(result))throw failure();
     return result;
-  } catch(error) {throw failure(error?.code==='provider_rate_limit'?'provider_rate_limit':'provider_unavailable');}
+  } catch(error) {throw error?.code==='provider_rate_limit'?error:failure();}
   finally {clearTimeout(timer);controller.abort();signal?.removeEventListener('abort',abort);}
 }
 export function createResendClient({apiKey,fetchImpl=fetch}={}) {

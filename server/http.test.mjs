@@ -25,7 +25,7 @@ async function setup(t, options = {}) {
     privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyVersion: 'reviewed-1',
     policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'reviewed-1'}),...options.config };
   const services = options.services ?? [{ capabilities: { search: true }, route: async (ctx) => { calls.push(ctx); return ctx.path === '/searches' ? { status: 202, body: { ok: true } } : null; } }];
-  const codes = { signInCodes: true, available: () => true, request: () => ({ token: 'c'.repeat(43), expiresAt: Date.now() + 600_000 }),
+  const codes = { signInCodes: true, available: () => true, pending: () => null, request: () => ({ token: 'c'.repeat(43), expiresAt: Date.now() + 600_000 }),
     confirm: ({ code }) => { if (code !== '12345678') throw Object.assign(new Error('safe'), { code: 'code_invalid', status: 400 }); return { email: account.email, acceptance: null, consume() {} }; } };
   const server = createServer(createHandler({ auth, feed, tasks, services: [...services, codes], config, logger: (v) => logs.push(v) }));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -160,7 +160,7 @@ test('feature idempotency comes only from the bounded HTTP header and request cl
 
 test('both sign-in steps are subject to Origin and CSRF, and closed deletion closes sign-in', async (t) => {
   const s = await setup(t);
-  assert.deepEqual(s.guest.body.authentication, { loginEnabled: true, codesEnabled: true, method: 'email_code', reason: null });
+  assert.deepEqual(s.guest.body.authentication, { loginEnabled: true, codesEnabled: true, method: 'email_code', reason: null, pendingCode: null });
   const headers = { Origin: ORIGIN, 'X-CSRF-Token': s.guest.body.csrfToken, Cookie: s.guestCookie, 'Content-Type': 'application/json' };
   for (const path of ['/auth/code', '/auth/session']) for (const change of [{ Origin: 'https://evil.example' }, { 'X-CSRF-Token': 'bad' }]) {
     assert.equal((await s.request(path, { method: 'POST', headers: { ...headers, ...change }, body: '{}' })).res.status, 403);

@@ -70,11 +70,11 @@ export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, ke
     privateGenerationPath: paths.privateGenerationPath, backupDir: paths.backupDir, allowedOrigin: origin, allowInsecureLocalhost: true,
     csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, signInCodeKey: keys.signInCodeKey,
     // Every local browser shares one loopback address; the deployed per-client limits would block a reviewer switching accounts.
-    rateLimits: { auth: 60, signup: 60, code: 60, codeAddress: 60, codeAddressTotal: 60, codeAttempt: 60, visitor: 300, mutation: 300, read: 1200 } };
+    rateLimits: { auth: 60, signup: 60, code: 60, codeDaily: 1000, codeAddress: 60, codeAttempt: 60, visitor: 300, mutation: 300, read: 1200 } };
   // The runner gets its model, company research, AI filter and mail clients from openLocalRunner, so its
   // configuration names no provider and carries no provider key.
   const runner = { ...identity, ...freshness, sharedState: false,
-    signInMail: { codeKey: keys.signInCodeKey, maxDaily: 1000, maxMonthly: 10_000 } };
+    signInMail: { codeKey: keys.signInCodeKey, maxDaily: 1000, maxMonthly: 20_000 } };
   return { paths, api, runner };
 }
 

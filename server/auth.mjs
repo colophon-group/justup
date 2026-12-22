@@ -5,7 +5,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { normalizedEmail } from './account-provider-clients.mjs';
 import { createEntitlements } from './entitlements.mjs';
 import { POLICY_LOCALES, policyScopes } from './policies.mjs';
-import { clearSignInChallenges } from './sign-in-codes.mjs';
+import { clearSignInChallenges, prepareRestoredSignIn } from './sign-in-codes.mjs';
 
 const MAX_TIMESTAMP = 8_640_000_000_000_000;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -222,7 +222,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
   }
 
   function invalidateAllSessions() {
-    clearSignInChallenges(db);
+    prepareRestoredSignIn(db);
     if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get())db.prepare('UPDATE justup_billing_accounts SET termination_verified_at=NULL,termination_revision=NULL').run();
     if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_operations'").get())db.prepare('UPDATE justup_billing_operations SET url=NULL').run();
     return { sessionsDeleted: removeAllSessions.run().changes };
