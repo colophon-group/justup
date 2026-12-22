@@ -1,7 +1,7 @@
 // Poll one server-owned task with a bounded schedule and cancellable waits.
 import { ApiError } from "./client.ts";
 import type { ApiClient } from "./client.ts";
-import type { SearchScope, TaskResult } from "./types.ts";
+import type { SearchScope, Task, TaskResult } from "./types.ts";
 export class TaskFailure extends ApiError {
   readonly retryable: boolean;
   constructor(code: string, message: string, retryable: boolean) {
@@ -24,15 +24,33 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
     if (signal.aborted) abort();
   });
 }
+/** How long a pending task is read, and how many failed reads in a row are repeated. */
+interface Patience { waitMs: number; repeats: number }
+const ONE_MINUTE: Patience = { waitMs: 64_000, repeats: 0 };
+// The runner checks one search at a time and tries each up to three times, for 90 seconds.
+export const SEARCH_CHECK: Patience = { waitMs: 600_000, repeats: 6 };
+const passes = (error: unknown): boolean =>
+  error instanceof ApiError && (error.status === 0 || error.status === 429 || error.status >= 500);
 export async function pollTask(
   client: ApiClient,
   id: string,
   signal: AbortSignal,
   scope: SearchScope = "account",
+  patience: Patience = ONE_MINUTE,
 ): Promise<TaskResult> {
-  for (let attempt = 0; attempt < 16; attempt++) {
+  let waited = 0, failures = 0;
+  const pause = async (ms: number) => { waited += ms; await wait(ms, signal); };
+  for (let attempt = 1; waited < patience.waitMs; attempt++) {
     if (signal.aborted) throw new DOMException("Task cancelled", "AbortError");
-    const task = await client.getTask(id, signal, scope);
+    let task: Task;
+    try {
+      task = await client.getTask(id, signal, scope);
+      failures = 0;
+    } catch (error) {
+      if (!passes(error) || failures >= patience.repeats) throw error;
+      await pause(Math.min(30_000, 1000 * 2 ** failures++));
+      continue;
+    }
     if (task.id !== id)
       throw new ApiError(
         409,
@@ -50,11 +68,11 @@ export async function pollTask(
         task.error?.message ?? "The background check failed. Please try again.",
         task.error?.retryable ?? false,
       );
-    await wait(Math.min(5000, 700 * (attempt + 1)), signal);
+    await pause(Math.min(5000, 700 * attempt));
   }
   throw new ApiError(
     408,
     "task_pending",
-    "The check is still pending. Retry to resume the same task.",
+    "This check is taking longer than usual. Check again to see whether it has finished.",
   );
 }
