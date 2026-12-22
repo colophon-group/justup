@@ -60,7 +60,7 @@ with 1. The first cause that fits is named:
 | `database_has_old_wal` | A `-wal` lies beside a database that has none of its own, or a `-wal` or `-shm` beside a copy | Move those files aside, keep them, and copy the backup again |
 | `database_no_journal_note` | Only from the API, after it has opened the database: the database has no note of its deletion journal | [Recover the journal](../server/README.md#recover-the-journal) |
 | `database_exists` | Only from `--create-database`: the database, its `-wal` or its `-shm` is there | Nothing to create. Find out what the files are before moving them |
-| `database_journal_left` | There is no file at the path, but its deletion journal is there | If this site ever ran, its database is lost: neither create one nor remove the journal, which every restore needs, but restore. Remove the journal only after a first creation that was killed |
+| `database_journal_left` | There is no file at the path, but its deletion journal is there | If this site ever ran, its database is lost: neither create one nor remove the journal, which every restore needs, but restore. Remove the journal only after a first creation that was killed. Of two creations at the same time, the later one can get this answer too: look again, and when the database is there, the other one made it |
 
 `--create-database` reads `JUSTUP_DB_PATH`, `JUSTUP_DELETION_JOURNAL_PATH` and `JUSTUP_SHARED_STATE`, makes the database and its deletion journal,
 and prints `{"database":"created","schemaVersion":12}`. It builds the database under another name and links it into
@@ -78,8 +78,8 @@ with `reportRefusal`. No other file may use SQLite; a test checks that.
 
 ## Prepare a restored database
 
-Restore a backup to a new separate file, then prepare it with
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite`. The command checks the epoch and
+The host's [`restore`](../deploy/host/README.md#restore) command puts a backup in place. It prepares a separate copy with
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite`, which checks the epoch and
 the journal, marks the copy as being prepared, revokes every restored session, repeats the deletions made since the backup and sets the live mark last. A copy whose preparation was cut off is never
 prepared again: start from the backup. It
 refuses the live database path and never activates or overwrites the live database.

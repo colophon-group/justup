@@ -1,4 +1,6 @@
 """Deployments against a temporary root with a recording service manager. Run by host.test.mjs, which builds the releases."""
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import datetime
 import gzip
 import hashlib
@@ -14,6 +16,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -93,6 +96,7 @@ class DeployTest(unittest.TestCase):
         self.probe = lambda command, targets: {name: "EPERM" for name in targets}
         self.prepared, self.creates = database("prepared"), True
         self.mails, self.mail_failure, self.on_mail = [], None, lambda command: None
+        self.device, self.loops, self.cut_off_at = "/dev/loop3", "/dev/loop3\n", None
         self.compared, self.stripe, self.customers, self.violations = True, "none", "none", []
         # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
         self.addCleanup(lambda violations: self.assertEqual(violations, []), self.violations)
@@ -149,8 +153,14 @@ class DeployTest(unittest.TestCase):
                     (work / "ready" / name).write_bytes(self.prepared if name == "preview.sqlite" else b"prepared")
             return json.dumps(answer)
         if command[0] == "fallocate":
-            os.truncate(command[3], int(command[2]))
+            os.truncate(command[3], self.cut_off_at or int(command[2]))
+            if self.cut_off_at:
+                raise subprocess.CalledProcessError(1, command)
             return ""
+        if command[0] == "losetup" and "--output=NAME" in command:
+            return self.loops
+        if command[0] == "findmnt":
+            return f"{self.device}\n"
         if command[0] == "openssl":
             return subprocess.run(command, check=True, capture_output=True, text=True).stdout
         if command[0] == "journalctl":
@@ -177,12 +187,12 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(release["buildId"], running["buildId"])
         return {"sourceCommit": release["sourceSha"], "buildIdentity": release["buildId"], "runner": {"ready": release["buildId"] not in self.broken}}
 
-    def install(self, index=0):
+    def install(self, index=0, *size):
         archive, build = RELEASES[index]
         directory = Path(tempfile.mkdtemp(prefix="release-", dir=self.root))
         with tarfile.open(archive) as opened:
             opened.extractall(directory, filter="data")
-        result = self.host.install(str(directory), build)
+        result = tool.handle(self.host, ["install", str(directory), build, *size], "", None)
         self.extracted = (str(directory), build)
         path = self.volume / "state/preview.sqlite"
         if self.creates and not path.exists():
@@ -259,7 +269,7 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "Something else is mounted"):
             self.install()
         self.mounted, self.free = False, 13 * 1000**3
-        with self.assertRaisesRegex(tool.Refused, "13.0 GB free; the Justup volume needs 13.6 GB"):
+        with self.assertRaisesRegex(tool.Refused, "13.0 GB free; a Justup volume of 8 GiB needs 13.6 GB"):
             self.install()
         self.assertEqual((self.commands, list((self.root / "var/lib").iterdir()), list((self.root / "etc/systemd/system").iterdir())), ([], [], []))
         self.free = 20 * 1000**3
@@ -268,10 +278,145 @@ class DeployTest(unittest.TestCase):
         self.install()
         image = self.root / "var/lib/justup-preview.disk"
         self.assertEqual([command[0] for command in self.commands if command[0] in ("fallocate", "mkfs.ext4")], ["fallocate", "mkfs.ext4"])
-        self.assertEqual((image.stat().st_size, image.stat().st_mode & 0o777), (tool.IMAGE_BYTES, 0o600))
-        os.truncate(image, 2 * 1024**3)
-        with self.assertRaisesRegex(tool.Refused, "earlier installation"):
-            self.install()
+        self.assertEqual((image.stat().st_size, image.stat().st_mode & 0o777), (8 * 1024**3, 0o600))
+        # An empty file has no file system either, and would never be mounted.
+        for size in (2 * 1024**3, 0):
+            os.truncate(image, size)
+            self.commands.clear()
+            for wanted in ((), ("16",)):
+                with self.subTest(size=size, wanted=wanted), self.assertRaisesRegex(tool.Refused, "earlier installation"):
+                    self.install(0, *wanted)
+            self.assertEqual((image.stat().st_size, self.commands), (size, []))
+
+    def test_the_volume_grows_to_the_size_an_installation_names_and_never_shrinks(self):
+        image = self.root / "var/lib/justup-preview.disk"
+        self.install()
+        before = image.stat().st_ino
+        self.free = 16 * 1000**3
+        with self.assertRaisesRegex(tool.Refused, "16.0 GB free; a Justup volume of 16 GiB needs 16.6 GB"):
+            self.install(0, "16")
+        self.assertEqual(image.stat().st_size, 8 * 1024**3)
+        self.free = 17 * 1000**3
+        self.commands.clear()
+        self.install(0, "16")
+        self.assertEqual((image.stat().st_size, image.stat().st_ino), (16 * 1024**3, before))
+        steps = [command for command in self.commands if command[0] in ("fallocate", "mkfs.ext4", "losetup", "resize2fs") or command[:2] in (("systemctl", "start"), ("systemctl", "stop"))]
+        looked, filled = ("losetup", "--noheadings", "--output=NAME", f"--associated={image}"), [("losetup", "--set-capacity=/dev/loop3"), ("resize2fs", "/dev/loop3")]
+        self.assertEqual(steps, [looked, ("systemctl", "start", tool.MOUNT), looked, ("fallocate", "-l", str(16 * 1024**3), str(image)), *filled])
+        # Without the size, or with a smaller one, nothing is written.
+        self.commands.clear()
+        for size in ((), ("12",)):
+            with self.assertRaisesRegex(tool.Refused, "larger than .* never made smaller.*: 16$"):
+                self.install(0, *size)
+        self.assertEqual(self.commands, [])
+        # An enlargement that was cut off after the file had grown is completed by the same command, also without room for more.
+        self.free = 0
+        self.install(0, "16")
+        self.assertEqual([command for command in self.commands if command[0] in ("fallocate", "losetup", "resize2fs")], [looked, looked, *filled])
+        for size in ("7", "08", "16G", "-16", "0", ""):
+            with self.subTest(size), self.assertRaisesRegex(tool.Refused, "Usage"):
+                self.install(0, size)
+        # A disk that filled up on the way leaves a part of a GiB, and the refusal names a size that is accepted.
+        self.free, self.cut_off_at = 20 * 1000**3, 18 * 1024**3 + 4096
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.install(0, "20")
+        self.cut_off_at = None
+        with self.assertRaisesRegex(tool.Refused, "larger than 16 GiB.*: 19$"):
+            self.install(0, "16")
+        self.install(0, "19")
+        self.assertEqual(image.stat().st_size, 19 * 1024**3)
+        # Another file system there is not touched, whether it is a disk or another file behind a loop device.
+        for device, loops in (("/dev/sda1", "/dev/loop3\n"), ("/dev/loop4", "/dev/loop3\n"), ("/dev/loop3", ""), ("", "")):
+            self.device, self.loops = device, loops
+            self.commands.clear()
+            with self.subTest(device=device, loops=loops), self.assertRaisesRegex(tool.Refused, "not mounted from"):
+                self.install(0, "20")
+            # It was looked at before anything was written, and the file did not grow.
+            self.assertLessEqual({command[0] for command in self.commands}, {"findmnt", "losetup"})
+            self.assertEqual(image.stat().st_size, 19 * 1024**3)
+        # The same when it is mounted only by this installation, after the file was found.
+        self.device, self.loops = "/dev/sda1", "/dev/loop3\n"
+        self.host.mounted = lambda path: ("systemctl", "start", tool.MOUNT) in self.commands
+        self.commands.clear()
+        with self.assertRaisesRegex(tool.Refused, "not mounted from"):
+            self.install(0, "20")
+        self.assertFalse([command for command in self.commands if command[0] in ("fallocate", "resize2fs")])
+        self.assertEqual(image.stat().st_size, 19 * 1024**3)
+
+    def test_a_repeated_installation_leaves_stopped_services_stopped(self):
+        self.install()
+        self.deploy(0)
+        for start in (["start-ingest"], ["start-backups", "new-installation"]):
+            self.accepted = {"status": "succeeded"}
+            tool.handle(self.host, start, "", None)
+        self.commands.clear()
+        self.install()
+        changes = [command[1:] for command in self.commands if command[0] == "systemctl" and command[1] in ("enable", "disable", "start", "stop", "restart")]
+        self.assertEqual(changes, [("start", tool.MOUNT), ("enable", tool.MOUNT, tool.ALERT[0])])
+        # The next deployment enables all of them again.
+        self.commands.clear()
+        self.deploy(1)
+        enabled = {unit for command in self.commands if command[:2] == ("systemctl", "enable") for unit in command[2:]}
+        self.assertLessEqual({*tool.SERVICES, tool.INGEST[0], tool.BACKUP[0]}, enabled)
+
+    @unittest.skipUnless(os.environ.get("JUSTUP_TEST_NODE"), "only the CI machine mounts volumes")
+    def test_a_mounted_volume_grows_for_real_while_a_database_is_written(self):
+        sudo = lambda *command, **options: subprocess.run(["sudo", "-n", *command], check=True, capture_output=True, text=True, timeout=120).stdout
+        host = tool.Host(root=self.root, run=sudo)
+        host.volume.mkdir(parents=True)
+        image, database, written, stop = host.path(tool.IMAGE), host.volume / "written.sqlite", [], threading.Event()
+        mount = lambda: sudo("mount", "-o", "loop,nodev,nosuid,noatime", str(image), str(host.volume))
+        size = lambda: (lambda s: s.f_blocks * s.f_frsize / tool.GIB)(os.statvfs(host.volume))
+
+        def write():
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE written(id INTEGER PRIMARY KEY, body BLOB NOT NULL)")
+                while not stop.is_set():
+                    with db:
+                        db.execute("INSERT INTO written(body) VALUES(randomblob(20000))")
+                    written.append(None)
+                    time.sleep(0.002)
+
+        def wait_for_writes():
+            more, deadline = len(written) + 20, time.monotonic() + 30
+            while len(written) < more:
+                self.assertFalse(writer.done(), "the writer ended early")
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+
+        host.create_image(tool.GIB)
+        mount()
+        try:
+            host.fill_image(tool.GIB)
+            self.assertLess(size(), 1)
+            sudo("chown", str(os.getuid()), str(host.volume))
+            with ThreadPoolExecutor(1) as pool:
+                writer = pool.submit(write)
+                try:
+                    wait_for_writes()
+                    before = len(written)
+                    host.fill_image(2 * tool.GIB)
+                    during = len(written) - before
+                    wait_for_writes()
+                finally:
+                    stop.set()
+                writer.result()
+            self.assertGreater(during, 0)
+            self.assertGreater(size(), 1.8)
+            # Cut off after the file grew, and the host started again: the volume mounts with its old size, and the same command completes it.
+            sudo("fallocate", "-l", str(3 * tool.GIB), str(image))
+            sudo("umount", str(host.volume))
+            mount()
+            self.assertLess(size(), 2)
+            host.fill_image(3 * tool.GIB)
+            self.assertGreater(size(), 2.7)
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                self.assertEqual(db.execute("SELECT count(*) FROM written WHERE length(body)=20000").fetchone(), (len(written),))
+        finally:
+            sudo("umount", str(host.volume))
+        sudo("e2fsck", "-f", "-n", str(image))
 
     def test_the_key_that_signs_backups_is_created_once(self):
         first, again = self.install()["backupPublicKey"], self.install()["backupPublicKey"]
@@ -298,7 +443,7 @@ class DeployTest(unittest.TestCase):
         self.commands.clear()
         self.deploy(1)
         self.install(1)
-        self.assertEqual([command[1] for command in started()], ["enable", "start", "enable"])
+        self.assertEqual([command[1] for command in started()], ["enable", "start"])
 
     def test_the_first_ingest_waits_for_root_and_an_activation_starts_no_run(self):
         self.install()
@@ -351,7 +496,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(used)
         for command in used:
             self.assertLessEqual(set(command[2:]), tool.MANAGED)
-        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "ip", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4"})
+        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "ip", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4", "findmnt", "losetup", "resize2fs"})
 
     def test_rollback_returns_to_the_previous_release(self):
         self.install()

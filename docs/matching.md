@@ -142,8 +142,8 @@ Every attempt, including a retry, works like this:
    - `restored_database`: restore preparation (below).
 
    JEV then stays unavailable until an operator has compared the provider console
-   with the ledger and deleted that row:
-   `DELETE FROM justup_model_spend_halts WHERE provider='typesafe'`.
+   with the ledger and cleared the halt with
+   [`clear-halt`](../deploy/host/README.md#justup-deploy).
 
 Visitor and account rows are deleted with the owner; app rows have no identity
 and stay, so deleting an account does not return spend. Rows older than 40 days
