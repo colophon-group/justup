@@ -51,6 +51,11 @@ test('services wait for a release, and repeated failures are retried ever more r
   assert.match(units.get('justup.slice'), /^IOWeight=10$/mu);
 });
 
+test('a stop reaches only the runner itself, with time for its running tasks', () => {
+  const lines = units.get('justup-preview-runner.service').split('\n');
+  for (const line of ['KillMode=mixed', 'TimeoutStopSec=60s']) assert.ok(lines.includes(line), line);
+});
+
 test('logs leave within seven days: one-day files, deleted at six days', async () => {
   const lines = (await readFile(join(here, 'justup.journald.conf'), 'utf8')).split('\n');
   for (const line of ['MaxFileSec=1day', 'MaxRetentionSec=6day']) assert.ok(lines.includes(line), line);

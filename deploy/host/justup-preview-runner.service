@@ -20,6 +20,9 @@ Restart=on-failure
 RestartSec=5s
 RestartSteps=6
 RestartMaxDelaySec=10min
+# Only the runner itself gets the stop signal: it lets a running task, and the model process
+# of a company lookup, end first (about 50 s at most). What is left then is killed.
+KillMode=mixed
 TimeoutStopSec=60s
 MemoryMax=640M
 TasksMax=64

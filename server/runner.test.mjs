@@ -1,12 +1,13 @@
 // Lease/deadline tests for the provider-free bounded worker.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { realpathSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRunner } from './runner.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createTasks } from './tasks.mjs';
@@ -34,9 +35,61 @@ test('atomic service completion is verified and never completed twice',async()=>
 test('deleting a running task prevents a late successful handler from recreating it',async()=>{
   const q=queue();let release;const runner=createRunner({tasks:q.tasks,handlers:{search_intent:()=>new Promise(resolve=>release=resolve)}}),pending=runner.runOnce();await Promise.resolve();q.record.status='deleted';release({status:'succeeded',output:{searchId:'s'}});await pending;assert.equal(q.record.status,'deleted');
 });
-test('shutdown aborts active work and the polling loop exits',async()=>{
-  const q=queue();let started;const ready=new Promise(resolve=>started=resolve),shutdown=new AbortController();const runner=createRunner({tasks:q.tasks,handlers:{search_intent:()=>{started();return new Promise(()=>{});}}});
-  const running=runner.run({signal:shutdown.signal});await ready;shutdown.abort();await running;assert.equal(q.record.status,'failed');assert.equal(q.record.errorCode,'task_timeout');
+// A queue of its own with one task of each given kind, and a handler that runs until `finish`, or until it is aborted.
+function stopping(t,{kinds=['search_intent'],now=Date.now,...options}={}) {
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db,now}),shutdown=new AbortController(),calls=[],codes=[];
+  const queued=kinds.map((kind,index)=>tasks.enqueue({ownerId:`owner-${index}`,kind,requestKey:'one',payload:{}}));
+  let begun;const started=new Promise(resolve=>{begun=resolve;});
+  const handler=(task,{signal})=>new Promise((resolve,reject)=>{
+    calls.push({kind:task.kind,signal,finish:resolve});if(calls.length===kinds.length)begun();
+    signal.addEventListener('abort',()=>reject(Object.assign(new Error('aborted'),{code:'task_timeout'})),{once:true});
+  });
+  const runner=createRunner({tasks,pollMs:10,graceMs:30,settleMs:30,onMetric:({code})=>codes.push(code),handlers:Object.fromEntries(kinds.map(kind=>[kind,handler])),...options});
+  return {tasks,shutdown,calls,codes,queued,started,runner,run:()=>runner.run({signal:shutdown.signal}),state:(index=0)=>tasks.get(`owner-${index}`,queued[index].id)};
+}
+test('a stopped runner keeps the answer that arrives in time and claims nothing more',async t=>{
+  const s=stopping(t,{graceMs:5_000}),running=s.run();await s.started;s.shutdown.abort();
+  const later=s.tasks.enqueue({ownerId:'later',kind:'search_intent',requestKey:'two',payload:{}});
+  assert.equal(s.calls[0].signal.aborted,false);s.calls[0].finish({status:'succeeded',output:{searchId:'s',revision:1}});await running;
+  assert.deepEqual([s.state().status,s.state().output,s.calls.length,s.codes],['succeeded',{searchId:'s',revision:1},1,['succeeded']]);
+  assert.equal(s.tasks.get('later',later.id).status,'pending');
+});
+test('what does not end in time goes back to the queue from both places, with its attempt counted',async t=>{
+  const s=stopping(t,{kinds:['search_intent','company_resolution']}),running=s.run();await s.started;s.shutdown.abort();await running;
+  for(const index of [0,1])assert.deepEqual([s.state(index).status,s.state(index).attempts,s.state(index).errorCode,s.state(index).leaseToken],['pending',1,null,null]);
+  assert.ok(s.calls.every(({signal})=>signal.reason.code==='runner_stopping'));assert.deepEqual(s.codes,['task_released','task_released']);
+  // The next runner need not wait for the lease.
+  assert.equal(s.tasks.claim({workerId:'next',kinds:['search_intent']}).attempts,2);
+});
+test('the third stop of one task ends it, and its listeners and the runner are told',async t=>{
+  const finished=[],told=[],s=stopping(t,{kinds:['company_resolution'],graceMs:0,onTaskFinished:task=>finished.push(task.id)});s.tasks.onTerminalFailure('company_resolution',({errorCode})=>told.push(errorCode));
+  for(const status of ['pending','pending','failed']){
+    const stop=new AbortController(),before=s.calls.length,running=s.runner.run({signal:stop.signal});
+    while(s.calls.length===before)await new Promise(resolve=>setTimeout(resolve,1));
+    stop.abort();await running;assert.equal(s.state().status,status);
+  }
+  assert.deepEqual([s.state().errorCode,finished,told,s.codes],['task_interrupted',[s.queued[0].id],['task_interrupted'],['task_released','task_released','task_interrupted']]);
+});
+test('a second stop ends the grace at once',async t=>{
+  const s=stopping(t,{graceMs:60_000}),running=s.run();await s.started;s.shutdown.abort();s.runner.stop();s.runner.stop();await running;
+  assert.deepEqual([s.state().status,s.state().attempts],['pending',1]);
+});
+test('an idle runner stops at once',async t=>{
+  const s=stopping(t,{kinds:[],pollMs:60_000,graceMs:60_000,handlers:{search_intent:()=>assert.fail('nothing is queued')}}),running=s.run();s.shutdown.abort();await running;assert.deepEqual(s.codes,[]);
+});
+test('a handler that ignores its abort keeps its lease, so nobody repeats it while it may still spend',async t=>{
+  let at=1_000;const s=stopping(t,{now:()=>at,handlers:{search_intent:()=>new Promise(()=>{})}}),running=s.run();
+  while(s.state().status!=='running')await new Promise(resolve=>setTimeout(resolve,1));
+  s.shutdown.abort();await running;assert.equal(s.state().status,'running');
+  at+=30_000;assert.equal(s.tasks.claim({workerId:'next',kinds:['search_intent']}).attempts,2);
+});
+test('an aborted handler that has ended its task is taken at its word, and a billing task is not repeated',async t=>{
+  const ends=result=>(_,{signal})=>new Promise(resolve=>signal.addEventListener('abort',()=>resolve(result),{once:true}));
+  for(const [kind,result,status] of [['search_intent',{status:'warning',output:{searchId:'s',proposalId:'p'}},'warning'],['billing_checkout',{status:'failed',errorCode:'task_interrupted'},'failed']]) {
+    const s=stopping(t,{kinds:[kind],handlers:{[kind]:ends(result)}}),running=s.run();
+    while(s.state().status!=='running')await new Promise(resolve=>setTimeout(resolve,1));
+    s.shutdown.abort();await running;assert.deepEqual([s.state().status,s.state().errorCode],[status,result.errorCode??null]);
+  }
 });
 test('fixed maintenance hook enqueues before a claim, once for both places',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
@@ -85,6 +138,40 @@ test('AI filter batches run in the reader place; company research and the Wire t
   while(await runner.runOnce());
   // The reader place goes first in runOnce; in the background place the company request's turn comes before the Wire's.
   assert.deepEqual(order,['match','company','wire']);
+});
+
+test('a runner process ends in time after SIGTERM and pays an answer once',async t=>{
+  const root=realpathSync(await mkdtemp(join(tmpdir(),'justup-runner-')));t.after(()=>rm(root,{recursive:true,force:true}));
+  const preload=join(root,'preload.mjs'),module=name=>JSON.stringify(new URL(name,import.meta.url).href);
+  // The process has a search whose model answers after TEST_ANSWER_MS, or never. The timer keeps the process alive, as a stuck handler would.
+  await writeFile(join(root,'adapter.mjs'),`import { DatabaseSync } from 'node:sqlite';import { createTasks } from ${module('./tasks.mjs')};
+    import { createFakeModelClient } from ${module('./model-fake.mjs')};import { createSpendLedger } from ${module('./spend-ledger.mjs')};import { readModelLimits } from ${module('./anthropic.mjs')};
+    const wait=signal=>new Promise((resolve,reject)=>{console.log('calling');signal.addEventListener('abort',()=>reject(signal.reason),{once:true});if(process.env.TEST_ANSWER_MS)setTimeout(()=>resolve({answer:'kept'}),Number(process.env.TEST_ANSWER_MS));});
+    export async function createRunnerDependencies(){
+      const db=new DatabaseSync(process.env.TEST_DB),client=createFakeModelClient({ledger:createSpendLedger({db,limits:{anthropic:readModelLimits({})}}),answers:{search_intent:(_,{signal})=>wait(signal)}});
+      setInterval(()=>{},1000);
+      return {tasks:createTasks({db}),pollMs:10,graceMs:Number(process.env.TEST_GRACE_MS),handlers:{search_intent:async(task,{signal})=>{
+        const {data}=await client.call({workload:'search_intent',system:'Fixed.',input:{},schema:{type:'object',additionalProperties:false,required:['answer'],properties:{answer:{type:'string'}}},signal});
+        return {status:'succeeded',output:data};}},close(){db.close();console.log('closed');}};
+    }`);
+  await writeFile(preload,`import { registerHooks } from 'node:module';
+    registerHooks({resolve:(name,context,next)=>name==='./runner-adapter.mjs'?{url:${JSON.stringify(pathToFileURL(join(root,'adapter.mjs')).href)},shortCircuit:true}:next(name,context)});`);
+  for(const [name,{answerMs='',graceMs,signals},expected] of [
+    ['answered in time',{answerMs:'300',graceMs:20_000,signals:1},{status:'succeeded',output:{answer:'kept'}}],
+    ['not answered in time',{graceMs:100,signals:1},{status:'pending',output:null}],
+    ['a second signal ends the grace',{graceMs:60_000,signals:2},{status:'pending',output:null}],
+  ])await t.test(name,async t=>{
+    const path=join(root,`${name}.sqlite`),db=new DatabaseSync(path);t.after(()=>db.close());const tasks=createTasks({db}),{id}=tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'one',payload:{}});
+    const child=spawn(process.execPath,['--disable-warning=ExperimentalWarning','--import',preload,fileURLToPath(new URL('./runner.mjs',import.meta.url))],{stdio:['ignore','pipe','inherit'],env:{PATH:process.env.PATH,TEST_DB:path,TEST_ANSWER_MS:answerMs,TEST_GRACE_MS:String(graceMs)}});
+    t.after(()=>child.kill('SIGKILL'));
+    let printed='';child.stdout.on('data',chunk=>{printed+=chunk;});const ended=once(child,'exit');await once(child.stdout,'data');
+    child.kill('SIGTERM');if(signals===2){await new Promise(resolve=>setTimeout(resolve,200));assert.equal(child.exitCode,null);child.kill('SIGTERM');}
+    const late=setTimeout(()=>child.kill('SIGKILL'),15_000);const [code]=await ended;clearTimeout(late);
+    assert.equal(code,0);assert.equal(printed,'calling\nclosed\n');
+    const task=tasks.get('owner',id);assert.deepEqual({status:task.status,output:task.output},expected);assert.equal(task.attempts,1);
+    // One call was reserved, and its spend is settled: nothing stays open for the next runner.
+    const spend=db.prepare("SELECT count(*) calls,sum(settled_nano IS NULL) open FROM justup_model_spend WHERE scope='app'").get();assert.deepEqual({...spend},{calls:1,open:0});
+  });
 });
 
 test('the entry point tells the operator why the AI filter keeps it from starting, and nothing about other errors',async t=>{

@@ -20,6 +20,10 @@ swap) and its files stay on a fixed-size volume at `/srv/justup_preview`.
 The services start only when a release is active. A service that keeps failing is retried after growing delays, up
 to ten minutes; a deployment or rollback starts it at once.
 
+A restart waits for the runner to end its running tasks, usually seconds and at most a minute. Tasks that do not end in
+30 seconds go back to the queue for the next runner ([server](../../server/README.md)). After a deployment, new
+searches are refused until the new runner is ready, and the reader is told when to try again.
+
 Every service has its own user (`justup.sysusers.conf`) without capabilities, and cannot see home directories,
 Docker or mounted volumes. No unit runs a backup.
 

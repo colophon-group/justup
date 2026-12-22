@@ -65,7 +65,8 @@ stays published ([public reads](hiring-wire.md#public-reads-persistence-and-rete
 The Wire runs in the runner's background place, beside reader work, and has its
 own turn there next to company research (see `server/README.md`), so neither
 searches nor company requests can starve it. A Wire task, once claimed, runs to
-its end; only the 90-second task deadline or a lost lease aborts it. Publication
+its end; only the 90-second task deadline, a lost lease or a stopping runner,
+after 30 seconds, aborts it. Publication
 checks the abort signal and live lease before committing, so an aborted attempt
 publishes nothing, and only claims that end in a failure count toward its bound.
 An edition is limited to [five editorial calls](hiring-wire.md#the-editorial-call)
@@ -73,8 +74,8 @@ in all.
 
 An aborted editorial request settles its spend reservation before the handler
 returns, and the background place starts nothing else before it has. A runner that dies mid-edition
-leaves an expired lease; recovery returns the task to the queue like any other
-task, within the same attempt bound. A code change does not activate the
+leaves an expired lease, and one that is stopped releases the task; either way it
+returns to the queue like any other task, within the same attempt bound. A code change does not activate the
 scheduler; reviewed configuration and release evidence are required.
 
 ## Verification and release boundary

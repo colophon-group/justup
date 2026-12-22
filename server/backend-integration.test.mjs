@@ -15,9 +15,10 @@ import {createFakeModelClient} from './model-fake.mjs';
 import {localInterpretation} from './local-providers.mjs';
 import {readModelLimits} from './anthropic.mjs';
 import {createSpendLedger} from './spend-ledger.mjs';
+import {createRunner} from './runner.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),DAY=86_400_000,ORIGIN='http://127.0.0.1:18787';
-async function fixture(t){
+async function fixture(t,{interpret=localInterpretation}={}){
   const dir=mkdtempSync(join(tmpdir(),'justup-backend-integration-')),statusPath=join(dir,'runner-status.json'),sourceCommit='a'.repeat(40),buildIdentity='synthetic-build';
   writeFileSync(statusPath,JSON.stringify({schemaVersion:1,identity:'fixture-queue',sourceCommit,buildIdentity,ready:true,updatedAt:new Date(AT).toISOString(),capabilities:{search:true,companyRequests:true,aiMatching:false,signInCodes:true}}),{mode:0o640});
   const policy={privacyUrl:ORIGIN+'/privacy.html',usageUrl:ORIGIN+'/usage.html',version:'synthetic-reviewed',reviewed:true};
@@ -29,7 +30,7 @@ async function fixture(t){
   const records=app.services.find(service=>typeof service.onModelMetric==='function'),reading=app.services.find(service=>typeof service.preferences==='function'),identity=app.services.find(service=>service.identity)?.identity;
   let modelCalls=0;
   const worker=createIntentService({db,feed:app.feed,tasks:app.tasks,now:()=>AT,ownerAuthority:identity.principal,visitorIdentity:identity,readingPreferences:reading,records,
-    client:createFakeModelClient({ledger:createSpendLedger({db,limits:{anthropic:readModelLimits({})}}),answers:{search_intent:input=>{modelCalls++;return localInterpretation(input);}}})});
+    client:createFakeModelClient({ledger:createSpendLedger({db,limits:{anthropic:readModelLimits({})}}),answers:{search_intent:(input,options)=>{modelCalls++;return interpret(input,options);}}})});
   function client(){const jar=new Map();let csrf;
     return {snapshot:()=>({jar:[...jar],csrf}),restore:snapshot=>{jar.clear();for(const [key,value]of snapshot.jar)jar.set(key,value);csrf=snapshot.csrf;},
       async call(path,method='GET',body,headers={}){
@@ -51,7 +52,7 @@ async function fixture(t){
   const mailbox=createCodeMailbox({db,now:()=>AT});
   const count=table=>db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
   const privateCounts=()=>['justup_journey_events','justup_model_executions','justup_evaluation_candidates'].map(count);
-  return {app,db,mailbox,records,reading,identity,policy,client,work,load,stream,count,privateCounts,modelCalls:()=>modelCalls};
+  return {app,db,mailbox,worker,records,reading,identity,policy,client,work,load,stream,count,privateCounts,modelCalls:()=>modelCalls};
 }
 
 test('composed draft, retry, sign-in, language/follow, live-policy and deletion paths preserve private evidence lifecycle',async t=>{
@@ -101,4 +102,15 @@ test('composed known-company priority stores its access grant and measures setup
   assert.equal((await a.call(path,'POST',{requestKey:'known'})).body.request.id,priority.body.request.id);
   assert.equal((await a.call('/company-requests')).body.items[0].setup.priority,'premium');assert.equal(progress.pending().items[0].priority,'premium');
   assert.equal(progress.snapshot(target).state,'in_progress');assert.equal(f.count('justup_tasks'),0);assert.equal(f.modelCalls(),0);
+});
+
+test('a search that a stopping runner could not end is answered by the next runner',async t=>{
+  let begun;const started=new Promise(resolve=>{begun=resolve;}),answers=[(_,{signal})=>new Promise((_,reject)=>{begun();signal.addEventListener('abort',()=>reject(signal.reason),{once:true});}),localInterpretation];
+  const f=await fixture(t,{interpret:(input,options)=>answers.shift()(input,options)}),c=f.client();f.load();await c.call('/session');
+  const created=await c.call('/visitor/searches','POST',{query:'Engineer',requestKey:'stopped'}),id=created.body.search.id;assert.equal(created.status,202);
+  const runner=()=>createRunner({tasks:f.app.tasks,graceMs:20,pollMs:10,handlers:{search_intent:(task,options)=>f.records.runTask(task,f.worker.runTask,options)},onTaskFinished:f.records.taskFinished});
+  const stop=new AbortController(),running=runner().run({signal:stop.signal});await started;stop.abort();await running;
+  assert.deepEqual({...f.db.prepare('SELECT status,attempts FROM justup_tasks').get()},{status:'pending',attempts:1});
+  assert.equal(await runner().runOnce(),true);assert.equal(f.modelCalls(),2);
+  assert.equal((await c.call(`/visitor/searches/${id}/results?revision=1`)).body.items.length,2);
 });
