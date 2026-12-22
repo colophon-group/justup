@@ -19,7 +19,7 @@ function output(filters={},requirements,residualAi=null) {
   if(bindings.length&&!accounted.some(r=>r.handling==='primary'))accounted.unshift({id:'applied',text:Object.values(filters).flat().join(' '),handling:'primary',reason:'Applied evidence.',bindings,companyReference:null});
   return {title:'Backend',configuration:{schemaVersion:1,filters:{...Object.fromEntries(FIELDS.map(k=>[k,null])),...filters},residualAi},requirements:accounted};
 }
-function job(id,extra={}) { return {id,companyId:'acme',companyName:'Acme Labs',companySlug:'acme-labs',title:'Backend Engineer',bodyText:'Python services and databases.',firstObserved:`2026-10-2${id==='a'?'9':'8'}T10:00:00Z`,locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],locales:['en'],employmentTypes:['full_time'],seniority:{id:'senior',name:'Senior'},...extra}; }
+function job(id,extra={}) { return {id,companyId:'acme',companyName:'Acme Labs',companySlug:'acme-labs',title:'Backend Engineer',firstObserved:`2026-10-2${id==='a'?'9':'8'}T10:00:00Z`,locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],locales:['en'],employmentTypes:['full_time'],seniority:{id:'senior',name:'Senior'},...extra}; }
 // answers: the fake model's {search_intent(input)}; it runs behind the real adapter and ledger.
 function fixture(answers={search_intent:async()=>output({titleAny:['backend']})},config={},limits=readModelLimits({})) {
   const store=openStore(),db=store.db,records=new Map();let seq=0,sweeps=0,clock=at,currentAccess={kind:'free'};
@@ -35,7 +35,7 @@ function fixture(answers={search_intent:async()=>output({titleAny:['backend']})}
   const feed=createFeed({db,now:()=>clock,cursorSecret:'x'.repeat(32)});
   // One successful sweep that returns exactly these postings, a second after the last one.
   const sweep=(listed=jobs)=>sweepWindow(store,listed.map(j=>({sourceUrl:`https://example.org/${j.id}`,active:true,reserved:false,hasContent:true,lastObserved:new Date(at-600_000).toISOString(),salary:null,...j,
-    evidence:{source:'jobseek_public',bodyFetchedAt:null,bodyUrl:null,bodySha256:null,textSha256:null,bodyBytes:0,normalizationVersion:1,truncated:false}})),at-600_000+1000*sweeps++);
+    evidence:{source:'jobseek_public'}})),at-600_000+1000*sweeps++);
   sweep();
   let deletions=0;
   const service=createIntentService({db,feed,tasks,now:()=>clock,recordDeletion:()=>{deletions++;},client,ownerAuthority:id=>({account:{id},access:currentAccess}),...config});
@@ -241,27 +241,32 @@ test('stale listings pause results with the reader\'s own cursor and resume afte
     assert.equal(page.coverage.state,'import_unavailable');assert.equal(page.coverage.description,'Listings are out of date. Results return with the next update.');assert.equal(page.ai.status,'not_required');}
   f.setClock(at);f.sweep();assert.deepEqual((await f.route('GET',`${path}&cursor=${cursor}`)).body.items.map(j=>j.id),['b']);
 });
-test('residual condition without matching stays active with a resumable paused empty batch',async t=>{
+test('residual condition without matching stays active with a paused empty page',async t=>{
   const f=fixture({search_intent:async()=>output({titleAny:['backend']},[{id:'r1',text:'Infrastructure',handling:'ai',reason:'Requires body interpretation.'}],{condition:'Infrastructure work',requirementIds:['r1']})},{config:{aiMatchingAvailable:true}});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'infrastructure backend',requestKey:'one'});await f.run(a.body.task.id);
   const path=`/searches/${a.body.search.id}/results?revision=1`,page=(await f.route('GET',path)).body;
   assert.equal(page.continuation.state,'paused');assert.equal(page.ai.status,'dependency_unavailable');assert.deepEqual(page.items,[]);
-  assert.equal((await f.route('GET',`${path}&cursor=${page.continuation.cursor}`)).body.continuation.cursor,page.continuation.cursor);
+  assert.equal(page.continuation.cursor,null);
 });
-test('injected matching owns its opaque continuation and receives only eligible primary matches',async t=>{
-  let supplied;const matching={available:()=>true,page:async args=>{supplied=args;return {items:[],continuation:{state:'pending',cursor:'matching-cursor',retryAfterMs:1000},ai:{status:'pending'}};}};
+test('the matching service reads an AI search by position, and its cursor survives a sweep but not another reader',async t=>{
+  const asked=[];let result={items:[],continuation:{state:'pending',position:null,retryAfterMs:1000},ai:{status:'matching'}};
+  const matching={available:()=>true,page:args=>{asked.push(args);return result;},hiddenCount:()=>({status:'exact',count:3})};
   const f=fixture({search_intent:async()=>output({titleAny:['backend']},[{id:'r1',text:'Infrastructure',handling:'ai',reason:'Needs body.'}],{condition:'Infrastructure',requirementIds:['r1']})},{matching});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'Infrastructure backend',requestKey:'one'});await f.run(a.body.task.id);
-  const path=`/searches/${a.body.search.id}/results?revision=1`,first=(await f.route('GET',path)).body;assert.notEqual(first.continuation.cursor,'matching-cursor');
-  let eligibleCalls=0,matchingCalls=0;const getJobs=f.feed.eligibleJobs,page=matching.page;f.feed.eligibleJobs=(args)=>{eligibleCalls++;return getJobs(args);};matching.page=(args)=>{matchingCalls++;return page(args);};f.feed.coverage=()=>({stale:true,verifiedAt:null});
-  const paused=(await f.route('GET',`${path}&cursor=${first.continuation.cursor}`)).body;assert.equal(paused.continuation.state,'paused');assert.equal(paused.continuation.cursor,first.continuation.cursor);assert.equal(paused.ai.status,'dependency_unavailable');assert.equal(eligibleCalls,0);assert.equal(matchingCalls,0);
-  f.feed.coverage=()=>({stale:false,verifiedAt:new Date(at).toISOString()});await f.route('GET',`${path}&cursor=${paused.continuation.cursor}`);
-  assert.deepEqual(supplied.jobs.map(j=>j.id),['a']);assert.equal(supplied.cursor,'matching-cursor');
-  matching.page=async()=>{
-    f.sweep();
-    return {items:[],continuation:{state:'exhausted',cursor:null,retryAfterMs:null},ai:{status:'insufficient_evidence'}};
-  };
-  await assert.rejects(()=>f.route('GET',`${path}&cursor=${first.continuation.cursor}`),{code:'stale_cursor',status:409});
+  const path=`/searches/${a.body.search.id}/results?revision=1`,empty=(await f.route('GET',path)).body;
+  assert.deepEqual([empty.continuation,empty.hiddenMatches],[{state:'pending',cursor:null,retryAfterMs:1000},{status:'exact',count:3}]);
+  const position={first:at,id:'a'};result={items:[{id:'a'}],continuation:{state:'open',position,retryAfterMs:null},ai:{status:'matching'}};
+  const {cursor}=(await f.route('GET',path)).body.continuation;
+  f.sweep();result={items:[],continuation:{state:'paused',position,retryAfterMs:60_000},ai:{status:'budget_exhausted'}};
+  const paused=(await f.route('GET',`${path}&cursor=${cursor}`)).body;
+  assert.deepEqual(asked.at(-1).position,position);assert.deepEqual(paused.continuation,{state:'paused',cursor,retryAfterMs:60_000},'an empty page returns its cursor');
+  const calls=asked.length;f.feed.coverage=()=>({stale:true,verifiedAt:null});
+  const stale=(await f.route('GET',`${path}&cursor=${cursor}`)).body;assert.deepEqual([stale.continuation.state,stale.continuation.cursor,stale.ai.status],['paused',cursor,'dependency_unavailable']);assert.equal(asked.length,calls);
+  f.feed.coverage=()=>({stale:false,verifiedAt:new Date(at).toISOString()});
+  const foreign=f.feed.cursors.issue('ai_results',{owner:'another',search:a.body.search.id,revision:1,full:false},position);
+  await assert.rejects(()=>f.route('GET',`${path}&cursor=${foreign}`),{code:'stale_cursor',status:409});
+  f.setAccess({kind:'paid',fullAccess:true});await assert.rejects(()=>f.route('GET',`${path}&cursor=${cursor}`),{code:'stale_cursor',status:409});
+  await assert.rejects(()=>f.route('GET',`${path}&cursor=invented`),{code:'invalid_cursor',status:400});
 });
 test('account deletion composes synchronously and a missing deletion journal preserves private data',async t=>{
   const f=fixture();t.after(()=>f.db.close());const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'});

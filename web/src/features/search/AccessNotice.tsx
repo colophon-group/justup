@@ -11,9 +11,11 @@ interface Props {
   hidden: HiddenMatches;
   /** Whether the listings are recent enough to be called new. */
   current: boolean;
+  /** Whether the page keeps asking for a count that is still pending. */
+  asking: boolean;
   onSignIn: () => void;
 }
-export function AccessNotice({ access, hidden, current, onSignIn }: Props) {
+export function AccessNotice({ access, hidden, current, asking, onSignIn }: Props) {
   const { t, locale } = useInterfaceLocale();
   if (access.kind === "full") return null;
   if (access.kind === "free-period") {
@@ -31,9 +33,9 @@ export function AccessNotice({ access, hidden, current, onSignIn }: Props) {
     ? t(hidden.status === "exact" ? count === 1 ? "{count} recent match hidden" : "{count} recent matches hidden"
       : count === 1 ? "At least {count} recent match hidden" : "At least {count} recent matches hidden", { count: count.toLocaleString(locale) })
     : !current ? t("Full access.") : t(access.kind === "visitor" ? "See what just came in." : "Keep your search fresh.");
-  const countStatus = hidden.status === "pending" ? t("Checking recent hidden matches…")
+  const countStatus = hidden.status === "pending" && asking ? t("Checking recent hidden matches…")
     : hidden.status === "unavailable" ? t("The recent hidden-match count is unavailable.")
-    : hidden.status === "lower_bound" && count === 0 ? t("No recent hidden matches confirmed yet.") : null;
+    : hidden.status !== "exact" && count === 0 ? t("No recent hidden matches confirmed yet.") : null;
   const prompt = (
     <div className="access-notice access-prompt">
       <div className="access-copy">

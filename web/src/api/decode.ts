@@ -803,6 +803,7 @@ export function decodeResults(value: unknown): ResultPage {
     },
     ai: {
       status: text(ai.status, "matching status"),
+      ...(ai.newerUnchecked == null ? {} : { newerUnchecked: flag(ai.newerUnchecked, "unchecked state") }),
       ...(ai.pending == null
         ? {}
         : { pending: count(ai.pending, "pending count") }),

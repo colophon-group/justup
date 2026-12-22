@@ -10,6 +10,7 @@ import type { Search, Session } from "../../api/types.ts";
 import { useFocusAfterRemoval } from "../../shared/useFocusAfterRemoval.ts";
 import { useViewportReveal } from "../../shared/useViewportReveal.ts";
 import { JobRow } from "./JobRow.tsx";
+import { uncheckedStatus } from "./liveFeed.ts";
 import { useFeed } from "./useFeed.ts";
 import { AccessNotice } from "./AccessNotice.tsx";
 import { feedAccess } from "./access.ts";
@@ -77,6 +78,9 @@ export function ResultFeed({
       (feed.continuation.state === "pending" ? 2000 : 450),
   });
   const buffered = feed.jobs.length > visible.length;
+  // Why the AI filter stopped with postings left to check. The page asks again in the background, and the text stays the same meanwhile.
+  const pauseReason = ["pending", "paused"].includes(feed.continuation.state) ? uncheckedStatus(feed.ai.status) : null;
+  const checksPaused = pauseReason !== null && pauseReason !== "matching" && pauseReason !== "waiting";
   const followedOnly = search.options?.followedOnly === true;
   // Without a stream the reader checks by hand, and a check replaces the list.
   const streams = session?.capabilities.sse === true && stream.status !== "full";
@@ -92,7 +96,7 @@ export function ResultFeed({
         <button className="text-link" id="retry-results" onClick={tryAgain}>{t("Retry")}</button>
       </>
     );
-  else if (feed.loading || buffered || feed.continuation.state === "pending")
+  else if (buffered || !checksPaused && (feed.loading || feed.continuation.state === "pending"))
     status = (
       <span className="looking">
         <span className="looking-mark" aria-hidden="true">
@@ -102,6 +106,7 @@ export function ResultFeed({
         </span>{t("Looking for more matches…")}</span>
     );
   else if (
+    checksPaused ||
     feed.continuation.state === "paused" ||
     feed.continuation.state === "failed"
   )
@@ -111,6 +116,7 @@ export function ResultFeed({
           ? (feed.coverage.description ? notice(feed.coverage.description) : "") || t("Listings are out of date. Results return with the next update.")
           : feed.continuation.state === "failed"
             ? t("Requirement checks failed. These positions are not included.")
+            : feed.ai.status === "budget_exhausted" ? t("Not every position is checked yet. Checking continues tomorrow.")
             : t("Search paused. There may be more matches.")}{" "}
         <button className="text-link" id="resume-results" onClick={tryAgain}>{t("Check again")}</button>
       </>
@@ -164,7 +170,12 @@ export function ResultFeed({
           <span>{t("Employer / source")}</span>
           <span>{t("Open")}</span>
         </div>
-        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} current={current} onSignIn={() => onSignIn()} /> : null}
+        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} current={current} asking={feed.continuation.state === "exhausted" && !feed.hiddenRested} onSignIn={() => onSignIn()} /> : null}
+        {feed.ai.newerUnchecked ? <p id="newer-unchecked" className="small-print" role="status">
+          {t(feed.ai.status === "budget_exhausted" ? "These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow."
+            : feed.ai.status === "matching" ? "These are the matches so far. Newer positions are still being checked."
+            : "These are the matches so far. Newer positions are not all checked yet.")}
+        </p> : null}
         <div id="feed">
           {visible.map((job, index) => (
             <JobRow

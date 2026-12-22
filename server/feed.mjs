@@ -110,17 +110,6 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     return new Set(db.prepare(`SELECT id FROM justup_jobs ${BY_ID} WHERE id IN (SELECT value FROM json_each($ids)) AND ${SHOWN}`)
       .all({ ...bounds(viewer, at), ids: JSON.stringify(ids) }).map((row) => row.id));
   }
-  // A job is eligible while it is listed: open, and returned by the latest
-  // successful sweep. A job missing from that sweep has no invented closure.
-  function eligibleAt(viewer, at, restrictedLatest=false) {
-    if (coverageAt(at).stale) return [];
-    const upper = restrictedLatest?at:at - (access(viewer) === 'guest' ? 2 * DAY_MS : 0);
-    const lower=at-(restrictedLatest?2:14)*DAY_MS;
-    return db.prepare(`SELECT * FROM justup_jobs WHERE listed=1 AND first_seen_at${restrictedLatest?'>':'>='}? AND first_seen_at<=?
-      ORDER BY first_seen_at DESC, id ASC`).all(lower, upper)
-      .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id) }));
-  }
-  const eligibleJobs = ({ viewer = null } = {}) => eligibleAt(viewer, now());
   function companyDto(source,readSetup=setup.publicSnapshot,verifiedAt=coverage().verifiedAt) {
     const id=canonicalId(source.id),known=requests.published(id);
     // A company without a posting in the source window of that sweep has no listings to date.
@@ -184,10 +173,12 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     if(!candidate.domain)throw problem('preview_conflict',409);
     return requests.join(candidate,ownerId);
   }
+  /** When the newest posting this reader may see was first observed, or null. */
+  const newestVisible = (viewer) => db.prepare(`SELECT first_seen_at AS at FROM justup_jobs WHERE ${SHOWN} ${ORDER} LIMIT 1`).get(bounds(viewer, now()))?.at ?? null;
   /** One page of a company's postings. */
   function companyPositions(id, { viewer = null, cursor = null, limit = 12 }) {
     const { id: companyId } = company(id);
     return page('positions', { companyId }, { viewer, cursor, limit }, (range) => companyRows(sourceCompanyIds(db, [companyId]), range));
   }
-  return { cursors, searchResults, matchingResults, hiddenCount, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { cursors, searchResults, matchingResults, hiddenCount, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, newestVisible, publicJob, generation };
 }
