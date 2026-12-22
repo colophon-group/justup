@@ -182,9 +182,12 @@ for range in localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0
   public+=(-p IPAddressDeny=$range)
 done
 stopped() {   # whether nothing of Justup can write to state/
-  [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
-    justup-ingest.service justup-backup.service |
-    grep -cE '^(inactive|failed)$')" = 4 ] || { echo 'Refused: Justup runs. Stop it first.' >&2; false; }
+  local running
+  running=$(systemctl list-units --plain --no-legend --state=active,activating,reloading,deactivating 'justup-ingest-accept-drop@*.service') &&
+    [ -z "$running" ] &&
+    [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
+      justup-ingest.service justup-backup.service |
+      grep -cE '^(inactive|failed)$')" = 4 ] || { echo 'Refused: Justup runs. Stop it first.' >&2; false; }
 }
 hand_over() {   # copies for the API's user, which as_api shows it as /var/tmp
   rm -rf $aside/work && install -d -o justup-preview-api -g justup-preview-api -m 700 $aside/work &&
@@ -353,7 +356,9 @@ journal knows. Until the restore has ended, a deployment and a rollback only swi
 
 - Send `check-billing`. It compares again and starts Justup, also when the host restarted in the middle of the restore, and
   deletes the copies of the backup that a restore which was cut off left on the volume. When Stripe refused the key, deploy
-  a configuration with a working one first.
+  a configuration with a working one first. The answer `not_restored` can mean that the restore was cut off before it stopped
+  anything. The command then starts nothing: when you stopped the API and the runner yourself, start them with
+  `systemctl enable --now`.
 - When the present database was another one, lost or damaged, nothing shows whether somebody paid after the backup, and a
   host without a key asks: if nobody ever paid, send `skip-billing`. Otherwise deploy a configuration with the key and send
   `check-billing`; people who paid would stay charged without access. `skip-billing` is refused in every other case, also
@@ -494,8 +499,15 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    ```
 
    `deletionsRepeated` in the answer must be at least the number of lines added in step 4. It is higher only when step 3 took over
-   deletions from a damaged journal. **With a lower number do not go on:** an ID is wrong. The database in `state/` is unchanged, so
-   correct the line and prepare again. With the right number, put the copy in place:
+   deletions from a damaged journal, or from an earlier attempt that was undone. A wrong line of that attempt is taken over too,
+   and would delete an account that stays. Withdraw such a line, as the API's user:
+
+   ```sh
+   echo '{"kept":"<id>"}' | as_api /bin/sh -c 'cat >> "$JUSTUP_DELETION_JOURNAL_PATH"'
+   ```
+
+   **With a lower number do not go on:** an ID is wrong. The database in `state/` is unchanged, so after a correction prepare
+   again. With the right number, put the copy in place:
 
    ```sh
    : ${state:?} ${aside:?} && stopped && as_api /bin/sh -euc '
@@ -527,6 +539,7 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
 
    Then start the API and the runner with `systemctl enable --now`. When `restoreUnfinished` in `status` is true, end that
    restore instead with `check-billing`, which also starts them, or with `skip-billing` when it is refused for the missing key.
+   When they do not run after the answer `not_restored`, that restore had stopped nothing: then start them yourself.
 7. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
    `systemctl start justup-backup.service`. Never restore a set or a journal from before the new journal: it brings back accounts
    deleted since. The bucket keeps such copies for up to five days.
@@ -549,9 +562,13 @@ deletes no database and no journal of the host. The unfinished directory stays a
 rm -rf /srv/justup_preview/restore/checked /srv/justup_preview/restore/work/set /srv/justup_preview/restore/work/journal
 if [ ! -d /srv/justup_preview/restore/old ]; then
   echo 'Nothing to put back: state/ is untouched, or its restore was completed.'
-elif [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
-    justup-ingest.service justup-backup.service |
-    grep -cE '^(inactive|failed)$')" != 4 ]; then
+elif ! {
+  running=$(systemctl list-units --plain --no-legend --state=active,activating,reloading,deactivating 'justup-ingest-accept-drop@*.service') &&
+    [ -z "$running" ] &&
+    [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
+      justup-ingest.service justup-backup.service |
+      grep -cE '^(inactive|failed)$')" = 4 ]
+}; then
   echo 'Refused: Justup runs. Stop it first.' >&2; false
 else
   { [ ! -e /srv/justup_preview/state ] ||

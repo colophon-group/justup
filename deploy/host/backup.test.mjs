@@ -546,7 +546,14 @@ function guide(site) {
   const functions = block('Run a program of a release', 'run_as()'), stand = `
     umask 022
     chown() { :; }
-    systemctl() { local name; for name in "$@"; do case "$name" in *.service) [ -e '${site.volume}/running' ] && echo active || echo inactive;; esac; done; }
+    systemctl() {
+      local name
+      if [ "$1" = list-units ]; then
+        ! grep -qx broken '${site.volume}/running' 2>/dev/null || return 1
+        grep -E '^justup-ingest-accept-drop@.+[.]service$' '${site.volume}/running' 2>/dev/null || :; return
+      fi
+      for name in "$@"; do case "$name" in *.service) grep -qxF "$name" '${site.volume}/running' 2>/dev/null && echo active || echo inactive;; esac; done
+    }
     install() {
       local kept=()
       while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2;; *) kept+=("$1"); shift;; esac; done
@@ -655,8 +662,12 @@ test('an unfinished restore without any journal is undone without deleting a dat
   assert.notEqual(run(start).status, 0);
   const skip = run(block('--skip')); assert.deepEqual([skip.status, skip.stdout], [1, ''], 'the comparison waits for the end of the restore');
   // Not under running services, and in a new shell without the functions.
-  writeFileSync(join(site.volume, 'running'), '');
-  assert.match(run(undo, '').stderr, /Justup runs/u); assert.deepEqual(aside('old'), ['old']);
+  // `broken` stands for a service manager that does not answer.
+  for (const service of ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-ingest.service', 'justup-backup.service', 'justup-ingest-accept-drop@120.service', 'broken']) {
+    writeFileSync(join(site.volume, 'running'), `${service}\n`);
+    assert.match(run(undo, '').stderr, /Justup runs/u, service); assert.deepEqual(aside('old'), ['old']);
+    assert.match(run('stopped').stderr, /Justup runs/u, service);
+  }
   rmSync(join(site.volume, 'running'));
   works(undo, '');
   assert.deepEqual([accounts(), aside('old'), aside('refused-').length], [['gone', 'stays'], [], 1]);
@@ -668,13 +679,16 @@ test('an unfinished restore without any journal is undone without deleting a dat
   assert.notEqual(run(place).status, 0); assert.deepEqual(aside('old'), []);
   works(check); works(undo); assert.notEqual(run(place).status, 0, 'the undo took the copies');
   works(check);
-  writeFileSync(join(site.volume, 'running'), ''); assert.notEqual(run(place).status, 0); rmSync(join(site.volume, 'running'));
+  writeFileSync(join(site.volume, 'running'), 'justup-preview-api.service\n'); assert.notEqual(run(place).status, 0); rmSync(join(site.volume, 'running'));
   assert.deepEqual(aside('old'), []);
-  works(place); works(start); works(found('gone'));
+  works(place); works(start); works(found('gone')); works(found('stays'));
   // The names of what goes aside have the second in them.
   rmSync(join(site.volume, 'restore', aside('refused-')[0]), { recursive: true });
   works(undo); works(check); works(place);
-  assert.match(works(start), /"deletionsKept":1/u);
+  assert.match(works(start), /"deletionsKept":2/u);
+  // A wrong line of the first attempt comes along until it is withdrawn.
+  assert.match(works(prepare), /"deletionsRepeated":2/u);
+  works(block('{"kept"').replace('<id>', 'stays'));
   assert.match(works(prepare), /"deletionsRepeated":1/u);
   works(finish);
   assert.deepEqual([accounts(), aside('old'), aside('replaced-').length], [['stays'], [], 1]);
