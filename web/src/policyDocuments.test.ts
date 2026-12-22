@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { CONTACT, en, enWithoutPlus, FACTS, OPERATOR, PLUS, PLUS_KEYS, POLICY_DATE, POLICY_LOCALES, policySections, policyVersion } from "../policies/content.ts";
+import { CONTACT, en, enWithoutPlus, FACTS, MAILBOX, OPERATOR, PLUS, PLUS_KEYS, POLICY_DATE, POLICY_LOCALES, policySections, policyVersion } from "../policies/content.ts";
 // @ts-expect-error The server is untyped JavaScript.
 import { describeNotices } from "../../server/policy-proof.mjs";
 import { effectiveDate, escapeHtml, policyCopy, policyDocuments, policyPath, policySearchPath } from "../policies/render.ts";
@@ -33,7 +33,7 @@ for (const plus of SETS) {
       }
     }
     for (const value of Object.values(english)) {
-      for (const fact of placeholders(value)) assert.ok(fact === "effectiveDate" || fact === "address" || Object.hasOwn(FACTS, fact!), fact);
+      for (const fact of placeholders(value)) assert.ok(["effectiveDate", "address", "mailboxProvider"].includes(fact!) || Object.hasOwn(FACTS, fact!), fact);
     }
   });
 
@@ -115,6 +115,13 @@ test("notices without a date are drafts that no release takes", async () => {
   await assert.rejects(describeNotices(async (path: string) => drafts.get(`/${path}`)), /Not an approved notice/);
   assert.equal((await describeNotices(async (path: string) => approved.get(`/${path}`))).plus, PLUS);
   assert.match(POLICY_DATE ?? "2027-01-21", /^\d{4}-\d{2}-\d{2}$/);
+});
+
+// Fails until the operator has named them, so that no release shows "[company, country]".
+test("the notices name the company that provides our mailbox, and its country in every language", () => {
+  assert.ok(MAILBOX, "Fill in MAILBOX in web/policies/content.ts.");
+  assert.ok(MAILBOX.company.trim());
+  for (const locale of POLICY_LOCALES) assert.ok(MAILBOX.country[locale].trim(), locale);
 });
 
 test("without Plus no notice names Stripe, a price, a sale or a subscription", () => {
