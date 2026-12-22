@@ -93,7 +93,7 @@ export function staleCoveredCompanyReport(companyId) {
 export function shortHistoryCompanyReport(companyId) {
   return { ...fullCompanyReport(companyId), listingActivity: listingActivity(10) };
 }
-// The sample is available but holds no listing: every figure reads "No recent sample".
+// The sample is available but holds no listing: every figure reads "No recent data".
 export function emptySampleCompanyReport(companyId) {
   const report = fullCompanyReport(companyId);
   const none = { sampleSize: 0, labelledSampleSize: 0, unknownSampleSize: 0, items: [] };
