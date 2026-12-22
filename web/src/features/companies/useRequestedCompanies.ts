@@ -16,7 +16,7 @@ export interface RequestedCompanies {
   loaded: boolean;
   /** Changes whenever the request list is read again or a priority request is confirmed. */
   generation: number;
-  /** A new read of the request list is in flight or waits for a session check; until it lands, `items` may be out of date. */
+  /** The request list is being read, or will be once the session is confirmed and a page shows the requests. Until then `items` may be out of date. */
   refreshing: boolean;
   /** The company whose priority request is in flight. */
   pending: string | null;
@@ -65,10 +65,12 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
     return () => { stop(); resume(); };
   }, [client]);
   useEffect(() => {
-    inFlight.current?.abort(); setPending(null); setError(''); interrupted.current = false;
-    if (!available || !owner || view === null) { setRefreshing(false); return; }
-    const controller = new AbortController(); reading.current = controller;
+    setError(''); interrupted.current = false;
+    if (!available || !owner) { setRefreshing(false); return; }
     setRefreshing(true);
+    if (view === null) return;
+    if (client.isSessionSuspended()) { interrupted.current = true; return; }
+    const controller = new AbortController(); reading.current = controller;
     client.listCompanyRequests(controller.signal).then(items => {
       if (!controller.signal.aborted && currentOwner.current === owner) setState(previous => ({ owner, items: accepted(items), listed: true, generation: (previous?.generation ?? 0) + 1 }));
     }).catch(failure => {
@@ -76,7 +78,8 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
     }).finally(() => { if (!controller.signal.aborted) { reading.current = null; setRefreshing(false); } });
     return () => { controller.abort(); if (reading.current === controller) reading.current = null; };
   }, [view, available, client, owner, attempt]);
-  useEffect(() => () => inFlight.current?.abort(), []);
+  // A priority request under way outlasts a change of the page, but not of the reader.
+  useEffect(() => () => inFlight.current?.abort(), [client, owner, available]);
   const prioritize = useCallback(async (companyId: string): Promise<boolean> => {
     if (!available || !owner || inFlight.current) return false;
     const controller = new AbortController(); inFlight.current = controller;
@@ -90,6 +93,8 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
         items.set(request.companyId ?? companyId, { priority: request.priority ?? 'premium', ...(request.createdAt ? { createdAt: request.createdAt } : {}) });
         return { owner, items, listed: mine?.listed ?? false, generation: (previous?.generation ?? 0) + 1 };
       });
+      // A list on its way may have left the server before this request reached it.
+      if (reading.current) setAttempt(value => value + 1);
       onAccepted?.();
       return true;
     } catch (failure) {

@@ -350,6 +350,32 @@ for (const [name, held, answer] of [
   expect(api.changes()).toHaveLength(write ? 2 : 1);
 });
 
+for (const first of ['company', 'session']) test(`priority pressed on a report survives a change of language when the ${first} is read again first`, async ({ page }) => {
+  let calls = [], held = true, german = false, end; const ended = new Promise(resolve => { end = resolve; });
+  const count = key => calls.filter(call => call.key === key).length, priority = 'POST /account/companies/meridian/priority';
+  // The first list, or the first priority request, is still under way when the language changes.
+  const interrupted = first === 'company' ? 'GET /company-requests' : priority, answers = {};
+  const answered = Object.fromEntries(['company', 'session'].map(name => [name, new Promise(resolve => { answers[name] = resolve; })]));
+  const api = await visitorApi(page, { ...inGerman, 'GET /companies/meridian': meridian, 'GET /companies/meridian/report': pendingCompanyReport('meridian'),
+    'GET /preferences': async () => { await expect.poll(() => count(interrupted)).toBeGreaterThan(0); german = true; return inGerman['GET /preferences']; },
+    ...(first === 'company' ? { 'GET /company-requests': async () => { if (held) { held = false; await ended; } return { items: [accepted('meridian', 'standard')] }; } }
+      : { [priority]: async () => { if (held) { held = false; await ended; } else await answered.company; return { request: accepted('meridian', 'premium') }; } }) });
+  calls = api.calls;
+  for (const [name, path] of [['company', 'companies/meridian'], ['session', 'session']]) await page.route(`**/api/v1/${path}`, async route => {
+    if (!german) return route.fallback();
+    if (name !== first) await answered[first];
+    const response = page.waitForResponse(`**/api/v1/${path}`).catch(() => {}); await route.fallback(); await response;
+    await page.waitForTimeout(100); answers[name](); // The page has taken the answer in.
+  });
+  await openReport(page, 'meridian');
+  await page.getByRole('button', { name: 'Request priority', exact: true }).click();
+  await signInWithCode(page);
+  await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+  await expect(confirmation(page)).toHaveText('Du bist angemeldet. Priorität für Meridian angefragt.');
+  end();
+  expect(count(priority)).toBe(first === 'company' ? 1 : 2);
+});
+
 test('a priority request made while the one from before the sign-in waits replaces it', async ({ page }) => {
   let release; const list = new Promise(resolve => { release = resolve; });
   const waiting = { ...library, coverage: { state: 'requested' }, setup: { state: 'queued', updatedAt: now } };
