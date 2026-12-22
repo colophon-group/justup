@@ -400,6 +400,16 @@ test('a refused link is explained in the reader\'s language, and the answer repl
   expect(calls.filter(call => call.key === 'POST /company-requests').at(-1).body.input).toBe('https://library.example');
 });
 
+test('a website that does not confirm the company is not answered with "try its website"', async ({ page }) => {
+  await readerApi(page, { 'POST /company-requests': ({ body }) => ({ request: companyRequest({ input: body.input, status: 'unresolved', ...(body.input === 'wrong.example' ? { inputWebsite: 'https://wrong.example' } : {}) }) }) });
+  await page.goto('/#request');
+  await page.locator('#request-query').fill('wrong.example'); await page.getByRole('button', { name: 'Find company' }).click();
+  await expect(page.locator('#request-content')).toContainText('Check the address or try the company’s full name.');
+  await page.getByRole('button', { name: 'Try another lead' }).click();
+  await page.locator('#request-query').fill('Acme'); await page.getByRole('button', { name: 'Find company' }).click();
+  await expect(page.locator('#request-content')).toContainText('Try its website or full name.');
+});
+
 for (const [reason, text] of [['research_limit_day', 'Company research has reached today’s limit. Try again after 00:00 UTC.'],
   ['research_limit_month', 'Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.']]) {
   test(`a lookup stopped by the ${reason} spend limit says when research resumes`, async ({ page }) => {
