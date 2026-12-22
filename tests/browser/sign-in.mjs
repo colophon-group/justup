@@ -2,25 +2,27 @@
 export const CODE = '12345678';
 export const READER = 'assembled-reader@example.test';
 
-// Cloudflare's token for its published test keys, the only one the local API takes.
-export const PERSON_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
+// How the stand-in's tokens begin. Each check gives another one, as Cloudflare does.
+export const PERSON_TOKEN = 'synthetic-person-';
 
 // Stands in for Cloudflare's script, so no test leaves this machine. `outcome` is 'pass', 'question' (a box to tick),
-// 'error', or 'blocked', when the script itself cannot be loaded. `window.personChecks` records what the page asked for.
+// 'silent' (a box, and no answer after it), 'error', or 'blocked', when the script itself cannot be loaded. `window.personChecks` records what the
+// page asked for, and `window.personOutcome` changes the outcome of the next checks.
 export async function answerPersonCheck(page, outcome = 'pass') {
   await page.route('https://challenges.cloudflare.com/**', route => outcome === 'blocked' ? route.abort() : route.fulfill({ contentType: 'text/javascript', body: `(${turnstile})(${JSON.stringify(outcome)}, ${JSON.stringify(PERSON_TOKEN)})` }));
 }
-function turnstile(outcome, token) {
+function turnstile(planned, token) {
   const places = new Map(); window.personChecks = [];
   window.turnstile = {
     render(container, options) {
+      const outcome = window.personOutcome ?? planned;
       const id = `widget-${window.personChecks.push({ sitekey: options.sitekey, action: options.action, language: options.language, size: options.size })}`;
       const place = container.appendChild(document.createElement('div')); places.set(id, place);
-      if (outcome === 'question') {
+      if (outcome === 'question' || outcome === 'silent') {
         const label = place.appendChild(document.createElement('label')), box = document.createElement('input');
-        box.type = 'checkbox'; box.id = 'person-box'; box.onchange = () => options.callback(token); label.append(box, 'Synthetic box');
+        box.type = 'checkbox'; box.id = 'person-box'; box.onchange = () => { options['after-interactive-callback'](); if (outcome === 'question') options.callback(token + crypto.randomUUID()); }; label.append(box, 'Synthetic box');
         setTimeout(options['before-interactive-callback']);
-      } else setTimeout(() => outcome === 'error' ? options['error-callback']('300030') : options.callback(token));
+      } else setTimeout(() => outcome === 'error' ? options['error-callback']('300030') : options.callback(token + crypto.randomUUID()));
       return id;
     },
     remove(id) { places.get(id)?.remove(); places.delete(id); },
@@ -42,6 +44,14 @@ export async function enterSignInCode(page, code = CODE) {
 export async function signInWithCode(page, { email, code = CODE } = {}) {
   await requestSignInCode(page, email);
   await enterSignInCode(page, typeof code === 'function' ? await code(email) : code);
+}
+// Every confirmation shown from now on. An empty region alone proves little: a message leaves it after a few seconds.
+export async function watchConfirmations(page) {
+  await page.evaluate(() => {
+    const region = document.querySelector('#confirmation'), shown = window.shownConfirmations = [];
+    new MutationObserver(() => { if (region.textContent) shown.push(region.textContent); }).observe(region, { childList: true, subtree: true, characterData: true });
+  });
+  return () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.shownConfirmations)))));
 }
 // In the open deletion dialog.
 export async function requestDeletionCode(page) {

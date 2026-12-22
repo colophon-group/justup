@@ -11,7 +11,6 @@
 // on        What an enabled switch writes into runner.json, instead of true. A disabled one writes nothing.
 // fallback  What applies when it is not given. An entry without one is required.
 // when      The switches that make it required and used, if any of them is true.
-// neededBy  Other settings that make it required: a switch that is true, any other one that is given. It is used in any case.
 // needs     Another switch that must be true for this one to be true.
 // group     Settings of one group depend on each other. config.mjs tries them together.
 // pattern   The form of a valid value.
@@ -19,8 +18,6 @@
 const LONG_SECRET = /^[\x21-\x7e]{32,512}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
 const HTTPS_ORIGIN = /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u;
-// Not one of Cloudflare's test keys, which let everyone through.
-const TURNSTILE_KEY = /^(?![1-3]x0{20})[\x21-\x7e]{20,512}$/u;
 const STRIPE = ['JUSTUP_STRIPE_TEST_BILLING_ENABLED'];
 
 const limit = (name, fallback, about, files) => ({ name: `JUSTUP_${name}_LIMIT_NANODOLLARS`, in: files, type: 'integer', fallback, about });
@@ -45,10 +42,12 @@ export const SETTINGS = [
   { name: 'JUSTUP_SIGN_IN_RESEND_API_KEY', in: ['runner.json:signInMail.apiKey'], secret: true, pattern: /^[\x21-\x7e]{8,512}$/u, example: 'example-mail-key', about: 'The Resend sending key.' },
   { name: 'JUSTUP_MAIL_MAX_DAILY', in: ['runner.json:signInMail.maxDaily'], type: 'integer', group: 'mail limits', example: '100', about: 'The mails a day that the Resend plan allows ([limits](../../docs/auth.md#configure-mail)). Without a daily limit, the monthly number.' },
   { name: 'JUSTUP_MAIL_MAX_MONTHLY', in: ['runner.json:signInMail.maxMonthly'], type: 'integer', group: 'mail limits', example: '3000', about: 'The mails a month that the Resend plan allows.' },
-  { name: 'JUSTUP_MAIL_ALERT_RESERVE_DAILY', in: ['runner.json:signInMail.alertReserveDaily'], type: 'integer', group: 'mail limits', example: '10', about: 'How many mails of a day are kept for operator alerts.' },
-  { name: 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY', in: ['runner.json:signInMail.alertReserveMonthly'], type: 'integer', group: 'mail limits', example: '300', about: 'How many mails of a month are kept for operator alerts.' },
-  { name: 'TURNSTILE_SITE_KEY', in: ['api.env'], neededBy: ['JUSTUP_POLICIES_REVIEWED', 'TURNSTILE_SECRET_KEY'], pattern: TURNSTILE_KEY, example: 'example-turnstile-site-key', about: 'The public key of the Turnstile widget that checks that a person asks for a sign-in code ([check](../../docs/auth.md#check-that-a-person-asks)).' },
-  { name: 'TURNSTILE_SECRET_KEY', in: ['api.env'], secret: true, neededBy: ['JUSTUP_POLICIES_REVIEWED', 'TURNSTILE_SITE_KEY'], pattern: TURNSTILE_KEY, example: 'example-turnstile-secret-key', about: 'The secret key of the same widget.' },
+  { name: 'JUSTUP_MAIL_ALERT_RESERVE_DAILY', in: ['runner.json:signInMail.alertReserveDaily'], type: 'integer', group: 'mail limits', example: '15', about: 'How many mails of a day are kept for operator alerts: at least `JUSTUP_ALERT_MAX_DAILY` and the 3 of the check that runs outside the host.' },
+  { name: 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY', in: ['runner.json:signInMail.alertReserveMonthly'], type: 'integer', group: 'mail limits', example: '465', about: 'How many mails of a month are kept for operator alerts: at least 31 times what a day needs.' },
+  // Mail to the operator
+  { name: 'JUSTUP_ALERT_EMAIL', in: ['alert.env'], pattern: /^[^\s@]{1,64}@[^\s@]+\.[^\s@]+$/u, example: 'operator@site.example.test', about: 'The address that gets the operator mail.' },
+  { name: 'JUSTUP_ALERT_RESEND_API_KEY', in: ['alert.env'], secret: true, pattern: /^[\x21-\x7e]{8,512}$/u, example: 'example-alert-key', about: 'The Resend sending key of the operator mail.' },
+  { name: 'JUSTUP_ALERT_MAX_DAILY', in: ['alert.env'], type: 'integer', fallback: '6', about: 'The most mails a day about problems on the host, at least 2.' },
   // Billing
   { name: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', in: ['api.env', 'runner.json:stripeBilling.enabled'], type: 'boolean', example: 'true', about: 'Whether Stripe test billing is on.' },
   { name: 'JUSTUP_STRIPE_TEST_ACCOUNT_ID', in: ['api.env', 'runner.json:stripeBilling.accountId'], when: STRIPE, pattern: /^acct_[A-Za-z0-9]{1,128}$/u, example: 'acct_example', about: 'The Stripe account (`acct_…`).' },
@@ -79,16 +78,14 @@ export const SETTINGS = [
   jev('VISITOR_DAILY', '50000000', 'JEV, a day for one visitor.'),
   jev('ACCOUNT_DAILY', '250000000', 'JEV, a day for one account.'),
   // Jobs
-  { name: 'JUSTUP_SWEEP_TTL_MS', in: ['api.env', 'runner.json:sweepTtlMs'], type: 'integer', fallback: '10800000', about: 'The age of the last ingest at which listings pause, in milliseconds, up to a day.' },
-  { name: 'JUSTUP_SOURCE_TTL_MS', in: ['api.env', 'runner.json:sourceTtlMs'], type: 'integer', fallback: '43200000', about: 'The age of the newest source observation at which listings pause, in milliseconds, up to seven days.' },
+  { name: 'JUSTUP_SWEEP_TTL_MS', in: ['api.env', 'runner.json:sweepTtlMs'], type: 'integer', fallback: '86400000', about: 'The age of the source\'s last change at which listings pause, in milliseconds, up to a day.' },
+  { name: 'JUSTUP_CURRENT_TTL_MS', in: ['api.env'], type: 'integer', fallback: '10800000', about: 'The age of the source\'s last change from which the site shows that age and calls nothing new, in milliseconds, up to a day.' },
+  { name: 'JUSTUP_DESCRIPTION_ORIGIN', in: ['runner.env'], fallback: 'https://jobseek-assets.colophon-group.org', about: 'The origin of the job descriptions, which the AI filter reads.' },
+  { name: 'JUSTUP_DESCRIPTION_REQUESTS_PER_MINUTE', in: ['runner.env'], type: 'integer', fallback: '480', about: 'The request rate to that origin.' },
   ingest('KEY_URL', 'https://jseek.co/api/typesense-key', 'Where the ingest gets its public search key.'),
   ingest('SEARCH_ORIGIN', 'https://typesense.colophon-group.org', 'The search service of the job source.'),
-  ingest('ASSET_ORIGIN', 'https://jobseek-assets.colophon-group.org', 'The origin of the job descriptions.'),
-  ingest('BODY_BUDGET_BYTES', 67_108_864, 'The most description bytes one run reads.'),
-  ingest('MAX_BODY_REQUESTS', 10_000, 'The most descriptions one run asks for.'),
   ingest('SEARCH_REQUESTS_PER_MINUTE', 120, 'The request rate to the search service.'),
-  ingest('ASSET_REQUESTS_PER_MINUTE', 480, 'The request rate to the asset origin.'),
-  ingest('DEADLINE_MS', 2_400_000, 'When a run ends itself, in milliseconds. More than five minutes.'),
+  ingest('DEADLINE_MS', 3_300_000, 'Length of a run in milliseconds, more than five minutes. The last five are for the commit; no request is sent in them.'),
   // Tunnel
   { name: 'TUNNEL_TOKEN', in: ['tunnel.env'], secret: true, pattern: /^[A-Za-z0-9+/=_-]{20,}$/u, example: 'example-tunnel-token-value', about: 'The connector token of the Cloudflare tunnel.' },
 ];
@@ -111,11 +108,11 @@ export const placesOf = setting => setting.in.map(place => { const [file, path] 
 export const FILES = [...new Set(SETTINGS.flatMap(setting => placesOf(setting).map(({ file }) => file)))];
 
 // What justup-deploy needs to tell whether a configuration names every setting, and only settings, of this release.
-export const shippedSettings = () => ({ runner: RUNNER_BASE, settings: SETTINGS.map(({ name, in: places, type, fallback, when, neededBy = when }) =>
-  ({ name, in: places, switch: type === 'boolean', required: fallback === undefined, ...(neededBy ? { when: neededBy } : {}) })) });
+export const shippedSettings = () => ({ runner: RUNNER_BASE, settings: SETTINGS.map(({ name, in: places, type, fallback, when }) =>
+  ({ name, in: places, switch: type === 'boolean', required: fallback === undefined, ...(when ? { when } : {}) })) });
 
 export function settingsGuide() {
-  const needed = ({ fallback, when, neededBy = when }) => fallback !== undefined ? `No: ${fallback}` : neededBy ? `With ${neededBy.map(name => `\`${name}\``).join(' or ')}` : 'Yes';
+  const needed = ({ fallback, when }) => fallback !== undefined ? `No: ${fallback}` : when ? `With ${when.map(name => `\`${name}\``).join(' or ')}` : 'Yes';
   const rows = SETTINGS.map(setting => `| \`${setting.name}\` | ${FILES.filter(file => placesOf(setting).some(place => place.file === file)).join(', ')} | ${needed(setting)} | ${setting.secret ? 'Secret' : ''} | ${setting.about} |`);
   return `---
 summary: Every setting of a host, the files it goes to, and whether it is required or secret.

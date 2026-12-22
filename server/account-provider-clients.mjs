@@ -38,12 +38,24 @@ export function normalizedEmail(value) {
   // Do not collapse plus addressing, dots, aliases or provider-specific domains.
   return `${local.toLowerCase()}@${domain.toLowerCase()}`;
 }
-// The mailbox that receives mail for an address: many providers ignore what follows `+`, Gmail also dots. For counting
-// only. It never finds an account, and two addresses with one mailbox stay two accounts.
+// Providers whose addresses have more than one spelling for one mailbox, besides what follows `+`.
+// Proton: canonicalizeEmailByGuess in https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/helpers/email.ts
+// and its domains in https://proton.me/support/addresses-and-aliases. Gmail: https://support.google.com/mail/answer/7436150.
+const MAILBOX_RULES=[
+  {domains:['gmail.com','googlemail.com'],ignored:/\./g},
+  {domains:['proton.me','protonmail.com','protonmail.ch','pm.me'],ignored:/[._-]/g},
+];
+// Anything at <name>.fastmail.com reaches <name>@fastmail.com
+// (https://www.fastmail.help/hc/en-us/articles/360060591053). Its other domains and customers' own are not known here.
+const SUBDOMAIN_MAILBOX=/^([^.]+)\.(fastmail\.(?:com|fm))$/;
+// The mailbox that receives mail for an address. For counting only: it never finds an account, and two addresses with
+// one mailbox stay two accounts.
 export function mailboxOf(email) {
   let [local,domain]=normalizedEmail(email).split('@');
   local=local.replace(/^([^+]+)\+.*$/,'$1');
-  if(['gmail.com','googlemail.com'].includes(domain)){local=local.replaceAll('.','');domain='gmail.com';}
+  const subdomain=SUBDOMAIN_MAILBOX.exec(domain);if(subdomain)[,local,domain]=subdomain;
+  const rule=MAILBOX_RULES.find(({domains})=>domains.includes(domain));
+  if(rule){local=local.replace(rule.ignored,'')||local;domain=rule.domains[0];}
   return `${local}@${domain}`;
 }
 async function boundedText(response,maxResponse) {

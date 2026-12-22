@@ -31,11 +31,11 @@ function secondCompany() {
   // A sweep is complete: it carries the runtime's seeded listing again next to the new company.
   const seeded = JSON.parse(runtime.app.store.db.prepare("SELECT data_json FROM justup_jobs WHERE id='assembled-engineer'").get().data_json);
   runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs: [{
-    ...seeded, active: true, reserved: false, hasContent: true, bodyText: null, lastObserved: new Date(at).toISOString(),
-    evidence: { ...seeded.evidence, metadataFetchedAt: new Date(at).toISOString() } }, {
+    ...seeded, active: true, reserved: false, hasContent: true, lastObserved: new Date(at).toISOString(),
+    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString() } }, {
     id: 'other-engineer', companyId: 'other', companyName: 'Other Company', companySlug: 'other', title: 'Engineer elsewhere', sourceUrl: 'https://example.org/careers/other', active: true, reserved: false, hasContent: true,
-    firstObserved: new Date(at - 4 * 86400000).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText: null,
-    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString(), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false },
+    firstObserved: new Date(at - 4 * 86400000).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null,
+    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString() },
   }] });
 }
 test('follows filter real saved results; unfollow refreshes revisions without changing raw draft; source viewing survives a new session', async ({ page, browser }) => {
@@ -57,6 +57,7 @@ test('follows filter real saved results; unfollow refreshes revisions without ch
   await posting.evaluate(link => { window.readingHeld = { row: link.closest('[data-job]'), link, height: link.closest('[data-job]').getBoundingClientRect().height }; });
   // Real native target=_blank navigation opens a page while the same-origin POST records the outbound event.
   await posting.focus(); await expect(posting).toBeFocused();
+  await page.context().route('https://example.org/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
   const popupPromise = page.waitForEvent('popup'); await posting.click(); const popup = await popupPromise; await popup.close();
   await page.bringToFront(); await expect(page.locator('[data-job="assembled-engineer"]')).toHaveClass(/viewed/); await expect(posting).toBeFocused();
   expect(await posting.evaluate(link => ({ same: link === window.readingHeld.link, row: link.closest('[data-job]') === window.readingHeld.row, height: link.closest('[data-job]').getBoundingClientRect().height === window.readingHeld.height }))).toEqual({ same: true, row: true, height: true });
@@ -191,7 +192,7 @@ test('a stale same-choice success reconciles another session’s invalidated fol
   try {
     const bootstrap = await (await device.request.get(runtime.origin + '/api/v1/session')).json();
     const headers = { Origin: runtime.origin, 'X-CSRF-Token': bootstrap.csrfToken };
-    const requested = await device.request.post(runtime.origin + '/api/v1/auth/code', { headers, data: { email: READER, acceptance: { usageVersion: bootstrap.policies.version, locale: 'en', adultAndCapable: true }, personCheck: PERSON_TOKEN } });
+    const requested = await device.request.post(runtime.origin + '/api/v1/auth/code', { headers, data: { email: READER, acceptance: { usageVersion: bootstrap.policies.version, locale: 'en', adultAndCapable: true }, personCheck: PERSON_TOKEN + 'device' } });
     expect(requested.status()).toBe(202);
     const signedIn = await device.request.post(runtime.origin + '/api/v1/auth/session', { headers, data: { code: await runtime.codeFor(READER) } });
     expect(signedIn.status()).toBe(200);

@@ -57,9 +57,9 @@ flowchart LR
 
 | Process | Role |
 | --- | --- |
-| Ingest (`server/ingest.mjs`) | Run hourly by a systemd timer. Sweeps Jobseek's public search for the 14-day window, records closures, fetches new descriptions and commits the run in one transaction ([job data](job-data.md)). |
+| Ingest (`server/ingest.mjs`) | Run hourly by a systemd timer. Sweeps Jobseek's public search for the 14-day window, records closures and commits the run in one transaction ([job data](job-data.md)). |
 | API (`server/main.mjs`) | Serves `/api/v1` on loopback port 8787: sessions, access checks, searches, companies, public reads and SSE ([API](api.md)). Holds no provider API keys, only the Stripe webhook signing secret for `POST /api/v1/billing/stripe/webhook`, and runs no inference. |
-| Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the Claude API (search, Hiring Wire), Claude Code (company research) or an optional provider, and commits the accepted result. Company research runs only when no other task waits and stops for one, returning to the queue without using an attempt; Hiring Wire does the same behind company research. It alone holds the provider keys ([models](models.md)). |
+| Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the Claude API (search, Hiring Wire), reads job descriptions for the AI filter, calls Claude Code (company research) or an optional provider, and commits the accepted result. Company research runs only when no other task waits and stops for one, returning to the queue without using an attempt; Hiring Wire does the same behind company research. It alone holds the provider keys ([models](models.md)). |
 | Claude Code (`server/harness-claude-code.mjs`) | A child process of the runner, started per company research stage with a fresh home and an empty read-only working directory. It may search the web; it never fetches pages. The runner fetches official pages itself ([models](models.md#resolve-a-company)). |
 | Worker (`deploy/frontend/worker.mjs`) | Serves static assets, server-renders public pages per language and forwards API requests with an ingress secret and the client address. |
 
@@ -80,7 +80,7 @@ without any provider. The runner receives its providers from the caller instead 
   page naming the company, so every request resolves through the real resolution checks and spend ledger;
 - the fake JEV client of `server/jev-fake.mjs` for the AI filter, behind the ordinary spend ledger;
 - a mail client that prints sign-in and deletion codes to the console in place of Resend, and a function that answers
-  the person check in place of Cloudflare.
+  the person check in place of the frontend Worker.
 
 Billing is off: there is no Stripe configuration, and the seeded paid account's month is a billing event
 written to the entitlement ledger. The deployed runner cannot select these stand-ins: its configuration
@@ -91,11 +91,10 @@ publication and HTTP API.
 ## How a job reaches a reader
 
 1. Every hour the ingest sweeps Jobseek's public search for postings first seen in the last 14 days, looks up
-   open postings the sweep missed, fetches descriptions for new ones and commits the run in one SQLite
-   transaction ([job data](job-data.md)).
+   open postings the sweep missed and commits the run in one SQLite transaction ([job data](job-data.md)).
 2. The API shows a posting while it is active, unreserved, first seen within 14 days and returned by the last
-   successful run, and only while that run is under 3 hours old and the source itself still moves. Access
-   applies on every page read: visitors and limited accounts see 48 hours to 14 days.
+   successful run. From 3 hours after the source's last change in that run nothing is called live or new, and from 24 hours results pause
+   ([freshness](job-data.md#freshness)). Access applies on every page read: visitors and limited accounts see 48 hours to 14 days.
 
 ## How a search returns results
 

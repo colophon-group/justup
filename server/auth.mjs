@@ -48,7 +48,8 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     CREATE TABLE IF NOT EXISTS auth_accounts (
       id TEXT PRIMARY KEY,
       email TEXT NOT NULL UNIQUE,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      browser_secret BLOB NOT NULL DEFAULT (randomblob(16))
     ) STRICT;
     CREATE TABLE IF NOT EXISTS auth_sessions (
       token_hash BLOB PRIMARY KEY,
@@ -63,6 +64,9 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
   const entitlements = createEntitlements({ db, now, billingEventVerifier, onAccessTransition });
   const byEmail = db.prepare('SELECT * FROM auth_accounts WHERE email = ?');
   const accountEmail = db.prepare('SELECT email FROM auth_accounts WHERE id = ?');
+  const secretOfBrowsers = db.prepare('SELECT browser_secret FROM auth_accounts WHERE email = ?');
+  const renewBrowserSecret = db.prepare('UPDATE auth_accounts SET browser_secret = randomblob(16) WHERE id = ?');
+  const renewAllBrowserSecrets = db.prepare('UPDATE auth_accounts SET browser_secret = randomblob(16)');
   const sessionRow = db.prepare(`
     SELECT a.id, a.email, s.expires_at
     FROM auth_sessions s JOIN auth_accounts a ON a.id = s.account_id
@@ -165,6 +169,13 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     return hash ? removeSession.run(hash).changes === 1 : false;
   }
 
+  // Goes into the known-browser cookies of the account with this address (known-browser.mjs).
+  const browserSecret = email => secretOfBrowsers.get(email)?.browser_secret ?? null;
+
+  // No browser is known for this account any more, so a request for a sign-in code needs the person check again. For
+  // whatever ends the account's sessions elsewhere, in the same transaction; a browser that stays gets a new cookie.
+  function forgetKnownBrowsers(accountId) { renewBrowserSecret.run(accountId); }
+
   // Feature deletion runs in this hook and may throw to abort the whole SQL transaction.
   function deleteStoredAccount(accountId) {
     removeAccountSessions.run(accountId);
@@ -210,6 +221,8 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
 
   function invalidateAllSessions() {
     prepareRestoredSignIn(db);
+    // A browser shut out since the backup would be known again.
+    renewAllBrowserSecrets.run();
     if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get())db.prepare('UPDATE justup_billing_accounts SET termination_verified_at=NULL,termination_revision=NULL').run();
     if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_operations'").get())db.prepare('UPDATE justup_billing_operations SET url=NULL').run();
     return { sessionsDeleted: removeAllSessions.run().changes };
@@ -222,6 +235,7 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
   }
 
   return { acceptPolicy, signIn, session, logout, deleteAccount, finishDeletion, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
+    browserSecret, forgetKnownBrowsers,
     activateFreePeriod, accessForAccount: entitlements.accessForAccount,
     applyBillingEvent: entitlements.applyBillingEvent };
 }

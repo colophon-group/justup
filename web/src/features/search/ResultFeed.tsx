@@ -1,11 +1,13 @@
 import { translateCount } from "../../i18n/messages.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
+import { formattingLocale } from "../../i18n/locales.ts";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
 import { useLiveResults } from "./useLiveResults.ts";
 import { useReadingAnchor } from "./useReadingAnchor.ts";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type SyntheticEvent } from "react";
 import type { ApiClient } from "../../api/client.ts";
 import type { Search, Session } from "../../api/types.ts";
+import { useFocusAfterRemoval } from "../../shared/useFocusAfterRemoval.ts";
 import { useViewportReveal } from "../../shared/useViewportReveal.ts";
 import { JobRow } from "./JobRow.tsx";
 import { useFeed } from "./useFeed.ts";
@@ -40,6 +42,10 @@ export function ResultFeed({
 }: Props) {
   const { t, locale, notice } = useInterfaceLocale();
   const capture = useReadingAnchor();
+  const keepFocus = useFocusAfterRemoval();
+  const statusRef = useRef<HTMLDivElement>(null);
+  // A new loading text or a new button appears in the same place.
+  const tryAgain = (event: SyntheticEvent) => { keepFocus(event, () => statusRef.current); retry(); };
   const scope = session?.user ? "account" : "visitor";
   const { feed, next, retry, refresh, receive, defer, flush, invalidate, setLiveConnected } = useFeed(client, search, active && !paused, scope, capture),
     tailRef = useRef<HTMLDivElement>(null);
@@ -74,13 +80,16 @@ export function ResultFeed({
   const followedOnly = search.options?.followedOnly === true;
   // Without a stream the reader checks by hand, and a check replaces the list.
   const streams = session?.capabilities.sse === true && stream.status !== "full";
-  const limitedCoverage = feed.coverage?.state === "limited_coverage" && feed.coverage.stale === false;
+  // From the server: once listings are not current, the page says when they were updated and calls nothing live or new.
+  const current = feed.coverage?.current !== false, live = current && stream.status === "live";
+  const updated = !current && feed.coverage?.verifiedAt
+    ? t("Listings updated {time}", { time: new Intl.DateTimeFormat(formattingLocale(locale), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(feed.coverage.verifiedAt)) }) : null;
   let status;
   if (feed.error)
     status = (
       <>
         {notice(feed.error)}{" "}
-        <button className="text-link" id="retry-results" onClick={retry}>{t("Retry")}</button>
+        <button className="text-link" id="retry-results" onClick={tryAgain}>{t("Retry")}</button>
       </>
     );
   else if (feed.loading || buffered || feed.continuation.state === "pending")
@@ -103,7 +112,7 @@ export function ResultFeed({
           : feed.continuation.state === "failed"
             ? t("Requirement checks failed. These positions are not included.")
             : t("Search paused. There may be more matches.")}{" "}
-        <button className="text-link" id="resume-results" onClick={retry}>{t("Check again")}</button>
+        <button className="text-link" id="resume-results" onClick={tryAgain}>{t("Check again")}</button>
       </>
     );
   else if (feed.continuation.state === "exhausted") {
@@ -114,14 +123,12 @@ export function ResultFeed({
     else if (feed.jobs.length)
       status = <>
         <span className="end-mark" aria-hidden="true">—</span>{t("You’ve reached the back page.")}
-        <span className="end-note">{t(stream.status === "live" ? "No more matches in the last 14 days. Live updates stay on." : "No more matches in the last 14 days.")}</span>
+        <span className="end-note">{t(live ? "No more matches in the last 14 days. Live updates stay on." : "No more matches in the last 14 days.")}</span>
       </>;
     else if (followedOnly && followsNothing)
       status = <>{t("Follow a company to start your edition.")}<span className="end-note"><a className="text-link" href={pageHref("companies", locale)}>{t("Browse companies ↗")}</a></span></>;
     else if (followedOnly && !limitedAccess)
       status = <>{t("No matches from your followed companies.")}<span className="end-note">{t("Try changing your search or turn off the followed-company limit.")}</span></>;
-    else if (limitedCoverage)
-      status = <>{t("No matches in the available listings.")}<span className="end-note">{t("Try changing your search, or ask us to add a company.")}</span></>;
     else if (limitedAccess)
       status = <>{t("No older matches.")}<span className="end-note">{t("Full access includes the latest eligible matches.")}</span></>;
     else status = <>{t("No matches for this search.")}<span className="end-note">{t("Try changing your search, or ask us to add a company.")}</span></>;
@@ -129,13 +136,13 @@ export function ResultFeed({
     status = (
       <>
         {t("There may be more matches.")}{" "}
-        <button className="text-link" id="resume-results" onClick={retry}>{t("Check again")}</button>
+        <button className="text-link" id="resume-results" onClick={tryAgain}>{t("Check again")}</button>
       </>
     );
   return (
     <>
       <p id="live-status" className="small-print" role="status">
-        {streams ? t(stream.status === "live" ? "Live results connected." : stream.status === "connecting" ? "Connecting live results…" : "Live results paused. Check again to reconnect.") : t("Check the latest results without changing your search.")}{" "}
+        {!current ? updated : streams ? t(stream.status === "live" ? "Live results connected." : stream.status === "connecting" ? "Connecting live results…" : "Live results paused. Check again to reconnect.") : t("Check the latest results without changing your search.")}{" "}
         <button className="text-link" id="refresh-results" disabled={feed.loading || paused} onClick={() => { capture(); refresh(!streams); stream.reconnect(); }}>{t("Check for new positions")}</button>
       </p>
       <p id="live-arrivals" className="sr-only" role="status" aria-live="polite">{feed.arrivalBatch ? <span key={feed.arrivalBatch.sequence}>{[feed.arrivalBatch.count ? translateCount(locale, feed.arrivalBatch.count, { one: "{count} new matching position added.", other: "{count} new matching positions added." }) : "",
@@ -147,7 +154,7 @@ export function ResultFeed({
       }}>{t("{count} new ↑", { count: newJobs.length })}</button> : null}</div>
       <div id="search-results">
         <div className="section-heading feed-heading">
-          <h1>{t("Just in.")}</h1>
+          <h1>{t(feed.received && current ? "Just in." : "Positions")}</h1>
           <span className="eyebrow">{t("Last 14 days")}</span>
           <span className="feed-order">{t("Newest first")}</span>
         </div>
@@ -157,7 +164,7 @@ export function ResultFeed({
           <span>{t("Employer / source")}</span>
           <span>{t("Open")}</span>
         </div>
-        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} onSignIn={() => onSignIn()} /> : null}
+        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} current={current} onSignIn={() => onSignIn()} /> : null}
         <div id="feed">
           {visible.map((job, index) => (
             <JobRow
@@ -166,15 +173,14 @@ export function ResultFeed({
               viewed={viewed.has(job.id) || job.viewed === true}
               onViewed={onViewed}
               animated={!feed.immediateIds.has(job.id) && index >= initialCount}
-              liveArrival={feed.immediateIds.has(job.id)}
+              liveArrival={current && feed.immediateIds.has(job.id)}
               reducedMotion={reducedMotion}
             />
           ))}
         </div>
         <div id="feed-tail" ref={tailRef}>
-          <div id="feed-status" role="status" aria-live="polite">
+          <div id="feed-status" ref={statusRef} tabIndex={-1} role="status" aria-live="polite">
             {status}
-            {limitedCoverage ? <span className="end-note">{t("Search coverage is limited.")}</span> : null}
             {feed.ai.pending ? (
               <span className="end-note">
                 {translateCount(locale, feed.ai.pending, {one: "{count} position still awaiting requirement checks.", other: "{count} positions still awaiting requirement checks."})}

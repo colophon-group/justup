@@ -1,11 +1,13 @@
 // Same-origin application HTTP boundary. All mutation, cookie, policy and private route
 // checks are centralized here before feature service code receives a request.
+import { errorFacts } from './error-facts.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { POLICY_LOCALES,policyState,policyScopes,requestLocale,validatePolicyConfig } from './policies.mjs';
 import { problem, boundedJson } from './store.mjs';
 import { sessionHash } from './auth.mjs';
 import { clientSite, createTrustedIngress } from './ingress.mjs';
+import { PERSON_CHECK_HEADER } from './person-check.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
 import { TASK_ERROR_MESSAGES } from './tasks.mjs';
 
@@ -78,6 +80,12 @@ async function readProviderBody(req) {
   for await(const chunk of req){bytes+=chunk.length;if(bytes>262_144)throw problem('invalid_json');chunks.push(chunk);}
   return Buffer.concat(chunks);
 }
+// The fixed words of the API's paths. Anything else in a path is written as ':id' to the log.
+const PATH_WORDS = new Set(['access', 'activate', 'account', 'billing', 'checkout', 'manage', 'reconcile', 'operations', 'companies', 'priority', 'deletion-code', 'confirm',
+  'auth', 'code', 'stripe', 'webhook', 'positions', 'report', 'company-requests', 'accept', 'follows', 'health', 'version', 'hiring-wire', 'editions', 'jobs',
+  'preferences', 'search-options', 'searches', 'results', 'options', 'session', 'logout', 'tasks', 'viewed', 'visitor', 'workspace', 'events', 'recovered-drafts']);
+const routePattern = (method, path) => `${method} /${path.split('/').slice(1, 7).map((part) => PATH_WORDS.has(part) ? part : ':id').join('/')}`;
+
 export function createHandler({ auth, feed, tasks, db, services = [], config = {}, policyConfig=config, now = Date.now, logger = () => {} }) {
   const ingressNetwork = createTrustedIngress(config);
   validatePolicyConfig(policyConfig);
@@ -99,13 +107,13 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const maxBodyBytes = config.maxBodyBytes ?? 16_384;
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 || maxBodyBytes > 65_536) throw new TypeError('Invalid body limit.');
   const policies = (locale='en') => policyState(policyConfig,locale);
-  // `browser` holds the values of this browser's code and known-browser cookies.
+  // `browser` holds the values of this browser's code and known-browser cookies, and what the Worker says of its person check.
   function authentication(locale, browser = {}, accountId = null) {
     const reason = !policies(locale).reviewed ? 'policy_unavailable'
       : typeof auth.cleanup !== 'function' || config.authMaintenanceReady?.() === false ? 'dependency_unavailable' : null;
-    const resumesAt = reason == null ? signInCodes?.resumesAt() ?? null : null;
-    const check = personCheck?.page(browser.known) ?? null, checkable = check !== null || personCheck?.known.remembered(browser.known) === true;
-    return { loginEnabled: reason == null, codesEnabled: reason == null && checkable && signInCodes?.available() === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
+    const known = personCheck?.known.remembered(browser.known) === true, resumesAt = reason == null ? signInCodes?.resumesAt({ known }) ?? null : null;
+    const check = personCheck?.page(browser.check ?? null, browser.known) ?? null, checkable = check !== null || known;
+    return { loginEnabled: reason == null, codesEnabled: reason == null && checkable && signInCodes?.available({ known }) === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
       method: 'email_code', reason, personCheck: check, pendingCode: signInCodes?.pending({ token: browser.code, accountId }) ?? null };
   }
   const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -113,6 +121,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const visitorHint = seed => digest(`visitor-owner:${seed}`);
   const csrf = (token, guestToken) => digest(token ? `session:${token}` : `guest:${guestToken}`);
   const cookie = (name, value, expiresAt) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${insecure ? '' : '; Secure'}; Max-Age=${Math.max(0, Math.floor((expiresAt - now()) / 1000))}`;
+  // Makes this browser known for the account: `cookies` for the reply. An account that is being deleted leaves no trace.
+  function rememberBrowser(account) {
+    const known = billing?.deletionConfirmed(account.id) ? null : personCheck?.known.issue(account.email) ?? null;
+    return { token: known?.token, cookies: known ? [cookie(knownCookie, known.token, known.expiresAt)] : [] };
+  }
   const limit = createRateLimiter({ ceilings: config.rateLimits, keyOf: digest, now });
   function capabilities(locale) {
     const result = { search: false, aiMatching: false, companyRequests: false, hiringWire: false };
@@ -130,7 +143,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       policies:policies(locale), authentication: authentication(locale,browser,viewer?.account.id??null) };
   }
   return async function handler(req, res) {
-    const requestId = randomUUID(), started = now(); let category = 'unknown';
+    const requestId = randomUUID(), started = now(); let category = 'unknown', route = null, failure = null;
     res.setHeader('X-Request-ID', requestId);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -147,6 +160,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if (!url.pathname.startsWith('/api/v1/')) throw problem('not_found', 404);
       const path = url.pathname.slice('/api/v1'.length), method = req.method;
       if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) throw problem('not_found', 404);
+      route = routePattern(method, path);
       if(path==='/billing/stripe/webhook'){
         // Stripe sends for every subscriber from a few addresses, so a signed event is never limited. Anything else
         // counts against its network.
@@ -163,7 +177,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const explicitLocale=req.headers['x-justup-locale'];
       if(explicitLocale!==undefined&&(!POLICY_LOCALES.includes(explicitLocale)||(req.headersDistinct?.['x-justup-locale']?.length??1)!==1))throw problem('invalid_input');
       const parsedCookies = cookies(req.headers.cookie);
-      const browser = { code: parsedCookies[codeCookie], known: parsedCookies[knownCookie] };
+      const browser = { code: parsedCookies[codeCookie], known: parsedCookies[knownCookie], check: personCheck?.read(req.headers[PERSON_CHECK_HEADER]) ?? null };
       const token = parsedCookies[cookieName] ?? null, viewer = token ? auth.session(token) : null;
       const sessionToken = viewer ? token : null;
       const productRecords=services.find(s=>typeof s.observe==='function'&&typeof s.onModelMetric==='function');
@@ -226,7 +240,12 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if (Object.keys(asked).sort().join(',') !== 'acceptance,email' || asked.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
         const acceptance = auth.acceptPolicy(asked.acceptance);
         if (!personCheck) throw problem('dependency_unavailable', 503);
-        const known = await personCheck.admit({ knownToken: browser.known, email: asked.email, token: checkToken });
+        let known;
+        try { known = personCheck.admit({ check: browser.check, knownToken: browser.known, email: asked.email, token: checkToken }); } catch (error) {
+          // The page repeats this one with a check, so it has a limit of its own.
+          if (checkToken === undefined && error.code === 'person_check_required') { limit.release(network, category); limit(network, 'unchecked'); }
+          throw error;
+        }
         return requestCode({ purpose: 'sign_in', email: asked.email, acceptance, known });
       }
       if (authRoute) {
@@ -241,11 +260,10 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const result = auth.signIn(proof, { consume: proof.consume, beforeCreate: () => limit(network, 'signup'), previousToken: sessionToken, afterAuthenticated });
         const signedIn=auth.session(result.token);
         if(result.created)try{productRecords?.observe({ownerId:signedIn.account.id,event:'account_registered',key:'registration',viewer:signedIn,locale:interfaceLocale,outcome:'accepted'});}catch{}
-        // An account that is being deleted leaves no trace in the browser, also after another sign-in.
-        const known = billing?.deletionConfirmed(signedIn.account.id) ? null : personCheck?.known.issue(signedIn.account.email) ?? null;
-        res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known ? [cookie(knownCookie, known.token, known.expiresAt)] : [],
+        const known = rememberBrowser(signedIn.account);
+        res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known.cookies,
           ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
-        return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known?.token}),visitorHandoff});
+        return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known.token,check:browser.check}),visitorHandoff});
       }
       // Signing out and deleting the account stay possible while processing is closed.
       if(viewer&&mutation&&method!=='DELETE'&&!['/session/logout','/account/deletion-code'].includes(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
@@ -315,7 +333,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       }
       if (method === 'GET' && path === '/health') {
         const readiness = typeof config.readiness === 'function' ? config.readiness() : { ready: true, runner: { ready: false, identity: null } };
-        return finish(readiness.ready ? 200 : 503, { ...readiness, deletionJournal: { ok: config.deletionJournalOk?.() !== false }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
+        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), personCheck: personCheck?.health(browser.check, authentication(interfaceLocale).loginEnabled) ?? { ok: true, reason: null }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
       }
       if (method === 'GET' && path === '/version') return finish(200, {
         sourceCommit: config.sourceCommit ?? null, schemaVersion: SCHEMA_VERSION, buildIdentity: config.buildIdentity ?? null,
@@ -411,15 +429,16 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       throw problem('not_found', 404);
     } catch (error) {
       const known = SAFE_ERRORS.has(error.code), status = known && Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
+      if (status === 500) failure = { route, ...errorFacts(error) };
       if (!res.headersSent) {
         // retryAfter: seconds to wait, null when no wait helps, absent for an outage of unknown length.
         if ((status === 429 || status === 503) && error.retryAfter !== null) res.setHeader('Retry-After', String(Number.isInteger(error.retryAfter) ? Math.min(31 * 86_400, Math.max(1, error.retryAfter)) : 60));
         finish(status, { error: { code: known ? error.code : 'internal_error', message: known ? SAFE_ERRORS.get(error.code) : 'The request could not be completed.', requestId } });
       } else res.destroy();
     } finally {
-      // Only approved metadata reaches diagnostics; exceptions, URLs, bodies,
+      // Only approved metadata reaches diagnostics; error messages, URLs, bodies,
       // tokens, email addresses and IP addresses never reach this sink.
-      try { logger({ requestId, category, status: res.statusCode, durationMs: Math.max(0, now() - started) }); } catch { /* Logging cannot change request behavior. */ }
+      try { logger({ requestId, category, status: res.statusCode, durationMs: Math.max(0, now() - started), ...failure }); } catch { /* Logging cannot change request behavior. */ }
     }
   };
 }

@@ -1,0 +1,37 @@
+{
+  "postings": [
+    {"id":"0b0f6c1e-5a52-4c0e-9c39-0f4f5a0a7f01","company_id":"5d0c7a10-3f5e-4c1b-8d2a-6a1f0e9b7c01","company_name":"Quillfeather Labs","company_slug":"quillfeather-labs",
+     "title":"Senior Platform Engineer","source_url":"https://jobs.quillfeather.example/1","is_active":true,"has_content":true,"tdm_reserved":false,
+     "first_seen_at":1797900000,"last_seen_at":1797903600,"locales":["en"],
+     "location_direct_ids":[2657896,2921044],"location_names":["Zurich","Germany"],"location_types":["hybrid","remote"],"location_geo_types":["city","country"],
+     "employment_type":"full_time","seniority_id":4,"seniority_name":"Senior","occupation_id":1,"occupation_name":"Software Engineer",
+     "salary_min":115000,"salary_max":140000,"salary_currency":"USD","salary_period":"yearly","experience_min_years":5,"experience_max_years":99},
+    {"id":"0b0f6c1e-5a52-4c0e-9c39-0f4f5a0a7f02","company_id":"5d0c7a10-3f5e-4c1b-8d2a-6a1f0e9b7c02","company_name":"Juniperline Retail","company_slug":"juniperline-retail",
+     "title":"Store Associate","source_url":"https://jobs.juniperline.example/2","is_active":true,"has_content":true,"tdm_reserved":false,
+     "first_seen_at":1797800000,"last_seen_at":1797800000,"locales":["en"],
+     "location_direct_ids":[6252001],"location_names":["United States"],"location_types":["onsite"],"location_geo_types":["country"],
+     "employment_type":"part_time","salary_min":1950,"salary_currency":"USD","salary_period":"hourly","experience_min_years":0.5,"experience_max_years":99},
+    {"id":"0b0f6c1e-5a52-4c0e-9c39-0f4f5a0a7f03","company_id":"5d0c7a10-3f5e-4c1b-8d2a-6a1f0e9b7c03","company_name":"Mossbank Clinics","company_slug":"mossbank-clinics",
+     "title":"Praktikum Pflege","source_url":"https://jobs.mossbank.example/3","is_active":true,"has_content":true,"tdm_reserved":false,
+     "first_seen_at":1796800000,"last_seen_at":1797700000,"locales":["de","en"],
+     "location_direct_ids":[],"location_names":[],"location_types":[],"location_geo_types":[],
+     "employment_type":"","seniority_id":1,"seniority_name":"Intern","salary_min":2000,"salary_currency":"EUR","salary_period":"monthly",
+     "experience_min_years":-1,"experience_max_years":-1},
+    {"id":"0b0f6c1e-5a52-4c0e-9c39-0f4f5a0a7f04","company_id":"5d0c7a10-3f5e-4c1b-8d2a-6a1f0e9b7c03","company_name":"Mossbank Clinics","company_slug":"mossbank-clinics",
+     "title":"Regional Coordinator","source_url":"https://jobs.mossbank.example/4","is_active":true,"has_content":true,"tdm_reserved":false,
+     "first_seen_at":1797000000,"locales":["_none"],
+     "location_direct_ids":[1],"location_names":["EMEA"],"location_types":["remote"],"location_geo_types":["macro"],
+     "employment_type":"","experience_min_years":3,"experience_max_years":4},
+    {"id":"0b0f6c1e-5a52-4c0e-9c39-0f4f5a0a7f05","company_id":"5d0c7a10-3f5e-4c1b-8d2a-6a1f0e9b7c02","company_name":"Juniperline Retail","company_slug":"juniperline-retail",
+     "title":"Shift Lead","source_url":"https://jobs.juniperline.example/5","is_active":true,"has_content":true,"tdm_reserved":false,
+     "first_seen_at":1797100000,"last_seen_at":1797100000,"locales":["en"],
+     "location_direct_ids":[5128581,6252001],"location_names":["","United States"],"location_types":["onsite","remote"],"location_geo_types":["city","country"],
+     "employment_type":"full_or_part","salary_min":180000,"salary_max":18000,"salary_currency":"USD","salary_period":"yearly","experience_min_years":-1,"experience_max_years":-1}
+  ],
+  "companies": [
+    {"id":"5d0c7a10-3f5e-4c1b-8d2a-6a1f0e9b7c01","website":"https://www.quillfeather.example/"},
+    {"id":"5d0c7a10-3f5e-4c1b-8d2a-6a1f0e9b7c02","website":"https://juniperline.example"},
+    {"id":"5d0c7a10-3f5e-4c1b-8d2a-6a1f0e9b7c03"}
+  ],
+  "lookupOfDeletedPosting": {"facet_counts":[],"found":0,"hits":[],"out_of":2858871,"page":1,"search_cutoff":false,"search_time_ms":0}
+}

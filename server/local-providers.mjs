@@ -1,9 +1,9 @@
-// Deterministic stand-ins for search interpretation, the mail provider and the check that a person asks for a code. The
+// Deterministic stand-ins for search interpretation, job descriptions, the mail provider and the person check. The
 // local run (scripts/local.mjs), its seed, the assembled browser runtime and the
 // fake model client (server/model-fake.mjs) use them; the deployed runner
 // composes the real providers. Company research has its own fake
 // (server/harness-fake.mjs).
-import { TEST_PERSON_CHECK, TEST_TOKEN } from './person-check.mjs';
+import { createHash } from 'node:crypto';
 
 const FILTERS = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
 const REASON = 'Synthetic title evidence.';
@@ -57,6 +57,14 @@ export function localInterpretation({ query = '' } = {}) {
   return { title, configuration: { schemaVersion: 1, filters, residualAi }, requirements };
 }
 
+// The description of a seeded posting, for the AI filter.
+export function localDescription(job) {
+  const [place] = job.locations;
+  return `${job.companyName} is hiring a ${job.title} in ${place.name} (${place.workplace}). This is a synthetic posting `
+    + 'created for the local Justup run. You will work with a small team, own a clear area of responsibility and help us '
+    + `improve how we serve our customers. Requirements: ${job.experience.min > 2 ? 'several years' : 'some'} of relevant experience and good communication.`;
+}
+
 // The sign-in mail client: prints the message instead of sending it.
 export function createConsoleMailClient({ write = line => console.log(line) } = {}) {
   return {
@@ -67,8 +75,10 @@ export function createConsoleMailClient({ write = line => console.log(line) } = 
   };
 }
 
-// The server half of the person check, with Cloudflare's published test keys and its answers to them.
+// Cloudflare's published test key of a widget that lets everyone through, and the token it gives.
+export const TEST_SITE_KEY = '1x00000000000000000000AA', TEST_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
+// Stands in for the frontend Worker, which asks Cloudflare whether a person wants a sign-in code. The page runs the real
+// widget with the test key.
 export function localPersonCheck() {
-  return { ...TEST_PERSON_CHECK, fetch: async (_url, { body }) => Response.json(JSON.parse(body).response === TEST_TOKEN
-    ? { success: true, hostname: 'example.com', 'error-codes': [] } : { success: false, 'error-codes': ['invalid-input-response'] }) };
+  return { siteKey: TEST_SITE_KEY, answer: (token, hostname) => ({ token: createHash('sha256').update(token).digest('base64url'), success: token === TEST_TOKEN, hostname, action: 'sign_in_code' }) };
 }

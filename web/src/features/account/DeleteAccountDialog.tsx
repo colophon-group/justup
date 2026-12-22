@@ -8,7 +8,7 @@ import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { deletionEndsSubscription } from './accessState.ts';
 import { CodeField } from './CodeField.tsx';
-import { codeStatus, maybeDeleted, NO_STATUS, progress } from './codeStatus.ts';
+import { codeStatus, requestStatus, maybeDeleted, NO_STATUS, progress } from './codeStatus.ts';
 import { useCodeStep } from './useCodeStep.ts';
 import { useLatestAction } from './useLatestAction.ts';
 
@@ -49,7 +49,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
       await client.requestDeletionCode(action.signal);
       if (!action.valid()) return;
       step.start(email); setCode(''); setStatus(progress(sent));
-    } catch (error) { if (action.valid() && !isAbortError(error)) setStatus(codeStatus(error)); }
+    } catch (error) { if (action.valid() && !isAbortError(error)) setStatus(requestStatus(error)); }
     finally { action.finish(); }
   }
   async function submit(event: FormEvent<HTMLFormElement>) {

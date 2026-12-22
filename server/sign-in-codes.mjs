@@ -15,9 +15,13 @@ const MAX_ATTEMPTS = 5, RETRY_DELAYS_MS = [1000, 3000], MAX_THROTTLED = 30;
 // Resend accepts 10 requests a second for the whole team
 // (https://resend.com/docs/api-reference/rate-limit). Half of that is used here.
 const SEND_INTERVAL_MS = 200, WORKERS = 4;
+// Codes taken from the queue at a time. Up to a second each can wait for DNS, so there are more of them than are sent
+// in a second: slow domains then hold up nobody.
+const CLAIMED = 24;
 // One day uses at most a tenth of the month. The last twentieth of the code mails
-// is kept for deletion codes.
-const DAY_OF_MONTH = 10, SMALL_PART = 20, NEAR = 0.8;
+// is kept for deletion codes, and a quarter of the others for browsers known for their address: strangers can close
+// sign-in for new browsers only.
+const DAY_OF_MONTH = 10, SMALL_PART = 20, KNOWN_PART = 4, NEAR = 0.8;
 const smallPart = count => Math.max(1, Math.floor(count / SMALL_PART));
 // The codes one network can request a day: a twentieth of the day's sign-in codes. On a
 // small mail plan ten, so that an office or a family can sign in, but never over a quarter.
@@ -61,17 +65,22 @@ const delivery = db => db.prepare('SELECT * FROM justup_sign_in_delivery WHERE i
 const sends = (db, period) => db.prepare('SELECT sends FROM justup_sign_in_mail_usage WHERE period=?').get(period)?.sends ?? 0;
 const nextDay = at => { const date = new Date(at); return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1); };
 const nextMonth = at => { const date = new Date(at); return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1); };
-function mailLimits(db, at, purpose = 'sign_in') {
+// `audience` is who asks: 'new' browsers, those 'known' for the address, or a reader's 'deletion'.
+function mailLimits(db, at, audience) {
   const row = delivery(db); if (!row) return [];
-  const { day, month } = periods(at), part = count => purpose === 'delete_account' ? count : count - smallPart(count);
+  const { day, month } = periods(at), part = count => {
+    if (audience === 'deletion') return count;
+    const signIn = count - smallPart(count);
+    return audience === 'known' ? signIn : signIn - Math.floor(signIn / KNOWN_PART);
+  };
   return [{ period: day, limit: part(row.daily), resumes: nextDay(at) }, { period: month, limit: part(row.monthly), resumes: nextMonth(at) }];
 }
-// Null while codes for this purpose can be sent. Otherwise when they start again:
+// Null while codes for this audience can be sent. Otherwise when they start again:
 // `at` is null if only the provider knows. `waiting` counts requests not sent yet.
-function pausedMail(db, at, purpose, waiting = 0) {
+function pausedMail(db, at, audience, waiting = 0) {
   const { quota, quota_until: until } = delivery(db) ?? {};
   if (quota && until > at) return { at: quota === 'day' ? until : null };
-  const used = mailLimits(db, at, purpose).filter(({ period, limit }) => sends(db, period) + waiting >= limit);
+  const used = mailLimits(db, at, audience).filter(({ period, limit }) => sends(db, period) + waiting >= limit);
   return used.length ? { at: Math.max(...used.map(({ resumes }) => resumes)) } : null;
 }
 
@@ -81,7 +90,7 @@ function pausedMail(db, at, purpose, waiting = 0) {
 export function prepareRestoredSignIn(db, at = Date.now()) {
   initialize(db);
   db.exec('DELETE FROM justup_sign_in_challenges');
-  for (const { period, limit } of mailLimits(db, at, 'delete_account')) {
+  for (const { period, limit } of mailLimits(db, at, 'deletion')) {
     db.prepare('INSERT INTO justup_sign_in_mail_usage VALUES(?,?) ON CONFLICT(period) DO UPDATE SET sends=max(sends,excluded.sends)').run(period, Math.ceil(limit / 2));
   }
 }
@@ -99,13 +108,15 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
     return key !== undefined && mailReady() === true
       && delivery(db)?.key_sha256 === sha256(key);
   }
-  const paused = purpose => pausedMail(db, now(), purpose, db.prepare("SELECT count(*) n FROM justup_sign_in_challenges WHERE state='queued' AND expires_at>?").get(now()).n);
-  const available = () => configured() && paused('sign_in') === null;
+  const paused = audience => pausedMail(db, now(), audience, db.prepare("SELECT count(*) n FROM justup_sign_in_challenges WHERE state='queued' AND expires_at>?").get(now()).n);
+  // For this browser: `known` is whether it holds the cookie of a known one.
+  const audienceOf = known => known ? 'known' : 'new';
+  const available = ({ known }) => configured() && paused(audienceOf(known)) === null;
   // What a request counts against, each an hour and a day. The owner's requests have their own count, so that nobody
   // else can use it up: a browser known for the address, or a signed-in reader who deletes the account.
   function allowances({ purpose, email, accountId, network, known }) {
     if (known || purpose === 'delete_account') return [{ category: 'codeOwner', subject: accountId ?? email, perDay: OWNER_DAY }];
-    const site = clientSite(network), mailbox = mailboxOf(email), [{ limit: codes }] = mailLimits(db, now());
+    const site = clientSite(network), mailbox = mailboxOf(email), [{ limit: codes }] = mailLimits(db, now(), 'known');
     return [{ category: 'code', subject: network, daySubject: site, perDay: networkPart(codes) },
       { category: 'codeSite', subject: `${mailbox} ${site}`, perDay: SITE_DAY }, { category: 'codeMailbox', subject: mailbox, perDay: MAILBOX_DAY }];
   }
@@ -132,7 +143,7 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   function request({ purpose, email, accountId = null, locale, acceptance = null, previousToken, network, known = false, limit }) {
     try { email = normalizedEmail(email); } catch { throw problem('email_invalid', 400); }
     if (!configured()) throw problem('dependency_unavailable', 503);
-    const pause = paused(purpose);
+    const pause = paused(purpose === 'delete_account' ? 'deletion' : audienceOf(known));
     if (pause) throw Object.assign(problem('codes_paused', 503), { retryAfter: pause.at === null ? null : Math.ceil((pause.at - now()) / 1000) });
     const token = randomBytes(32).toString('base64url'), at = now();
     transaction(db, () => {
@@ -170,7 +181,7 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
     if (!row || row.account_id !== accountId) return null;
     return { purpose: row.purpose, email: `${row.email[0]}…${row.email.slice(row.email.indexOf('@'))}`, expiresAt: new Date(row.expires_at).toISOString() };
   }
-  return { signInCodes: true, available, resumesAt: () => configured() ? paused('sign_in')?.at ?? null : null, request, confirm, pending,
+  return { name: 'sign_in_codes', signInCodes: true, available, resumesAt: ({ known }) => configured() ? paused(audienceOf(known))?.at ?? null : null, request, confirm, pending,
     cleanup() {
       db.prepare('DELETE FROM justup_sign_in_challenges WHERE expires_at<=?').run(now());
       db.prepare('DELETE FROM justup_sign_in_day_usage WHERE day<>?').run(periods(now()).day);
@@ -215,11 +226,11 @@ export function createSignInMailer({ db, config, now = Date.now, client, accepts
   const next = db.prepare("SELECT * FROM justup_sign_in_challenges WHERE state='queued' AND expires_at>? AND (? OR purpose='delete_account') ORDER BY created_at,mail_id LIMIT 1");
   const log = event => { try { logger(event); } catch { /* Logging cannot stop delivery. */ } };
 
-  // Logs a limit when it comes near or is used up. It looks at the state, so a
+  // Logs the limit for new browsers when it comes near or is used up. It looks at the state, so a
   // lowered limit or a restart reports it too.
   const reported = new Map();
   function report() {
-    for (const { period, limit } of mailLimits(db, now())) {
+    for (const { period, limit } of mailLimits(db, now(), 'new')) {
       const count = sends(db, period), level = count >= limit ? 2 : count >= limit * NEAR ? 1 : 0;
       if (level > (reported.get(period) ?? 0)) log({ event: level === 2 ? 'sign_in_mail_limit_reached' : 'sign_in_mail_limit_near', period, sends: count, limit });
       reported.set(period, level);
@@ -227,7 +238,7 @@ export function createSignInMailer({ db, config, now = Date.now, client, accepts
   }
   // Claims the oldest queued request that may be sent, or returns null. The code
   // exists only in this process and in the mail; the store gets its hash.
-  const candidate = () => pausedMail(db, now(), 'delete_account') ? undefined : next.get(now(), pausedMail(db, now(), 'sign_in') ? 0 : 1);
+  const candidate = () => pausedMail(db, now(), 'deletion') ? undefined : next.get(now(), pausedMail(db, now(), 'known') ? 0 : 1);
   const claim = () => candidate() ? transaction(db, () => {
     const row = candidate(); if (!row) return null;
     const code = String(randomInt(100_000_000)).padStart(8, '0'), { day, month } = periods(now());
@@ -256,12 +267,23 @@ export function createSignInMailer({ db, config, now = Date.now, client, accepts
     try { return await acceptsMail(email.slice(email.indexOf('@') + 1)); }
     catch (error) { log({ event: 'sign_in_mail_server_unknown', reason: typeof error?.code === 'string' ? error.code : 'unknown' }); return true; }
   }
-  async function deliver({ email, counted, code, purpose, locale, mail_id: mailId, expires_at: expiresAt }) {
-    const deliverable = await hasMailServer(email);
-    let sent = false, reason = deliverable ? 'code_expired' : 'no_mail_server';
+  // At most WORKERS mails go out at a time, in the order in which their domains were found.
+  let free = WORKERS; const waiting = [];
+  async function inTurn(work) {
+    if (free > 0) free--; else await new Promise(resolve => waiting.push(resolve));
+    try { return await work(); } finally { const following = waiting.shift(); if (following) following(); else free++; }
+  }
+  async function deliver(row) {
+    const { email, counted, mail_id: mailId } = row;
+    if (await hasMailServer(email)) { await inTurn(() => send(row)); return; }
+    log({ event: 'sign_in_mail_failed', reason: 'no_mail_server' });
     // Nothing goes out, so the mail count gets its place back.
-    if (!deliverable) for (const period of counted) db.prepare('UPDATE justup_sign_in_mail_usage SET sends=max(0,sends-1) WHERE period=?').run(period);
-    for (let failures = 0, throttled = 0; deliverable && !sent && failures <= RETRY_DELAYS_MS.length && throttled < MAX_THROTTLED && now() < expiresAt;) {
+    for (const period of counted) db.prepare('UPDATE justup_sign_in_mail_usage SET sends=max(0,sends-1) WHERE period=?').run(period);
+    db.prepare("UPDATE justup_sign_in_challenges SET state='failed' WHERE mail_id=?").run(mailId);
+  }
+  async function send({ email, code, purpose, locale, mail_id: mailId, expires_at: expiresAt }) {
+    let sent = false, reason = 'code_expired';
+    for (let failures = 0, throttled = 0; !sent && failures <= RETRY_DELAYS_MS.length && throttled < MAX_THROTTLED && now() < expiresAt;) {
       await pace();
       // Repeats carry the same idempotency key and code, so one mail arrives.
       try { await client.sendCode({ email, code, purpose, locale, mailId }); sent = true; }
@@ -276,12 +298,12 @@ export function createSignInMailer({ db, config, now = Date.now, client, accepts
     if (!sent) log({ event: 'sign_in_mail_failed', reason });
     db.prepare('UPDATE justup_sign_in_challenges SET state=? WHERE mail_id=?').run(sent ? 'sent' : 'failed', mailId);
   }
-  // Each claimed row is delivered at once on its own worker, so neither a slow
+  // Each claimed row is delivered on its own, so neither a slow
   // address nor a failing claim holds back or loses another code.
   const active = new Set();
   function fill() {
     report();
-    while (active.size < WORKERS) {
+    while (active.size < CLAIMED) {
       const row = claim(); if (!row) return;
       report();
       const work = deliver(row).catch(() => { /* The row stays `sending` and is drawn again at the next start. */ })

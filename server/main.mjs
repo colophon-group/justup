@@ -12,12 +12,13 @@ import { createHandler } from './http.mjs';
 import { validatePolicyConfig,policyJson,policyScopes } from './policies.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { validateTrustedIngressConfig } from './ingress.mjs';
+import { createMaintenance } from './maintenance.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
 import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
 import { assertRestoredBillingSettled } from './restored-billing.mjs';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
-import { createPersonCheck, personCheckFromEnv } from './person-check.mjs';
+import { createPersonCheck } from './person-check.mjs';
 import { createSignInCodes } from './sign-in-codes.mjs';
 import { expireRestoredVisitors } from './visitor.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
@@ -29,14 +30,14 @@ const PAID_PROVIDERS = [JEV_PROVIDER, ANTHROPIC_PROVIDER];
 // Accounts and feature services over one open store. The API and restore
 // preparation share them, so both delete through the same hooks.
 async function composeServices({ store, config, now, serviceFactories, authFactory, recordDeletion, available, report, assertAccountDeletable = true }) {
-  const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, sweepTtlMs: config.sweepTtlMs, sourceTtlMs: config.sourceTtlMs });
+  const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, currentTtlMs: config.currentTtlMs, sweepTtlMs: config.sweepTtlMs });
   const tasks = createTasks({ db: store.db, now });
   let auth;
   const accessForAccount=id=>auth?.accessForAccount?.(id)??null;
   const visitorAvailability=()=>available()&&Object.values(policyScopes(config)).some(p=>p.reviewed);
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
   services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
-  services.push(createPersonCheck({config,now,report}));
+  services.push(createPersonCheck({config,now,report,browserSecret:email=>auth.browserSecret(email)}));
   const terms=createTermsAcceptance({db:store.db,config,now});
   const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,terms,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
@@ -65,44 +66,24 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   try {
     assertRestoredBillingSettled(store.db);
     const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now, report });
-    let maintenanceReady=false, logKeptSince=null, logReported=false;
+    let maintenance = null;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
-      recordDeletion: journal.record, available: () => maintenanceReady, report });
-    function maintainAuth() {
-      try {
-        if (typeof auth.cleanup !== 'function') return;
-        const result = auth.cleanup();
-        if (result && typeof result.then === 'function') throw new TypeError('Authentication cleanup must be synchronous.');
-        for(const service of services)service.cleanup?.();
-        maintenanceReady = true;
-      } catch { maintenanceReady = false; }
-      finally { for(const service of services)try{service.refreshAvailability?.();}catch{maintenanceReady=false;} }
-      // An unusable journal is reported and shown by /health; it stops only deletions while the API runs.
-      journal.maintain();
-      for (const service of services) try {
-        for (const id of service.terminatedAccounts?.() ?? []) try { auth.finishDeletion(id); } catch { /* This one is tried again; the others go on. */ }
-      } catch { /* The next maintenance tries again. */ }
-      // Last, so that a deletion finished just now leaves the log too.
-      cutLog();
-    }
-    // Another process in the way is normal for minutes. After an hour the operator is told, once until it works again.
-    function cutLog() {
-      const reason = store.truncateLog(), kept = reason !== null, at = now();
-      logKeptSince = kept ? logKeptSince ?? at : null;
-      if (kept ? logReported || at - logKeptSince < 3_600_000 : !logReported) return;
-      logReported = kept;
-      try { report?.(kept ? { event: 'database_log_not_cut', since: new Date(logKeptSince).toISOString(), reason } : { event: 'database_log_cut' }); } catch { /* Reporting cannot stop maintenance. */ }
-    }
-    maintainAuth();
-    const maintenanceTimer = setInterval(maintainAuth, 60_000); maintenanceTimer.unref();
+      recordDeletion: journal.record, available: () => maintenance?.accountsClean() === true, report });
+    const ledger = createSpendLedger({ db: store.db, now });
+    maintenance = createMaintenance({ auth, services, journal, db: store.db, halts: ledger.halts, truncateLog: store.truncateLog, now, report });
+    maintenance.start();
+    // A halt of a provider that the runner does not use stops nothing.
+    const spendOk = () => { const used = config.paidProviders?.() ?? null; return !ledger.halts().some((halt) => used === null || used.includes(halt.provider)); };
     const handler = createHandler({ auth, feed, tasks, db: store.db, services,
       policyConfig:config,
-      config: { ...config, authMaintenanceReady: () => maintenanceReady, deletionJournalOk: journal.ok }, now, logger });
+      config: { ...config, authMaintenanceReady: maintenance.accountsClean,
+        // Public, so it says only whether to look; the names are in the log.
+        operations: () => ({ deletionJournal: { ok: journal.ok() }, maintenance: { ok: maintenance.state().ok }, spend: { ok: spendOk() } }) }, now, logger });
     const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 16_384 }, handler);
     server.keepAliveTimeout = 5000;
     server.maxRequestsPerSocket = 100;
     return { server, store, feed, tasks, auth, services, close: async () => {
-      clearInterval(maintenanceTimer);
+      maintenance.stop();
       for (const service of services) await service.close?.();
       if (server.listening) await new Promise((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
       try { journal.settle(); } catch { /* The next startup settles it. */ }
@@ -114,8 +95,9 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
 export async function createConfiguredApplication({ config = {}, ...options } = {}) {
   if (!config.servicesEnabled) return createApplication({ ...options, config });
   const configured = { ...config, runnerStatusPath: config.runnerStatusPath ?? resolve(dirname(config.dbPath), 'runner-status.json') };
-  const { createApiServices, createApiReadiness } = await import('./composition.mjs');
-  return createApplication({ ...options, config: { ...configured, readiness: createApiReadiness({ config: configured, now: options.now ?? Date.now }) },
+  const { createApiServices, createApiReadiness, readRunnerStatus } = await import('./composition.mjs');
+  return createApplication({ ...options, config: { ...configured, readiness: createApiReadiness({ config: configured, now: options.now ?? Date.now }),
+    paidProviders: () => readRunnerStatus({ config: configured, now: options.now ?? Date.now }).paidProviders },
     serviceFactories: [createApiServices] });
 }
 // Makes a restored backup safe to serve: repeats the deletions made since it was
@@ -136,11 +118,11 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     expireRestoredVisitors(store.db);
     const subscriptionsPaused = services.reduce((sum, service) => sum + (service.pauseRestoredSubscriptions?.() ?? 0), 0);
     store.transaction(() => { for (const { kind, id } of deletions) replay[kind](id); });
-    for (const service of services) service.cleanup?.();
     // The spend ledger is now as old as the backup. Paid providers stay off until an
     // operator has compared each provider's console with the ledger and cleared the halt.
     const ledger = createSpendLedger({ db: store.db });
     for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database');
+    for (const service of services) service.cleanup?.();
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
       spendHalted: [...PAID_PROVIDERS] };
   } finally { store.close(); }
@@ -151,13 +133,12 @@ export function configFromEnv(env = process.env) {
     dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
     allowInsecureLocalhost: booleanEnv(env, 'ALLOW_LOCAL_HTTP'),
     sessionTtlMs: integerEnv(env, 'SESSION_TTL_MS'), signInCodeKey: runtimeEnv(env, 'SIGN_IN_CODE_KEY'),
-    personCheck: personCheckFromEnv(env, { allowTestKeys: booleanEnv(env, 'ALLOW_LOCAL_HTTP'), required: booleanEnv(env, 'POLICIES_REVIEWED') }),
     privacyUrl: runtimeEnv(env, 'PRIVACY_URL'), usageUrl: runtimeEnv(env, 'USAGE_URL'), policyVersion: runtimeEnv(env, 'POLICY_VERSION'),
     policiesReviewed: booleanEnv(env, 'POLICIES_REVIEWED'),
     policyLocales: policyJson(runtimeEnv(env,'POLICY_LOCALES')), policyFallbacks: policyJson(runtimeEnv(env,'POLICY_FALLBACKS')),
     policyAssetProof: policyJson(runtimeEnv(env,'POLICY_ASSET_PROOF')),
     sourceCommit: runtimeEnv(env, 'SOURCE_COMMIT'), buildIdentity: runtimeEnv(env, 'BUILD_ID'),
-    sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'), sourceTtlMs: integerEnv(env, 'SOURCE_TTL_MS'),
+    currentTtlMs: integerEnv(env, 'CURRENT_TTL_MS'), sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
     trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
     stripeBilling:stripeBillingFromEnv(env),

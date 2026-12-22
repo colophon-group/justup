@@ -6,6 +6,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { readAnthropicApiKey, readModelChoice, readModelLimits } from '../../server/anthropic.mjs';
+import { descriptionConfigFromEnv } from '../../server/descriptions.mjs';
 import { ingestConfigFromEnv } from '../../server/ingest.mjs';
 import { assertJevQualified } from '../../server/jev-qualification.mjs';
 import { readJevApiKey, readJevLimits } from '../../server/jev.mjs';
@@ -15,11 +16,14 @@ import { noticePath } from '../../server/policy-proof.mjs';
 import { bindRunnerConfig } from '../../server/runner-adapter.mjs';
 import { POLICY_PROOF } from '../release/build.mjs';
 import { verifyRelease } from '../release/release.mjs';
+import { alertConfigFromEnv } from './alert.mjs';
 import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } from './settings.mjs';
 
 const USAGE = 'Usage: node deploy/host/config.mjs write <extracted-release> <new-directory>/config | check <extracted-release> <directory>/config | guide';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const RUNNER = 'runner.json';
+// The mails a day of the check that runs outside the host. It uses the same mail plan.
+const OUTSIDE_CHECK_MAX_DAILY = 3;
 const byName = new Map(SETTINGS.map(setting => [setting.name, setting]));
 const on = (values, name) => values.get(name) === 'true';
 
@@ -46,19 +50,16 @@ function written({ file, path }, values) {
   const toggle = SETTINGS.find(setting => setting.in.includes(`${RUNNER}:${path.split('.')[0]}.enabled`));
   return !toggle || on(values, toggle.name);
 }
-// Whether a setting that others depend on asks for them: a switch when it is on, any other one when it is given.
-const asks = (values, name) => byName.get(name).type === 'boolean' ? on(values, name) : values.has(name);
 const used = (setting, values) => !setting.when || setting.when.some(name => on(values, name));
 
 // Problems that need no server code: what is missing, malformed or contradictory. Each names its setting, never a value.
 function settingProblems(values) {
   const problems = [];
   for (const setting of SETTINGS) {
-    const { name, type, pattern, when, neededBy = when, needs, about, fallback } = setting, value = values.get(name);
+    const { name, type, pattern, when, needs, about, fallback } = setting, value = values.get(name);
     if (!used(setting, values)) continue;
     if (value === undefined) {
-      const asking = neededBy?.filter(other => asks(values, other));
-      if (fallback === undefined && asking?.length !== 0) problems.push(`${name} is missing${asking ? `, and ${asking.join(' and ')} ${asking.length > 1 ? 'need' : 'needs'} it` : ''}: ${about}`);
+      if (fallback === undefined) problems.push(`${name} is missing${when ? `, and ${when.filter(other => on(values, other)).join(' and ')} is on` : ''}: ${about}`);
       continue;
     }
     // The service manager and justup-deploy read one plain line per setting, without quotes or escapes.
@@ -119,11 +120,12 @@ async function refusedFile(values, unit, release) {
     },
     'runner.env': () => {
       const runner = environment(files.get('runner.env'));
-      readModelLimits(runner); readModelChoice(runner); readJevLimits(runner);
+      readModelLimits(runner); readModelChoice(runner); readJevLimits(runner); descriptionConfigFromEnv(runner);
       if (runner.ANTHROPIC_API_KEY !== undefined) readAnthropicApiKey(runner);
       if (runner.TYPESAFE_API_KEY !== undefined) readJevApiKey(runner);
     },
     [RUNNER]: () => bindRunnerConfig(JSON.parse(files.get(RUNNER)), { JUSTUP_SOURCE_COMMIT: release.sourceSha, JUSTUP_BUILD_ID: release.buildId }),
+    'alert.env': () => alertConfigFromEnv(environment(files.get('alert.env'))),
     'ingest.env': () => ingestConfigFromEnv(environment(files.get('ingest.env'))),
   };
   for (const [file, start] of Object.entries(starts)) try { await start(); } catch { return file; }
@@ -154,6 +156,13 @@ async function serverProblems(values, release, qualify) {
   if (values.get('JUSTUP_NOTICES_SHA256') !== proof.noticesSha256) {
     problems.push(`JUSTUP_NOTICES_SHA256 is not the text of this release, which is ${proof.noticesSha256}. Set it after the notices are approved`);
   }
+  // Sign-in codes leave this reserve of the shared mail plan, so it has to hold every other sender.
+  if (!problems.length) {
+    const daily = alertConfigFromEnv(Object.fromEntries(values)).maxDaily + OUTSIDE_CHECK_MAX_DAILY;
+    for (const [name, least] of [['JUSTUP_MAIL_ALERT_RESERVE_DAILY', daily], ['JUSTUP_MAIL_ALERT_RESERVE_MONTHLY', 31 * daily]]) {
+      if (Number(values.get(name)) < least) problems.push(`${name} must be at least ${least}, for every mail that is not a sign-in code`);
+    }
+  }
   if (!problems.length && on(values, 'JUSTUP_POLICIES_REVIEWED')) {
     const config = apiConfig(values, render(values), unit, release), closed = POLICY_LOCALES.filter(locale => !policyState(config, locale).reviewed);
     if (closed.length) problems.push(`JUSTUP_POLICY_LOCALES does not approve the notices of this release (version ${proof.locales.en.version}) for: ${closed.join(', ')}`);
@@ -174,8 +183,7 @@ function report(values) {
   const names = test => SETTINGS.filter(test).map(({ name }) => name);
   const given = setting => values.has(setting.name);
   return { noticesApproved: on(values, 'JUSTUP_POLICIES_REVIEWED'), given: names(setting => given(setting) && used(setting, values)),
-    default: names(setting => !given(setting) && setting.fallback !== undefined && used(setting, values)),
-    missingToOpen: names(setting => !given(setting) && setting.neededBy?.includes('JUSTUP_POLICIES_REVIEWED')), notUsed: names(setting => given(setting) && !used(setting, values)) };
+    default: names(setting => !given(setting) && used(setting, values)), notUsed: names(setting => given(setting) && !used(setting, values)) };
 }
 
 export async function writeConfig(releaseDirectory, output, { env = process.env, commit, qualify = assertJevQualified } = {}) {

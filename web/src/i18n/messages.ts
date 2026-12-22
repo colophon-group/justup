@@ -1279,6 +1279,10 @@ export const messages = {
     "Connessione all’edizione…",
     "Conectando con la edición…"
   ],
+  "You’re signed in. Your edition is ready.": ["Du bist angemeldet. Deine Ausgabe ist bereit.", "Vous êtes connecté. Votre édition est prête.", "Hai effettuato l’accesso. La tua edizione è pronta.", "Has iniciado sesión. Tu edición está lista."],
+  "You’re signed in. You’re following {company}.": ["Du bist angemeldet. Du folgst {company}.", "Vous êtes connecté. Vous suivez {company}.", "Hai effettuato l’accesso. Ora segui {company}.", "Has iniciado sesión. Sigues a {company}."],
+  "You’re signed in. Priority requested for {company}.": ["Du bist angemeldet. Priorität für {company} angefragt.", "Vous êtes connecté. Priorité demandée pour {company}.", "Hai effettuato l’accesso. Priorità richiesta per {company}.", "Has iniciado sesión. Prioridad solicitada para {company}."],
+  "You’re signed in. Your access does not include priority for companies.": ["Du bist angemeldet. Dein Zugang umfasst keine Priorität für Unternehmen.", "Vous êtes connecté. Votre accès ne comprend pas la priorité pour les entreprises.", "Hai effettuato l’accesso. Il tuo accesso non include la priorità per le aziende.", "Has iniciado sesión. Tu acceso no incluye la prioridad para empresas."],
   "You’re signed out.": ["Du bist abgemeldet.", "Vous êtes déconnecté.", "Hai chiuso la sessione.", "Has cerrado sesión."],
   "Your account has been deleted.": ["Dein Konto wurde gelöscht.", "Votre compte a été supprimé.", "Il tuo account è stato eliminato.", "Tu cuenta se ha eliminado."],
   "Your session expired. Sign in again.": ["Deine Sitzung ist abgelaufen. Melde dich erneut an.", "Votre session a expiré. Reconnectez-vous.", "La sessione è scaduta. Accedi di nuovo.", "Tu sesión ha caducado. Vuelve a entrar."],
@@ -1407,18 +1411,6 @@ export const messages = {
     "Pour certains postes, les informations disponibles n’ont pas permis de confirmer une correspondance.",
     "Per alcune posizioni, le informazioni disponibili non erano sufficienti a confermare una corrispondenza.",
     "En algunas ofertas faltaba información para confirmar que cumplían los requisitos."
-  ],
-  "Search coverage is limited.": [
-    "Die Suche deckt nur einen Teil der Stellen ab.",
-    "La couverture de la recherche est limitée.",
-    "La copertura della ricerca è limitata.",
-    "La cobertura de la búsqueda es limitada."
-  ],
-  "No matches in the available listings.": [
-    "Keine Treffer unter den verfügbaren Stellen.",
-    "Aucun résultat parmi les offres disponibles.",
-    "Nessuna offerta tra gli annunci disponibili.",
-    "No hay coincidencias entre las ofertas disponibles."
   ],
   "There may be more matches.": [
     "Es könnte weitere Treffer geben.",
@@ -2034,6 +2026,9 @@ export const messages = {
   "Updates paused": ["Aktualisierungen pausiert", "Mises à jour suspendues", "Aggiornamenti in pausa", "Actualizaciones pausadas"],
   "Following": ["Gefolgt", "Suivie", "Seguita", "Siguiendo"],
   "Prioritize": ["Priorisieren", "Prioriser", "Dai priorità", "Priorizar"],
+  "Request priority": ["Priorität anfragen", "Demander la priorité", "Richiedi la priorità", "Solicitar prioridad"],
+  "Request higher priority": ["Höhere Priorität anfragen", "Demander une priorité supérieure", "Richiedi una priorità più alta", "Solicitar mayor prioridad"],
+  "Priority requested": ["Priorität angefragt", "Priorité demandée", "Priorità richiesta", "Prioridad solicitada"],
   "Request higher priority for {company}": ["Höhere Priorität für {company} anfragen", "Demander une priorité plus élevée pour {company}", "Chiedi una priorità più alta per {company}", "Solicitar más prioridad para {company}"],
   "Priority already requested for {company}": ["Priorität für {company} bereits angefragt", "Priorité déjà demandée pour {company}", "Priorità già richiesta per {company}", "Prioridad ya solicitada para {company}"],
   "Follow companies and keep them in your edition.": ["Folge Unternehmen und behalte sie in deiner Ausgabe.", "Suivez des entreprises et retrouvez-les dans votre édition.", "Segui le aziende e tienile nella tua edizione.", "Sigue empresas y consérvalas en tu edición."],
@@ -2096,6 +2091,7 @@ export const messages = {
   "Free week": ["Kostenlose Woche", "Semaine gratuite", "Settimana gratuita", "Semana gratis"],
   "Welcome month": ["Willkommensmonat", "Mois de bienvenue", "Mese di benvenuto", "Mes de bienvenida"],
   "Free period ended": ["Kostenloser Zeitraum abgelaufen", "Période gratuite terminée", "Periodo gratuito terminato", "Periodo gratis terminado"],
+  "Paid access ended": ["Bezahlter Zugang abgelaufen", "Accès payant terminé", "Accesso a pagamento terminato", "Acceso de pago terminado"],
   "Your first week of full access is free. No card required.": ["Deine erste Woche mit vollem Zugang ist kostenlos. Keine Karte nötig.", "Votre première semaine d’accès complet est gratuite. Aucune carte requise.", "La tua prima settimana di accesso completo è gratuita. Nessuna carta richiesta.", "Tu primera semana de acceso completo es gratis. No necesitas tarjeta."],
   "Renews on {date}.": ["Verlängerung am {date}.", "Renouvellement le {date}.", "Si rinnova il {date}.", "Se renueva el {date}."],
   "Access continues until {date}.": ["Zugang bleibt bis {date}.", "Accès maintenu jusqu’au {date}.", "Accesso fino al {date}.", "Acceso hasta el {date}."],

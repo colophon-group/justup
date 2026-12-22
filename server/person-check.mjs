@@ -1,85 +1,71 @@
-// Checks that a person asks for a sign-in code, with Cloudflare Turnstile, before a mail goes out for a browser that has
-// not signed in before. Read when changing that check or its keys. The page gets a token from Turnstile; only Cloudflare
-// can say whether it is good (https://developers.cloudflare.com/turnstile/get-started/server-side-validation/).
+// Decides whether a person asks for a sign-in code, before a mail goes out for a browser that has not signed in before.
+// Read when changing that rule. The page gets a token from Cloudflare Turnstile. The frontend Worker asks Cloudflare about
+// it (deploy/frontend/person-check.mjs) and passes the answer on in a header, because the API opens no connections.
 import { createHash } from 'node:crypto';
 import { createKnownBrowsers } from './known-browser.mjs';
 import { problem } from './store.mjs';
 
-const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
-const ACTION = 'sign_in_code', TIMEOUT_MS = 5000, REPORT_INTERVAL_MS = 3_600_000;
-const MAX_TOKEN_LENGTH = 2048, TOKEN_TTL_MS = 300_000;
-// Answers that say something about our keys or Cloudflare, not about the visitor.
-const SERVICE_ERRORS = ['missing-input-secret', 'invalid-input-secret', 'bad-request', 'internal-error'];
-// Cloudflare's published keys for tests let everyone through. For them it names no action, always the same host name,
-// and gives every browser the same token.
-const TEST_KEY = /^[1-3]x0{20}/;
-export const isTestKey = value => TEST_KEY.test(value);
-export const TEST_PERSON_CHECK = Object.freeze({ siteKey: '1x00000000000000000000AA', secretKey: '1x0000000000000000000000000000000AA' });
-export const TEST_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
+export const PERSON_CHECK_HEADER = 'x-justup-person-check';
+const ACTION = 'sign_in_code', HOUR_MS = 3_600_000;
+const TOKEN = /^[\x21-\x7e]{1,2048}$/, TOKEN_TTL_MS = 300_000;
+const digest = token => createHash('sha256').update(token).digest('base64url');
 
-// `required` is true while sign-in is open. A closed site may start before its keys exist.
-export function personCheckFromEnv(env, { allowTestKeys = false, required = false } = {}) {
-  const siteKey = env.TURNSTILE_SITE_KEY, secretKey = env.TURNSTILE_SECRET_KEY;
-  if (siteKey === undefined && secretKey === undefined) {
-    if (required) throw new TypeError('Invalid runtime configuration: TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are required while JUSTUP_POLICIES_REVIEWED opens sign-in.');
-    return undefined;
-  }
-  for (const [name, value] of Object.entries({ TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET_KEY: secretKey })) {
-    if (typeof value !== 'string' || !/^[\x21-\x7e]{20,512}$/.test(value)) throw new TypeError(`Invalid runtime configuration: ${name}.`);
-    if (!allowTestKeys && isTestKey(value)) throw new TypeError(`Invalid runtime configuration: ${name} is a test key, which lets everyone through.`);
-  }
-  return { siteKey, secretKey };
+function read(header) {
+  try {
+    const { siteKey, result = null } = JSON.parse(header);
+    return typeof siteKey === 'string' && siteKey ? { siteKey, result } : null;
+  } catch { return null; }
 }
 
-// `config.personCheck` is {siteKey,secretKey} and, where nothing may leave the process, a `fetch` in place of the real one.
-export function createPersonCheck({ config = {}, now = Date.now, report = () => {} }) {
-  const keys = config.personCheck, known = createKnownBrowsers({ key: config.signInCodeKey, now });
+// `config.personCheck` stands in for the Worker where there is none, in the local run and in tests: {siteKey,answer}, where
+// `answer(token, hostname)` gives what the Worker would pass on. The deployed API has an ingress secret and never uses it.
+export function createPersonCheck({ config = {}, now = Date.now, report = () => {}, browserSecret = () => null }) {
+  const known = createKnownBrowsers({ key: config.signInCodeKey, now, secretOf: browserSecret }), standIn = config.trustedIngressSecret === undefined ? config.personCheck : undefined;
   const hostname = new URL(config.allowedOrigin ?? 'https://preview.justup.work').hostname;
   const reported = new Map(), spent = new Map();
+  let fault = null;
   function tell(reason) {
-    if (now() - (reported.get(reason) ?? -Infinity) < REPORT_INTERVAL_MS) return;
+    fault = { reason, at: now() };
+    if (now() - (reported.get(reason) ?? -Infinity) < HOUR_MS) return;
     reported.set(reason, now());
-    try { report({ event: 'person_check_unavailable', reason, effect: 'Browsers that have not signed in before get no sign-in code.' }); } catch { /* Reporting cannot stop a request. */ }
+    try { report({ event: 'person_check_unavailable', reason }); } catch { /* Reporting cannot stop a request. */ }
   }
-  if (!keys) tell('TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are not set');
-
-  // Cloudflare can take some seconds to refuse a token it has seen, so a token counts as used from its first arrival here.
-  function useOnce(token) {
-    for (const [hash, until] of spent) { if (until > now()) break; spent.delete(hash); }
-    const hash = createHash('sha256').update(token).digest('base64url');
+  // Cloudflare can take some seconds to refuse a token it has seen, so the API remembers the ones it accepted.
+  function useOnce(hash) {
+    for (const [old, until] of spent) { if (until > now()) break; spent.delete(old); }
     if (spent.has(hash)) throw problem('person_check_required', 403);
     spent.set(hash, now() + TOKEN_TTL_MS);
   }
-  async function ask(token) {
-    try {
-      const response = await (keys.fetch ?? fetch)(SITEVERIFY, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ secret: keys.secretKey, response: token }) });
-      const result = await response.json();
-      if (typeof result?.success === 'boolean') return result;
-    } catch { /* No usable answer. */ }
-    return { success: false, 'error-codes': ['internal-error'] };
-  }
-  async function verify(token) {
-    if (!keys) throw problem('person_check_unavailable', 503);
-    if (typeof token !== 'string' || !token || token.length > MAX_TOKEN_LENGTH) throw problem('person_check_required', 403);
-    const test = isTestKey(keys.secretKey);
-    if (!test) useOnce(token);
-    const result = await ask(token);
-    const fault = !result.success && SERVICE_ERRORS.find(code => result['error-codes']?.includes?.(code));
-    if (fault) { tell(fault); throw problem('person_check_unavailable', 503); }
-    if (result.success && !test && result.hostname !== hostname) tell('the check was made on another host name');
-    if (!result.success || !test && (result.hostname !== hostname || result.action !== ACTION)) throw problem('person_check_required', 403);
+  function verify(check, token) {
+    if (!check) { tell('not_configured'); throw problem('person_check_unavailable', 503); }
+    if (typeof token !== 'string' || !TOKEN.test(token)) throw problem('person_check_required', 403);
+    const hash = digest(token), result = standIn ? standIn.answer(token, hostname) : check.result;
+    if (result?.token !== hash) throw problem('person_check_required', 403);
+    if (typeof result.fault === 'string') { tell(result.fault); throw problem('person_check_unavailable', 503); }
+    if (result.success !== true) { fault = null; throw problem('person_check_required', 403); }
+    if (result.hostname !== hostname) { tell('other_host'); throw problem('person_check_required', 403); }
+    fault = null;
+    if (result.action !== ACTION) throw problem('person_check_required', 403);
+    // Turnstile's test keys give the same token to everyone.
+    if (!standIn) useOnce(hash);
   }
 
-  return { personCheck: true, known,
-    // What the page needs for the check, null while there is none. `required` is a hint: `admit` decides.
-    page: knownToken => keys ? { siteKey: keys.siteKey, action: ACTION, required: !known.remembered(knownToken) } : null,
+  return { name: 'person_check', personCheck: true, known,
+    // What the Worker says about this request, null when no check is possible. Only for an authenticated ingress.
+    read: header => standIn ? { siteKey: standIn.siteKey } : config.trustedIngressSecret === undefined ? null : read(header),
+    // What the page needs for the check. `required` is a hint: `admit` decides.
+    page: (check, knownToken) => check && { siteKey: check.siteKey, action: ACTION, required: !known.remembered(knownToken) },
     // Returns when a code may be sent to this address on behalf of this browser. The refusals are the same for every
-    // address. The result tells whether the browser is known for it.
-    // A browser is only known for the address it signed in with, or one sign-in would open the way to any other.
-    async admit({ knownToken, email, token }) {
+    // address. A browser is only known for the address it signed in with, or one sign-in would open the way to any other.
+    // The result tells whether this browser is known for it.
+    admit({ check, knownToken, email, token }) {
       const recognised = known.recognises(knownToken, email);
-      if (!recognised) await verify(token);
+      if (!recognised) verify(check, token);
       return recognised;
+    },
+    // Missing keys harm nobody while sign-in is closed. A fault counts until a check works again, at most an hour.
+    health(check, signInOpen) {
+      const reason = !check ? 'not_configured' : fault && now() - fault.at < HOUR_MS && fault.reason !== 'not_configured' ? fault.reason : null;
+      return { ok: !signInOpen || reason === null, reason };
     } };
 }

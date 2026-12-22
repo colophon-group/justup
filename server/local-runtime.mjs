@@ -9,14 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { createConfiguredApplication } from './main.mjs';
 import { composeRunnerDependencies } from './runner-adapter.mjs';
 import { createRunner } from './runner.mjs';
-import { createConsoleMailClient, localPersonCheck } from './local-providers.mjs';
+import { createConsoleMailClient, localDescription, localPersonCheck } from './local-providers.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
 import { createFakeCompanyResearch } from './harness-fake.mjs';
 import { readModelLimits } from './anthropic.mjs';
 import { describeNotices, noticePath } from './policy-proof.mjs';
 import { DAY_MS } from './store.mjs';
 import { readJevLimits } from './jev.mjs';
-import { createFakeJevClient } from './jev-fake.mjs';
+import { createFakeJevClient, fakeDescriptions } from './jev-fake.mjs';
 
 export const LOCAL_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 // A second checkout can run beside the first on its own two ports.
@@ -69,10 +69,10 @@ async function localPolicies(origin, commit) {
 export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, keys } = {}) {
   const paths = localPaths(root), commit = sourceCommit(root);
   keys ??= JSON.parse(readFileSync(paths.keysPath, 'utf8'));
-  // A seeded store stays fresh for a day; the seed is re-run after that.
-  const freshness = { sweepTtlMs: DAY_MS, sourceTtlMs: 7 * DAY_MS };
+  // A seeded store stays current for a day; the seed is re-run after that.
+  const freshness = { sweepTtlMs: DAY_MS };
   const identity = { dbPath: paths.dbPath, runnerStatusPath: paths.runnerStatusPath, sourceCommit: commit, buildIdentity: BUILD_IDENTITY };
-  const api = { ...identity, ...freshness, ...await localPolicies(origin, commit), servicesEnabled: true,
+  const api = { ...identity, ...freshness, currentTtlMs: DAY_MS, ...await localPolicies(origin, commit), servicesEnabled: true,
     allowedOrigin: origin, allowInsecureLocalhost: true,
     csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, signInCodeKey: keys.signInCodeKey, personCheck: localPersonCheck(),
     // Every local browser shares one loopback address; the deployed per-client limits would block a reviewer switching accounts.
@@ -94,7 +94,7 @@ export async function openLocalRunner(config, { log = line => console.log(line) 
   // (server/jev-fake.mjs) the AI filter, all under the default spend limits.
   const deps = await composeRunnerDependencies({ config: config.runner, jevLimits: readJevLimits({}), modelLimits: readModelLimits({}),
     modelClient: ({ ledger }) => createFakeModelClient({ ledger }), companyResearch: ({ ledger }) => createFakeCompanyResearch({ ledger }),
-    jevClient: ({ ledger }) => createFakeJevClient({ ledger }), mailClient: createConsoleMailClient({ write: log }) });
+    jevClient: ({ ledger }) => createFakeJevClient({ ledger }), descriptions: fakeDescriptions(localDescription), mailClient: createConsoleMailClient({ write: log }) });
   return { deps, runner: createRunner({ ...deps, pollMs: 250 }) };
 }
 
@@ -107,7 +107,7 @@ export async function startLocalRuntime({ root = LOCAL_ROOT, port = LOCAL_API_PO
   let queue;
   try {
     const latest = application.store.latestSweep();
-    if (!latest || Date.now() - latest.finished_at >= config.api.sweepTtlMs) log('The seeded postings are more than a day old and are paused. Run `npm run seed:local` to refresh them.');
+    if (!latest || Date.now() - latest.newest_source_at >= config.api.sweepTtlMs) log('The seeded postings are more than a day old and are paused. Run `npm run seed:local` to refresh them.');
     queue = await openLocalRunner(config, { log });
     await new Promise((resolveListen, reject) => { application.server.once('error', reject); application.server.listen(port, '127.0.0.1', resolveListen); });
   } catch (error) { queue?.deps.close(); await application.close(); throw error; }

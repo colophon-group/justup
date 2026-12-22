@@ -6,6 +6,7 @@ import { answerPersonCheck, PERSON_TOKEN, requestSignInCode } from './sign-in.mj
 const links = locale => { const suffix = locale === 'en' ? '' : `.${locale}`; return { privacyUrl: `/privacy${suffix}.html`, usageUrl: `/usage${suffix}.html` }; };
 const visitor = (required, locale) => session({ user: null, policies: { ...session().policies, locale, reviewedLocale: locale, ...links(locale) }, authentication: { ...session().authentication, personCheck: { siteKey: '1x00000000000000000000AA', action: 'sign_in_code', required } } });
 const requests = calls => calls.filter(call => call.key === 'POST /auth/code').map(call => call.body.personCheck);
+const fresh = expect.stringMatching(new RegExp(`^${PERSON_TOKEN}`));
 const refusal = (code, message, httpStatus = 403) => ({ httpStatus, body: { error: { code, message } } });
 const open = async (page, { required = true, outcome = 'pass', locale = 'en', handlers = {} } = {}) => {
   const loaded = []; page.on('request', request => { if (new URL(request.url()).hostname === 'challenges.cloudflare.com') loaded.push(request.url()); });
@@ -19,9 +20,9 @@ const open = async (page, { required = true, outcome = 'pass', locale = 'en', ha
 test('an unknown browser is checked unseen, and every request carries its own token', async ({ page }) => {
   const { calls, loaded } = await open(page);
   await expect.poll(() => loaded).toEqual(['https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit']); expect(calls.filter(call => call.key === 'POST /auth/code')).toEqual([]);
-  await requestSignInCode(page, 'reader@example.test'); expect(requests(calls)).toEqual([PERSON_TOKEN]);
+  await requestSignInCode(page, 'reader@example.test'); expect(requests(calls)).toEqual([fresh]);
   await page.locator('#sign-in-resend').click(); await expect(page.locator('#auth-status')).toHaveText('New code sent.');
-  expect(requests(calls)).toEqual([PERSON_TOKEN, PERSON_TOKEN]); expect(loaded).toHaveLength(1);
+  expect(requests(calls)).toEqual([fresh, fresh]); expect(new Set(requests(calls)).size).toBe(2); expect(loaded).toHaveLength(1);
   const checks = await page.evaluate(() => window.personChecks); expect(checks).toHaveLength(2);
   for (const check of checks) expect(check).toMatchObject({ sitekey: '1x00000000000000000000AA', action: 'sign_in_code', language: 'en' });
   await expect(page.locator('.person-check > *')).toHaveCount(0);
@@ -31,7 +32,7 @@ test('a browser that has signed in before loads nothing from Cloudflare, unless 
   const { calls, loaded } = await open(page, { required: false, handlers: { 'POST /auth/code': call => call.body.email === 'known@example.test' || call.body.personCheck ? { requested: true } : refusal('person_check_required', 'Synthetic.') } });
   await requestSignInCode(page, 'known@example.test'); expect(requests(calls)).toEqual([undefined]); expect(loaded).toEqual([]);
   await page.locator('#sign-in-change-email').click(); await requestSignInCode(page, 'other@example.test');
-  expect(requests(calls)).toEqual([undefined, undefined, PERSON_TOKEN]); expect(loaded).toHaveLength(1);
+  expect(requests(calls)).toEqual([undefined, undefined, fresh]); expect(loaded).toHaveLength(1);
 });
 
 for (const [locale, question] of [['en', 'Tick the box to get your code.'], ['de', 'Setze das Häkchen, um deinen Code zu erhalten.'], ['fr', 'Cochez la case pour recevoir votre code.'],
@@ -43,9 +44,29 @@ for (const [locale, question] of [['en', 'Tick the box to get your code.'], ['de
     await expect(page.locator('#auth-status')).toHaveText(question); await expect(page.locator('#auth-status')).toHaveAttribute('role', 'status'); expect(requests(calls)).toEqual([]);
     await expect(page.locator('#person-box')).toBeInViewport(); expect(await page.evaluate(() => window.personChecks[0])).toMatchObject({ language: locale, size: 'compact' });
     await page.keyboard.press('Tab'); await expect(page.locator('#person-box')).toBeFocused(); await page.keyboard.press('Space');
-    await expect(page.locator('#sign-in-code')).toBeFocused(); expect(requests(calls)).toEqual([PERSON_TOKEN]);
+    await expect(page.locator('#sign-in-code')).toBeFocused(); expect(requests(calls)).toEqual([fresh]);
   });
 }
+
+test('a new check outlives the code sent before', async ({ page }) => {
+  await page.clock.install();
+  const { calls } = await open(page); await requestSignInCode(page, 'reader@example.test');
+  await page.evaluate(() => { window.personOutcome = 'question'; }); await page.clock.runFor(595_000);
+  await page.locator('#sign-in-resend').click(); await expect(page.locator('#person-box')).toBeVisible();
+  await page.clock.runFor(10_000); await expect(page.locator('#sign-in-email')).toBeVisible(); await expect(page.locator('#auth-status')).toHaveText('Tick the box to get your code.');
+  await page.locator('#person-box').check(); await expect(page.locator('#auth-status')).toHaveText('New code sent.');
+  await expect(page.locator('#sign-in-code')).toBeEnabled(); expect(requests(calls)).toEqual([fresh, fresh]);
+});
+
+test('a check that says nothing after the box was ticked ends with a message', async ({ page }) => {
+  await page.clock.install();
+  const { calls } = await open(page, { outcome: 'silent' });
+  await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click(); await expect(page.locator('#person-box')).toBeVisible();
+  // The reader may take as long as they like.
+  await page.clock.runFor(120_000); await expect(page.locator('#auth-status')).toHaveText('Tick the box to get your code.');
+  await page.locator('#person-box').check(); await page.clock.runFor(20_000);
+  await expect(page.locator('#auth-status')).toContainText('isn’t working right now'); await expect(page.locator('#auth-submit')).toBeEnabled(); expect(requests(calls)).toEqual([]);
+});
 
 test('closing the dialog ends an open question', async ({ page }) => {
   const { calls } = await open(page, { outcome: 'question' });
@@ -60,7 +81,7 @@ for (const outcome of ['blocked', 'error']) {
     await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click();
     await expect(page.locator('#auth-status')).toHaveText('The check that you’re a person isn’t working right now. Try again in a few minutes or use another browser.');
     await expect(page.locator('#sign-in-email')).toHaveValue('reader@example.test'); await expect(page.locator('#sign-in-email')).toBeFocused(); expect(requests(calls)).toEqual([]);
-    if (outcome === 'blocked') { await answerPersonCheck(page); await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible(); expect(requests(calls)).toEqual([PERSON_TOKEN]); }
+    if (outcome === 'blocked') { await answerPersonCheck(page); await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible(); expect(requests(calls)).toEqual([fresh]); }
   });
 }
 
@@ -68,6 +89,6 @@ test('a refused token leaves the address and offers another try', async ({ page 
   let refuse = true;
   const { calls } = await open(page, { handlers: { 'POST /auth/code': () => refuse ? refusal('person_check_required', 'We couldn’t confirm that you’re a person. Try again.') : { requested: true } } });
   await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click();
-  await expect(page.locator('#auth-status')).toHaveText('We couldn’t confirm that you’re a person. Try again.'); expect(requests(calls)).toEqual([PERSON_TOKEN]);
+  await expect(page.locator('#auth-status')).toHaveText('We couldn’t confirm that you’re a person. Try again.'); expect(requests(calls)).toEqual([fresh]);
   refuse = false; await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
 });

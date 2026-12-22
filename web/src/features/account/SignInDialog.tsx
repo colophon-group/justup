@@ -9,7 +9,7 @@ import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { sameAddress } from '../../shared/account.ts';
 import { CodeField } from './CodeField.tsx';
-import { codesPausedText, codeStatus, maybeDone, NO_STATUS, progress } from './codeStatus.ts';
+import { codesPausedText, codeStatus, requestStatus, maybeDone, NO_STATUS, progress } from './codeStatus.ts';
 import { checkPerson, loadTurnstile } from './turnstile.ts';
 import { useCodeStep } from './useCodeStep.ts';
 import { useLatestAction } from './useLatestAction.ts';
@@ -27,6 +27,8 @@ export interface SignInDialogProps {
   onResume: () => void;
   /** Runs before the code is confirmed, while the visitor still owns their workspace. */
   onBeforeAuthenticate?: ((signal: AbortSignal) => Promise<void>) | undefined;
+  /** The server accepted the code sent to this address: closes the dialog and reads the new session. */
+  onSignedIn: (email: string) => Promise<void>;
   onSessionRefresh: () => Promise<unknown>;
   onAuthenticationRecovery: (email: string) => Promise<void>;
 }
@@ -36,7 +38,7 @@ const STEP_MARK = 'signInCodeStep';
 const stepMarked = () => (history.state as Record<string, unknown> | null)?.[STEP_MARK] === true;
 const markStep = (shown: boolean) => { if (stepMarked() !== shown) history.replaceState({ ...history.state, [STEP_MARK]: shown }, ''); };
 
-export function SignInDialog({ client, session, open, reason, onClose, onResume, onBeforeAuthenticate, onSessionRefresh, onAuthenticationRecovery }: SignInDialogProps) {
+export function SignInDialog({ client, session, open, reason, onClose, onResume, onBeforeAuthenticate, onSignedIn, onSessionRefresh, onAuthenticationRecovery }: SignInDialogProps) {
   const { t, notice, locale } = useInterfaceLocale();
   const suspended = useDialogSuspended();
   const [email, setEmail] = useState('');
@@ -53,7 +55,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   const canRequest = Boolean(usageVersion) && session?.authentication.method === 'email_code' && session.authentication.codesEnabled;
   const personCheck = session?.authentication.personCheck ?? null, checkFirst = personCheck?.required === true;
 
-  const step = useCodeStep(session, 'sign_in', () => { setCode(''); if (!emailStep) setStatus(progress('That code has expired. Send a new one to continue.')); });
+  const step = useCodeStep(session, 'sign_in', () => { setCode(''); if (!emailStep && !busy) setStatus(progress('That code has expired. Send a new one to continue.')); });
   const codeFor = emailStep ? null : step.address, sentTo = step.fullAddress;
 
   // Returning from the mail app revalidates the session, and closing the dialog
@@ -102,7 +104,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
       if (error instanceof ApiError && error.code === 'terms_acceptance_required') { await onSessionRefresh(); showCurrentTerms(); return; }
       // A refusal leaves the code sent before working, so return to its step.
       if (error instanceof ApiError && ['rate_limit', 'codes_paused'].includes(error.code) && step.address && sameAddress(address.toLowerCase(), step.address)) setEmailStep(false);
-      setStatus(codeStatus(error));
+      setStatus(requestStatus(error));
     }
     finally { action.finish(); }
   }
@@ -127,8 +129,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
       codeSent = true;
       await client.signIn(code, action.signal);
       if (!action.valid()) return;
-      onClose();
-      await onSessionRefresh();
+      await onSignedIn(codeFor);
     } catch (error) {
       if (codeSent && action.valid() && maybeDone(error)) {
         // The code may have been used although the reply was lost. Read the
@@ -159,7 +160,6 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
         <button id="sign-in-resend" className="text-link" disabled={busy || !canRequest} onClick={requestNewCode}>{t("Send a new code")}</button>
         <button id="sign-in-change-email" className="text-link" disabled={busy} onClick={() => { setEmailStep(true); setCode(''); setStatus(NO_STATUS); }}>{t("Use a different email")}</button>
       </div>
-      <div ref={checkArea} className="person-check" />
     </> : <>
       <h2 id="sign-in-title">{t("Your edition awaits.")}</h2>
       <p id="sign-in-reason">{notice(reason)}</p>
@@ -167,8 +167,11 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
         <label htmlFor="sign-in-email">{t("Email address")}</label><input ref={emailInput} id="sign-in-email" name="email" type="email" placeholder="you@example.com" autoComplete="email" required readOnly={busy} aria-invalid={status.refused} aria-describedby="auth-status" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} />
         <p id="registration-age-notice" className="small-print">{t("By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so.")}</p>
         <button id="auth-submit" className="button dark" disabled={busy}>{t("Continue ↗")}</button>
-        <div ref={checkArea} className="person-check" />
       </form>
+    </>}
+    {/* One place for both steps, so that a check goes on when the code expires meanwhile. */}
+    <div ref={checkArea} className="person-check" />
+    {codeFor ? null : <>
       <p id="sign-in-unavailable" role="status" hidden={canRequest}>{notice(session?.authentication.codesResumeAt ? codesPausedText(session.authentication.codesResumeAt) : "Sign-in is unavailable right now. Try again later.")}</p>
       {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("Our privacy notice and terms are in {language}.", { language: localeName[policyLinks.fallbackLocale] })}</p> : null}
       <p className="small-print">{t("Before signing in, read our")}{" "}<a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")} target="_blank" rel="noopener">{t("Privacy notice")}</a>{" "}{t("and")}{" "}<a href={policyLinks?.usage ?? policyDocument(locale, "usage")} target="_blank" rel="noopener">{t("Terms")}</a>.</p>

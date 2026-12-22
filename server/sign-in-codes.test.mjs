@@ -1,6 +1,7 @@
 // The security properties of email-code sign-in and account deletion, over the
 // real HTTP boundary, SQLite and mail loop. No message leaves the process.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,11 +10,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { CODE_TTL_MS, createSignInCodes, createSignInMailer, prepareRestoredSignIn, validateSignInMailConfig } from './sign-in-codes.mjs';
-import { TEST_TOKEN } from './person-check.mjs';
+import { mailboxOf } from './account-provider-clients.mjs';
 import { createMailServerCheck } from './mail-server.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
-import { createCodeMailbox, instantClock, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
+import { createCodeMailbox, instantClock, SIGN_IN_CONFIG, personCheckHeader } from './sign-in-test-helper.mjs';
 
 const ORIGIN = 'https://justup.example', EMAIL = 'reader@example.test', START = Date.parse('2026-12-22T09:00:00Z'), HOUR = 3_600_000;
 const INGRESS = Buffer.alloc(32, 7).toString('base64url');
@@ -30,16 +31,16 @@ async function setup(t, { config = {}, mailbox: mailboxOptions = {} } = {}) {
   const { db } = app.store, mailbox = createCodeMailbox({ db, now, ...mailboxOptions }), base = `http://127.0.0.1:${app.server.address().port}/api/v1`;
   function browser(ip = '192.0.2.1') {
     const jar = new Map(); let csrf = '';
-    async function call(method, path, body) {
+    async function call(method, path, body, token) {
       const response = await fetch(base + path, { method, headers: { Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '), 'X-Justup-Ingress': INGRESS, 'X-Justup-Client-IP': ip,
-        ...(method === 'GET' ? {} : { Origin: ORIGIN, 'X-CSRF-Token': csrf, 'Content-Type': 'application/json' }) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+        ...(method === 'GET' ? {} : { Origin: ORIGIN, 'X-CSRF-Token': csrf, 'Content-Type': 'application/json' }), ...personCheckHeader(ORIGIN, token) }, ...(body ? { body: JSON.stringify(body) } : {}) });
       const cookies = response.headers.getSetCookie();
       for (const value of cookies) { const [pair] = value.split(';'), at = pair.indexOf('='); if (/Max-Age=0$/.test(value)) jar.delete(pair.slice(0, at)); else jar.set(pair.slice(0, at), pair.slice(at + 1)); }
       const json = await response.json(); if (json.csrfToken) csrf = json.csrfToken;
       return { status: response.status, body: json, cookies, code: json.error?.code, retryAfter: Number(response.headers.get('Retry-After')) };
     }
     const self = { jar, call, session: () => call('GET', '/session'),
-      request: (email = EMAIL, acceptance = { usageVersion: 'v1', locale: 'en', adultAndCapable: true }) => call('POST', '/auth/code', { email, acceptance, personCheck: TEST_TOKEN }),
+      request: (email = EMAIL, acceptance = { usageVersion: 'v1', locale: 'en', adultAndCapable: true }) => { const token = randomUUID(); return call('POST', '/auth/code', { email, acceptance, personCheck: token }, token); },
       confirm: code => call('POST', '/auth/session', { code }),
       async signIn(email = EMAIL) { await self.session(); assert.equal((await self.request(email)).status, 202); return self.confirm(await mailbox.codeFor(email)); } };
     return self;
@@ -173,6 +174,21 @@ test('one mailbox gets ten codes an hour and twenty a day from all unknown brows
   await s.mailbox.mailer.sendPending(); assert.ok(s.mailbox.mails.every(mail => mail.email.endsWith('mail.com')));
 });
 
+test('a known browser still gets a code when the twenty of its mailbox are used up', async t => {
+  const s = await setup(t), reader = s.browser('203.0.113.1'); await reader.signIn(); let site = 0;
+  const ask = async () => { const b = s.browser(`198.51.100.${++site}`); await b.session(); return (await b.request()).status; };
+  // The reader's first sign-in was one of the twenty.
+  for (const count of [9, 10]) { for (let i = 0; i < count; i++) assert.equal(await ask(), 202); assert.equal(await ask(), 429); s.advance(HOUR); }
+  assert.equal(await ask(), 429); await s.mailbox.mailer.sendPending();
+  assert.equal((await reader.request()).status, 202); assert.equal((await reader.confirm(await s.mailbox.codeFor(EMAIL))).status, 200);
+});
+
+test('spellings that a provider delivers to one mailbox count as one', () => {
+  for (const [mailbox, ...others] of [['anna@gmail.com', 'an.na+x@googlemail.com'], ['annabell@proton.me', 'anna.bell@proton.me', 'anna-bell@protonmail.com', 'a_n.n-abell+x@pm.me', 'Annabell@protonmail.ch'],
+    ['anna@fastmail.com', 'anything@anna.fastmail.com', 'anna+x@fastmail.com'], ['anna.bell@example.test', 'anna.bell+x@example.test']]) for (const email of [mailbox, ...others]) assert.equal(mailboxOf(email), mailbox, email);
+  for (const email of ['anna-bell@gmail.com', 'anna.bell@outlook.com', 'x@anna.example.test', 'x@anna.fastmail.com.example.test', '---@proton.me']) assert.equal(mailboxOf(email), email);
+});
+
 test('one site gets half of the codes of a mailbox, across all networks of its /48', async t => {
   const s = await setup(t); let part = 0;
   const ask = async () => { const b = s.browser(`2001:db8:7:${(++part).toString(16)}::1`); await b.session(); return b.request(); };
@@ -187,6 +203,7 @@ test('codes that others ask for hold up neither a browser known for the address 
   for (const ip of ['192.0.2.1', '198.51.100.1', '198.51.100.2']) { const other = s.browser(ip); await other.session(); for (let i = 0; i < 5; i++) await other.request(); }
   const neighbour = s.browser(); await neighbour.session(); for (let i = 0; i < 10; i++) await neighbour.request(`reader-${i}@example.test`);
   const stranger = s.browser('198.51.100.7'); await stranger.session(); assert.equal((await stranger.request()).status, 429); assert.equal((await neighbour.request('new@example.test')).status, 429);
+  await s.mailbox.mailer.sendPending(); // The others' codes for this address must not be taken for the reader's.
   assert.equal((await reader.request()).status, 202); assert.equal((await reader.confirm(await s.mailbox.codeFor(EMAIL))).status, 200);
   assert.equal((await reader.call('POST', '/account/deletion-code', {})).status, 202);
   assert.equal((await reader.call('DELETE', '/account', { code: await s.mailbox.codeFor(EMAIL) })).status, 200);
@@ -256,13 +273,13 @@ test('sign-in mail does not use the task queue', async t => {
 });
 
 // A small plan: 44 mails a day, 4 of them for operator alerts. Of the 40 code mails
-// two are kept for deletion, and one network can request a quarter of the rest, nine.
+// two are kept for deletion. Of the other 38 one network can request a quarter, nine, and nine are kept for known browsers.
 const SMALL_PLAN = { maxDaily: 44, maxMonthly: 620, alertReserveDaily: 4, alertReserveMonthly: 124 };
 const used = (s, sends, period = '2026-12-22') => s.db.prepare('INSERT OR REPLACE INTO justup_sign_in_mail_usage VALUES(?,?)').run(period, sends);
 
 test('sign-in codes stop at their part, deletion codes go on, and neither touches the share for operator alerts', async t => {
   const events = []; const s = await setup(t, { mailbox: { ...SMALL_PLAN, logger: event => events.push(event) } });
-  const member = s.browser('203.0.113.1'); await member.signIn(); used(s, 36);
+  const member = s.browser('203.0.113.1'); await member.signIn(); used(s, 27);
   const first = s.browser('198.51.100.1'); await first.session(); assert.equal((await first.request('reader-1@example.test')).status, 202);
   const second = s.browser('198.51.100.2'); await second.session(); assert.equal((await second.request('reader-2@example.test')).status, 202, 'the last one');
   // Both are only queued: they count before they are sent.
@@ -270,12 +287,12 @@ test('sign-in codes stop at their part, deletion codes go on, and neither touche
   assert.equal(authentication.codesEnabled, false); assert.equal(authentication.loginEnabled, true); assert.equal(authentication.codesResumeAt, '2026-12-23T00:00:00.000Z');
   const refused = await late.request(); assert.equal(refused.status, 503); assert.equal(refused.code, 'codes_paused'); assert.equal(refused.retryAfter, 15 * 3600);
   await s.mailbox.mailer.sendPending(); await s.mailbox.mailer.sendPending();
-  assert.deepEqual(events, [{ event: 'sign_in_mail_limit_near', period: '2026-12-22', sends: 36, limit: 38 }, { event: 'sign_in_mail_limit_reached', period: '2026-12-22', sends: 38, limit: 38 }]);
+  assert.deepEqual(events, [{ event: 'sign_in_mail_limit_near', period: '2026-12-22', sends: 27, limit: 29 }, { event: 'sign_in_mail_limit_reached', period: '2026-12-22', sends: 29, limit: 29 }]);
   s.advance(3_600_000); const deleting = s.browser('203.0.113.1'); for (const [name, value] of member.jar) deleting.jar.set(name, value); await deleting.session();
   assert.equal((await deleting.call('POST', '/account/deletion-code', {})).status, 202); const code = await s.mailbox.codeFor(EMAIL); assert.equal(s.mailbox.mails.at(-1).purpose, 'delete_account');
   assert.equal((await deleting.call('DELETE', '/account', { code })).status, 200);
   // The runner holds both boundaries by itself, whatever the API admitted.
-  const before = s.mailbox.mails.length; s.db.exec("UPDATE justup_sign_in_challenges SET state='queued',expires_at=expires_at+36000000"); await s.mailbox.mailer.sendPending(); assert.equal(s.mailbox.mails.length, before);
+  used(s, 38); const before = s.mailbox.mails.length; s.db.exec("UPDATE justup_sign_in_challenges SET state='queued',expires_at=expires_at+36000000"); await s.mailbox.mailer.sendPending(); assert.equal(s.mailbox.mails.length, before);
   used(s, 40); s.db.exec("UPDATE justup_sign_in_challenges SET purpose='delete_account'"); await s.mailbox.mailer.sendPending(); assert.equal(s.mailbox.mails.length, before, 'the last four stay for alerts');
   s.advance(14 * HOUR); assert.equal((await late.session()).body.authentication.codesEnabled, true);
 });
@@ -299,15 +316,25 @@ test('the share of one network is useful on every plan size', async t => {
 
 test('one day uses at most a tenth of the month, and a used-up month resumes on the first', async t => {
   const s = await setup(t, { mailbox: { maxDaily: 3000, maxMonthly: 3100, alertReserveDaily: 10, alertReserveMonthly: 100 } }), b = s.browser();
-  used(s, 284); assert.equal((await b.session()).body.authentication.codesEnabled, true);
-  used(s, 285); assert.equal((await b.session()).body.authentication.codesResumeAt, '2026-12-23T00:00:00.000Z');
-  used(s, 2850, '2026-12'); assert.equal((await b.session()).body.authentication.codesResumeAt, '2027-01-01T00:00:00.000Z'); assert.equal((await b.request()).retryAfter, 9 * 86_400 + 15 * 3600);
+  used(s, 213); assert.equal((await b.session()).body.authentication.codesEnabled, true);
+  used(s, 214); assert.equal((await b.session()).body.authentication.codesResumeAt, '2026-12-23T00:00:00.000Z');
+  used(s, 2138, '2026-12'); assert.equal((await b.session()).body.authentication.codesResumeAt, '2027-01-01T00:00:00.000Z'); assert.equal((await b.request()).retryAfter, 9 * 86_400 + 15 * 3600);
+});
+
+test('strangers who use up the codes for new browsers leave a quarter for known ones', async t => {
+  const s = await setup(t, { mailbox: SMALL_PLAN }), reader = s.browser(), stranger = s.browser('198.51.100.7'); await reader.signIn(); await stranger.session(); used(s, 29);
+  const enabled = async browser => (await browser.session()).body.authentication.codesEnabled;
+  assert.deepEqual([await enabled(reader), await enabled(stranger)], [true, false]);
+  const refused = await stranger.request('new@example.test'); assert.deepEqual([refused.code, refused.retryAfter], ['codes_paused', 15 * 3600]);
+  assert.equal((await reader.request('new@example.test')).code, 'codes_paused', 'the cookie counts only for its address');
+  assert.equal((await reader.request()).status, 202); assert.equal((await reader.confirm(await s.mailbox.codeFor(EMAIL))).status, 200);
+  used(s, 38); assert.equal(await enabled(reader), false); assert.equal((await reader.request()).code, 'codes_paused');
 });
 
 test('a lowered limit raises the alert at the next start', async t => {
   const events = [], s = await setup(t); used(s, 100); await s.mailbox.mailer.sendPending();
   await createCodeMailbox({ db: s.db, now: s.now, ...SMALL_PLAN, logger: event => events.push(event) }).mailer.sendPending();
-  assert.deepEqual(events, [{ event: 'sign_in_mail_limit_reached', period: '2026-12-22', sends: 100, limit: 38 }]);
+  assert.deepEqual(events, [{ event: 'sign_in_mail_limit_reached', period: '2026-12-22', sends: 100, limit: 29 }]);
   assert.equal((await s.browser().session()).body.authentication.codesEnabled, false);
 });
 
@@ -409,6 +436,24 @@ test('no mail goes to a domain without a mail server, and it does not count', as
   // Without an answer from DNS the mail is sent.
   loop.db.exec("UPDATE justup_sign_in_challenges SET state='queued'"); answer = async () => { throw Object.assign(new Error('example.test timed out'), { code: 'ETIMEOUT' }); };
   await loop.mailer.sendPending(); assert.deepEqual([sent.length, loop.states(), usage()], [1, ['sent'], [1, 1]]); assert.deepEqual(loop.events.at(-1), { event: 'sign_in_mail_server_unknown', reason: 'ETIMEOUT' });
+});
+
+test('slow domains of a stranger hold up nobody', async t => {
+  let looking = 0, most = 0; const order = [], release = [];
+  const loop = mailLoop(t, async mail => { order.push(mail.email); }, { rows: 40, acceptsMail: () => { most = Math.max(most, ++looking); return new Promise(resolve => release.push(() => { looking--; resolve(true); })); } });
+  const done = loop.mailer.sendPending(); await new Promise(resolve => setImmediate(resolve)); assert.equal(most, 24, 'more look-ups at a time than mails a second, and not all of them');
+  // The first twenty get no answer until the others are sent.
+  while (order.length < 20) { for (const answer of release.splice(20)) answer(); await new Promise(resolve => setImmediate(resolve)); }
+  while (release.length || loop.states().includes('sending')) { for (const answer of release.splice(0)) answer(); await new Promise(resolve => setImmediate(resolve)); }
+  await done; assert.equal(order.length, 40); assert.equal(most, 24);
+});
+
+test('a look-up that takes too long ends as one without an answer', async () => {
+  const never = () => new Promise(() => {}), begun = performance.now();
+  await assert.rejects(createMailServerCheck({ resolver: { resolveMx: never }, limitMs: 30 })('example.test'), { code: 'ETIMEOUT' });
+  // Each question may be quick enough by itself: the limit is for all together.
+  const slow = async () => { await delay(40); throw Object.assign(new Error('absent'), { code: 'ENODATA' }); };
+  await assert.rejects(createMailServerCheck({ resolver: { resolveMx: slow, resolve4: slow, resolve6: slow }, limitMs: 60 })('example.test'), { code: 'ETIMEOUT' }); assert.ok(performance.now() - begun < 1000);
 });
 
 test('a domain has a mail server by its mail records or its own address', async () => {

@@ -19,8 +19,10 @@ import { createProductRecords } from './product-records.mjs';
 import { SOURCE_COVERAGE_VERSIONS } from './source-coverage.mjs';
 import { createSignInMailer,validateSignInMailConfig } from './sign-in-codes.mjs';
 import { createStripeBillingRunner,validateStripeBillingConfig } from './stripe-billing.mjs';
+import { createDescriptionReader,descriptionConfigFromEnv } from './descriptions.mjs';
 import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.mjs';
 import { assertJevQualified,JEV_QUALIFICATION } from './jev-qualification.mjs';
+import { tidy } from './maintenance.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { ANTHROPIC_PROVIDER,createModelClient,readAnthropicApiKey,readModelChoice,readModelLimits } from './anthropic.mjs';
 
@@ -54,7 +56,7 @@ export function runnerIdentity(env=process.env){
   return {sourceCommit,buildIdentity};
 }
 // Every key runner.json may have.
-export const RUNNER_KEYS=Object.freeze(['dbPath','sharedState','runnerStatusPath','anthropic','harness','jev','matching','sweepTtlMs','sourceTtlMs','hiringWire','sourceCoverage','signInMail','stripeBilling']);
+export const RUNNER_KEYS=Object.freeze(['dbPath','sharedState','runnerStatusPath','anthropic','harness','jev','matching','sweepTtlMs','hiringWire','sourceCoverage','signInMail','stripeBilling']);
 export function bindRunnerConfig(config,env=process.env){
   const identity=runnerIdentity(env);
   if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(k=>!RUNNER_KEYS.includes(k))||typeof config.dbPath!=='string'||!isAbsolute(config.dbPath)||!isAbsolute(runnerStatusPath(config))||!validWireConfiguration(config.hiringWire)||!validSourceCoverage(config.sourceCoverage)||!validJevConfiguration(config.jev)||!validModelClientConfiguration(config.anthropic)||!validHarnessConfiguration(config.harness))throw new Error('Runner configuration is unavailable.');
@@ -69,17 +71,17 @@ export function readRunnerConfig(path,env=process.env){
   const meta=lstatSync(path);if(!meta.isFile()||meta.uid!==0||(meta.mode&0o027)!==0||meta.size>32_768)throw new Error('Runner configuration is unavailable.');
   return bindRunnerConfig(JSON.parse(readFileSync(path,'utf8')),env);
 }
-export function writeRunnerStatus({path,identity,config,capabilities,classifierVersion=null,ready=true,now=Date.now}){
+export function writeRunnerStatus({path,identity,config,capabilities,classifierVersion=null,paidProviders=null,ready=true,now=Date.now}){
   const parent=dirname(path),meta=lstatSync(parent);if(!isAbsolute(path)||!meta.isDirectory()||meta.isSymbolicLink()||(meta.mode&0o002)!==0)throw new Error('Runner status storage is unavailable.');
-  const value={schemaVersion:1,identity,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity,updatedAt:new Date(now()).toISOString(),ready,classifierVersion,capabilities};
+  const value={schemaVersion:1,identity,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity,updatedAt:new Date(now()).toISOString(),ready,classifierVersion,paidProviders,capabilities};
   const temp=join(parent,`.runner-status-${randomUUID()}.tmp`);
   try{writeFileSync(temp,JSON.stringify(value),{flag:'wx',mode:0o640});chmodSync(temp,0o640);renameSync(temp,path);}finally{try{unlinkSync(temp);}catch(error){if(error.code!=='ENOENT')throw error;}}
 }
 // classifierVersion is the JEV client's: the API keys the scans it creates by it.
-export function createRunnerStatusPublisher({path,identity,config,capabilities,classifierVersion=null,now=Date.now}){
+export function createRunnerStatusPublisher({path,identity,config,capabilities,classifierVersion=null,paidProviders=null,now=Date.now}){
   function heartbeat(){
     const available=Object.fromEntries(Object.entries(capabilities).map(([kind,read])=>[kind,read()]));
-    writeRunnerStatus({path,identity,config,capabilities:available,classifierVersion,ready:true,now});
+    writeRunnerStatus({path,identity,config,capabilities:available,classifierVersion,paidProviders,ready:true,now});
   }
   return {heartbeat};
 }
@@ -121,13 +123,13 @@ export async function createRunnerDependencies(){
 // configuration and limits and gets the live Claude, Claude Code harness and JEV
 // clients and the Resend client. The local launcher (server/local-runtime.mjs)
 // passes factories for the fake model client, fake company research (harness and
-// evidence fetcher) and fake JEV client over the runner's ledger, and its console
-// mail client.
-export async function composeRunnerDependencies({config,jevLimits,modelLimits,modelClient,companyResearch,jevClient,mailClient}){
+// evidence fetcher) and fake JEV client over the runner's ledger, synthetic job
+// descriptions, and its console mail client.
+export async function composeRunnerDependencies({config,jevLimits,modelLimits,modelClient,companyResearch,jevClient,descriptions,mailClient}){
   const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs')]);
   const store=openStore(config.dbPath,{sharedState:config.sharedState===true});let heartbeatTimer,cleanupTimer,mailTimer;
   try{
-    const feed=createFeed({db:store.db,sweepTtlMs:config.sweepTtlMs,sourceTtlMs:config.sourceTtlMs}),tasks=createTasks({db:store.db});
+    const feed=createFeed({db:store.db,sweepTtlMs:config.sweepTtlMs}),tasks=createTasks({db:store.db});
     const identity=createVisitorIdentity({db:store.db,config:{dbPath:config.dbPath,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity},accessForAccount:createAccessReader({db:store.db})});
     const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
     const records=createProductRecords({db:store.db,tasks,ownerAuthority:identity.principal});
@@ -137,18 +139,20 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const client=modelClient?modelClient({ledger}):createModelProvider({config:config.anthropic,ledger});
     const research=companyResearch?companyResearch({ledger}):{harness:createHarnessProvider({config:config.harness,ledger})};
     const companyModel=createCompanyResolver({harness:research.harness,...(research.fetchPage?{fetchPage:research.fetchPage}:{}),onMetric:records.onModelMetric});
-    const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:jev,config:{matching:config.matching}});
+    const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:jev,descriptions:descriptions??createDescriptionReader(descriptionConfigFromEnv()),config:{matching:config.matching}});
     const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,client,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model:companyModel,readingPreferences,...ownership,records});
     const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,client});
     const signInMail=createSignInMailer({db:store.db,config:config.signInMail,client:mailClient,logger:event=>console.warn(JSON.stringify(event))});
     const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now,report:event=>console.error(JSON.stringify(event))});
     const workerId=`runner-${config.sourceCommit.slice(0,12)}-${createHash('sha256').update(config.buildIdentity).digest('hex').slice(0,12)}`;
     const statusPath=runnerStatusPath(config),{heartbeat}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,classifierVersion:jev?.classifierVersion??null,
+      paidProviders:[...(jev?[JEV_PROVIDER]:[]),...(client||research.harness?[ANTHROPIC_PROVIDER]:[])],
       capabilities:{search:()=>client?.available('search_intent')===true,companyRequests:()=>companyModel.available('company_resolution'),aiMatching:()=>matching.available(),
         signInCodes:()=>signInMail.available(),...(config.stripeBilling!==undefined?{stripeBilling:()=>billing.available()}: {})}});
-    matching.cleanup();intent.cleanup();heartbeat();
+    const cleanup=()=>{tidy(matching.cleanup);tidy(intent.cleanup);};
+    cleanup();heartbeat();
     heartbeatTimer=setInterval(()=>{try{heartbeat();}catch{ /* stale status fails closed in the API */ }},10_000);
-    cleanupTimer=setInterval(()=>{try{matching.cleanup();intent.cleanup();}catch{ /* task/page paths retry bounded cleanup */ }},60_000);
+    cleanupTimer=setInterval(cleanup,60_000);
     // Codes leave on their own timer: a long model task or a full queue never delays them.
     mailTimer=setInterval(()=>{signInMail.sendPending().catch(()=>{ /* the next tick continues with what is still queued */ });},500);
     return {tasks,handlers:{search_intent:(task,options)=>records.runTask(task,intent.runTask,options),company_resolution:(task,options)=>records.runTask(task,companies.runTask,options),ai_match:(task,options)=>records.runTask(task,matching.runTask,options),hiring_wire:wire.runTask,

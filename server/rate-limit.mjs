@@ -7,6 +7,8 @@ const CATEGORIES = Object.freeze({
   read: { ceiling: 120, windowMs: MINUTE },
   mutation: { ceiling: 30, windowMs: MINUTE },
   auth: { ceiling: 6, windowMs: MINUTE },
+  // Requests for a code that only lacked the person check. They do not count as `auth`: the page repeats them with it.
+  unchecked: { ceiling: 12, windowMs: MINUTE },
   // Code mails. For browsers that are not known: one network, one site to one mailbox, and all of them to one mailbox.
   // For the owner: a known browser to its address, and deletion codes of an account. The days are in sign-in-codes.mjs.
   code: { ceiling: 30, windowMs: 60 * MINUTE },
@@ -47,5 +49,10 @@ export function createRateLimiter({ ceilings = {}, maxNetworks = 10_000, keyOf =
   }
   // Counts one use. Throws 429 above the ceiling.
   function limit(network, category) { check(network, category).count++; }
-  return Object.assign(limit, { check });
+  // Takes back one use of a request that turned out to belong to another category.
+  function release(network, category) {
+    const bucket = bucketFor(network, category);
+    if (bucket.count > 0) bucket.count--;
+  }
+  return Object.assign(limit, { check, release });
 }

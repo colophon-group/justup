@@ -4,10 +4,10 @@ import { createRateLimiter } from './rate-limit.mjs';
 
 const limited = { code: 'rate_limit', status: 429 };
 
-test('a check counts nothing, and a use can take all that is left', () => {
+test('a check counts nothing, and a use can be taken back', () => {
   const limit = createRateLimiter({ ceilings: { code: 2 }, now: () => 0 });
   for (let index = 0; index < 5; index++) limit.check('a', 'code');
-  assert.equal(limit('a', 'code'), 1); limit('a', 'code', { all: true });
+  limit('a', 'code'); limit('a', 'code'); limit.release('a', 'code'); limit('a', 'code');
   assert.throws(() => limit.check('a', 'code'), limited); assert.throws(() => limit('a', 'code'), limited);
 });
 

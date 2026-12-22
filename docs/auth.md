@@ -11,7 +11,8 @@ A person signs in with an email address and a one-time code sent to it. The firs
 | --- | --- |
 | [`server/sign-in-codes.mjs`](../server/sign-in-codes.mjs) | Code requests and checks in the API; the code generator and mail loop in the runner. |
 | [`server/mail-server.mjs`](../server/mail-server.mjs) | Whether a domain can receive mail. |
-| [`server/person-check.mjs`](../server/person-check.mjs) | The check that a person asks for a sign-in code. |
+| [`server/person-check.mjs`](../server/person-check.mjs) | What the API accepts as the check that a person asks for a sign-in code. |
+| [`deploy/frontend/person-check.mjs`](../deploy/frontend/person-check.mjs) | The question to Cloudflare, in the frontend Worker. |
 | [`server/known-browser.mjs`](../server/known-browser.mjs) | The cookie of a browser that has signed in before. |
 | [`server/auth.mjs`](../server/auth.mjs) | Accounts, policy acceptance, sessions and deletion. |
 | [`server/http.mjs`](../server/http.mjs) | Routes, cookies, Origin and CSRF checks, request limits. |
@@ -46,22 +47,27 @@ Before a sign-in code goes to an address nobody has signed in with on this brows
 
 1. `/session` reports `authentication.personCheck`: null when no keys are set, else `{siteKey,action,required}`. `required` is false when the browser holds a `__Host-justup_known` cookie that is still valid by its date.
 2. When the sign-in dialog opens and the check is required, the page loads Turnstile's script from `https://challenges.cloudflare.com`, the only foreign origin the [security headers](../deploy/frontend/worker.mjs) allow for scripts and frames. Each request, "Send a new code" included, runs a new check. Most readers see nothing; some are asked to tick a box, which the dialog's status line announces and the next Tab reaches.
-3. The page sends the token as `personCheck`. The API asks Cloudflare before anything is stored, waits at most five seconds, and accepts only a token for its own host name and the action `sign_in_code`. It takes each token once. It sends Cloudflare the token and the secret key, never the address or the reader's IP address.
+3. The page sends the token as `personCheck`. The [frontend Worker](../deploy/frontend/person-check.mjs) asks Cloudflare about it and waits at most five seconds. It sends Cloudflare the token and the secret key, never the address or the reader's IP address.
+4. The Worker passes the answer to the API in `X-Justup-Person-Check`, beside the ingress secret, and removes such a header from a browser. The API asks nobody: its unit allows no connection. Before anything is stored it accepts only a successful answer about this very token, for its own host name and the action `sign_in_code`, and takes each token once.
 
 | Answer | Meaning |
 | --- | --- |
 | `person_check_required` (403) | No token, or one that Cloudflare, the host name or the action does not confirm. |
-| `person_check_unavailable` (503) | No keys, or no usable answer from Cloudflare. The page shows the same message when the script or the check fails in the browser. |
+| `person_check_unavailable` (503) | The Worker has no keys, or Cloudflare gave no usable answer. The page shows the same message when the script or the check fails in the browser. |
 
-Both are the same for every address. The API reports `person_check_unavailable` with the reason as a JSON event on standard error: at its start when the keys are not set, and at most once an hour for each other reason. Without keys, `codesEnabled` is false for unknown browsers.
+Both are the same for every address. A request without a token does not count as one of a network's sign-in requests, because the page repeats it with one; it has its own limit of twelve a minute.
 
-Every sign-in sets `__Host-justup_known` for 180 days. It holds its end and a hash of that end and the address, keyed with the code key; nothing is stored on the server. It counts only for that address, so one sign-in does not open the way to others: a request for another address is refused with `person_check_required`, and the page then runs the check. Signing out keeps the cookie, deleting the account removes it from the browser that confirms the deletion, also while the deletion waits for Stripe; a sign-in to an account that is being deleted sets none.
+The API logs `person_check_unavailable` with its reason at most once an hour for each reason: `not_configured`, `no_answer`, `other_host` or Cloudflare's own code, such as `invalid-input-secret`. `/health` reports `personCheck:{ok,reason}`. A fault stays there until a check works again, at most an hour. Missing keys are a reason at all times, but `ok` is false only while sign-in is open. Without keys, `codesEnabled` is false for unknown browsers.
 
-`TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` come from one widget in managed mode with the site's host name. While `JUSTUP_POLICIES_REVIEWED` is not `true`, sign-in is closed and both may be missing; the start then logs one line. With `true` the server refuses to start without them. It always refuses one of them alone, or with Cloudflare's [test keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/) unless `JUSTUP_ALLOW_LOCAL_HTTP` is true. The local run and the tests use the test keys and ask a function in place of Cloudflare. In the local run the page still loads Turnstile's script, so signing in there needs a network connection.
+Every sign-in sets `__Host-justup_known` for 180 days. It holds its end and a hash of that end, the address and the account's `browser_secret`, keyed with the code key. The cookie itself is not stored on the server. It counts only for that address, so one sign-in does not open the way to others: a request for another address is refused with `person_check_required`, and the page then runs the check. Signing out keeps the cookie, deleting the account removes it from the browser that confirms the deletion, also while the deletion waits for Stripe; a sign-in to an account that is being deleted sets none.
+
+`auth.forgetKnownBrowsers(accountId)` gives the account a new random `browser_secret`, so every earlier cookie of the account stops counting. Otherwise a browser that lost its session could go on using up the address's codes without a check. Preparing a restored database does the same for all accounts. Deleting an account removes its secret, so an old cookie does not count for a later account with the same address.
+
+`TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` come from one widget in managed mode with the site's host name. Only the Worker holds them; the [site's deployment](../deploy/frontend/README.md#site) uploads them and says when they may be missing. The local run has no Worker: the page loads the real script with Cloudflare's [test key](https://developers.cloudflare.com/turnstile/troubleshooting/testing/), so signing in there needs a network connection, and a function gives the Worker's answer. In the tests nothing contacts Cloudflare.
 
 ## Limits
 
-Code requests count in one of two ways. A **site** is an IPv4 address or an IPv6 /48, a **network** an IPv4 address or an IPv6 /64. A **mailbox** is an address without what follows `+`, for Gmail also without dots. It is used for counting only and never finds an account.
+Code requests count in one of two ways. A **site** is an IPv4 address or an IPv6 /48, a **network** an IPv4 address or an IPv6 /64. A **mailbox** is where the mail for an address arrives. What follows `+` does not matter, nor do dots at Gmail and dots, hyphens and underscores at Proton. The domains of Gmail count as one, those of Proton too, and `x@name.fastmail.com` counts as `name@fastmail.com`. The mailbox is used for counting only and never finds an account. Spellings that only a customer's own domain knows count apart.
 
 | Who asks | Limit | An hour | A UTC day |
 | --- | --- | --- | --- |
@@ -71,13 +77,13 @@ Code requests count in one of two ways. A **site** is an IPv4 address or an IPv6
 | A browser [known](#check-that-a-person-asks) for the address | All such browsers together, to that address | 5 | 10 |
 | A signed-in reader who deletes the account | The account | 5 | 10 |
 
-A used-up limit answers `429 rate_limit` with the longest wait of all that are used up in `Retry-After`, and the page says when to try again. A refused request counts nowhere. The answer depends only on requests: it is the same whether an account exists, and it never mentions other browsers or that one is known.
+A used-up limit answers `429 rate_limit` with the longest wait of all that are used up in `Retry-After`, and the page says when to try again. A refused request counts nowhere. The answer depends only on earlier requests. It is the same with and without an account and says nothing about known browsers.
 
-What others ask for with somebody's address therefore holds up neither a browser that has signed in with that address nor the deletion of the account. One limit is accepted: strangers can use up the twenty codes of a mailbox, so its owner cannot sign in on a new browser until the next day. The owner's neighbours can do the same for a new browser with the share of their site. The total of all sign-in codes applies to everybody.
+What others ask for with somebody's address therefore holds up neither a browser that has signed in with that address nor the deletion of the account. One limit is accepted: strangers can use up the twenty codes of a mailbox, so its owner cannot sign in on a new browser until the next day. The owner's neighbours can do the same for a new browser with the share of their site. A quarter of all sign-in codes is kept for known browsers, so strangers who use up the rest close sign-in for new browsers only.
 
 Guesses need no limit of their own. A code allows five entries, so the limits above leave at most 150 guesses a day at the eight digits of one address.
 
-Other limits: 10 new accounts an hour per network, and the total of the [mail settings](#configure-mail), after which `codesEnabled` is false until the next UTC day or month.
+Two more limits: 10 new accounts an hour per network, and the total of the [mail settings](#configure-mail). When that is used up, `codesEnabled` is false until the next UTC day or month.
 
 The daily counts are stored in `justup_sign_in_day_usage`, so a restart does not renew them. Each row has the day, a number and a hash of the site, mailbox, address or account, keyed with the code key and the day; it holds no address. Cleanup deletes it after the UTC day ends. The hourly counts are kept in the API process ([`server/rate-limit.mjs`](../server/rate-limit.mjs)) and reset with it.
 
@@ -94,22 +100,23 @@ Each is a positive whole number, no daily number exceeds its monthly one, and ea
 
 - Code mails are the limits without the reserves. One day uses at most a tenth of the month's.
 - The last twentieth of the code mails is only for deletion codes, so an account can be deleted when sign-in codes have stopped.
+- A quarter of the sign-in codes is only for browsers known for their address. New browsers stop before it.
 - One network can request a twentieth of a day's sign-in codes, but at least ten, and never more than a quarter. Codes for known browsers and for deleting an account do not count towards it.
 
 What this gives for two plan sizes:
 
-| Plan | Reserve, day and month | Code mails a day | Sign-in codes a day | One network a day |
-| --- | --- | --- | --- | --- |
-| 100 a day, 3,000 a month | 10 and 300 | 90 | 86 | 10 |
-| 50,000 a month, no daily limit | 100 and 1,000 | 4,900 | 4,655 | 232 |
+| Plan | Reserve, day and month | Code mails a day | Sign-in codes a day | Of these for new browsers | One network a day |
+| --- | --- | --- | --- | --- | --- |
+| 100 a day, 3,000 a month | 10 and 300 | 90 | 86 | 65 | 10 |
+| 50,000 a month, no daily limit | 100 and 1,000 | 4,900 | 4,655 | 3,492 | 232 |
 
 The runner stores the result at its start and the API reads it from there. When the sign-in codes are used up, nobody can request one until the next UTC day or month. If Resend reports a used-up quota, which mail outside this service can cause, all code requests close until the next UTC day and are then tried again; restarting the runner tries at once. `apiKey` is the Resend sending key; the API never holds it. `codeKey` is a random printable ASCII secret of 32 to 512 bytes. The API reads the same value from `JUSTUP_SIGN_IN_CODE_KEY`. The runner stores the key's SHA-256; if the API's key differs, `codesEnabled` stays false.
 
 The runner reports `signInCodes` in its heartbeat while it can send. Its mail loop is separate from the task queue, so a full queue or a paused model does not delay codes. It checks for queued codes every 500 ms and sends them on four workers, starting at most five requests a second; [Resend accepts ten a second per team](https://resend.com/docs/api-reference/rate-limit). A failed send is tried three times with the same code and Resend idempotency key. A throttled one waits as long as Resend asks and is tried again until the code expires. A runner that stops while sending draws a new code for the request when it starts. When a mail cannot be sent, the challenge is marked failed and the browser is not told.
 
-Before it sends, the runner looks up the domain of the address ([`server/mail-server.mjs`](../server/mail-server.mjs)). A domain without a mail server gets no mail, because returned mail can make the provider stop the account. That is a domain without MX and address records, or one whose MX record says that it takes no mail. The request was answered like any other by then, and the mail does not count towards the day and month. If DNS gives no answer, the mail is sent. The API cannot do this: its service reaches neither DNS nor the internet.
+Before it sends, the runner looks up the domain of the address ([`server/mail-server.mjs`](../server/mail-server.mjs)). A domain without a mail server gets no mail, because returned mail can make the provider stop the account. That is a domain without MX and address records, or one whose MX record says that it takes no mail. The request was answered like any other by then, and the mail does not count towards the day and month. The look-up takes at most a second and does not hold up other mails: up to 24 codes are taken from the queue at a time, more than are sent in a second. If DNS gives no answer by then, the mail is sent. The API cannot do this: its service reaches neither DNS nor the internet.
 
-The runner logs JSON events without addresses: `sign_in_mail_limit_near` when 80% of the sign-in codes are used, `sign_in_mail_limit_reached` when all are, `sign_in_mail_quota_exhausted` when Resend refuses for its quota `sign_in_mail_server_unknown` when DNS gave no answer, and `sign_in_mail_failed` for a mail that was given up, with the reason `no_mail_server` when the domain has none. The limit events follow the state, so a lowered limit or a restart reports it again.
+The runner logs JSON events without addresses: `sign_in_mail_limit_near` when 80% of the sign-in codes for new browsers are used, `sign_in_mail_limit_reached` when all of them are, `sign_in_mail_quota_exhausted` when Resend refuses for its quota `sign_in_mail_server_unknown` when DNS gave no answer, and `sign_in_mail_failed` for a mail that was given up, with the reason `no_mail_server` when the domain has none. The limit events follow the state, so a lowered limit or a restart reports it again.
 
 Mail is plain text from `Justup <accounts@notify.justup.work>` in the request's language, with one fixed template per purpose. `npm run local` prints the code instead of sending it.
 
@@ -129,10 +136,10 @@ Billing must stop first. While Stripe termination is pending the request answers
 
 ## Cleanup and restore
 
-The API removes expired sessions and challenges at startup and once a minute. If cleanup fails, sign-in closes until it succeeds. Accounts have no age limit.
+The API removes expired sessions and challenges at startup and once a minute. While expired sessions cannot be removed, sign-in is closed; an expired challenge that cannot be removed only shows in the [maintenance state](../server/README.md#maintenance), because a code is refused by its date. Accounts have no age limit.
 
 Preparing a restored database [repeats the deletions](../server/README.md#private-deletion-and-recovery) made since the backup, revokes every session and outstanding code, counts at least half of the current day's and month's code mails as used, clears hosted billing URLs and invalidates billing-termination proof. Accounts and acceptance records remain.
 
 ## Tests
 
-Run `node --test server/sign-in-codes.test.mjs server/person-check.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.
+Run `npm run test:node -- server/sign-in-codes.test.mjs server/person-check.test.mjs deploy/frontend/worker.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.

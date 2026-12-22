@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHandler } from './http.mjs';
-import { localPersonCheck } from './local-providers.mjs';
-import { createPersonCheck, TEST_PERSON_CHECK, TEST_TOKEN } from './person-check.mjs';
+import { localPersonCheck, TEST_SITE_KEY, TEST_TOKEN } from './local-providers.mjs';
+import { createPersonCheck } from './person-check.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 const ORIGIN = 'https://preview.example.org';
 async function setup(t, options = {}) {
@@ -119,6 +119,9 @@ test('rate limits, sanitized errors and diagnostic metadata omit sensitive input
   const broken = await setup(t, { services: [{ route: async () => { throw new Error('password secret body'); } }] });
   const login = await broken.login(); const r = await broken.request('/searches', { headers: { Cookie: login.cookie } });
   assert.equal(r.res.status, 500); assert.equal(r.body.error.code, 'internal_error'); assert.ok(!JSON.stringify(r.body).includes('password'));
+  await broken.request('/searches/private-id/results?q=private', { headers: { Cookie: login.cookie } });
+  const failed = broken.logs.filter((log) => log.status === 500); assert.deepEqual(failed.map((log) => log.route), ['GET /searches', 'GET /searches/:id/results']);
+  assert.equal(failed[0].error, 'Error'); assert.equal(failed[0].requestId, r.body.error.requestId); assert.match(failed[0].at, /^http\.test\.mjs:\d+$/u); assert.ok(!/password|private/u.test(JSON.stringify(failed)));
 });
 test('Retry-After states the refusal\'s own wait up to a month, a minute when none is known, and nothing when no wait helps', async (t) => {
   let retryAfter;
@@ -179,7 +182,7 @@ test('feature idempotency comes only from the bounded HTTP header and request cl
 
 test('both sign-in steps are subject to Origin and CSRF, and closed deletion closes sign-in', async (t) => {
   const s = await setup(t);
-  assert.deepEqual(s.guest.body.authentication, { loginEnabled: true, codesEnabled: true, codesResumeAt: null, method: 'email_code', reason: null, personCheck: { siteKey: TEST_PERSON_CHECK.siteKey, action: 'sign_in_code', required: true }, pendingCode: null });
+  assert.deepEqual(s.guest.body.authentication, { loginEnabled: true, codesEnabled: true, codesResumeAt: null, method: 'email_code', reason: null, personCheck: { siteKey: TEST_SITE_KEY, action: 'sign_in_code', required: true }, pendingCode: null });
   const headers = { Origin: ORIGIN, 'X-CSRF-Token': s.guest.body.csrfToken, Cookie: s.guestCookie, 'Content-Type': 'application/json' };
   for (const path of ['/auth/code', '/auth/session']) for (const change of [{ Origin: 'https://evil.example' }, { 'X-CSRF-Token': 'bad' }]) {
     assert.equal((await s.request(path, { method: 'POST', headers: { ...headers, ...change }, body: '{}' })).res.status, 403);

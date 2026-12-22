@@ -109,11 +109,11 @@ test("deleting the final search returns an empty workspace without regenerating 
 test("salary formatting retains source period and one-sided bounds, omitting unknown amounts", () => {
   assert.equal(
     salaryText({ min: 6000, max: null, currency: "CHF", period: "month" }),
-    "From CHF 6,000 / month",
+    "CHF 6,000 / month",
   );
   assert.equal(
     salaryText({ min: null, max: 40.5, currency: "EUR", period: "hour" }),
-    "Up to EUR 40.5 / hour",
+    "Up to EUR 40.50 / hour",
   );
   assert.equal(
     salaryText({ min: null, max: null, currency: "USD", period: "year" }),
@@ -122,20 +122,20 @@ test("salary formatting retains source period and one-sided bounds, omitting unk
 });
 test("result rows show salaries in thousands without rounding and drop the yearly unit", () => {
   assert.equal(salaryText({ min: 135000, max: 165000, currency: "CHF", period: "year" }, "en", { compact: true }), "CHF 135k–165k");
-  assert.equal(salaryText({ min: 92500, max: null, currency: "EUR", period: "annual" }, "de", { compact: true }), "Ab EUR 92,5k");
+  assert.equal(salaryText({ min: 92500, max: null, currency: "EUR", period: "annual" }, "de", { compact: true }), "EUR 92,5k");
   assert.equal(salaryText({ min: 6000, max: 7000, currency: "CHF", period: "month" }, "en", { compact: true }), "CHF 6k–7k / month");
-  assert.equal(salaryText({ min: 40.5, max: 40.5, currency: "EUR", period: "hour" }, "en", { compact: true }), "EUR 40.5 / hour");
+  assert.equal(salaryText({ min: 40.5, max: 40.5, currency: "EUR", period: "hour" }, "en", { compact: true }), "EUR 40.50 / hour");
   assert.equal(salaryText({ min: 17.25, max: 999.99, currency: "EUR", period: "hour" }, "en", { compact: true }), "EUR 17.25–999.99 / hour");
-  assert.equal(salaryText({ min: 1250, max: null, currency: "CHF", period: "month" }, "en", { compact: true }), "From CHF 1.25k / month");
-  assert.equal(salaryText({ min: 1234.56, max: null, currency: "CHF", period: "month" }, "en", { compact: true }), "From CHF 1,234.56 / month");
-  assert.equal(salaryText({ min: 92550, max: null, currency: "EUR", period: "year" }, "de", { compact: true }), "Ab EUR 92,55k");
+  assert.equal(salaryText({ min: 1250, max: null, currency: "CHF", period: "month" }, "en", { compact: true }), "CHF 1.25k / month");
+  assert.equal(salaryText({ min: 1234.56, max: null, currency: "CHF", period: "month" }, "en", { compact: true }), "CHF 1,234.56 / month");
+  assert.equal(salaryText({ min: 92550, max: null, currency: "EUR", period: "year" }, "de", { compact: true }), "EUR 92,55k");
 });
 test("large compact salaries read in millions only when the amount stays exact", () => {
   assert.equal(salaryText({ min: 10_000_000, max: 10_500_000, currency: "JPY", period: "year" }, "en", { compact: true }), "JPY 10m–10.5m");
-  assert.equal(salaryText({ min: 1_234_000, max: null, currency: "JPY", period: "year" }, "de", { compact: true }), "Ab JPY 1,234m");
+  assert.equal(salaryText({ min: 1_234_000, max: null, currency: "JPY", period: "year" }, "de", { compact: true }), "JPY 1,234m");
   assert.equal(salaryText({ min: 1_234_567, max: 2_000_000, currency: "KRW", period: "year" }, "en", { compact: true }), "KRW 1,234.567k–2m");
   assert.equal(salaryText({ min: 999_000, max: 1_000_000, currency: "INR", period: "year" }, "en", { compact: true }), "INR 999k–1m");
-  assert.equal(salaryText({ min: 1_000_000.5, max: null, currency: "JPY", period: "year" }, "en", { compact: true }), "From JPY 1,000,000.5");
+  assert.equal(salaryText({ min: 1_000_000.5, max: null, currency: "JPY", period: "year" }, "en", { compact: true }), "JPY 1,000,000.50");
 });
 test("row age reads now under a minute, then minutes, hours and days", () => {
   const ago = (minutes: number) => new Date(Date.now() - minutes * 60000).toISOString();
