@@ -45,7 +45,8 @@ function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyRep
           return <li key={`${url}:${index}`}><a href={url} target="_blank" rel="noopener noreferrer">{address.hostname}{address.pathname === '/' ? '' : address.pathname} <span aria-hidden="true">↗</span></a></li>;
         })}</ul>
       </div> : pending && !checked ? <p className="last-check">{t('Not checked yet')}</p> : null}
-      {failed ? <button className="button outline" onClick={onRetry}>{t('Try again')}</button> : null}
+      {failed ? <><p role="status">{t('Report unavailable.')}</p>
+        <button className="button outline" onClick={onRetry}>{t('Try again')}</button></> : null}
       {report?.reportState === 'stale' ? <p className="report-coverage-warning">{t('Updates are delayed. Comparisons resume when coverage returns.')}</p> : null}
       <a className="report-request" href={pageHref('request', locale)}>{t('Missing a company?')} <b>{t('Send us a lead')} ↗</b></a>
     </div>
@@ -59,15 +60,16 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   const { t, locale, notice } = useInterfaceLocale();
   const [company, setCompany] = useState<Company | null>(initialCompany ?? null);
   const [report, setReport] = useState<CompanyReport | null>(initialReport ?? null);
-  const [reportError, setReportError] = useState(false);
+  // Public HTML starts idle: only a browser that is reading the report says so.
+  const [reportRead, setReportRead] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [reportRetry, setReportRetry] = useState(0);
   const [error, setError] = useState<{ message: string; missing: boolean } | null>(null);
   useEffect(() => {
     if (initialReport?.companyId === id && reportRetry === 0) return;
-    const controller = new AbortController(); setReport(null); setReportError(false);
+    const controller = new AbortController(); setReport(null); setReportRead('loading');
     client.getCompanyReport(id, controller.signal).then(report => {
-      if (!controller.signal.aborted) setReport(report);
-    }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setReportError(true); });
+      if (!controller.signal.aborted) { setReport(report); setReportRead('idle'); }
+    }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setReportRead('failed'); });
     return () => controller.abort();
   }, [client, id, initialReport, reportRetry]);
   const [retry, setRetry] = useState(0);
@@ -109,6 +111,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
       </div>
     </header>
     <FollowNotice follows={follows} />
+    {reportRead === 'loading' ? <p className="report-loading" role="status"><span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t('Opening the company report…')}</span></p> : null}
     {pending ? <ReportPending /> : <>
       {companyReport?.listingActivity ? <HiringOverTime activity={companyReport.listingActivity} stale={companyReport.reportState === 'stale'} /> : null}
       {companyReport && hasMetrics(companyReport) ? <ReportMetrics report={companyReport} /> : null}
@@ -122,6 +125,6 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
       </div> : null}
     </>}
     {positionsReady ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} /> : null}
-    <ReportRecord report={companyReport} pending={pending} failed={reportError} onRetry={() => setReportRetry(value => value + 1)} />
+    <ReportRecord report={companyReport} pending={pending} failed={reportRead === 'failed'} onRetry={() => setReportRetry(value => value + 1)} />
   </section>;
 }

@@ -37,8 +37,8 @@ sample", and a missing figure is a dash.
   `reportedSalaries.reportedSampleSize` over the sample; remote roles are the
   remote workplace count over the sample; hiring in counts the footprint's
   countries.
-- Role mix: `hiringRoles` ranked by count, seven rows shown and the rest kept
-  for screen readers, with the unlabelled count, and the experience mix in years
+- Role mix: the role families in `hiringRoles` ranked by count, seven rows shown
+  and the rest kept for screen readers, with the unlabelled count, and the experience mix in years
   as shares of the sample. Shares and the 7-day change read as a locale number
   with a closed-up "%".
 - Pay per role: `roleSalaries`, one currency at a time, most-sampled currency
@@ -96,9 +96,8 @@ historical observation, source generation and publication have their own explici
 timestamps; none are replaced with the request time.
 
 `provenance.importVerifiedAt` and `importGeneration` identify the last successful
-ingest run. `sampleObservedFrom`/`sampleObservedThrough` are the actual minimum and
-maximum per-record observation times among eligible sample rows (null for an
-empty sample).
+ingest run. `sampleObservedFrom`/`sampleObservedThrough` are the start and end of that
+run, which observed every eligible sample row (null for an empty sample).
 
 ## Read current structured samples
 
@@ -112,9 +111,13 @@ every position the company has. Missing or stale import evidence produces unavai
 sections, not a zero-hiring claim.
 
 `hiringRoles` contains `state`, `sampleSize`, `labelledSampleSize`,
-`unknownSampleSize` and `items:[{id,name,count}]`. The labels are Jobseek's
-structured leaf occupation ID/name, not a classifier run by this report or a
-guess from titles. Older imports without occupation labels remain unlabelled.
+`unknownSampleSize` and `items:[{id,name,count}]`, at most nine. Each item is a
+role family: one of Jobseek's occupation domains, with its slug as `id` and its
+English label as `name`. `server/occupation-domains.mjs` maps Jobseek's
+occupation IDs to the domains. A listing without an occupation, or with an ID
+that is not in the table, counts as unlabelled; nothing is guessed from titles.
+The browser shows its own label for the slug
+(`web/src/features/companies/occupationDomains.ts`) in the interface language.
 
 `hiringFootprint` contains `state`, `source`, `sampleSize`, `knownSampleSize`,
 `unknownSampleSize` and `countries:[{code,count}]`. The source
@@ -244,7 +247,7 @@ values.
 
 ## Display approved career pages
 
-Public company HTML and client navigation read the report’s `sourceChecks` through a bounded, validated projection. Only approved public HTTPS career links appear. Above the links, "Last checked" shows one date: the latest `lastVerifiedAt` among the report's `sourceChecks`, with no per-link date. Without any `lastVerifiedAt` the line is absent; a pending report without links reads "Not checked yet". A missing report leaves company identity readable, and a failed browser report read offers a separate retry. Legacy identity-source URLs never substitute for approved report links.
+Public company HTML and client navigation read the report’s `sourceChecks` through a bounded, validated projection. Only approved public HTTPS career links appear. Above the links, "Last checked" shows one date: the latest `lastVerifiedAt` among the report's `sourceChecks`, with no per-link date. Without any `lastVerifiedAt` the line is absent; a pending report without links reads "Not checked yet". A missing report leaves company identity readable, and a failed browser report read says "Report unavailable." with its own retry. While the browser reads the report the page says "Opening the company report…". Legacy identity-source URLs never substitute for approved report links.
 
 The browser and public HTML render "On record since" and the "Hiring over
 time." chart from the same report's `listingActivity`. In the chart's weekly

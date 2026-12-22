@@ -49,7 +49,7 @@ test('credentials are policy-gated; rejected login preserves the visitor draft a
 
 test('unverified session policy keeps registration and login disabled without calling published notices drafts', async ({ page }) => {
   await mockApi(page, { 'GET /session': session({ user: null, policies: {locale:'en',reviewedLocale:null,fallback:false, reviewed: false, version: 'product-draft-4', privacyUrl: null, usageUrl: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click();
-  await expect(page.locator('#sign-in-unavailable')).toContainText('published notices and data protections are verified'); await expect(page.locator('#sign-in-form')).toBeHidden();
+  await expect(page.locator('#sign-in-unavailable')).toHaveText('Sign-in is unavailable right now. Try again later.'); await expect(page.locator('#sign-in-form')).toBeHidden();
 });
 
 test('unfinished zero-yield pages continue, while failed matching never becomes a clean empty search', async ({ page }) => {
@@ -116,9 +116,9 @@ test('password-confirmed deletion sends no request before confirmation and clear
 });
 
 test('401 expiry clears private state and rejects a late request preview from the prior session', async ({ page }) => {
-  let release; const pending = new Promise(resolve => { release = resolve; });
-  await mockApi(page, { ...saved, 'POST /company-requests': async () => { await pending; return { request: companyRequest({ id: 'old', candidate: { ...company, name: 'Private old preview' } }) }; }, 'POST /session/logout': { status: 401, body: { error: { code: 'session_expired', message: 'Your session expired.' } } } }); await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
-  await page.goto('/#request'); await page.locator('#request-query').fill('Old lead'); await page.getByRole('button', { name: 'Find company' }).click(); await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click(); await expect(page.locator('#sign-in-dialog')).toBeVisible(); release(); await page.waitForTimeout(100); await expect(page.locator('body')).not.toContainText('Private old preview'); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#search-tabs [role=tab]')).toHaveCount(0);
+  let expired = false, release; const pending = new Promise(resolve => { release = resolve; });
+  await mockApi(page, { ...saved, 'POST /company-requests': async () => { await pending; return { request: companyRequest({ id: 'old', candidate: { ...company, name: 'Private old preview' } }) }; }, 'GET /session': () => session(expired ? { user: null } : {}), 'GET /searches/search-1/results': () => expired ? { status: 401, body: { error: { code: 'session_expired', message: 'Your session expired.' } } } : completed() }); await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
+  await page.goto('/#request'); await page.locator('#request-query').fill('Old lead'); await page.getByRole('button', { name: 'Find company' }).click(); await page.getByRole('link', { name: 'Positions', exact: true }).click(); expired = true; await page.locator('#refresh-results').click(); await expect(page.locator('#sign-in-dialog')).toBeVisible(); release(); await page.waitForTimeout(100); await expect(page.locator('body')).not.toContainText('Private old preview'); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#search-tabs [role=tab]')).toHaveCount(0);
 });
 
 test('inactive deletion and tab changes preserve per-search drafts without reloading active results', async ({ page }) => {
@@ -126,8 +126,8 @@ test('inactive deletion and tab changes preserve per-search drafts without reloa
   await page.getByRole('button', { name: 'Delete Garden desk' }).click(); await page.locator('#confirm-delete-search').click(); await expect(page.getByRole('tab', { name: 'Garden desk' })).toHaveCount(0); await expect(page.locator('#query')).toHaveValue('Unsent library draft'); expect(calls.filter(call => call.key === 'GET /searches/search-1/results').length).toBe(before);
 });
 
-test('unsafe source URLs cause an explicit contract error and optional surfaces stay unavailable', async ({ page }) => {
-  await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed([{ ...job(1), sourceUrl: 'javascript:alert(1)' }]) }); await page.goto('/'); await expect(page.locator('#feed-status')).toContainText('invalid position source URL'); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#followed-only')).toBeHidden(); await expect(page.locator('.search-config [data-posting-languages]')).toBeHidden(); await expect(page.locator('#hiring-wire')).toBeHidden();
+test('unsafe source URLs cause an explicit contract error; the language filter stays and optional surfaces are absent', async ({ page }) => {
+  await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed([{ ...job(1), sourceUrl: 'javascript:alert(1)' }]) }); await page.goto('/'); await expect(page.locator('#feed-status')).toContainText('invalid position source URL'); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#posting-languages')).toBeVisible(); await expect(page.locator('#followed-only')).toHaveCount(0); await expect(page.locator('#hiring-wire')).toHaveCount(0);
 });
 
 test('an incorrect deletion password keeps the account and accepted results intact', async ({ page }) => {

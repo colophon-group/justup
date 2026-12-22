@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { mockApi, search, completed, session } from './api-fixture.mjs';
+import { mockApi, search, completed, session, capture } from './api-fixture.mjs';
 
 const localized = [
   ['en', 'Positions', 'What work are you looking for?'],
@@ -21,7 +21,7 @@ for (const [locale, positions, prompt] of localized) {
     await expect(page.locator('#settings-dialog')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(await page.locator('#settings-dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await page.screenshot({ path:`/tmp/justup-interface-${locale}-375.png`, fullPage:true });
+    await capture(page, `interface-${locale}-375`);
     await page.locator('#settings-dialog .icon-close').click();
     for (const route of ['companies', 'companies/library', '#request']) {
       await page.goto('/' + route);
@@ -88,6 +88,26 @@ test('visitor locale cookie persists only a manual override and browser/default 
   expect(calls.filter(call => call.key.includes('preferences') || call.key.startsWith('POST'))).toEqual([]);
   expect(calls.every(call => call.headers['x-justup-locale'] === undefined || call.headers['x-justup-locale'] === 'fr')).toBe(true);
   expect(calls.some(call => call.headers['x-justup-locale'] === 'fr')).toBe(true);
+});
+test('on a language address the menu shows that language, and Browser preference leaves it', async ({page}) => {
+  await mockApi(page, {'GET /session':session({user:null})});
+  await page.goto('/de/');
+  await page.locator('#account-open').click();
+  const menu = page.locator('#interface-language');
+  await expect(menu).toHaveValue('de');
+  await menu.selectOption('');
+  await expect(page.locator('html')).toHaveAttribute('lang','en');
+  await expect(page).toHaveURL(url => url.pathname === '/');
+  await expect(menu).toHaveValue('');
+});
+test('a language address names its language in the menu even when account preferences cannot be read', async ({page}) => {
+  await mockApi(page, {'GET /session':preferenceSession(),
+    'GET /preferences':{status:503,body:{error:{code:'unavailable',message:'The service is unavailable. Please try again.'}}}});
+  await page.goto('/de/');
+  await page.locator('#account-open').click();
+  await expect(page.locator('#settings-dialog')).toContainText('Der Dienst ist nicht verfügbar.');
+  await expect(page.locator('#interface-language')).toBeDisabled();
+  await expect(page.locator('#interface-language')).toHaveValue('de');
 });
 test('saved account override outranks visitor choice and null follows ordered browser settings', async ({page}) => {
   await page.context().addCookies([{name:'justup_interface_locale',value:'es',url:'http://127.0.0.1:4203'}]);
