@@ -23,12 +23,8 @@ async function temporary(t) {
 }
 
 test('every service has its own user, a memory limit, the shared slice and the same confinement', () => {
-  // The backup reads the deletion journal, which only the API's user can.
-  const backup = 'justup-backup.service', user = text => /^User=(.+)$/mu.exec(text)[1];
-  assert.equal(user(units.get(backup)), user(units.get('justup-preview-api.service')));
-  const accepting = 'justup-ingest-accept-drop.service';
-  assert.equal(user(units.get(accepting)), user(units.get('justup-ingest.service')));
-  assert.equal(new Set(services.map(([, text]) => user(text))).size, services.length - 2);
+  const users = services.map(([, text]) => /^User=(.+)$/mu.exec(text)[1]);
+  assert.equal(new Set(users).size, services.length);
   for (const [name, text] of services) {
     for (const line of ['Slice=justup-preview.slice', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'ProtectSystem=strict', 'ProtectHome=yes', 'PrivateDevices=yes',
       'LogNamespace=justup', 'ProtectProc=invisible', 'RestrictNamespaces=yes', 'RestrictSUIDSGID=yes', 'SystemCallFilter=@system-service', 'LimitCORE=0']) {
@@ -46,6 +42,19 @@ test('services wait for a release, and repeated failures are retried ever more r
   for (const [name, text] of services) assert.match(text, /^ConditionPathExists=\/srv\/justup_preview\/current$/mu, name);
   for (const [name, text] of services.filter(([, body]) => /^Restart=/mu.test(body))) {
     for (const line of ['RestartSec=5s', 'RestartSteps=6', 'RestartMaxDelaySec=10min']) assert.ok(text.split('\n').includes(line), `${name}: ${line}`);
+  }
+  // When the slice is full, the kernel stops the ingest first, and the API and the tunnel last. No value is negative: that
+  // would let a service outside the slice be stopped in place of Justup.
+  const adjust = name => Number(/^OOMScoreAdjust=(-?\d+)$/mu.exec(units.get(name))?.[1] ?? 0);
+  assert.deepEqual(services.map(([name]) => name).sort((a, b) => adjust(b) - adjust(a)).slice(0, 4),
+    ['justup-ingest.service', 'justup-backup.service', 'justup-alert.service', 'justup-preview-runner.service']);
+  for (const name of ['justup-preview-api.service', 'justup-preview-tunnel.service']) assert.equal(adjust(name), 0, name);
+  assert.doesNotMatch(units.get('justup-preview.slice'), /^MemoryHigh=/mu);
+  // Units of one slice share its half core by weight; the default is 100.
+  const quota = text => Number(/^CPUQuota=(\d+)%$/mu.exec(text)[1]);
+  for (const name of ['justup-ingest.service', 'justup-backup.service']) {
+    assert.match(units.get(name), /^CPUWeight=10$/mu, name);
+    assert.ok(quota(units.get(name)) < quota(units.get('justup-preview.slice')), name);
   }
   // A dash makes justup.slice the parent, and siblings compete by the parent's weight.
   assert.match(units.get('justup.slice'), /^CPUWeight=10$/mu);

@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { ANTHROPIC_PROVIDER } from '../../server/anthropic.mjs';
 import { JEV_PROVIDER } from '../../server/jev.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
-import { restore, unpackSet } from './restore.mjs';
+import { restore } from './restore.mjs';
 
 const VOLUME = '/srv/justup_preview';
 
@@ -22,12 +22,10 @@ export function clearHalt({ dbPath, provider, reason }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  // Runs between two steps, never inside the swap of the database.
-  process.once('SIGTERM', () => process.exit(1));
   const [command, ...args] = process.argv.slice(2);
   try {
     let result;
-    if (command === 'restore' && args.length === 1) result = await restore({ volume: VOLUME, source: args[0], unpack: directory => unpackSet(0, directory) });
+    if (command === 'restore' && args.length === 2) result = await restore({ state: `${VOLUME}/state`, work: '/var/tmp', name: args[0], publicKey: args[1] });
     else if (command === 'clear-halt' && args.length === 2) result = clearHalt({ dbPath: `${VOLUME}/state/preview.sqlite`, provider: args[0], reason: args[1] });
     else throw Object.assign(new Error('Unknown command.'), { code: 'unknown_command' });
     console.log(JSON.stringify(result));

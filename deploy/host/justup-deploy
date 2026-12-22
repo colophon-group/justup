@@ -3,16 +3,21 @@
 
 Over SSH it is a forced command without arguments and reads its request from SSH_ORIGINAL_COMMAND:
   deploy <build-id>   read config/ and justup-release.tar.gz as a tar stream on standard input, then activate
-  rollback            activate the previous release again
+  rollback <release>  activate the previous release, by the name that status prints for it
+  close | open        take the public site offline, or bring it back
   status              print the current and previous release, unit states, backups and free disk
   logs <service> [<lines>]          print the last log lines of a service, or of audit
-  restore <set> <set>               replace the database with a backup; "upload" reads one from standard input
+  restore <set> <set>               replace the database with a backup of this host
   accept-drop justup-ingest justup-ingest   run one ingest that may withdraw more listings than usual
   clear-halt <provider> <reason>    let a halted model provider work again
 Only an operator who is root on the host can run:
   justup-deploy install <extracted-release> <build-id>
   justup-deploy install-claude <downloaded-program>
+  justup-deploy start-ingest
+  justup-deploy start-backups new-installation|restored
+  justup-deploy restore-opened <backup-public-key>
 """
+import base64
 import datetime
 import fcntl
 import grp
@@ -27,6 +32,7 @@ import resource
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -35,6 +41,8 @@ import zlib
 
 VOLUME = "/srv/justup_preview"
 ROOT_DISK_FLOOR = 5 * 1000**3
+# A file on the host's own root disk. srv-justup_preview.mount names it.
+IMAGE, IMAGE_BYTES = "/var/lib/justup-preview.disk", 8 * 1024**3
 VOLUME_RESERVE = 256 * 1024**2
 CONFIG_LIMIT = 64 * 1024
 MANIFEST_LIMIT = 1024**2
@@ -43,9 +51,11 @@ MEMORY_LIMIT = 256 * 1024**2
 CONFIG = ("api.env", "runner.env", "runner.json", "tunnel.env", "alert.env", "backup.env", "ingest.env")
 SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "justup-preview-tunnel.service")
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
+ACCEPT_DROP = "justup-ingest-accept-drop.service"
 ALERT = ("justup-alert.timer", "justup-alert.service")
 BACKUP = ("justup-backup.timer", "justup-backup.service")
-ACCEPT_DROP = "justup-ingest-accept-drop.service"
+# Timers that run only after root has started them once, and the file on the volume that remembers it.
+STARTED = {INGEST[0]: ".ingest-started", BACKUP[0]: ".backups-started"}
 MOUNT = "srv-justup_preview.mount"
 UNITS = frozenset((*SERVICES, *INGEST, ACCEPT_DROP, *ALERT, *BACKUP, "justup.slice", "justup-preview.slice", MOUNT))
 # The logging service of the Justup log namespace; the host's own logging is systemd-journald.service.
@@ -53,11 +63,17 @@ LOGGING = "systemd-journald@justup.service"
 # The transient unit in which an operator command works on the database.
 OPERATOR = "justup-operator.service"
 MANAGED = UNITS | {LOGGING, OPERATOR}
+# While this file is on the volume the tunnel does not start, also after a restart of the host. The unit names it.
+CLOSED = ".closed"
 # Services whose logs an operator can read, and the units that write them.
 LOGS = {"api": SERVICES[:1], "runner": SERVICES[1:2], "tunnel": SERVICES[2:], "ingest": (INGEST[1], ACCEPT_DROP), "alert": ALERT[1:], "backup": BACKUP[1:]}
+TUNNEL = SERVICES[2]
 LOG_LINES = 200
-SET = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 AUDIT = f"{VOLUME}/audit.log"
+SET = re.compile(r"[0-9]{8}T[0-9]{6}Z")
+# The files of a backup, whose format is in backup-set.mjs, with the largest size of each.
+DATABASE, JOURNAL = "preview.sqlite", "deletion-journal.jsonl"
+SET_FILES = {"manifest.json": 64 * 1024, "manifest.sig": 1024, f"{DATABASE}.gz": 2304 * 1024**2, JOURNAL: 64 * 1024**2}
 RESTORE_SECONDS = 30 * 60
 # Services with temporary files on the volume, and the users that own them.
 TEMPORARY = {"api": "justup-preview-api", "runner": "justup-preview-runner", "ingest": "justup-ingest"}
@@ -65,6 +81,8 @@ TEMPORARY = {"api": "justup-preview-api", "runner": "justup-preview-runner", "in
 IDLE_SECONDS, UPLOAD_SECONDS = 60, 900
 # Targets a Justup unit may name besides Justup units.
 TARGETS = frozenset(("network-online.target", "multi-user.target", "timers.target"))
+# Signs every backup, so that a restore can tell a copy of this host from another one.
+SIGNING_KEY = "/etc/justup/backup-signing.pem"
 INSTALLED = {
     "host/justup-deploy": ("/usr/local/sbin/justup-deploy", 0o755),
     "host/justup.sysusers.conf": ("/etc/sysusers.d/justup.conf", 0o644),
@@ -197,11 +215,12 @@ def read_manifest(raw: bytes, expected: str) -> dict:
 class Host:
     """The host's file system and service manager. Tests give it a temporary root and a recording runner."""
 
-    def __init__(self, root="/", run=None, version=None, free=None, chown=os.fchown, mounted=os.path.ismount, clock=None, health_seconds=90,
+    def __init__(self, root="/", run=None, version=None, health=None, free=None, chown=os.fchown, mounted=os.path.ismount, clock=None, health_seconds=90,
                  api="http://127.0.0.1:8787", request_seconds=5):
         self.root = Path(root)
-        self._run = run or self.execute
-        self.version = version or self.request_version
+        self._run = run or (lambda *command, stdin="", seconds=180: subprocess.run(command, check=True, capture_output=True, text=True, timeout=seconds, input=stdin).stdout)
+        self.version = version or (lambda slot: self.request(slot, "version"))
+        self.health = health or (lambda slot: self.request(slot, "health"))
         self.free = free or (lambda path: (lambda s: s.f_bavail * s.f_frsize)(os.statvfs(path)))
         self.chown = chown
         self.mounted = mounted
@@ -211,26 +230,20 @@ class Host:
         self.volume = self.path(VOLUME)
         self.releases = self.volume / "releases"
 
-    @staticmethod
-    def execute(*command, stdin="", seconds=180) -> str:
-        """Run a program with a text, or an open file descriptor, as its standard input."""
-        source = {"input": stdin} if isinstance(stdin, str) else {"stdin": stdin}
-        return subprocess.run(command, check=True, capture_output=True, text=True, timeout=seconds, **source).stdout
-
     def path(self, absolute: str) -> Path:
         """Map a path this program may write; every other path belongs to someone else."""
-        own = absolute == VOLUME or absolute.startswith(f"{VOLUME}/") or absolute in {target for target, _ in INSTALLED.values()}
+        own = absolute == VOLUME or absolute.startswith(f"{VOLUME}/") or absolute in {SIGNING_KEY, IMAGE, f"{IMAGE}.new", *(target for target, _ in INSTALLED.values())}
         unit = re.fullmatch(r"/etc/systemd/system/([^/]+)", absolute)
         if not own and not (unit and unit[1] in UNITS) or ".." in absolute.split("/"):
             raise Refused(f"Not a Justup path: {absolute}")
         return self.root / absolute.lstrip("/")
 
-    def systemctl(self, verb: str, *units: str, wait=True) -> str:
-        """The only way this program reaches the service manager. Without `wait` a long run goes on by itself."""
+    def systemctl(self, verb: str, *units: str, wait: bool = True) -> str:
+        """The only way this program reaches the service manager. A start waits until a one-shot unit has ended."""
         foreign = [unit for unit in units if unit not in MANAGED]
         if foreign or not units and verb != "daemon-reload":
             raise Refused(f"Not a Justup unit: {', '.join(foreign) or 'none given'}")
-        return self._run("systemctl", verb, *([] if wait else ["--no-block"]), *units)
+        return self._run("systemctl", verb, *(() if wait else ("--no-block",)), *units)
 
     def write(self, path: Path, content: bytes, mode: int, group: int = 0) -> None:
         temporary = path.with_name(f".{path.name}.new")
@@ -246,10 +259,6 @@ class Host:
 
     # Checks
 
-    def check_mounted(self) -> None:
-        if not self.mounted(self.volume):
-            raise Refused(f"{VOLUME} is not mounted")
-
     def check_ready(self) -> None:
         self.check_mounted()
         free = self.free(self.root)
@@ -262,13 +271,15 @@ class Host:
             raise Refused("The release does not carry exactly the Justup units")
         for name, content in shipped.items():
             check_unit(name, content.decode())
-        wanted = {f"/etc/systemd/system/{name}": content for name, content in shipped.items()}
-        for name, (target, _) in INSTALLED.items():
-            wanted[target] = (slot / name).read_bytes() if (slot / name).is_file() else None
-        for target, content in wanted.items():
-            installed = self.path(target)
-            if content is None or not installed.is_file() or installed.read_bytes() != content:
-                raise Refused(f"{target} differs from the release; root must run justup-deploy install first")
+        if different := self.differences(slot):
+            raise Refused(f"{', '.join(different)} differs from the release; root must run justup-deploy install first")
+
+    def differences(self, slot: Path) -> list:
+        """The units and host files that are installed in another version than this release ships, or by one of the two only."""
+        shipped = {self.path(f"/etc/systemd/system/{name}"): slot / "units" / name for name in UNITS}
+        shipped.update({self.path(target): slot / name for name, (target, _) in INSTALLED.items()})
+        content = lambda path: path.read_bytes() if path.is_file() else None
+        return sorted(f"/{installed.relative_to(self.root)}" for installed, own in shipped.items() if content(installed) != content(own))
 
     def check_logs(self) -> None:
         """The privacy notice promises that diagnostics are kept for seven days."""
@@ -276,6 +287,10 @@ class Host:
             raise Refused("journald@justup.conf.d overrides the log retention; remove it first")
         if self.link("current") and self._run("journalctl", "--namespace=justup", "--until=-7days", "--lines=1", "--quiet", "--output=cat").strip():
             raise Refused("The Justup log holds entries older than seven days; root must run journalctl --namespace=justup --rotate --vacuum-time=6d")
+
+    def check_mounted(self) -> None:
+        if not self.mounted(self.volume):
+            raise Refused(f"{VOLUME} is not mounted")
 
     # Releases
 
@@ -383,6 +398,7 @@ class Host:
         missing = [name for name in CONFIG if name not in config]
         if missing:
             raise Refused(f"The request lacks configuration: {', '.join(missing)}")
+        self.check_alert_share(config["alert.env"], config["runner.json"])
         directory = slot / "config"
         directory.mkdir()
         directory.chmod(0o711)
@@ -400,14 +416,29 @@ class Host:
         self.write(slot / "identity.env", "".join(f"{key}={value}\n" for key, value in identity.items()).encode(), 0o644)
 
     @staticmethod
+    def check_alert_share(alert: bytes, runner: bytes) -> None:
+        """Alert mails and sign-in codes share one mail plan, so alerts stay below the part kept for them."""
+        daily = re.findall(rb"^JUSTUP_ALERT_MAX_DAILY=([1-9][0-9]{0,4})$", alert, re.MULTILINE)
+        if len(daily) != 1:
+            raise Refused("config/alert.env needs JUSTUP_ALERT_MAX_DAILY, a whole number")
+        try:
+            sign_in = json.loads(runner).get("signInMail")
+            reserve = None if sign_in is None else int(sign_in["alertReserve"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise Refused("config/runner.json is not a configuration with signInMail.alertReserve") from None
+        if reserve is not None and int(daily[0]) >= reserve:
+            raise Refused("JUSTUP_ALERT_MAX_DAILY in config/alert.env must be below signInMail.alertReserve in config/runner.json")
+
+    @staticmethod
     def group(name: str) -> int:
         return grp.getgrnam(name).gr_gid
 
     # Activation
 
-    def request_version(self, slot: Path) -> dict:
+    def request(self, slot: Path, name: str) -> dict:
+        """Ask the running API, with the secret of the given release."""
         settings = dict(line.split("=", 1) for line in (slot / "config/api.env").read_text().splitlines() if re.match(r"[A-Z]", line))
-        request = urllib.request.Request(f"{self.api}/api/v1/version", headers={
+        request = urllib.request.Request(f"{self.api}/api/v1/{name}", headers={
             "X-Justup-Ingress": settings.get("JUSTUP_TRUSTED_INGRESS_SECRET", "").strip("\"'"), "X-Justup-Client-IP": "127.0.0.1"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         def expire(number, frame):
@@ -431,7 +462,7 @@ class Host:
                 version = self.version(slot)
                 if version["sourceCommit"] == release["sourceSha"] and version["buildIdentity"] == release["buildId"] and version["runner"]["ready"] is True:
                     # is-active with several units succeeds when any one of them is active.
-                    for unit in SERVICES:
+                    for unit in self.services():
                         self.systemctl("is-active", unit)
                     return True
             except Exception:  # Whatever goes wrong while asking, the release has not shown that it works.
@@ -442,22 +473,59 @@ class Host:
 
     def start(self, slot: Path) -> bool:
         try:
-            # Earlier failures must not delay this start.
-            for unit in SERVICES:
-                try:
-                    self.systemctl("reset-failed", unit)
-                except subprocess.CalledProcessError:
-                    pass  # The unit has nothing to reset.
+            self.reset_failures()
             # Oneshot runs of the ingest must not change release halfway.
-            self.systemctl("stop", *INGEST)
+            self.systemctl("stop", *INGEST, ACCEPT_DROP)
             self.set_link("current", slot)
-            self.systemctl("restart", *SERVICES)
+            self.systemctl("restart", *self.services())
             if not self.healthy(slot):
                 return False
-            self.systemctl("start", INGEST[0], ALERT[0], BACKUP[0])
+            self.systemctl("start", ALERT[0], *self.started_timers())
             return True
         except Exception:
             return False
+
+    def closed(self) -> bool:
+        return (self.volume / CLOSED).exists()
+
+    def services(self) -> tuple:
+        """The services that run now: a closed site has no tunnel."""
+        return SERVICES[:2] if self.closed() else SERVICES
+
+    def started_timers(self) -> tuple:
+        return tuple(timer for timer, mark in STARTED.items() if (self.volume / mark).exists())
+
+    def start_timer(self, timer: str, note: str) -> None:
+        self.write(self.volume / STARTED[timer], f"{note}\n".encode(), 0o600)
+        self.systemctl("enable", timer)
+        self.systemctl("start", timer)
+
+    def running_release(self) -> Path:
+        self.check_mounted()
+        current = self.link("current")
+        if not current or self.activating():
+            raise Refused("Deploy a release that proves healthy first")
+        return current
+
+    def start_ingest(self) -> dict:
+        """The first sweep reads the whole source, so an operator chooses its moment. The timer goes on from there."""
+        self.running_release()
+        self.start_timer(INGEST[0], "started")
+        self.systemctl("start", INGEST[1], wait=False)
+        return {"started": INGEST}
+
+    def start_backups(self, reason: str) -> dict:
+        """A new host starts with an empty database. Its copies must not run beside those of the database it replaces."""
+        slot = self.running_release()
+        try:
+            accepted = self.health(slot)["ingest"]["lastSuccess"]
+        except Exception:  # Whatever goes wrong while asking, nothing shows an accepted run.
+            raise Refused("The API does not say whether an ingest run was accepted") from None
+        if not accepted:
+            # Otherwise the only set of this day would hold no listings.
+            raise Refused("Wait until the first ingest run is accepted")
+        self.start_timer(BACKUP[0], reason)
+        return {"started": BACKUP[0], "database": reason}
 
     def activating(self) -> bool:
         """True from before `current` names an unproven release until a release has proved healthy."""
@@ -493,7 +561,7 @@ class Host:
 
     def restore(self, slot: Path, good, older) -> str:
         if good is None:
-            self.systemctl("stop", *INGEST, *SERVICES)
+            self.systemctl("stop", *INGEST, ACCEPT_DROP, *SERVICES)
             self.set_link("current", None)
             self.set_activating(False)
             return "The release did not become healthy and there is none to return to; Justup is stopped"
@@ -511,6 +579,9 @@ class Host:
         slot = self.receive(stream, expected)
         try:
             self.check_installed(slot)
+            running = self.link("current")
+            if running and (different := self.differences(running)):
+                print(f"Note: the running release has other versions of {', '.join(different)}, so a return to it may fail", file=sys.stderr, flush=True)
             self.activate(slot)
         except BaseException:
             if slot not in (self.link("current"), self.link("previous")):
@@ -518,21 +589,56 @@ class Host:
             raise
         return self.status()
 
-    def rollback(self) -> dict:
+    def rollback(self, name: str) -> dict:
+        """The target has a name, so that a request sent twice does not return to the release it left. Two releases can
+        have the same build ID and another configuration, so the name is that of the release on the volume."""
         # The disk floor protects against new files; a rollback writes none.
         self.check_mounted()
-        previous = self.link("previous")
+        current, previous = self.link("current"), self.link("previous")
+        # An activation of this release that was cut off is repeated; one that has finished is left alone.
+        if current and current.name == name:
+            if self.activating():
+                self.activate(current)
+            return self.status()
         if not previous:
-            raise Refused("There is no previous release")
+            raise Refused("There is no previous release; close takes the site offline")
+        if previous.name != name:
+            raise Refused(f"The previous release is {previous.name}; nothing was done")
         self.activate(previous)
         return self.status()
+
+    def close(self) -> dict:
+        """Nobody reaches the API without the tunnel. The rest goes on: the ingest, the backups and tasks already queued."""
+        self.check_mounted()
+        self.write(self.volume / CLOSED, b"", 0o644)
+        self.systemctl("stop", TUNNEL)
+        return self.status()
+
+    def open(self) -> dict:
+        slot = self.running_release()
+        (self.volume / CLOSED).unlink(missing_ok=True)
+        self.reset_failures()
+        self.systemctl("start", *self.services())
+        if not self.healthy(slot):
+            raise Refused("The site is open, but Justup did not become healthy; read the logs")
+        return self.status()
+
+    def reset_failures(self) -> None:
+        """Earlier failures must not delay the next start."""
+        for unit in SERVICES:
+            try:
+                self.systemctl("reset-failed", unit)
+            except subprocess.CalledProcessError:
+                pass  # The unit has nothing to reset.
 
     def status(self) -> dict:
         def describe(slot):
             if not slot:
                 return None
             release = json.loads((slot / "release.json").read_text())
-            return {"slot": slot.name, "buildId": release["buildId"], "sourceSha": release["sourceSha"]}
+            return {"slot": slot.name, "buildId": release["buildId"], "sourceSha": release["sourceSha"],
+                    # What root would have to install again before this release can be relied on.
+                    "differsFromInstalled": self.differences(slot)}
 
         def state(unit):
             try:
@@ -543,11 +649,12 @@ class Host:
         return {"current": describe(self.link("current")), "previous": describe(self.link("previous")),
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
+                "closed": self.closed(),
                 "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0], *ALERT, *BACKUP)},
-                "backups": sorted(path.name for path in (self.volume / "backups").glob("*") if SET.fullmatch(path.name)),
+                "backups": sorted(path.name for path in (self.volume / "backups").glob("*Z") if SET.fullmatch(path.name)),
                 "rootFreeBytes": self.free(self.root), "volumeFreeBytes": self.free(self.volume)}
 
-    # Operator commands. Root starts and stops units; what touches the database runs as the API's user.
+    # Operator commands
 
     def audit(self, request: str, outcome: str) -> None:
         """Add a line that says what was asked for. The volume's top directory is writable by root only."""
@@ -566,18 +673,15 @@ class Host:
         output = self._run("journalctl", "--namespace=justup", *units, f"--lines={lines}", "--output=short-iso", "--no-pager", "--quiet")
         return {"lines": output.splitlines()}
 
-    def application(self, *words: str, stdin="", seconds=120) -> dict:
+    def application(self, *words: str, temporary=f"{VOLUME}/tmp/api", seconds=120) -> dict:
         """Run an operator command of the current release as the API's user, without a network or settings."""
-        if not self.link("current"):
-            raise Refused("No release is active")
         properties = {
             "User": "justup-preview-api", "Group": "justup-preview-api", "SupplementaryGroups": "justup-preview-state", "Slice": "justup-preview.slice",
-            "WorkingDirectory": f"{VOLUME}/current/app", "UMask": "0007", "MemoryMax": "640M", "TasksMax": "32", "RuntimeMaxSec": str(seconds),
-            # No file may be larger than the largest database.
-            "LimitFSIZE": "1100M", "LimitCORE": "0",
+            "WorkingDirectory": f"{VOLUME}/current/app", "UMask": "0007", "MemoryMax": "448M", "OOMScoreAdjust": "700", "TasksMax": "32", "RuntimeMaxSec": str(seconds),
+            "LimitFSIZE": str(SET_FILES[f"{DATABASE}.gz"]), "LimitCORE": "0",
             "PrivateNetwork": "yes", "NoNewPrivileges": "yes", "CapabilityBoundingSet": "", "ProtectSystem": "strict", "ProtectHome": "yes",
-            "PrivateDevices": "yes", "ReadWritePaths": f"{VOLUME}/state {VOLUME}/backups", "TemporaryFileSystem": "/tmp:size=32M,mode=1777,nosuid,nodev",
-            "BindPaths": f"{VOLUME}/tmp/api:/var/tmp",
+            "PrivateDevices": "yes", "ReadWritePaths": f"{VOLUME}/state", "TemporaryFileSystem": "/tmp:size=32M,mode=1777,nosuid,nodev",
+            "BindPaths": f"{temporary}:/var/tmp",
             "InaccessiblePaths": "-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home",
             "ProtectKernelTunables": "yes", "ProtectKernelModules": "yes", "ProtectKernelLogs": "yes", "ProtectControlGroups": "yes", "ProtectProc": "invisible",
             "RestrictSUIDSGID": "yes", "RestrictNamespaces": "yes", "LockPersonality": "yes", "SystemCallFilter": "@system-service", "SystemCallArchitectures": "native",
@@ -585,7 +689,7 @@ class Host:
         command = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={OPERATOR}", *(f"--property={key}={value}" for key, value in properties.items()),
                    f"{VOLUME}/current/runtime/bin/node", "deploy/host/operator.mjs", *words]
         try:
-            return json.loads(self._run(*command, stdin=stdin, seconds=seconds + 60))
+            return json.loads(self._run(*command, seconds=seconds + 60))
         except subprocess.CalledProcessError as error:
             try:
                 code = json.loads(error.stdout)["error"]
@@ -597,30 +701,9 @@ class Host:
             self.systemctl("stop", OPERATOR)
             raise
 
-    def restore_backup(self, source: str, stdin) -> dict:
-        self.check_mounted()
-        slot = self.link("current")
-        if not slot or self.activating():
-            raise Refused("A restore needs a release that has proved healthy")
-        if source != "upload" and not (self.volume / "backups" / source).is_dir():
-            raise Refused("There is no such backup; status lists them")
-        timers = (INGEST[0], BACKUP[0])
-        self.systemctl("stop", *timers, INGEST[1], ACCEPT_DROP, BACKUP[1], *reversed(SERVICES))
-        try:
-            result = self.application("restore", source, stdin=stdin, seconds=RESTORE_SECONDS)
-        finally:
-            # Without a database the API would start with an empty one.
-            if not (self.volume / "state/preview.sqlite").is_file():
-                raise Refused("There is no database in place; Justup is stopped and needs an operator")
-            self.systemctl("start", *SERVICES)
-            self.systemctl("start", *timers)
-        if not self.healthy(slot):
-            raise Refused("The backup is in place, but Justup did not become healthy; read the logs")
-        return result
-
     def accept_drop(self) -> dict:
         """Only the last run of the ingest having been refused for its drop makes this a sensible request."""
-        self.check_mounted()
+        self.running_release()
         # Both units, so that a drop already accepted is not accepted again.
         units = [f"--unit={unit}" for unit in LOGS["ingest"]]
         output = self._run("journalctl", "--namespace=justup", *units, "--lines=50", "--output=cat", "--no-pager", "--quiet")
@@ -638,8 +721,144 @@ class Host:
         return {"started": ACCEPT_DROP, "found": last.get("found"), "refused": last.get("refused")}
 
     def clear_halt(self, provider: str, reason: str) -> dict:
-        self.check_mounted()
+        self.running_release()
         return self.application("clear-halt", provider, reason)
+
+    def restore_backup(self, name: str) -> dict:
+        """Replace the database with a set of this host, and its live journal or the latest signed copy of it."""
+        return self.replace_database(name, self.volume / "backups" / name, self.volume / "backups/journal", self.signing_key)
+
+    def restore_opened(self, public_key: str) -> dict:
+        """The same with a backup of a lost host, which root has put into restore/set and restore/journal."""
+        opened = [self.volume / "restore" / name for name in ("set", "journal")]
+        result = self.replace_database("opened", *opened, lambda: public_key)
+        for directory in opened:
+            shutil.rmtree(directory, ignore_errors=True)
+        return result
+
+    def replace_database(self, name: str, chosen: Path, journal: Path, public_key) -> dict:
+        slot = self.running_release()
+        if different := self.differences(slot):
+            raise Refused(f"The running release has other versions of {', '.join(different)}, so it may not start again; deploy first")
+        if not chosen.is_dir() or chosen.is_symlink():
+            raise Refused("There is no such backup; status lists those of this host")
+        root, work = self.volume / "restore", self.volume / "restore/work"
+        self.make_directory(root, 0o700, 0, 0)
+        shutil.rmtree(work, ignore_errors=True)
+        try:
+            self.make_directory(work, 0o700, *self.account("justup-preview-api"))
+            packed = self.copy_backup(chosen, work / "set")
+            if journal.is_dir() and not journal.is_symlink():
+                self.copy_backup(journal, work / "journal")
+            # The unpacked database, and what the preparation adds to it.
+            if self.free(self.volume) < 2 * packed + VOLUME_RESERVE:
+                raise Refused("The volume has too little free space for this backup; nothing was stopped")
+            key = public_key()
+            timers = self.started_timers()
+            self.systemctl("stop", *STARTED, INGEST[1], ACCEPT_DROP, BACKUP[1], *reversed(SERVICES))
+            try:
+                result = self.application("restore", name, key, temporary=f"{VOLUME}/restore/work", seconds=RESTORE_SECONDS)
+                self.swap_database(work / "ready")
+            finally:
+                # Without a database the API would start with an empty one.
+                if not (self.volume / "state" / DATABASE).is_file():
+                    raise Refused("There is no database in place; Justup is stopped and needs an operator")
+                self.reset_failures()
+                self.systemctl("start", *self.services())
+                if timers:
+                    self.systemctl("start", *timers)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        if not self.healthy(slot):
+            raise Refused("The backup is in place, but Justup did not become healthy; read the logs")
+        return result
+
+    def copy_backup(self, source: Path, target: Path) -> int:
+        """Copy the files of a backup to where nobody else can change them, and return the size of the unpacked database.
+        The program that reads the copy checks the signature."""
+        self.make_directory(target, 0o700, *self.account("justup-preview-api"))
+        directory, unpacked = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW), 0
+        try:
+            for name, limit in SET_FILES.items():
+                try:
+                    descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                except FileNotFoundError:
+                    continue
+                with open(descriptor, "rb") as file:
+                    info = os.fstat(descriptor)
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                        raise Refused(f"{name} is not a file of a backup")
+                    if name.endswith(".gz"):
+                        # A gzip file ends with the size of its content.
+                        file.seek(max(0, info.st_size - 4))
+                        unpacked = int.from_bytes(file.read(4), "little")
+                        file.seek(0)
+                    if self.free(self.volume) < info.st_size + VOLUME_RESERVE:
+                        raise Refused("The volume has too little free space for this backup; nothing was stopped")
+                    with open(target / name, "xb") as copy:
+                        shutil.copyfileobj(file, copy, 1024 * 1024)
+                        self.chown(copy.fileno(), *self.account("justup-preview-api"))
+        except OSError as error:
+            raise Refused(f"The backup cannot be read: {error.strerror}") from None
+        finally:
+            os.close(directory)
+        return unpacked
+
+    def swap_database(self, ready: Path) -> None:
+        """Put the prepared files in place and the old ones beside the backups, whose program deletes them within seven days.
+        The database always has a file under its name; an error moves everything back, and a signal waits."""
+        state, aside = self.volume / "state", self.volume / "backups" / f"replaced-{self.clock():%Y%m%dT%H%M%SZ}"
+        # The journal goes first: the API refuses the old database with the new journal, and would accept the reverse.
+        new = [name for name in (JOURNAL, DATABASE) if (ready / name).is_file()]
+        if DATABASE not in new:
+            raise Refused("The prepared database is missing")
+        for name in new:
+            self.own(ready / name, os.O_RDONLY, 0o660 if name == DATABASE else 0o640, self.account("justup-preview-api")[0], self.group("justup-preview-state"))
+        waiting = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
+        old = [name for name in (*new, f"{DATABASE}-wal") if (state / name).exists()]
+        try:
+            self.make_directory(aside, 0o700, *self.account("justup-backup"))
+            try:
+                for name in old:
+                    os.link(state / name, aside / name, follow_symlinks=False)
+                for name in (f"{DATABASE}-wal", f"{DATABASE}-shm"):
+                    (state / name).unlink(missing_ok=True)
+                for name in new:
+                    os.replace(ready / name, state / name)
+                for path in (aside, state):
+                    self.sync(path)
+            except BaseException:
+                for name in new:
+                    if name not in old:
+                        (state / name).unlink(missing_ok=True)
+                for name in old:
+                    if (aside / name).exists():
+                        os.replace(aside / name, state / name)
+                shutil.rmtree(aside)
+                raise
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, waiting)
+
+    @staticmethod
+    def sync(directory: Path) -> None:
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    def make_directory(self, path: Path, mode: int, user: int, group: int) -> None:
+        path.mkdir(exist_ok=True)
+        self.own(path, os.O_RDONLY | os.O_DIRECTORY, mode, user, group)
+
+    def own(self, path: Path, flags: int, mode: int, user: int, group: int) -> None:
+        """Owner and mode are set on what was opened, never by path: services can write below some of these."""
+        descriptor = os.open(path, flags | os.O_NOFOLLOW)
+        try:
+            self.chown(descriptor, user, group)
+            os.fchmod(descriptor, mode)
+        finally:
+            os.close(descriptor)
 
     def install(self, release_directory: str, expected: str) -> dict:
         """Put the units, users, login rule and this program in place. Starts nothing but the volume."""
@@ -659,13 +878,13 @@ class Host:
         leftover = sorted(path.name for path in system.iterdir() if path.name.startswith(("justup", "srv-justup")) and path.name not in UNITS)
         if leftover:
             raise Refused(f"Remove the earlier Justup installation first: {', '.join(leftover)}")
-        if not (self.root / "var/lib/justup-preview.disk").is_file():
-            raise Refused("Create the Justup volume image /var/lib/justup-preview.disk first")
+        self.check_image()
         self._run("visudo", "-cf", "-", stdin=contents["host/justup-deploy.sudoers"].decode())
         for name, (target, mode) in wanted.items():
             path = self.path(target)
             path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
             self.write(path, contents[name], mode)
+        self.create_image()
         self._run("systemd-sysusers", str(self.path(INSTALLED["host/justup.sysusers.conf"][0])))
         self.systemctl("daemon-reload")
         self.systemctl("try-restart", LOGGING)
@@ -674,8 +893,44 @@ class Host:
         if not self.mounted(self.volume):
             raise Refused(f"{VOLUME} is not mounted")
         self.prepare_volume()
-        self.systemctl("enable", MOUNT, *SERVICES, INGEST[0], ALERT[0], BACKUP[0])
-        return {"installed": sorted(target for target, _ in wanted.values())}
+        self.systemctl("enable", MOUNT, *SERVICES, ALERT[0], *self.started_timers())
+        return {"installed": sorted(target for target, _ in wanted.values()), "backupPublicKey": self.signing_key()}
+
+    def check_image(self) -> None:
+        """Runs before anything is written, because the other services of the host share this disk."""
+        image = self.path(IMAGE)
+        if image.exists():
+            if image.stat().st_size != IMAGE_BYTES:
+                raise Refused(f"{IMAGE} is not {IMAGE_BYTES // 1024**3} GiB; it belongs to an earlier installation, so an operator decides about it")
+            return
+        if self.mounted(self.volume):
+            raise Refused(f"Something else is mounted at {VOLUME}; unmount the earlier installation first")
+        free = self.free(self.root)
+        if free < IMAGE_BYTES + ROOT_DISK_FLOOR:
+            raise Refused(f"The root disk has {free / 1000**3:.1f} GB free; the Justup volume needs {(IMAGE_BYTES + ROOT_DISK_FLOOR) / 1000**3:.1f} GB")
+
+    def create_image(self) -> None:
+        image, incoming = self.path(IMAGE), self.path(f"{IMAGE}.new")
+        if image.exists():
+            return
+        incoming.unlink(missing_ok=True)
+        try:
+            os.close(os.open(incoming, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+            # All blocks are taken now, so the volume cannot run out of disk later.
+            self._run("fallocate", "-l", str(IMAGE_BYTES), str(incoming))
+            self._run("mkfs.ext4", "-q", "-F", str(incoming))
+            os.replace(incoming, image)
+        finally:
+            incoming.unlink(missing_ok=True)
+
+    def signing_key(self) -> str:
+        """Create the key that signs backups unless it exists, and return its public half as 64 hexadecimal digits."""
+        path = self.path(SIGNING_KEY)
+        if not path.exists():
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            self.write(path, self._run("openssl", "genpkey", "-algorithm", "ed25519").encode(), 0o600)
+        lines = self._run("openssl", "pkey", "-in", str(path), "-pubout").splitlines()
+        return base64.b64decode("".join(line for line in lines if not line.startswith("-----")))[-32:].hex()
 
     def install_claude(self, program: str) -> dict:
         """Put the pinned Claude Code where the runner configuration names it, replacing an earlier version at once."""
@@ -710,18 +965,11 @@ class Host:
         directories = [(self.volume, 0o755, 0, 0), (self.releases, 0o755, 0, 0), (self.volume / "tmp", 0o755, 0, 0),
                        (self.volume / "claude", 0o755, 0, 0),
                        (self.volume / "state", 0o2770, 0, self.group("justup-preview-state")),
-                       (self.volume / "backups", 0o700, *self.account("justup-preview-api")),
+                       (self.volume / "backups", 0o700, *self.account("justup-backup")),
                        (self.volume / "alert", 0o700, *self.account("justup-alert"))]
         directories += [(self.volume / "tmp" / name, 0o700, *self.account(user)) for name, user in TEMPORARY.items()]
-        for path, mode, user, group in directories:
-            path.mkdir(exist_ok=True)
-            # Owner and mode are set on what was opened, never by path: services can write below some of these.
-            descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                self.chown(descriptor, user, group)
-                os.fchmod(descriptor, mode)
-            finally:
-                os.close(descriptor)
+        for directory in directories:
+            self.make_directory(*directory)
 
     @staticmethod
     def account(name: str):
@@ -731,17 +979,16 @@ class Host:
 
 def handle(host: Host, arguments: list, request: str, stream) -> dict:
     if arguments:
-        if len(arguments) == 3 and arguments[0] == "install":
-            return host.install(arguments[1], arguments[2])
-        if len(arguments) == 2 and arguments[0] == "install-claude":
-            return host.install_claude(arguments[1])
-        raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program>")
-    if request == "status":
+        request, work = " ".join(arguments), root_work(host, arguments)
+        # Installing can run before there is a volume for the audit log.
+        if arguments[0].startswith("install"):
+            return work()
+    elif request == "status":
         return host.status()
-    logs = re.fullmatch(r"logs ([a-z]+)(?: ([1-9][0-9]{0,2}))?", request, re.ASCII)
-    if logs and logs[1] in (*LOGS, "audit"):
+    elif (logs := re.fullmatch(r"logs ([a-z]+)(?: ([1-9][0-9]{0,2}))?", request)) and logs[1] in (*LOGS, "audit"):
         return host.logs(logs[1], int(logs[2] or LOG_LINES))
-    work = changing(host, request, stream)
+    else:
+        work = remote_work(host, request, stream)
     host.audit(request, "started")
     try:
         result = work()
@@ -752,23 +999,43 @@ def handle(host: Host, arguments: list, request: str, stream) -> dict:
     return result
 
 
-def changing(host: Host, request: str, stream):
+def root_work(host: Host, arguments: list):
+    """The work of a command that only root can give."""
+    command, *values = arguments
+    if command == "install" and len(values) == 2:
+        return lambda: host.install(*values)
+    if command == "install-claude" and len(values) == 1:
+        return lambda: host.install_claude(values[0])
+    if arguments == ["start-ingest"]:
+        return host.start_ingest
+    if command == "start-backups" and values in (["new-installation"], ["restored"]):
+        return lambda: host.start_backups(values[0])
+    if command == "restore-opened" and len(values) == 1 and re.fullmatch(r"[a-f0-9]{64}", values[0]):
+        return lambda: host.restore_opened(values[0])
+    raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program> | start-ingest | "
+                  "start-backups new-installation|restored | restore-opened <backup-public-key>")
+
+
+def remote_work(host: Host, request: str, stream):
     """The work of a request that changes something. Every word is matched here; nothing else reaches a program."""
+    if request in ("close", "open"):
+        return host.close if request == "close" else host.open
     if match := re.fullmatch(r"deploy ([a-f0-9]{64})", request):
         return lambda: host.deploy(match[1], stream)
-    if request == "rollback":
-        return host.rollback
+    if match := re.fullmatch(r"rollback ([0-9]{8}T[0-9]{6}Z-[a-f0-9]{12})", request):
+        return lambda: host.rollback(match[1])
     # What can lose data names its target twice.
-    if (match := re.fullmatch(r"(restore|accept-drop) ([A-Za-z0-9-]{1,40}) ([A-Za-z0-9-]{1,40})", request)):
+    if match := re.fullmatch(r"(restore|accept-drop) ([A-Za-z0-9-]{1,40}) ([A-Za-z0-9-]{1,40})", request):
         if match[2] != match[3]:
             raise Refused("The two names differ; nothing was done")
-        if match[1] == "restore" and (match[2] == "upload" or SET.fullmatch(match[2])):
-            return lambda: host.restore_backup(match[2], stream.descriptor if match[2] == "upload" else "")
+        if match[1] == "restore" and SET.fullmatch(match[2]):
+            return lambda: host.restore_backup(match[2])
         if match[1] == "accept-drop" and match[2] == "justup-ingest":
             return host.accept_drop
     if match := re.fullmatch(r"clear-halt ([a-z]{1,40}) ([a-z_]{1,40})", request):
         return lambda: host.clear_halt(match[1], match[2])
-    raise Refused("Send one of: deploy <build-id>, rollback, status, logs <service> [<lines>], restore <set> <set>, accept-drop justup-ingest justup-ingest, clear-halt <provider> <reason>")
+    raise Refused("Send one of: deploy <build-id>, rollback <release>, close, open, status, logs <service> [<lines>], restore <set> <set>, "
+                  "accept-drop justup-ingest justup-ingest, clear-halt <provider> <reason>")
 
 
 def main() -> int:

@@ -36,7 +36,7 @@ export function ageText(value: string, locale: InterfaceLocale = 'en'): string {
 const knownMetadata = {
   year: 'year', yearly: 'year', annual: 'year', month: 'month', monthly: 'month', week: 'week', weekly: 'week', day: 'day', daily: 'day', hour: 'hour', hourly: 'hour',
   remote: 'Remote', hybrid: 'Hybrid', onsite: 'On-site', on_site: 'On-site',
-  full_time: 'Full time', part_time: 'Part time', contract: 'Contract', internship: 'Internship', temporary: 'Temporary',
+  full_time: 'Full time', part_time: 'Part time', full_or_part: 'Full or part time', volunteer: 'Volunteer', contract: 'Contract', internship: 'Internship', temporary: 'Temporary',
 } as const;
 // Only known structured enum values are UI labels. Unrecognized source values remain intact.
 export function metadataText(value: string, locale: InterfaceLocale): string {

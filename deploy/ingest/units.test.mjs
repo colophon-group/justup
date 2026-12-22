@@ -16,7 +16,10 @@ const read = name => {
 test('the timer starts the one-shot service that runs the ingest module', () => {
   const service = read('justup-ingest.service'), timer = read('justup-ingest.timer');
   assert.deepEqual(timer.get('Unit'), ['justup-ingest.service']);
-  assert.deepEqual(timer.get('OnUnitInactiveSec'), ['1h']);
+  // Any delay counted from another moment would start a run whenever the timer itself is started.
+  assert.deepEqual(timer.get('OnCalendar'), ['*:30']);
+  assert.deepEqual([...timer.keys()].filter(name => /^On[A-Z]\w+Sec$/u.test(name)), []);
+  assert.deepEqual(timer.get('Persistent'), ['false']);
   assert.deepEqual(service.get('Type'), ['oneshot']);
   const [command] = service.get('ExecStart'), [directory] = service.get('WorkingDirectory');
   assert.equal(directory, '/srv/justup_preview/current/app');
@@ -37,7 +40,7 @@ test('the run deadline ends a run before systemd stops it, and the service is co
   const service = read('justup-ingest.service'), [timeout] = service.get('TimeoutStartSec');
   assert.ok(DEFAULT_RUN_DEADLINE_MS < Number(/^(\d+)min$/u.exec(timeout)[1]) * 60_000);
   for (const [name, value] of [['Slice', 'justup-preview.slice'], ['SystemCallFilter', '@system-service'], ['SystemCallArchitectures', 'native'],
-    ['RestrictNamespaces', 'yes'], ['ProtectProc', 'invisible'], ['ProcSubset', 'pid'], ['CPUQuota', '50%'], ['Nice', '10']]) {
+    ['RestrictNamespaces', 'yes'], ['ProtectProc', 'invisible'], ['ProcSubset', 'pid'], ['CPUWeight', '10'], ['CPUQuota', '40%']]) {
     assert.deepEqual(service.get(name), [value], name);
   }
 });
