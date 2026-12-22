@@ -16,6 +16,7 @@ const SEEN_WINDOW_MS = 3 * 60_000;
 const TABLES = { account: 'auth_accounts', search: 'justup_searches', company_request: 'justup_company_requests', recovered_draft: 'justup_recovered_drafts' };
 const known = kind => Object.hasOwn(TABLES, kind) || REMOVAL_KINDS.includes(kind);
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+const RESTORED = 'The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.';
 const unavailable = () => problem('deletion_unavailable', 503, 'Deletion is temporarily unavailable.');
 const exact = (value, keys) => value !== null && typeof value === 'object' && Object.keys(value).join() === keys;
 
@@ -133,6 +134,26 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     } finally { closeSync(fd); }
   }
 
+  // A process that dies between its entry and its SQL commit, or whose commit and `kept` line both fail, leaves the last
+  // deletion undone. Whoever holds the write lock next marks it as kept before writing anything, so only the last entry can
+  // ever be undone. An entry much later than the database last saw the journal was made against another copy.
+  function closeUndone(state) {
+    const last = state.entries.at(-1);
+    if (!last || last.kept || !stored(db, last)) return;
+    const note = readNote(db);
+    if (!note || last.at > note.seen_at + SEEN_WINDOW_MS) throw new Error(RESTORED);
+    append({ kept: last.id });
+    last.kept = true;
+  }
+  // The same before an entry, unless the last line is the one this process wrote.
+  function closeForeign() {
+    const { ino, size } = lstatSync(path);
+    if (end?.ino === ino && end.size === size) return;
+    const state = current();
+    if (!state.torn) end = { ino, size: state.bytes };
+    closeUndone(state);
+  }
+
   // A rolled-back deletion leaves its record stored; a replay must not remove it.
   function settle() {
     if (!unsettled) return;
@@ -149,6 +170,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     if (!known(kind) || !ID.test(id) || postings?.some(posting => !ID.test(posting))) throw new TypeError('Unknown deletion.');
     try {
       settle();
+      closeForeign();
       unsettled = { kind, id };
       const entry = { at: currentTime(), kind, id, postings };
       append(entry);
@@ -165,11 +187,13 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     try {
       settle();
       transaction(db, () => {
-        const state = current(), at = currentTime(), cutoff = now() - DELETION_RETENTION_MS;
+        end = null;
+        const state = current();
+        closeUndone(state);
+        const at = currentTime(), cutoff = now() - DELETION_RETENTION_MS;
         writeNote(db, { journal: state.journal, at, last: newest(state.entries) });
         if (state.entries.some(entry => entry.at <= cutoff)) replace(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
           entries: state.entries.filter(entry => entry.at > cutoff && !entry.kept) });
-        end = null;
       });
       setWorking(true);
     } catch (error) {
@@ -187,12 +211,9 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     }
     const state = read(path), last = state.entries.at(-1), problem = note ? mismatch(note, state) : null;
     if (problem) throw new Error(problem);
-    const kept = state.entries.filter(entry => !entry.kept && stored(db, entry));
-    // A crash before the SQL commit can leave only the last deletion undone, moments
-    // after the database last saw the journal. Anything else is an older copy.
-    if (kept.some(entry => entry !== last || !note || entry.at > note.seen_at + SEEN_WINDOW_MS)) throw new Error('The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.');
+    if (state.entries.some(entry => entry !== last && !entry.kept && stored(db, entry))) throw new Error(RESTORED);
+    closeUndone(state);
     if (!note) writeNote(db, { journal: state.journal, at: now(), last: null });
-    if (kept.length) { append({ kept: last.id }); last.kept = true; }
     writeNote(db, { journal: state.journal, at: currentTime(), last: newest(state.entries) });
   });
   return { ok: () => working, record, settle, maintain };
