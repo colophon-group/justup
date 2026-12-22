@@ -22,6 +22,10 @@ export function codeStatus(error: unknown): ActionStatus {
   return progress(errorText(error));
 }
 
+/** After asking for a code. Others may have used up the limit, so the message does not speak of tries. */
+export const requestStatus = (error: unknown): ActionStatus => error instanceof ApiError && error.code === 'rate_limit' && error.retryAfter
+  ? progress(codesPausedText(new Date(Date.now() + error.retryAfter * 1000).toISOString())) : codeStatus(error);
+
 /** The server may have acted although no usable answer arrived. Read the session before saying more. */
 export const maybeDone = (error: unknown): boolean => error instanceof ApiError && (error.status === 0 || error.status >= 500 || error.code === 'invalid_response');
 

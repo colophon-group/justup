@@ -1,4 +1,4 @@
-// Decides whether a person asks for a sign-in code, before a mail goes out for a browser that has not signed in before.
+// Decides whether a person asks for a code, before a mail goes out that the owner of the address may not have asked for.
 // Read when changing that rule. The page gets a token from Cloudflare Turnstile. The frontend Worker asks Cloudflare about
 // it (deploy/frontend/person-check.mjs) and passes the answer on in a header, because the API opens no connections.
 import { createHash } from 'node:crypto';
@@ -64,7 +64,14 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
     page: (check, knownToken) => check && { siteKey: check.siteKey, action: ACTION, required: !known.remembered(knownToken) },
     // Returns when a code may be sent to this address on behalf of this browser. The refusals are the same for every
     // address. A browser is only known for the address it signed in with, or one sign-in would open the way to any other.
-    admit({ check, knownToken, email, token }) { if (!known.recognises(knownToken, email)) verify(check, token); },
+    // `signedIn` is true for a reader who asks for a code to the address of their own session. `codesLeft` tells whether
+    // the owner of the address can get a code without a check. If not, the owner needs one like everybody else. The
+    // result tells whether the browser is known, and whether it passed without a check.
+    admit({ check, knownToken, email, token, signedIn = false, codesLeft }) {
+      const recognised = known.recognises(knownToken, email), unchecked = (signedIn || recognised) && codesLeft();
+      if (!unchecked) verify(check, token);
+      return { known: recognised, unchecked };
+    },
     // Missing keys harm nobody while sign-in is closed. A fault counts from the second in a row, so that one slow answer
     // raises no alarm, until a check works again, at most an hour.
     health(check, signInOpen) {
