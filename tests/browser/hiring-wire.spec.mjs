@@ -106,7 +106,7 @@ test('keyboard reading freezes the ordinary-motion tape and reveals the focused 
 });
 
 test('the exact edition deadline hides news, refreshes once and preserves the search layout', async ({ page }) => {
-  await page.clock.pauseAt(new Date('2026-11-01T23:59:59.000Z'));
+  await page.clock.pauseAt(new Date('2026-11-08T23:59:59.000Z'));
   let reads = 0;
   await mockApi(page, { 'GET /hiring-wire': () => ++reads === 1 ? published() : { state: 'unavailable', edition: null } });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
@@ -120,7 +120,7 @@ test('the exact edition deadline hides news, refreshes once and preserves the se
 });
 
 test('an expired returned payload stays hidden without an immediate refetch loop', async ({ page }) => {
-  await page.clock.pauseAt(new Date('2026-11-02T00:00:01.000Z'));
+  await page.clock.pauseAt(new Date('2026-11-09T00:00:01.000Z'));
   let reads = 0;
   await mockApi(page, { 'GET /hiring-wire': () => { reads++; return published(); } });
   await page.goto('/'); await page.locator('#query').fill('Museum jobs');
@@ -134,7 +134,7 @@ test('an expired returned payload stays hidden without an immediate refetch loop
 });
 
 test('expiry moves only a removed news focus to the main landmark without scrolling', async ({ page }) => {
-  await page.clock.pauseAt(new Date('2026-11-01T23:59:59.000Z'));
+  await page.clock.pauseAt(new Date('2026-11-08T23:59:59.000Z'));
   let reads = 0;
   await mockApi(page, { 'GET /hiring-wire': () => ++reads === 1 ? published() : { state: 'unavailable', edition: null } });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
@@ -155,7 +155,7 @@ test('render-driven deadline removal recovers news focus before its DOM is remov
   await page.locator('.brand').focus(); await page.keyboard.press('Tab');
   await expect(page.locator('#hiring-wire').getByRole('link').first()).toBeFocused();
   // Advance wall time without running the queued expiry timer. Scrolling then rerenders App.
-  await page.clock.setSystemTime(new Date('2026-11-02T00:00:01.000Z'));
+  await page.clock.setSystemTime(new Date('2026-11-09T00:00:01.000Z'));
   const target = await page.evaluate(() => {
     const y = Math.min(600, document.documentElement.scrollHeight - innerHeight);
     scrollTo(0, y); return y;
@@ -168,12 +168,12 @@ test('render-driven deadline removal recovers news focus before its DOM is remov
   await expect(page.locator('#query')).toHaveValue('Museum jobs');
 });
 
-test('visibility return rechecks a suspended deadline and can show the next published edition', async ({ page }) => {
+test('visibility return after the week ends shows the next published edition', async ({ page }) => {
   await page.clock.pauseAt(new Date('2026-11-01T23:59:59.000Z'));
   const next = published();
   Object.assign(next.edition, {
     id: '2026-11-02', period: { start: '2026-10-26T00:00:00.000Z', end: '2026-11-02T00:00:00.000Z', previousStart: '2026-10-19T00:00:00.000Z' },
-    snapshotAt: '2026-11-02T00:00:00.000Z', publishedAt: '2026-11-02T00:00:00.000Z', expiresAt: '2026-11-09T00:00:00.000Z',
+    snapshotAt: '2026-11-02T00:00:00.000Z', publishedAt: '2026-11-02T00:00:00.000Z', expiresAt: '2026-11-16T00:00:00.000Z',
   });
   let reads = 0;
   await mockApi(page, { 'GET /hiring-wire': () => ++reads === 1 ? published() : next });

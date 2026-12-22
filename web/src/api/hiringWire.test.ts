@@ -30,7 +30,7 @@ test("malformed news dates, identities, URLs and inconsistent numbers never rend
     (v: Raw) => { v.edition.id = "2026-02-30"; },
     (v: Raw) => { v.edition.publishedAt = "not-a-date"; },
     (v: Raw) => { v.edition.snapshotAt = "2026-10-25T00:00:00.000Z"; },
-    (v: Raw) => { v.edition.expiresAt = "2026-11-03T00:00:00.000Z"; },
+    (v: Raw) => { v.edition.expiresAt = "2026-11-02T00:00:00.000Z"; },
     (v: Raw) => { v.edition.expiresAt = "not-a-deadline"; },
     (v: Raw) => { v.edition.items[0]!.company.id = "../private"; },
     (v: Raw) => { v.edition.items[0]!.company.url = "javascript:alert(1)"; },

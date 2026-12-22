@@ -56,11 +56,10 @@ The schedule persists across restarts and retains 52 weeks of small metadata.
 Task insertion and its schedule reference commit together. An older pending
 task left without a reference is still recovered by its idempotent period key.
 Polls do not create new
-tasks. Dependency-unavailable task failures retry after 15 minutes and then two hours,
+tasks. A failed attempt, whatever its cause, is repeated on the frozen facts after 15 minutes and then two hours,
 with at most three scheduled attempts in the week. Queue-capacity admission
-uses the same bounded backoff. Factual, quality, cancellation, timeout and exhausted
-preemption failures require a decision and receive no automatic lucky retry.
-Missing input or qualification never produces a fabricated edition.
+uses the same bounded backoff. A cancelled task is not repeated. When every attempt fails, the previous edition
+stays published ([public reads](hiring-wire.md#public-reads-persistence-and-retention)).
 
 The queue atomically claims every non-Wire kind before Wire, while preserving
 its one global lease and existing task/account/resource ceilings. If foreground
@@ -84,7 +83,7 @@ The integration suite uses real SQLite with a deterministic synthetic source and
 the real editorial and model client over the fake Messages API. It verifies
 enabled weekly publication, restart and crash-gap idempotence, default disabled
 behavior, zero editorial calls without source or model client, bounded retries,
-factual/quality failure closure, private configuration separation,
+rejected facts and editorial answers, private configuration separation,
 expiry/archive behavior, preemption and recovery of a dead runner's task.
 Tasks and runner suites independently verify owner isolation, atomic priority,
 one global lease, cancellation and bounded pause behavior.

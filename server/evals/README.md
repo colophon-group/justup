@@ -34,7 +34,7 @@ node server/evals/live-eval-cli.mjs company --dry-run
 | --- | --- | --- |
 | `intent` | The 20 cases of `intent-cases-v1.json` and the two repeats, each through `interpretQuery` (one call, the compiler, at most one repair) against a fixed catalogue, with default search options in English, as a runner task sends them | Accuracy, unsafe acceptance, dropped requirements and p95 latency meet the thresholds in the case file |
 | `company` | The 18 cases of `company-cases-v1.json` and the two repeats through the queue's company model | Accuracy, guessed ambiguous names, unverified candidates and p95 latency meet the thresholds in the case file |
-| `wire` | Three editorials over one synthetic week of nine companies, more than an edition holds; one company has the largest change and is neither the busiest nor first by name | Every edition is valid and names the company with the largest change |
+| `wire` | Three editorials over one synthetic week of nine companies, more than an edition holds; one company has the largest change and is neither the busiest nor first by name | Every edition passes the publication checks and names the company with the largest change. The report holds the phrases for a reader to judge |
 
 A case fails on a filter value it does not ask for, a dropped requirement, an AI condition of the wrong
 polarity, an AI condition or a warning it does not expect. A dropped requirement is an expected term no
@@ -48,8 +48,7 @@ Each run spends through its own in-memory spend ledger whose every limit equals 
 at most 5 USD), so the adapter refuses the first request that would cross it and the run ends as
 `interrupted`. The output is JSON on stdout: the verdict, each case's outcome, repeat consistency, p50 and p95
 latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. `modelCalls`
-counts calls to the model client: one per search interpretation attempt, and one per Wire editorial however
-many tool turns it takes; the tokens cover every request. It holds no key,
+counts calls to the model client: one per search interpretation attempt, and one per Wire editorial. It holds no key,
 request or header. The exit code is 0 only for `pass`.
 
 `--dry-run` uses the fake model client (`server/model-fake.mjs`) and reads no key. `company` runs only as a

@@ -6,12 +6,10 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { DatabaseSync } from 'node:sqlite';
 import { ANTHROPIC_PROVIDER } from '../anthropic.mjs';
 import { capabilitiesFrom, interpretQuery, INTENT_PROMPT_VERSION } from '../intent.mjs';
-import { compileWireSnapshot, validateWireSelection } from '../hiring-wire-facts.mjs';
+import { compileWireSnapshot, wireCandidates } from '../hiring-wire-facts.mjs';
 import { createHiringWireEditorial, WIRE_PROFILE, WIRE_PROMPT_VERSION } from '../hiring-wire-editorial.mjs';
-import { createHiringWireService } from '../hiring-wire.mjs';
 import { DEFAULT_SEARCH_OPTIONS } from '../reading-preferences.mjs';
 import { readCases } from './model-eval.mjs';
 
@@ -214,42 +212,42 @@ function wireSnapshot() {
     scopes.push({ id: `${id}-board`, companyId: id, revision: 'rev-1', trackedSince: '2026-10-01T00:00:00.000Z', lastVerifiedAt: WIRE_END,
       coverage: [{ start: '2026-10-19T00:00:00.000Z', end: WIRE_END, state: 'complete' }] });
     for (let i = 0; i < previous; i++) postings.push({ id: `${id}-old-${i}`, scopeId: `${id}-board`, firstObserved: '2026-10-20T00:00:00.000Z' });
-    for (let i = 0; i < current; i++) postings.push({ id: `${id}-new-${i}`, scopeId: `${id}-board`, firstObserved: '2026-10-30T00:00:00.000Z' });
+    for (let i = 0; i < current; i++) postings.push({ id: `${id}-new-${i}`, scopeId: `${id}-board`, firstObserved: new Date(Date.parse(WIRE_END) - ((i * 3) % 7 + 1) * 86_400_000).toISOString() });
   }
   return { schemaVersion: 1, sourceVersion: 'wire-history-v1', snapshotId: 'eval-snapshot', asOf: WIRE_END, generatedAt: new Date(WIRE_AT).toISOString(), companies, scopes, postings };
 }
 
-// One editorial per run on a fresh workspace. An edition passes when it is
-// valid (every angle true to its fact) and names the company with the largest change.
+// One editorial per run. An edition passes when publication would accept it and
+// it names the company with the largest change. The phrases are in the report for
+// a reader to judge; consistency compares the companies and metrics only.
 export async function evaluateWire({ client, db, runs = 3, signal } = {}) {
-  const meter = meteredClient(client), compiled = compileWireSnapshot(wireSnapshot(), { periodEnd: WIRE_END, now: WIRE_AT });
-  const largest = Math.max(...compiled.facts.map((fact) => Math.abs(fact.change)));
+  const meter = meteredClient(client), { period, facts } = compileWireSnapshot(wireSnapshot(), { periodEnd: WIRE_END, now: WIRE_AT });
+  const largest = Math.max(...facts.map((fact) => Math.abs(fact.change)));
+  const editorial = createHiringWireEditorial({ client: meter.client });
   const observations = [];
   let interruption = null;
   for (let run = 1; run <= runs; run++) {
     if (signal?.aborted) { interruption = 'cancelled'; break; }
-    const wireDb = new DatabaseSync(':memory:');
-    const service = createHiringWireService({ db: wireDb, now: () => WIRE_AT }), editorial = createHiringWireEditorial({ client: meter.client });
     const started = performance.now();
     let row;
     try {
-      const { data, execution } = await editorial.generateHiringWire({ snapshot: { id: compiled.snapshot.snapshotId, sha256: compiled.snapshotSha256, asOf: WIRE_END, factsVersion: compiled.factsVersion },
-        facts: compiled.facts, previousEditions: [], workspace: service.workspace }, { signal });
-      const items = validateWireSelection(data, compiled.facts, compiled.snapshot.snapshotId)
-        .map((item) => ({ company: compiled.facts.find((fact) => fact.id === item.factId).company.id, angle: item.angle }));
-      const namesLargest = items.some((item) => Math.abs(compiled.facts.find((fact) => fact.company.id === item.company).change) === largest);
-      row = { passed: namesLargest, failures: namesLargest ? [] : ['largest_change_missing'], toolCalls: execution.toolCalls, observed: { items } };
+      const { data } = await editorial.generateHiringWire({ period, facts: wireCandidates(facts), previousEditions: [] }, { signal });
+      const chosen = data.items.map((item) => ({ ...item, fact: facts.find((fact) => fact.id === item.factId) }));
+      const namesLargest = chosen.some(({ fact }) => Math.abs(fact.change) === largest);
+      row = { passed: namesLargest, failures: namesLargest ? [] : ['largest_change_missing'],
+        observed: { items: chosen.map(({ fact, metric, headlines }) => ({ company: fact.company.id, metric, headlines })) } };
     } catch (error) {
       const code = typeof error?.code === 'string' ? error.code : 'provider_unavailable';
-      row = { passed: false, failures: [`editorial_${code}`], toolCalls: null, observed: { errorCode: code } };
+      row = { passed: false, failures: [`editorial_${code}`], observed: { errorCode: code } };
       if (STOPS.has(code) || ledgerSpend(db).halt) interruption = code;
-    } finally { wireDb.close(); }
+    }
     observations.push({ caseId: 'wire-week', run, latencyMs: Math.ceil(performance.now() - started), ...row });
     if (interruption) break;
   }
   const passed = observations.filter((row) => row.passed).length;
+  const choice = ({ observed }) => JSON.stringify(observed.items?.map(({ company, metric }) => [company, metric]) ?? observed);
   return { schemaVersion: 1, evaluation: WIRE_PROFILE, model: client.modelFor(WIRE_PROFILE), promptVersion: WIRE_PROMPT_VERSION,
     status: interruption ? 'interrupted' : passed === runs ? 'pass' : 'fail', interruption, passed, runs,
-    consistent: observations.length > 1 && new Set(observations.map((row) => JSON.stringify(row.observed))).size === 1,
+    consistent: observations.length > 1 && new Set(observations.map(choice)).size === 1,
     ...measurements(observations, meter, db), cases: observations };
 }

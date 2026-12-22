@@ -1,6 +1,7 @@
 import { safePublicCompanyURL, safePublicCompanyDomain } from './publicCompanyUrls.ts';
-import { INTERFACE_LOCALES, parseInterfaceLocale, type InterfaceLocale } from "../i18n/locales.ts";
+import { parseInterfaceLocale } from "../i18n/locales.ts";
 import { isKnownCountryCode } from '../../../server/geonames-country-codes.mjs';
+import { isWireHeadlines } from '../../../server/hiring-wire-phrase.mjs';
 // Validate public response shapes at the network boundary; ignore unrequested private fields.
 import type {
   BillingOperation,
@@ -112,19 +113,6 @@ function date(value: unknown): string {
     : fail("timestamp");
 }
 
-// An editorial phrase is written per language and carries no figures: every number shown is computed.
-function wireHeadlines(value: unknown): Record<InterfaceLocale, string> {
-  const headlines = record(value, "news headlines");
-  const keys = Object.keys(headlines);
-  if (keys.length !== INTERFACE_LOCALES.length || !INTERFACE_LOCALES.every(locale => Object.hasOwn(headlines, locale)))
-    fail("news headlines");
-  const phrase = (locale: InterfaceLocale) => {
-    const result = text(headlines[locale], "news headline");
-    return result.trim() === result && result.length >= 1 && result.length <= 80
-      && !/[\p{Cc}\p{Cf}\p{N}<>]/u.test(result) ? result : fail("news headline");
-  };
-  return { en: phrase("en"), de: phrase("de"), fr: phrase("fr"), it: phrase("it"), es: phrase("es") };
-}
 // A public edition carries comparable weekly facts, never inferred history or free-form links.
 export function decodeHiringWire(value: unknown): HiringWire {
   const envelope = record(value, "company news");
@@ -164,7 +152,7 @@ export function decodeHiringWire(value: unknown): HiringWire {
   if (Date.parse(end) - Date.parse(start) !== week || Date.parse(start) - Date.parse(previousStart) !== week
     || new Date(end).getUTCDay() !== 1 || Date.parse(end) % 86_400_000 !== 0
     || snapshotAt !== end || Date.parse(publishedAt) < Date.parse(end)
-    || Date.parse(expiresAt) - Date.parse(end) !== week || Date.parse(publishedAt) >= Date.parse(expiresAt)
+    || Date.parse(expiresAt) - Date.parse(end) !== 2 * week || Date.parse(publishedAt) >= Date.parse(expiresAt)
     || edition.id !== end.slice(0, 10) || edition.title !== "Hiring Wire") fail("news comparison period");
   if (!Array.isArray(edition.items) || edition.items.length < 1 || edition.items.length > 6) fail("company news items");
   const seen = new Set<string>();
@@ -187,7 +175,7 @@ export function decodeHiringWire(value: unknown): HiringWire {
     }
     return {
       company: { id, name: bounded(company.name, "news company name", 200), url: homepage(company.url) },
-      ...(item.headlines === undefined ? {} : { headlines: wireHeadlines(item.headlines) }),
+      ...(item.headlines === undefined ? {} : { headlines: isWireHeadlines(item.headlines) ? { ...item.headlines } : fail("news headlines") }),
       activity: { current, previous, change, percentageChange, ...(daily ? { daily } : {}) },
       scope: "Comparable career pages",
     } satisfies HiringWireItem;

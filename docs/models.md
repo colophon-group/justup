@@ -8,7 +8,7 @@ read_when: Composing the runner, changing a model, prompt, price or spend limit,
 | Task | Runs on | Module |
 | --- | --- | --- |
 | Search interpretation | Claude Messages API | `server/anthropic.mjs`, called from `server/intent.mjs` |
-| Hiring Wire editorial | Claude Messages API, with in-process tools | `server/anthropic.mjs`, called from `server/hiring-wire-editorial.mjs` |
+| Hiring Wire editorial | Claude Messages API | `server/anthropic.mjs`, called from `server/hiring-wire-editorial.mjs` |
 | Company resolution | Pinned Codex CLI behind a dedicated-UID broker | `server/model-broker.mjs` |
 
 `server/anthropic.mjs` is the only module that names the Claude provider: endpoint, models, prices, key variable and spend
@@ -28,16 +28,16 @@ The service contracts are `server/intent.test.mjs`, `server/hiring-wire*.test.mj
 ## The Claude adapter
 
 `createModelClient({ledger,apiKey,models})` returns `{available(workload),call(request),modelFor(workload)}`. A call
-names its workload, a system prompt, the input, the output JSON schema and, for Wire, the tools it may run. It
-returns `{data,usage,costNanodollars,model,durationMs,turns}`, where `model` is the one the reply names. A reply naming
+names its workload, a system prompt, the input and the output JSON schema. It is one request and
+returns `{data,usage,costNanodollars,model,durationMs}`, where `model` is the one the reply names. A reply naming
 another model than the request is settled at its reported usage and fails as `invalid_output`. A failed call that
 was billed carries `{model,usage,costNanodollars}` on the error as `spent`, so execution records keep the cost.
 Callers cannot choose a model, endpoint or price.
 
-| Workload | Model | Output tokens | Deadline | Requests | Prompt cache |
-| --- | --- | --- | --- | --- | --- |
-| `search_intent` | `claude-haiku-5-5` | 2,000 | 30 s | 1 | No |
-| `hiring_wire` | `claude-haiku-5-5` | 4,000 | 90 s | 13 (twelve tool calls) | System prompt and newest message |
+| Workload | Model | Output tokens | Deadline |
+| --- | --- | --- | --- |
+| `search_intent` | `claude-haiku-5-5` | 2,000 | 30 s |
+| `hiring_wire` | `claude-haiku-5-5` | 4,000 | 90 s |
 
 `JUSTUP_ANTHROPIC_SEARCH_MODEL` and `JUSTUP_ANTHROPIC_WIRE_MODEL` may name another priced model. Prices are pinned
 with each model, in nanodollars per token:
@@ -49,8 +49,8 @@ with each model, in nanodollars per token:
 
 The listed input price holds up to 100,000 input tokens, so a request whose bound exceeds that is refused before it
 is sent. Output uses the provider's structured JSON output; the adapter strips the schema keywords the decoder does
-not accept and validates the full schema on the reply. A refusal, a `max_tokens` stop, any other stop reason, an
-unknown tool or a schema failure is `invalid_output`. Validation issues carry paths and rule codes only, never
+not accept and validates the full schema on the reply. A refusal, a `max_tokens` stop, any other stop reason or a schema
+failure is `invalid_output`. Validation issues carry paths and rule codes only, never
 output text; the intent service uses them for its one repair.
 
 Each request first reserves its upper bound in the spend ledger: (request bytes + 1,024) at the higher of the input
@@ -122,8 +122,8 @@ a bounded company-request prefill, which requires the user's form action and nev
 
 ## Hiring Wire
 
-The editorial offers the model five in-process tools over fixed aggregate facts and a declarative selection recipe;
-see [Hiring Wire](hiring-wire.md). The adapter rejects a reply from a model other than the one it requested; the edition's receipt must name the
+One call a week chooses among computed candidates and writes a phrase for each in every interface language; it never
+supplies a figure ([Hiring Wire](hiring-wire.md#the-editorial-call)). The adapter rejects a reply from a model other than the one it requested; the edition's receipt must name the
 configured Wire model and is stored with the edition. A provider failure or spend refusal leaves the edition unpublished as `dependency_unavailable`.
 
 ## Resolve a company

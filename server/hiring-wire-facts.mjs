@@ -2,11 +2,12 @@
 // can establish comparable coverage; a current listing snapshot cannot do so.
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
+import { WIRE_LOCALES, isWireHeadlines } from './hiring-wire-phrase.mjs';
 
-export const WIRE_FACT_VERSION = 'hiring-wire-facts-v1';
+export const WIRE_FACT_VERSION = 'hiring-wire-facts-v2';
 export const DAY = 86_400_000;
 export const WEEK = 7 * DAY;
-export const WIRE_PUBLIC_BOUNDS=Object.freeze({companyName:200,companyUrl:2048,headline:320,items:6,editionBytes:16_384});
+export const WIRE_PUBLIC_BOUNDS=Object.freeze({companyName:200,companyUrl:2048,items:6,editionBytes:16_384});
 export const METHOD = 'Distinct newly observed listings on the same continuously tracked career pages; listing activity does not measure hires or headcount.';
 export const wireError = code => Object.assign(new Error('Hiring Wire could not be prepared.'), {code});
 export const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
@@ -108,44 +109,81 @@ export function compileWireSnapshot(input, {periodEnd, now = Date.now()} = {}) {
     if (scope.eligible) observations.set(posting.id,{companyId:scope.companyId,first});
   }
   const counts = new Map();
-  for (const scope of scopes.values()) if (scope.eligible && !counts.has(scope.companyId)) counts.set(scope.companyId,{current:0,previous:0,scopeCount:0});
-  for (const scope of scopes.values()) if (scope.eligible) counts.get(scope.companyId).scopeCount++;
-  for (const posting of observations.values()) counts.get(posting.companyId)[posting.first >= end-WEEK ? 'current' : 'previous']++;
-  const facts = [...counts].sort(([a],[b])=>a.localeCompare(b)).map(([id,count])=>({
-    id:digest({periodEnd,companyId:id,version:WIRE_FACT_VERSION}).slice(0,32), company:companies.get(id), ...count,
-    change:count.current-count.previous, percentageChange:count.previous===0?null:Math.round((count.current-count.previous)/count.previous*1000)/10
-  }));
-  return {period,snapshot:value,snapshotSha256:digest(value),factsVersion:WIRE_FACT_VERSION,facts,suppressed};
+  for (const scope of scopes.values()) if (scope.eligible) {
+    const count = counts.get(scope.companyId) ?? {daily:Array(7).fill(0),previous:0,scopeCount:0};
+    count.scopeCount++; counts.set(scope.companyId,count);
+  }
+  const week = end-WEEK;
+  for (const posting of observations.values()) {
+    const count = counts.get(posting.companyId);
+    if (posting.first >= week) count.daily[Math.floor((posting.first-week)/DAY)]++; else count.previous++;
+  }
+  return {period,snapshot:value,snapshotSha256:digest(value),factsVersion:WIRE_FACT_VERSION,
+    facts:wireFacts([...counts].map(([id,count])=>({company:companies.get(id),...count})),periodEnd),suppressed};
 }
 
-export function validateWireSelection(data, facts, snapshotId) {
-  bounded(data,8192); exact(data,['snapshotId','items']);
-  if (data.snapshotId !== snapshotId || !Array.isArray(data.items) || data.items.length < 1 || data.items.length > 6) throw wireError('invalid_output');
+// What can make a company interesting in a week. The descriptions are the
+// editorial model's definition of each metric.
+export const WIRE_METRICS = Object.freeze({
+  increase: 'More newly observed listings than the week before.',
+  decrease: 'Fewer newly observed listings than the week before.',
+  steady: 'As many newly observed listings as the week before.',
+  new_activity: 'Newly observed listings after a week with none.',
+  most_listings: 'The most newly observed listings of all companies this week.',
+  one_day: 'Most of the week\'s newly observed listings appeared on a single day.',
+  every_day: 'Newly observed listings appeared on every day of the week.'
+});
+function metricsOf({daily,current,previous,change}, most) {
+  const metrics = [previous === 0 ? 'new_activity' : change > 0 ? 'increase' : change < 0 ? 'decrease' : 'steady'];
+  if (current > 0 && current === most) metrics.push('most_listings');
+  if (current >= 4 && Math.max(...daily)*2 > current) metrics.push('one_day');
+  if (daily.every(count => count > 0)) metrics.push('every_day');
+  return metrics;
+}
+// companies: [{company, daily, previous, scopeCount}], where daily counts the
+// week's observations per UTC day. The week's total is their sum, so the two agree.
+function wireFacts(companies, periodEnd) {
+  const facts = companies.map(({company,daily,previous,scopeCount})=>{
+    const current = daily.reduce((sum,count)=>sum+count,0), change = current-previous;
+    return {id:digest({periodEnd,companyId:company.id,version:WIRE_FACT_VERSION}).slice(0,32),company,current,previous,scopeCount,daily,change,
+      percentageChange:previous===0?null:Math.round(change/previous*1000)/10};
+  }).sort((a,b)=>a.company.id.localeCompare(b.company.id));
+  const most = Math.max(0,...facts.map(fact=>fact.current));
+  return facts.map(fact=>({...fact,metrics:fact.current+fact.previous===0?[]:metricsOf(fact,most)}));
+}
+
+// The candidates the editorial chooses from: the largest changes, then the
+// busiest companies the changes alone would miss.
+export function wireCandidates(facts) {
+  const active = facts.filter(fact=>fact.metrics.length), id = (a,b)=>a.company.id.localeCompare(b.company.id);
+  const changed = [...active].sort((a,b)=>Math.abs(b.change)-Math.abs(a.change)||b.current-a.current||id(a,b)).slice(0,48);
+  const busiest = [...active].sort((a,b)=>b.current-a.current||id(a,b)).slice(0,16);
+  return [...new Set([...changed,...busiest])];
+}
+
+// The phrase stands beside the company name, so it must not repeat it.
+const names = (phrase, company) => new RegExp(`(?<![\\p{L}\\p{N}])${company.replace(/[\\^$.*+?()[\]{}|\/-]/gu,'\\$&')}(?![\\p{L}\\p{N}])`,'u').test(phrase);
+// Accepts a selection of known candidates, each with a metric true for it and
+// a phrase per language. Throws on anything else; the model supplies no figure.
+export function validateWireSelection(data, facts) {
+  bounded(data,16_384); exact(data,['items']);
+  if (!Array.isArray(data.items) || data.items.length < 1 || data.items.length > WIRE_PUBLIC_BOUNDS.items) throw wireError('invalid_output');
   const seen=new Set();
-  return data.items.map(item=>{
-    exact(item,['factId','angle']);
+  return {items:data.items.map(item=>{
+    exact(item,['factId','metric','headlines']);
     const fact=facts.find(f=>f.id===item.factId);
-    if (!fact || seen.has(fact.company.id) || fact.current+fact.previous===0) throw wireError('invalid_output');
-    seen.add(fact.company.id);
-    const angle=fact.previous===0?'new_activity':fact.change>0?'increase':fact.change<0?'decrease':'steady';
-    if(item.angle!==angle && item.angle!=='counts') throw wireError('invalid_output');
-    return {...item};
-  });
+    if (!fact || seen.has(fact.id) || !fact.metrics.includes(item.metric) || !isWireHeadlines(item.headlines)
+      || WIRE_LOCALES.some(locale=>names(item.headlines[locale],fact.company.name))) throw wireError('invalid_output');
+    seen.add(fact.id);
+    // Typographic apostrophes, as in the rest of the interface.
+    return {factId:item.factId,metric:item.metric,headlines:Object.fromEntries(WIRE_LOCALES.map(locale=>[locale,item.headlines[locale].replaceAll('\'','’')]))};
+  })};
 }
 
-export function renderWireItems(selection, facts) {
-  return selection.map(item=>{
-    const fact=facts.find(f=>f.id===item.factId), {current,previous,change,percentageChange}=fact;
-    // Free-form claims, links and numbers are never accepted from a model.
-    const headlines={
-      counts:`${fact.company.name}: ${current} newly observed listings, compared with ${previous} the previous week`,
-      increase:`${fact.company.name}: newly observed listings rose from ${previous} to ${current}`,
-      decrease:`${fact.company.name}: newly observed listings fell from ${previous} to ${current}`,
-      steady:`${fact.company.name}: newly observed listings held at ${current}`,
-      new_activity:`${fact.company.name}: ${current} newly observed listings, after zero the previous week`
-    };
-    const headline=headlines[item.angle];
-    if(typeof headline!=='string' || headline.length>WIRE_PUBLIC_BOUNDS.headline)throw wireError('invalid_output');
-    return {company:{...fact.company},headline,activity:{current,previous,change,percentageChange},scope:'Comparable career pages'};
+// The public items: phrases from the selection, every figure from the facts.
+export function renderWireItems({items}, facts) {
+  return items.map(({factId,headlines})=>{
+    const {company,current,previous,change,percentageChange,daily}=facts.find(f=>f.id===factId);
+    return {company:{...company},headlines:{...headlines},activity:{current,previous,change,percentageChange,daily:[...daily]},scope:'Comparable career pages'};
   });
 }

@@ -2,7 +2,7 @@
 const period = {
   id: '2026-10-26', title: 'Hiring Wire',
   period: { start: '2026-10-19T00:00:00.000Z', end: '2026-10-26T00:00:00.000Z', previousStart: '2026-10-12T00:00:00.000Z' },
-  snapshotAt: '2026-10-26T00:00:00.000Z', publishedAt: '2026-10-26T08:00:00.000Z', expiresAt: '2026-11-02T00:00:00.000Z',
+  snapshotAt: '2026-10-26T00:00:00.000Z', publishedAt: '2026-10-26T08:00:00.000Z', expiresAt: '2026-11-09T00:00:00.000Z',
   methodology: 'Distinct newly observed listings on comparable career pages, not hires.',
 };
 

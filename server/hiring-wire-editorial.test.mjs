@@ -1,59 +1,61 @@
-// Hiring Wire protocol owner: least-privilege tool/session boundary, driven
-// through the real model client over the fake Messages API. Server CI lane.
+// Hiring Wire editorial owner: the single model call, its input and the checks on
+// its answer, through the real model client over the fake Messages API. Server CI lane.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { createHiringWireService } from './hiring-wire.mjs';
 import { compileWireSnapshot } from './hiring-wire-facts.mjs';
-import { createHiringWireEditorial,createHiringWireToolSession,DEFAULT_SCRIPT,previewSelection } from './hiring-wire-editorial.mjs';
-import { createFakeModelClient,FAKE_MODEL,providerError,toolUse } from './model-fake.mjs';
+import { createHiringWireEditorial } from './hiring-wire-editorial.mjs';
+import { createFakeModelClient,FAKE_MODEL,fakeWireItem,fakeWireSelection,providerError } from './model-fake.mjs';
 import { readModelLimits } from './anthropic.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { AT,END,wireFixture } from './hiring-wire-fixtures.mjs';
 
 function context(t) {
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const service=createHiringWireService({db,now:()=>AT}),compiled=compileWireSnapshot(wireFixture(),{periodEnd:END,now:AT});
-  return {db,input:{snapshot:{id:compiled.snapshot.snapshotId,sha256:compiled.snapshotSha256,asOf:END,factsVersion:compiled.factsVersion},facts:compiled.facts,previousEditions:[],workspace:service.workspace}};
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const {period,facts}=compileWireSnapshot(wireFixture(),{periodEnd:END,now:AT});
+  return {db,input:{period,facts,previousEditions:[{id:'2026-10-26',items:[{company:{id:'private-id',name:'Earlier Works',url:'https://example.org/'},headlines:{en:'A quieter week'}}]}]}};
 }
 function editorialFor(db,answer,{onRequest}={}) {
   const ledger=createSpendLedger({db,limits:{anthropic:readModelLimits({})}});
   return {ledger,editorial:createHiringWireEditorial({client:createFakeModelClient({ledger,answers:{hiring_wire:answer},onRequest})})};
 }
-test('the model can inspect aggregates and prior editions, maintain a durable recipe and execute it',async t=>{
+test('one call reads aggregates only and returns a metric and five phrases per item',async t=>{
   const {db,input}=context(t),requests=[];
-  const {editorial}=editorialFor(db,(task,results)=>{
-    const turn=new Set(results.map(r=>r.name));
-    if(!turn.has('read_facts'))return toolUse([{name:'read_facts',input:{}},{name:'read_prior_editions',input:{}},{name:'read_selection_script',input:{}}]);
-    if(!turn.has('replace_selection_script'))return toolUse([{name:'replace_selection_script',input:{expectedRevision:results.find(r=>r.name==='read_selection_script').result.revision,script:{...DEFAULT_SCRIPT,minCurrent:2,maxItems:1,sort:'most_activity'}}}]);
-    if(!turn.has('preview_selection'))return toolUse([{name:'preview_selection',input:{}}]);
-    return {snapshotId:task.snapshot.id,items:results.find(r=>r.name==='preview_selection').result};
-  },{onRequest:request=>requests.push(request)});
-  const result=await editorial.generateHiringWire(input);
-  assert.equal(result.execution.toolCalls,5);assert.equal(result.execution.model,FAKE_MODEL);assert.equal(input.workspace.read().script.minCurrent,2);
-  assert.deepEqual(result.data.items,previewSelection(input.workspace.read().script,input.facts,[]));
-  assert.equal(requests.length,4);
-  const sent=JSON.stringify(requests);assert.equal(sent.includes('restricted-'),false);assert.equal(sent.includes('internal-board'),false);
-  assert.deepEqual(requests[0].tools.map(tool=>tool.name),['read_facts','read_prior_editions','read_selection_script','replace_selection_script','preview_selection']);
+  const {editorial}=editorialFor(db,fakeWireSelection,{onRequest:request=>requests.push(request)});
+  const {data,execution}=await editorial.generateHiringWire(input);
+  assert.equal(requests.length,1);assert.equal(execution.model,FAKE_MODEL);
+  assert.deepEqual(data.items.map(item=>[item.factId,item.metric,Object.keys(item.headlines)]),[[input.facts[0].id,'increase',['en','de','fr','it','es']]]);
+  const sent=JSON.parse(requests[0].messages[0].content[0].text);
+  assert.deepEqual(sent.candidates,[{factId:input.facts[0].id,company:'Fixture Engineering',metrics:['increase','most_listings'],current:3,previous:2,change:1,percentageChange:50,daily:[1,0,1,0,0,0,1]}]);
+  assert.deepEqual(sent.previousEditions,[{week:'2026-10-26',items:[{company:'Earlier Works',phrase:'A quieter week'}]}]);
+  for(const restricted of ['restricted-','internal-board','private-id','fixture-company','https://'])assert.equal(JSON.stringify(sent).includes(restricted),false,restricted);
 });
-test('prior selections change the executed recipe outcome',async t=>{
-  const {input}=context(t),prior=[{items:[{company:input.facts[0].company}]}];
-  assert.deepEqual(previewSelection(DEFAULT_SCRIPT,input.facts,prior),[]);
-  assert.equal(previewSelection({...DEFAULT_SCRIPT,excludeRecent:false},input.facts,prior).length,1);
+test('figures, the company name, a false metric, unknown candidates and extra fields are rejected',async t=>{
+  const answers={
+    figure:item=>({...item,headlines:{...item.headlines,de:'Stellen legen um 35 zu'}}),
+    'other digits':item=>({...item,headlines:{...item.headlines,fr:'Annonces en hausse de ٣'}}),
+    name:item=>({...item,headlines:{...item.headlines,en:'Fixture Engineering picks up'}}),
+    'missing language':item=>({...item,headlines:{en:item.headlines.en}}),
+    'false metric':item=>({...item,metric:'decrease'}),
+    'unknown candidate':item=>({...item,factId:'0'.repeat(32)}),
+    'own figure':item=>({...item,activity:{current:900}}),
+  };
+  for(const [name,alter] of Object.entries(answers))await t.test(name,async t=>{
+    const {db,input}=context(t),{editorial}=editorialFor(db,({candidates})=>({items:[alter(fakeWireItem(candidates[0]))]}));
+    await assert.rejects(editorial.generateHiringWire(input),{code:'invalid_output'});
+  });
+  const {db,input}=context(t),{editorial}=editorialFor(db,({candidates})=>({items:[fakeWireItem(candidates[0]),fakeWireItem(candidates[0],'most_listings')]}));
+  await assert.rejects(editorial.generateHiringWire(input),{code:'invalid_output'},'one item per company');
 });
-test('unknown tools, extra arguments, excess calls and wrong final claims are rejected',async t=>{
-  for(const answer of [
-    ()=>toolUse([{name:'exec',input:{command:'cat /auth'}}]),
-    ()=>toolUse([{name:'read_facts',input:{path:'/private/database'}}]),
-    ()=>toolUse(Array.from({length:13},()=>({name:'read_selection_script',input:{}}))),
-    task=>({snapshotId:task.snapshot.id,items:[],headline:'invented'}),
-    ()=>({snapshotId:'another-snapshot',items:[{factId:'unknown',angle:'counts'}]})
-  ]) {const {db,input}=context(t),{editorial}=editorialFor(db,answer);await assert.rejects(editorial.generateHiringWire(input),{code:'invalid_output'});}
+test('phrases are published with typographic apostrophes',async t=>{
+  const {db,input}=context(t),{editorial}=editorialFor(db,({candidates})=>{const item=fakeWireItem(candidates[0]);return {items:[{...item,headlines:{...item.headlines,fr:"Plus d'annonces qu'avant"}}]};});
+  assert.equal((await editorial.generateHiringWire(input)).data.items[0].headlines.fr,'Plus d’annonces qu’avant');
 });
-test('an unavailable client and an aborted session cannot execute editorial work',async t=>{
+test('an unavailable client and an aborted task make no request',async t=>{
   const {db,input}=context(t);let called=0;
   const none=createHiringWireEditorial({client:null});
   assert.equal(none.available('hiring_wire'),false);await assert.rejects(none.generateHiringWire(input),{code:'dependency_unavailable'});
-  const {editorial,ledger}=editorialFor(db,()=>{called++;return toolUse([{name:'read_facts',input:{}}]);}),abort=new AbortController();abort.abort();
+  const {editorial,ledger}=editorialFor(db,()=>{called++;return {};}),abort=new AbortController();abort.abort();
   await assert.rejects(editorial.generateHiringWire(input,{signal:abort.signal}),{code:'task_timeout'});assert.equal(called,0);
   ledger.halt('anthropic','provider_auth');
   assert.equal(editorial.available('hiring_wire'),false);await assert.rejects(editorial.generateHiringWire(input),{code:'dependency_unavailable'});assert.equal(called,0);
@@ -62,20 +64,9 @@ test('provider failures become an unavailable dependency, not an editorial defec
   const {db,input}=context(t),{editorial}=editorialFor(db,()=>{throw providerError(529,'overloaded_error');});
   await assert.rejects(editorial.generateHiringWire(input),{code:'dependency_unavailable'});
 });
-test('expired tool sessions and more than twelve calls cannot continue',t=>{
-  const {input}=context(t);let at=0;
-  const session=createHiringWireToolSession(input,{executionId:'deadline',clock:()=>at});
-  at=90_000;assert.throws(()=>session.call({id:'late',name:'read_facts',arguments:{}}),{code:'task_timeout'});
-  const limited=createHiringWireToolSession(input,{executionId:'calls'});
-  for(let i=0;i<12;i++)limited.call({id:`call-${i}`,name:'read_selection_script',arguments:{}});
-  assert.throws(()=>limited.call({id:'call-13',name:'read_facts',arguments:{}}),{code:'invalid_output'});
-});
 test('the receipt names the configured Wire model or the edition is rejected',async t=>{
-  const {db,input}=context(t),{editorial}=editorialFor(db,task=>({snapshotId:task.snapshot.id,items:[]}));
-  assert.equal(editorial.model(),FAKE_MODEL);
-  const answer={snapshotId:input.snapshot.id,items:[{factId:input.facts[0].id,angle:'counts'}]};
-  const stray=createHiringWireEditorial({client:{available:()=>true,modelFor:()=>FAKE_MODEL,call:async()=>({data:answer,model:'another-model'})}});
-  await assert.rejects(stray.generateHiringWire(input),{code:'invalid_output'});
-  const same=createHiringWireEditorial({client:{available:()=>true,modelFor:()=>FAKE_MODEL,call:async()=>({data:answer,model:FAKE_MODEL})}});
-  assert.equal((await same.generateHiringWire(context(t).input)).execution.model,FAKE_MODEL);
+  const {input}=context(t),data={items:[fakeWireItem({factId:input.facts[0].id,metrics:input.facts[0].metrics})]};
+  const answering=model=>createHiringWireEditorial({client:{available:()=>true,modelFor:()=>FAKE_MODEL,call:async()=>({data,model})}});
+  await assert.rejects(answering('another-model').generateHiringWire(input),{code:'invalid_output'});
+  assert.equal((await answering(FAKE_MODEL).generateHiringWire(input)).execution.model,FAKE_MODEL);
 });

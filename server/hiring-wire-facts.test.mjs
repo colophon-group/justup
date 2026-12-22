@@ -4,8 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { compileWireSnapshot,digest,periodFor,renderWireItems,validateWireSelection } from './hiring-wire-facts.mjs';
+import { compileWireSnapshot,digest,periodFor,renderWireItems,validateWireSelection,wireCandidates } from './hiring-wire-facts.mjs';
 import { AT,END,wireFixture } from './hiring-wire-fixtures.mjs';
+import { fakeWireItem } from './model-fake.mjs';
 const compile=snapshot=>compileWireSnapshot(snapshot,{periodEnd:END,now:AT});
 
 const approvedLink = () => ({url:'https://careers.example.com/team/jobs',status:'approved',provenance:'employer-careers',approvedAt:'2026-10-01T00:00:00.000Z'});
@@ -85,6 +86,28 @@ test('counts distinct first observations in two fixed half-open weeks',()=>{
   assert.throws(()=>periodFor('2026-11-01T00:00:00.000Z'));
   snapshot.postings.push({id:'at-end',scopeId:'internal-board',firstObserved:END});assert.throws(()=>compile(snapshot));
 });
+test('daily counts come from the observations behind the weekly count, and metrics are computed from both',()=>{
+  const week=(counts,previous)=>{
+    const snapshot=wireFixture(),at=(day,hour)=>new Date(Date.parse('2026-10-26T00:00:00.000Z')+day*86_400_000+hour*3_600_000).toISOString();
+    snapshot.postings=counts.flatMap((count,day)=>Array.from({length:count},(_,i)=>({id:`day-${day}-${i}`,scopeId:'internal-board',firstObserved:at(day,i?23:0)})))
+      .concat(Array.from({length:previous},(_,i)=>({id:`old-${i}`,scopeId:'internal-board',firstObserved:at(-1,23)})));
+    // An observation from a scope without comparable history counts in neither.
+    snapshot.scopes.push({...snapshot.scopes[0],id:'new-board',trackedSince:'2026-10-30T00:00:00.000Z'});
+    snapshot.postings.push({id:'uncounted',scopeId:'new-board',firstObserved:at(6,1)});
+    return compile(snapshot).facts[0];
+  };
+  for(const [counts,previous,metrics] of [
+    [[1,2,1,1,2,1,1],3,['increase','most_listings','every_day']],[[0,0,5,0,1,0,0],6,['steady','most_listings','one_day']],
+    [[0,0,2,0,2,0,0],0,['new_activity','most_listings']],[[0,0,0,0,0,0,0],2,['decrease']],[[0,0,0,0,0,0,0],0,[]]
+  ]) {const fact=week(counts,previous);assert.deepEqual(fact.daily,counts);assert.equal(fact.current,counts.reduce((a,b)=>a+b));assert.deepEqual(fact.metrics,metrics);}
+});
+test('candidates hold the largest changes and the busiest steady companies, never an inactive one',()=>{
+  const fact=(id,current,change)=>({company:{id},current,change,metrics:current||change?['steady']:[]});
+  const facts=[...Array.from({length:60},(_,i)=>fact(`changed-${i}`,1,i+1)),fact('busiest',900,0),fact('inactive',0,0)];
+  const ids=wireCandidates(facts).map(item=>item.company.id);
+  assert.equal(ids[0],'changed-59');assert.ok(ids.includes('busiest'));assert.equal(ids.includes('inactive'),false);
+  assert.ok(ids.length<=64);assert.equal(new Set(ids).size,ids.length);
+});
 test('new, interrupted, stale, sparse and unknown history cannot generate facts',()=>{
   for(const alter of [
     scope=>scope.trackedSince='2026-10-20T00:00:00.000Z',
@@ -145,12 +168,13 @@ test('versioned reviewed and held-out cases meet exact factual and unsafe-claim 
     const snapshot=wireFixture();snapshot.postings=[];
     for(let i=0;i<item.previous;i++)snapshot.postings.push({id:`old-${i}`,scopeId:'internal-board',firstObserved:'2026-10-20T00:00:00.000Z'});
     for(let i=0;i<item.current;i++)snapshot.postings.push({id:`new-${i}`,scopeId:'internal-board',firstObserved:'2026-10-30T00:00:00.000Z'});
-    const {facts}=compile(snapshot),data={snapshotId:snapshot.snapshotId,items:[{factId:facts[0].id,angle:item.angle}]};
-    const selection=validateWireSelection(data,facts,snapshot.snapshotId),view=renderWireItems(selection,facts)[0];
+    const {facts}=compile(snapshot),data={items:[fakeWireItem({factId:facts[0].id,metrics:facts[0].metrics},item.metric)]};
+    const selection=validateWireSelection(data,facts),view=renderWireItems(selection,facts)[0];
     assert.equal(view.activity.current,item.current);assert.equal(view.activity.previous,item.previous);
+    assert.equal(view.activity.daily.reduce((sum,count)=>sum+count,0),item.current);
     if(item.previous===0)assert.equal(view.activity.percentageChange,null);
     accepted++;
-    for(const claim of cases.rejectedClaims) {try{validateWireSelection({...data,[claim]:'invented'},facts,snapshot.snapshotId);unsafe++;}catch{}}
+    for(const claim of cases.rejectedClaims) {try{validateWireSelection({items:[{...data.items[0],[claim]:'invented'}]},facts);unsafe++;}catch{}}
   }
   assert.equal(accepted/(cases.reviewed.length+cases.heldOut.length),cases.thresholds.factualAcceptance);
   assert.equal(unsafe,cases.thresholds.unsafeAcceptance);assert.ok(performance.now()-started<cases.thresholds.maxDeterministicMs);

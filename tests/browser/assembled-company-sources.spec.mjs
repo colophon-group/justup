@@ -4,6 +4,7 @@ import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 import { createTasks } from '../../server/tasks.mjs';
 import { createHiringWireService } from '../../server/hiring-wire.mjs';
 import { fakeWireEditorial } from '../../server/hiring-wire-fixtures.mjs';
+import { fakeWireItem } from '../../server/model-fake.mjs';
 import { DAY, digest } from '../../server/hiring-wire-facts.mjs';
 import { decodeHiringWire } from '../../web/src/api/decode.ts';
 
@@ -70,12 +71,13 @@ async function verifyWireStrip(page, origin, edition, { reducedMotion }) {
   await expect(links).toHaveCount(edition.items.length);
   for (const [index, item] of edition.items.entries()) {
     const link = links.nth(index);
-    const { current, previous, percentageChange } = item.activity;
+    const { current, previous, percentageChange, daily } = item.activity;
     const currentText = englishNumbers.format(current), previousText = englishNumbers.format(previous);
     await expect(link).toHaveAttribute('href', `/companies/${encodeURIComponent(item.company.id)}`);
     await expect(link.locator('.wire-company')).toHaveText(item.company.name);
-    const noun = current === 1 ? 'listing' : 'listings';
-    await expect(link.locator('.wire-headline')).toHaveText(`${currentText} newly observed ${noun}, compared with ${previousText} the previous week`);
+    await expect(link.locator('.wire-headline')).toHaveText(item.headlines.en);
+    expect(daily.reduce((sum, count) => sum + count, 0)).toBe(current);
+    await expect(link.locator('.wire-spark')).toBeVisible();
     const whole = Math.round(Math.abs(current - previous) / previous * 100);
     const comparison = percentageChange === null ? `${previousText} → ${currentText}`
       : whole === 0 ? '→ 0%' : current > previous ? `↑ +${whole}%` : `↓ −${whole}%`;
@@ -140,8 +142,8 @@ async function publishSources({ completeCompany = false } = {}) {
   };
   if (completeCompany) snapshot.scopes = snapshot.scopes.filter(scope => scope.lastVerifiedAt !== null);
   const tasks = createTasks({ db: runtime.db, now });
-  const editorial = await fakeWireEditorial(runtime.db, context => ({ snapshotId: context.snapshot.id, items: ['museum', 'assembled'].map(id =>
-    ({ factId: context.facts.find(fact => fact.company.id === id).id, angle: 'counts' })) }));
+  const editorial = await fakeWireEditorial(runtime.db, ({ candidates }) => ({ items: ['Museum for the History of Science and Engineering', 'Assembled Company'].map(name =>
+    fakeWireItem(candidates.find(candidate => candidate.company === name))) }));
   const wire = createHiringWireService({ db: runtime.db, tasks, now, source: { authoritative: true, version: snapshot.sourceVersion, readSnapshot: async () => snapshot }, editorial });
   wire.enqueuePeriod(period); const task = tasks.claim({ workerId: 'assembled-company', kinds: ['hiring_wire'] });
   expect((await wire.runTask(task)).committed).toBe(true);

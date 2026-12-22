@@ -80,9 +80,9 @@ export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,s
         if(!record.changes)return {state:scheduled(end)?.outcome??'task_unavailable',periodEnd:end};
         schedule={...schedule,outcome,next_attempt:retryAt};
       }
-      // Factual/quality/timeout/preemption failures require a decision. Only
-      // unavailable dependencies get the fixed bounded automatic backoff.
-      if(outcome!=='dependency_unavailable')return {state:outcome,periodEnd:end};
+      // A failed attempt is repeated on the frozen facts, within the bounded
+      // backoff. A cancelled one stays cancelled.
+      if(outcome==='cancelled')return {state:outcome,periodEnd:end};
     } else if(schedule.task_id) {
       // A removed terminal task is not permission to recreate an old edition.
       return {state:'task_unavailable',periodEnd:end};

@@ -46,7 +46,7 @@ function fixture(t, jobs = [job('visible')]) {
 }
 async function publish(f, value = snapshot()) {
   const now = () => Date.parse(END) + 2 * 3_600_000, tasks = createTasks({ db: f.db, now });
-  const editorial = await fakeWireEditorial(f.db, (context) => ({ snapshotId: context.snapshot.id, items: [{ factId: context.facts[0].id, angle: 'counts' }] }));
+  const editorial = await fakeWireEditorial(f.db);
   const wire = createHiringWireService({ db: f.db, tasks, now, source: { authoritative: true, version: value.sourceVersion, readSnapshot: async () => value }, editorial });
   wire.enqueuePeriod(END);
   const task = tasks.claim({ workerId: 'report-test', kinds: ['hiring_wire'] });

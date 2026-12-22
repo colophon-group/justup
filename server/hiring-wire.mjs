@@ -1,10 +1,12 @@
 // Published Hiring Wire reads and system-owned weekly tasks. Read before wiring
 // source history, the editorial model, publication or retention into the runner.
 import { randomUUID } from 'node:crypto';
-import { DAY, METHOD, bounded, canonical, compileWireSnapshot, digest, exact, iso, periodFor, renderWireItems, token, validateWireSelection, wireError } from './hiring-wire-facts.mjs';
-import { DEFAULT_SCRIPT, validateEditorialExecution, validateSelectionScript } from './hiring-wire-editorial.mjs';
+import { DAY, METHOD, WEEK, bounded, canonical, compileWireSnapshot, digest, exact, iso, periodFor, renderWireItems, token, validateWireSelection, wireCandidates, wireError } from './hiring-wire-facts.mjs';
+import { validateEditorialExecution } from './hiring-wire-editorial.mjs';
 
 export const WIRE_OWNER='__hiring_wire__';
+// An edition stays up for its week and one more, so a failed week keeps the last one.
+const EDITION_LIFETIME=2*WEEK;
 const tx=(db,fn)=>{
   db.exec('SAVEPOINT hiring_wire_write');
   try {const result=fn();db.exec('RELEASE hiring_wire_write');return result;}
@@ -18,14 +20,11 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
   db.exec(`CREATE TABLE IF NOT EXISTS hiring_wire_editions (
     period_id TEXT PRIMARY KEY, period_end TEXT NOT NULL UNIQUE, status TEXT NOT NULL CHECK(status IN ('pending','published')),
     created_at INTEGER NOT NULL, published_at INTEGER, snapshot_json TEXT, snapshot_sha256 TEXT, facts_json TEXT,
-    prior_json TEXT, selection_json TEXT, execution_json TEXT, workspace_json TEXT, public_json TEXT, publication_outcome TEXT NOT NULL
+    prior_json TEXT, selection_json TEXT, execution_json TEXT, public_json TEXT, publication_outcome TEXT NOT NULL
   ) STRICT;
   CREATE TABLE IF NOT EXISTS hiring_wire_executions (
     id TEXT PRIMARY KEY,period_id TEXT NOT NULL,task_id TEXT NOT NULL,started_at INTEGER NOT NULL,finished_at INTEGER,
     outcome TEXT NOT NULL CHECK(outcome IN ('running','published','failed')),error_code TEXT
-  ) STRICT;
-  CREATE TABLE IF NOT EXISTS hiring_wire_tool_versions (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT,revision TEXT NOT NULL UNIQUE,sha256 TEXT NOT NULL,script_json TEXT NOT NULL,created_at INTEGER NOT NULL
   ) STRICT;
   CREATE TRIGGER IF NOT EXISTS hiring_wire_published_immutable BEFORE UPDATE ON hiring_wire_editions WHEN OLD.status='published'
     BEGIN SELECT RAISE(ABORT,'Published Hiring Wire editions are immutable'); END;
@@ -35,28 +34,7 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
     WHEN OLD.snapshot_json IS NOT NULL AND (NEW.snapshot_json IS NOT OLD.snapshot_json OR NEW.snapshot_sha256 IS NOT OLD.snapshot_sha256 OR NEW.facts_json IS NOT OLD.facts_json OR NEW.prior_json IS NOT OLD.prior_json OR NEW.period_end IS NOT OLD.period_end)
     BEGIN SELECT RAISE(ABORT,'Hiring Wire snapshots are immutable'); END;`);
   const row=id=>db.prepare('SELECT * FROM hiring_wire_editions WHERE period_id=?').get(id);
-  const latest=()=>db.prepare("SELECT public_json FROM hiring_wire_editions WHERE status='published' AND period_end>? AND period_end<=? ORDER BY period_end DESC LIMIT 1").get(new Date(now()-7*DAY).toISOString(),new Date(now()).toISOString());
-  function readWorkspace() {
-    let value=db.prepare('SELECT revision,sha256,script_json FROM hiring_wire_tool_versions ORDER BY sequence DESC LIMIT 1').get();
-    if(!value) {
-      const script=canonical(DEFAULT_SCRIPT),sha256=digest(DEFAULT_SCRIPT);
-      db.prepare('INSERT INTO hiring_wire_tool_versions(revision,sha256,script_json,created_at) VALUES (?,?,?,?)').run(`r-${sha256.slice(0,20)}`,sha256,script,now());
-      value=db.prepare('SELECT revision,sha256,script_json FROM hiring_wire_tool_versions ORDER BY sequence DESC LIMIT 1').get();
-    }
-    return {revision:value.revision,sha256:value.sha256,script:parse(value.script_json)};
-  }
-  function replaceWorkspace(expectedRevision,script) {
-    token(expectedRevision);validateSelectionScript(script);
-    return tx(db,()=>{
-      const current=readWorkspace();if(current.revision!==expectedRevision)throw wireError('revision_conflict');
-      const sha256=digest(script);if(sha256===current.sha256)return current;
-      const revision=`r-${randomUUID()}`;
-      db.prepare('INSERT INTO hiring_wire_tool_versions(revision,sha256,script_json,created_at) VALUES (?,?,?,?)').run(revision,sha256,canonical(script),now());
-      db.exec('DELETE FROM hiring_wire_tool_versions WHERE sequence NOT IN (SELECT sequence FROM hiring_wire_tool_versions ORDER BY sequence DESC LIMIT 32)');
-      return readWorkspace();
-    });
-  }
-  const workspace={read:readWorkspace,replace:replaceWorkspace};
+  const latest=()=>db.prepare("SELECT public_json FROM hiring_wire_editions WHERE status='published' AND period_end>? AND period_end<=? ORDER BY period_end DESC LIMIT 1").get(new Date(now()-EDITION_LIFETIME).toISOString(),new Date(now()).toISOString());
   function enqueuePeriod(periodEnd) {
     if(!tasks?.enqueue)throw wireError('dependency_unavailable');
     const period=periodFor(periodEnd),end=iso(periodEnd);
@@ -109,23 +87,20 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
         });
         edition=row(period.id);
       }
-      const snapshot=parse(edition.snapshot_json),factSet=parse(edition.facts_json),previous=parse(edition.prior_json);
+      const factSet=parse(edition.facts_json),previous=parse(edition.prior_json);
       if(!factSet.facts.some(f=>f.current+f.previous>0))throw wireError('dependency_unavailable');
       if(editorial?.available?.('hiring_wire')!==true || typeof editorial.generateHiringWire!=='function')throw wireError('dependency_unavailable');
-      const shortlist=[...factSet.facts].sort((a,b)=>Math.abs(b.change)-Math.abs(a.change)||b.current-a.current||a.company.id.localeCompare(b.company.id)).slice(0,64);
-      const result=bounded(await editorial.generateHiringWire({snapshot:{id:snapshot.snapshotId,sha256:edition.snapshot_sha256,asOf:period.end,factsVersion:factSet.version},facts:shortlist,previousEditions:previous,workspace},{signal}),65_536);
+      const result=bounded(await editorial.generateHiringWire({period,facts:wireCandidates(factSet.facts),previousEditions:previous},{signal}),65_536);
       if(signal?.aborted)throw wireError('task_timeout');
-      exact(result,['data','execution']);const selection=validateWireSelection(result.data,factSet.facts,snapshot.snapshotId),execution=validateEditorialExecution(result.execution,editorial.model?.());
-      const usedWorkspace=readWorkspace();
-      if(execution.workspaceRevision!==usedWorkspace.revision || execution.workspaceSha256!==usedWorkspace.sha256)throw wireError('invalid_output');
+      exact(result,['data','execution']);const selection=validateWireSelection(result.data,factSet.facts),execution=validateEditorialExecution(result.execution,editorial.model?.());
       return tx(db,()=>{
         liveTask(task);
         if(signal?.aborted)throw wireError('task_timeout');
         if(now()-iso(period.end)>publicationLagMs || canonical(previousEditions(period.end))!==canonical(previous) || db.prepare("SELECT 1 FROM hiring_wire_editions WHERE status='published' AND period_end>=?").get(period.end))throw wireError('revision_conflict');
-        const publicEdition=bounded({id:period.id,title:'Hiring Wire',period:{start:period.start,end:period.end,previousStart:period.previousStart},snapshotAt:period.end,publishedAt:new Date(now()).toISOString(),expiresAt:new Date(iso(period.end)+7*DAY).toISOString(),methodology:METHOD,items:renderWireItems(selection,factSet.facts)},16_384);
+        const publicEdition=bounded({id:period.id,title:'Hiring Wire',period:{start:period.start,end:period.end,previousStart:period.previousStart},snapshotAt:period.end,publishedAt:new Date(now()).toISOString(),expiresAt:new Date(iso(period.end)+EDITION_LIFETIME).toISOString(),methodology:METHOD,items:renderWireItems(selection,factSet.facts)},16_384);
         const output={editionId:period.id};
         if(!tasks.complete(task.id,task.leaseToken,{status:'succeeded',output}))throw wireError('revision_conflict');
-        db.prepare("UPDATE hiring_wire_editions SET status='published',published_at=?,selection_json=?,execution_json=?,workspace_json=?,public_json=?,publication_outcome='published' WHERE period_id=?").run(now(),canonical(selection),canonical(execution),canonical(usedWorkspace),canonical(publicEdition),period.id);
+        db.prepare("UPDATE hiring_wire_editions SET status='published',published_at=?,selection_json=?,execution_json=?,public_json=?,publication_outcome='published' WHERE period_id=?").run(now(),canonical(selection),canonical(execution),canonical(publicEdition),period.id);
         db.prepare("UPDATE hiring_wire_executions SET outcome='published',finished_at=? WHERE id=?").run(now(),attempt);
         db.prepare("DELETE FROM hiring_wire_editions WHERE status='published' AND period_id NOT IN (SELECT period_id FROM hiring_wire_editions WHERE status='published' ORDER BY period_end DESC LIMIT ?)").run(retainedEditions);
         cleanup();
@@ -156,5 +131,5 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
     return {status:200,body:{state:value?'published':'unavailable',edition:value?parse(value.public_json):null}};
   }
   return {publicRoute,capabilities:()=>({hiringWire:!!latest()}),enqueuePeriod,runTask,cleanup,
-    taskResult:()=>undefined,deleteAccountData:()=>{},workspace};
+    taskResult:()=>undefined,deleteAccountData:()=>{}};
 }

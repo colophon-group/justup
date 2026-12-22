@@ -7,6 +7,7 @@ import type { CSSProperties, FocusEvent } from "react";
 import type { ApiClient } from "../../api/client.ts";
 import type { HiringWireEdition, HiringWireItem } from "../../api/types.ts";
 
+const WEEK = 7 * 86_400_000;
 interface Props {
   client: ApiClient;
   connected: boolean;
@@ -153,15 +154,15 @@ export function HiringWire({ client, connected, generation, reducedMotion, dialo
         setPublished({ generation, edition: current });
         schedule();
       } catch {
-        // An unavailable edition never blocks search or schedules a polling loop.
-        if (!controller.signal.aborted) hide();
+        // A failed read never blocks search or schedules a polling loop, and keeps a current edition.
+        if (!controller.signal.aborted && (!current || Date.parse(current.expiresAt) <= Date.now())) hide();
       } finally { inFlight = false; }
     };
     const resume = () => {
       if (document.hidden) return;
-      if (!current || Date.parse(current.expiresAt) <= Date.now()) {
-        hide(); void load();
-      }
+      if (!current || Date.parse(current.expiresAt) <= Date.now()) hide();
+      // The next edition is due a week after this one's period ended.
+      if (!current || Date.parse(current.period.end) + WEEK <= Date.now()) void load();
     };
     document.addEventListener("visibilitychange", resume);
     void load();

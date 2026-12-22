@@ -105,7 +105,8 @@ def classify(path: str) -> str:
         return "tooling"
     if path.startswith(("web/", "tests/browser/", "src/public/")):
         return "web"
-    if path in {"server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts"}:
+    if path in {"server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts",
+                "server/hiring-wire-phrase.mjs", "server/hiring-wire-phrase.d.mts"}:
         return "shared"
     if path.startswith("server/"):
         return "server"

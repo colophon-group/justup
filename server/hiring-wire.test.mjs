@@ -6,15 +6,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { createTasks } from './tasks.mjs';
 import { createRunner } from './runner.mjs';
 import { createHiringWireService,WIRE_OWNER } from './hiring-wire.mjs';
-import { DEFAULT_SCRIPT } from './hiring-wire-editorial.mjs';
-import { providerError } from './model-fake.mjs';
+import { fakeWireItem,providerError } from './model-fake.mjs';
 import { AT,END,fakeWireEditorial,wireFixture } from './hiring-wire-fixtures.mjs';
 
-const angle=fact=>fact.previous===0?'new_activity':fact.change>0?'increase':fact.change<0?'decrease':'steady';
+const first=({candidates})=>({items:[fakeWireItem(candidates[0])]});
 async function setup(t,{decide,available,source,config}={}) {
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=AT,reads=0,snapshot=wireFixture();
   const tasks=createTasks({db,now:()=>at});
-  const editorial=await fakeWireEditorial(db,decide??(context=>({snapshotId:context.snapshot.id,items:[{factId:context.facts[0].id,angle:angle(context.facts[0])}]})),{available});
+  const editorial=await fakeWireEditorial(db,decide,{available});
   const service=createHiringWireService({db,tasks,now:()=>at,source:source??{authoritative:true,version:'wire-history-v1',readSnapshot:async()=>{reads++;return snapshot;}},editorial,config});
   const runner=createRunner({tasks,handlers:{hiring_wire:service.runTask},workerId:'wire-test'});
   return {db,tasks,service,runner,setNow:value=>at=value,replaceSnapshot:value=>snapshot=value,reads:()=>reads,calls:editorial.attempts};
@@ -27,9 +26,13 @@ test('weekly queue publishes one immutable edition and exposes only approved agg
   assert.equal(service.enqueuePeriod(END).id,task.id);assert.equal(task.ownerId,WIRE_OWNER);
   assert.equal(await runner.runOnce(),true);assert.equal(tasks.get(WIRE_OWNER,task.id).status,'succeeded');
   const edition=read(service).edition;
-  assert.equal(edition.expiresAt,'2026-11-09T00:00:00.000Z');
-  assert.equal(edition.items[0].activity.current,3);assert.equal(service.capabilities().hiringWire,true);
-  for(const restricted of ['restricted-old','restricted-new','internal-board','coverage','script','executionId','account','query','body'])assert.equal(JSON.stringify(edition).includes(restricted),false);
+  assert.equal(edition.expiresAt,'2026-11-16T00:00:00.000Z');
+  assert.deepEqual(edition.items,[{company:{id:'fixture-company',name:'Fixture Engineering',url:'https://example.com/'},scope:'Comparable career pages',
+    headlines:{en:'Listing activity picks up',de:'Stellenaktivität nimmt zu',fr:'Les annonces accélèrent',it:'L’attività degli annunci accelera',es:'Aumentan las nuevas ofertas'},
+    activity:{current:3,previous:2,change:1,percentageChange:50,daily:[1,0,1,0,0,0,1]}}]);
+  assert.equal(JSON.parse(db.prepare('SELECT selection_json FROM hiring_wire_editions').get().selection_json).items[0].metric,'increase');
+  assert.equal(service.capabilities().hiringWire,true);
+  for(const restricted of ['restricted-old','restricted-new','internal-board','coverage','metric','executionId','account','query','body'])assert.equal(JSON.stringify(edition).includes(restricted),false);
   assert.equal(service.publicRoute({method:'GET',path:'/hiring-wire/editions/2026-11-02'}).body.state,'published');
   assert.equal(service.enqueuePeriod(END).id,task.id);assert.equal(await runner.runOnce(),false);assert.equal(calls(),1);
   assert.throws(()=>db.prepare("UPDATE hiring_wire_editions SET public_json='{}'").run(),/immutable/);
@@ -39,14 +42,14 @@ test('weekly queue publishes one immutable edition and exposes only approved agg
 test('a failed editorial attempt retries frozen facts despite a changed source',async t=>{
   const {service,runner,tasks,reads,db,replaceSnapshot}=await setup(t,{decide:(context,attempt)=>{
     if(attempt===1)throw providerError(500,'api_error','private provider message');
-    return {snapshotId:context.snapshot.id,items:[{factId:context.facts[0].id,angle:'increase'}]};
+    return first(context);
   }});
-  const first=service.enqueuePeriod(END);await runner.runOnce();
-  assert.equal(tasks.get(WIRE_OWNER,first.id).status,'failed');assert.equal(read(service).edition,null);assert.equal(reads(),1);
+  const failed=service.enqueuePeriod(END);await runner.runOnce();
+  assert.equal(tasks.get(WIRE_OWNER,failed.id).status,'failed');assert.equal(read(service).edition,null);assert.equal(reads(),1);
   const frozen=db.prepare('SELECT snapshot_sha256 FROM hiring_wire_editions').get().snapshot_sha256;
   const changed=wireFixture();changed.snapshotId='changed-source';changed.postings=[];replaceSnapshot(changed);
   assert.throws(()=>db.prepare("UPDATE hiring_wire_editions SET period_id='2026-10-26'").run(),/immutable/);
-  const retry=service.enqueuePeriod(END);assert.notEqual(retry.id,first.id);assert.equal(service.enqueuePeriod(END).id,retry.id);
+  const retry=service.enqueuePeriod(END);assert.notEqual(retry.id,failed.id);assert.equal(service.enqueuePeriod(END).id,retry.id);
   await runner.runOnce();assert.equal(tasks.get(WIRE_OWNER,retry.id).status,'succeeded');assert.equal(reads(),1);
   assert.equal(read(service).edition.items[0].activity.current,3);
   assert.equal(db.prepare('SELECT snapshot_sha256 FROM hiring_wire_editions').get().snapshot_sha256,frozen);
@@ -63,15 +66,18 @@ test('a publication failure rolls back queue success and can retry the same edit
 });
 test('lease cancellation before completion cannot publish late model output',async t=>{
   let taskId,tasks;const setupResult=await setup(t,{decide:context=>{
-    tasks.cancel(WIRE_OWNER,taskId);return {snapshotId:context.snapshot.id,items:[{factId:context.facts[0].id,angle:'increase'}]};
+    tasks.cancel(WIRE_OWNER,taskId);return first(context);
   }});tasks=setupResult.tasks;const {service,runner}=setupResult;
   taskId=service.enqueuePeriod(END).id;await runner.runOnce();assert.equal(read(service).edition,null);assert.equal(tasks.get(WIRE_OWNER,taskId).status,'cancelled');
 });
 test('missing history, an unavailable model and unapproved outputs keep publication closed',async t=>{
-  for(const mode of ['no-history','sparse','unapproved','fabricated']) {
+  for(const mode of ['no-history','sparse','no-model','fabricated','figure']) {
     await t.test(mode,async t=>{
       const snapshot=wireFixture();if(mode==='sparse')snapshot.scopes[0].coverage=[];
-      const {service,runner,tasks}=await setup(t,{source:{authoritative:mode!=='no-history',version:'wire-history-v1',readSnapshot:async()=>snapshot},available:mode!=='unapproved',decide:context=>({snapshotId:context.snapshot.id,items:[{factId:context.facts[0].id,angle:'increase',headline:'This company hired 900 people'}]})});
+      const {service,runner,tasks}=await setup(t,{source:{authoritative:mode!=='no-history',version:'wire-history-v1',readSnapshot:async()=>snapshot},available:mode!=='no-model',decide:context=>{
+        const {items:[item]}=first(context);
+        return {items:[mode==='figure'?{...item,headlines:{...item.headlines,it:'Trentacinque annunci, 35 in tutto'}}:{...item,activity:{current:900}}]};
+      }});
       const task=service.enqueuePeriod(END);await runner.runOnce();assert.equal(read(service).state,'unavailable');assert.equal(tasks.get(WIRE_OWNER,task.id).status,'failed');
     });
   }
@@ -84,28 +90,30 @@ test('published reads need no owner while mutation and account task generation h
   assert.equal((await service.runTask({ownerId:'private-user',kind:'hiring_wire',payload:{periodEnd:END}})).status,'failed');
   const task=service.enqueuePeriod(END);assert.equal(tasks.get('private-user',task.id),null);
 });
-test('versioned script updates have an effect and reject unsafe scripts and stale replacements',async t=>{
-  const {service,runner,db}=await setup(t);const initial=service.workspace.read();
-  const changed=service.workspace.replace(initial.revision,{...DEFAULT_SCRIPT,sort:'most_activity',minCurrent:2,maxItems:1});
-  assert.notEqual(changed.revision,initial.revision);assert.throws(()=>service.workspace.replace(initial.revision,DEFAULT_SCRIPT));
-  assert.throws(()=>service.workspace.replace(changed.revision,{...DEFAULT_SCRIPT,command:'cat /private/auth'}));
-  service.enqueuePeriod(END);await runner.runOnce();
-  assert.deepEqual(JSON.parse(db.prepare('SELECT workspace_json FROM hiring_wire_editions').get().workspace_json),changed);
-});
 test('private deletion does not attach account state to editions and retention remains bounded',async t=>{
   const {service,runner,db,setNow}=await setup(t);service.enqueuePeriod(END);await runner.runOnce();
   service.deleteAccountData('deleted-user');assert.equal(read(service).state,'published');
-  for(let i=0;i<40;i++){const script=service.workspace.read();service.workspace.replace(script.revision,{...script.script,minCurrent:i+1});}
-  assert.equal(db.prepare('SELECT count(*) n FROM hiring_wire_tool_versions').get().n,32);
   setNow(AT+31*86_400_000);service.cleanup();assert.equal(db.prepare('SELECT count(*) n FROM hiring_wire_executions').get().n,0);
   assert.equal(read(service).state,'unavailable');
   assert.equal(service.publicRoute({method:'GET',path:'/hiring-wire/editions/2026-11-02'}).body.state,'published');
 });
-test('current edition expires at the fixed next-week boundary while archive stays historical',async t=>{
-  const {service,runner,setNow}=await setup(t);service.enqueuePeriod(END);await runner.runOnce();
-  setNow(Date.parse('2026-11-08T23:59:59.999Z'));assert.equal(read(service).state,'published');
-  setNow(Date.parse('2026-11-09T00:00:00.000Z'));assert.equal(read(service).state,'unavailable');assert.equal(service.capabilities().hiringWire,false);
-  assert.equal(service.publicRoute({method:'GET',path:'/hiring-wire/editions/2026-11-02'}).body.edition.expiresAt,'2026-11-09T00:00:00.000Z');
+test('an edition stays up through one failed week and gives way to the next one',async t=>{
+  const {service,runner,tasks,setNow,replaceSnapshot}=await setup(t,{decide:(context,attempt)=>{
+    if(attempt===2)throw providerError(500);
+    return first(context);
+  }});
+  service.enqueuePeriod(END);await runner.runOnce();
+  const next='2026-11-09T00:00:00.000Z',shift=value=>new Date(Date.parse(value)+7*86_400_000).toISOString();
+  const later=JSON.parse(JSON.stringify(wireFixture()),(key,value)=>/^\d{4}-\d\d-\d\dT/u.test(value)&&key!=='trackedSince'?shift(value):value);
+  replaceSnapshot(later);setNow(AT+7*86_400_000);
+  const failed=service.enqueuePeriod(next);await runner.runOnce();
+  assert.equal(tasks.get(WIRE_OWNER,failed.id).status,'failed');
+  assert.equal(read(service).edition.id,'2026-11-02');assert.equal(service.capabilities().hiringWire,true);
+  service.enqueuePeriod(next);await runner.runOnce();
+  assert.equal(read(service).edition.id,'2026-11-09');
+  setNow(Date.parse('2026-11-22T23:59:59.999Z'));assert.equal(read(service).state,'published');
+  setNow(Date.parse('2026-11-23T00:00:00.000Z'));assert.equal(read(service).state,'unavailable');assert.equal(service.capabilities().hiringWire,false);
+  assert.equal(service.publicRoute({method:'GET',path:'/hiring-wire/editions/2026-11-09'}).body.edition.expiresAt,'2026-11-23T00:00:00.000Z');
 });
 test('weekly continuity reads prior editions and retains the configured complete history budget',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=AT,priorCounts=[];
@@ -117,7 +125,7 @@ test('weekly continuity reads prior editions and retains the configured complete
     snapshot.postings=snapshot.postings.map(posting=>({...posting,id:`${posting.id}-${periodEnd.slice(0,10)}`,firstObserved:shift(posting.firstObserved)}));return snapshot;
   }};
   const editorial=await fakeWireEditorial(db,context=>{
-    priorCounts.push(context.previousEditions.length);return {snapshotId:context.snapshot.id,items:[{factId:context.facts[0].id,angle:'counts'}]};
+    priorCounts.push(context.previousEditions.length);if(context.previousEditions.length)assert.deepEqual(context.previousEditions[0].items,[{company:'Fixture Engineering',phrase:'Listing activity picks up'}]);return first(context);
   });
   const service=createHiringWireService({db,tasks,source,editorial,now:()=>at,config:{retainedEditions:8}}),runner=createRunner({tasks,handlers:{hiring_wire:service.runTask},workerId:'history'});
   for(let i=0;i<9;i++){at=AT+i*7*86_400_000;service.enqueuePeriod(new Date(Date.parse(END)+i*7*86_400_000).toISOString());await runner.runOnce();}
