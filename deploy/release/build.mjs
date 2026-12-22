@@ -1,12 +1,12 @@
-// Build the one release artifact from an exact commit: server, web build, units and pinned runtimes.
-// Runs off-host, reads no credential and contacts only the npm registry and the pinned download URLs.
+// Build the one release artifact from an exact commit and its web build: server, web files, units and pinned runtimes.
+// Runs off-host, reads no credential, runs no code of npm packages and contacts only the pinned download URLs.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { prepare } from '../../scripts/frontend-prepare.mjs';
+import { verifyArtifact } from '../../scripts/frontend-prepare.mjs';
 import { describeNotices } from '../../server/policy-proof.mjs';
 import { describeRelease, packRelease } from './release.mjs';
 
@@ -110,6 +110,13 @@ async function unpack(bytes, members, scratch) {
   }));
 }
 
+// The web build comes from another machine, because it runs the code of npm packages. Only what its manifest names is taken.
+async function placeWeb(root, web, sourceSha, treeSha) {
+  const release = await verifyArtifact(web);
+  if (release.sourceSha !== sourceSha || release.treeSha !== treeSha) throw new Error('The web build is from another commit');
+  for (const path of ['release.json', 'worker.mjs', ...release.assets.map(asset => `assets/${asset.path}`)]) await place(root, `web/${path}`, await readFile(join(web, path)));
+}
+
 // The proof of the notices in this web build. justup-deploy gives it to the API with the origin of the site.
 async function placePolicyProof(root, sourceSha) {
   const { assetsSha256 } = JSON.parse(await readFile(join(root, 'web/release.json'), 'utf8'));
@@ -134,8 +141,9 @@ export function checkSource(git, sourceSha, unmerged) {
   try { git('merge-base', '--is-ancestor', sourceSha, 'refs/remotes/origin/main'); } catch { throw new Error('The commit is not on origin/main as last fetched'); }
 }
 
-// Tests pass their own checkout, source check, runtimes, download and web build; the command line uses the real ones.
-export async function buildRelease(source, output, { cwd = CHECKOUT, unmerged = false, check = checkSource, runtimes, download = fetchPinned, buildWeb = prepare, entryPoints = ENTRY_POINTS } = {}) {
+// `web` is what scripts/frontend-prepare.mjs made of the same commit.
+// Tests pass their own checkout, source check, runtimes and download; the command line uses the real ones.
+export async function buildRelease(source, web, output, { cwd = CHECKOUT, unmerged = false, check = checkSource, runtimes, download = fetchPinned, entryPoints = ENTRY_POINTS } = {}) {
   if (!/^[a-f0-9]{40}$/u.test(source)) throw new Error('Source must be an exact 40-character commit SHA');
   const git = (...args) => execFileSync('git', args, { cwd, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   const sourceSha = git('rev-parse', '--verify', `${source}^{commit}`).toString().trim();
@@ -150,8 +158,7 @@ export async function buildRelease(source, output, { cwd = CHECKOUT, unmerged = 
   try {
     const root = join(scratch, 'release');
     await mkdir(root);
-    // First, because it runs the code of npm packages: nothing else of the release is there to be changed.
-    await buildWeb(sourceSha, join(root, 'web'), cwd);
+    await placeWeb(root, web, sourceSha, treeSha);
     await placeSource(root, git, sourceSha, entryPoints);
     await placeSettings(root, git, sourceSha);
     await importModules(join(root, 'app'));
@@ -172,6 +179,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   process.umask(0o022);
   const args = process.argv.slice(2), unmerged = args[0] === '--unmerged';
   if (unmerged) args.shift();
-  if (args.length !== 2) throw new Error('Usage: node deploy/release/build.mjs [--unmerged] <exact-commit> <new-output-directory>');
+  if (args.length !== 3) throw new Error('Usage: node deploy/release/build.mjs [--unmerged] <exact-commit> <web-build> <new-output-directory>');
   console.log(JSON.stringify(await buildRelease(...args, { unmerged }), null, 2));
 }

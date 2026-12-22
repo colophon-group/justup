@@ -1,0 +1,142 @@
+// Pressing a control that then goes away leaves the focus on something visible.
+import { expect, test } from '@playwright/test';
+import { company, completed, job, mockApi, search, session } from './api-fixture.mjs';
+import { signInWithCode } from './sign-in.mjs';
+
+const unavailable = { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } };
+const signedOut = () => session({ user: null });
+const hold = () => { let release; const held = new Promise(resolve => { release = resolve; }); return { held, release }; };
+const press = async control => { await control.focus(); await control.press('Enter'); };
+
+test('after signing in from the top bar the account button has the focus', async ({ page }) => {
+  let signedIn = false;
+  await mockApi(page, { 'GET /session': () => signedIn ? session() : signedOut(), 'POST /auth/code': { requested: true },
+    'POST /auth/session': () => { signedIn = true; return session(); } });
+  await page.goto('/');
+  await press(page.locator('#header-sign-in'));
+  await signInWithCode(page);
+  await expect(page.locator('#header-sign-in')).toHaveCount(0);
+  await expect(page.locator('#account-open')).toBeFocused();
+});
+
+test('after signing in from the request form its button keeps the focus', async ({ page }) => {
+  let signedIn = false;
+  await mockApi(page, { 'GET /session': () => signedIn ? session() : signedOut(), 'POST /auth/code': { requested: true },
+    'POST /auth/session': () => { signedIn = true; return session(); } });
+  await page.goto('/#request');
+  await page.locator('#request-query').fill('Fjord Energy');
+  await press(page.getByRole('button', { name: 'Find company' }));
+  await signInWithCode(page);
+  await expect(page.locator('#sign-in-dialog')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Find company' })).toBeFocused();
+  await expect(page.locator('#request-query')).toHaveValue('Fjord Energy');
+});
+
+test('Reconnect keeps the focus while it works and when it fails, and gives it to the page when it succeeds', async ({ page }) => {
+  let attempt = null, down = false;
+  await mockApi(page, { 'GET /session': async () => { if (attempt) await attempt.held; return down ? { abort: true } : signedOut(); } });
+  await page.goto('/');
+  await expect(page.locator('#live-label')).toHaveText('LIVE EDITION');
+  down = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  const reconnect = page.locator('#retry-session');
+  await expect(reconnect).toBeVisible();
+  for (const fails of [true, false]) {
+    attempt = hold(); down = fails;
+    await press(reconnect);
+    await expect(reconnect).toHaveAttribute('aria-disabled', 'true');
+    await expect(reconnect).toBeFocused();
+    attempt.release();
+    if (fails) { await expect(reconnect).toHaveAttribute('aria-disabled', 'false'); await expect(reconnect).toBeFocused(); }
+  }
+  await expect(page.locator('#service-notice')).toBeHidden();
+  await expect(page.locator('#main')).toBeFocused();
+});
+
+test('View positions and Try again give the focus to the list of positions', async ({ page }) => {
+  let reads = 0, answer = hold();
+  await mockApi(page, { 'GET /session': signedOut(),
+    'GET /companies/library/positions': async () => { reads++; await answer.held; return reads === 1 ? unavailable : { items: [job(1)], continuation: { state: 'exhausted', cursor: null } }; } });
+  await page.goto('/companies/library');
+  const section = page.locator('#positions');
+  for (const name of ['View positions', 'Try again']) {
+    await press(section.getByRole('button', { name }));
+    await expect(section.getByRole('button')).toHaveCount(0);
+    await expect(section).toBeFocused();
+    answer.release();
+    if (name === 'View positions') { await expect(section.getByRole('button', { name: 'Try again' })).toBeVisible(); answer = hold(); }
+  }
+  await expect(section.locator('[data-job]')).toHaveCount(1);
+  await expect(section).toBeFocused();
+});
+
+test('the request page opened by a link takes the focus like any other page', async ({ page }) => {
+  await mockApi(page, { 'GET /session': signedOut() });
+  await page.goto('/companies');
+  await press(page.getByRole('link', { name: 'Request a company +' }).first());
+  await expect(page.locator('#request-page')).toBeVisible();
+  await expect(page.locator('#main')).toBeFocused();
+  await page.locator('#request-query').focus();
+  await page.goBack();
+  await expect(page.locator('#companies-page')).toBeVisible();
+  await expect(page.locator('#main')).toBeFocused();
+});
+
+test('a company that could not be opened, tried again, leaves the focus on the page', async ({ page }) => {
+  let reads = 0; const second = hold();
+  await mockApi(page, { 'GET /session': signedOut(), 'GET /companies/library': async () => { if (++reads === 1) return unavailable; await second.held; return company; } });
+  await page.goto('/companies/library');
+  await press(page.getByRole('button', { name: 'Try again' }));
+  await expect(page.locator('#company-page')).toHaveText('Opening the company report…');
+  await expect(page.locator('#main')).toBeFocused();
+  second.release();
+  await expect(page.getByRole('heading', { level: 1, name: 'Test Library' })).toBeVisible();
+  await expect(page.locator('#main')).toBeFocused();
+});
+
+test('Reload directory gives the focus to the heading of the directory', async ({ page }) => {
+  let failing = true; const second = hold();
+  await mockApi(page, { 'GET /session': signedOut(), 'GET /companies': async () => { if (failing) return unavailable; await second.held; return { items: [company], nextCursor: null }; } });
+  await page.goto('/companies');
+  const reload = page.getByRole('button', { name: 'Reload directory' });
+  await expect(reload).toBeVisible();
+  failing = false;
+  await press(reload);
+  await expect(reload).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 1, name: 'The sources.' })).toBeFocused();
+  second.release();
+  await expect(page.locator('[data-company="library"]')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'The sources.' })).toBeFocused();
+});
+
+test('Try again for the results gives the focus to their status', async ({ page }) => {
+  let failing = true; const second = hold();
+  await mockApi(page, { 'GET /searches': { items: [search()] },
+    'GET /searches/search-1/results': async () => { if (failing) return unavailable; await second.held; return completed(); } });
+  await page.goto('/');
+  const retry = page.locator('#retry-results');
+  await expect(retry).toBeVisible();
+  failing = false;
+  await press(retry);
+  await expect(retry).toHaveCount(0);
+  await expect(page.locator('#feed-status')).toBeFocused();
+  second.release();
+  await expect(page.locator('#feed-status')).toContainText('You’ve reached the back page.');
+  await expect(page.locator('#feed-status')).toBeFocused();
+});
+
+test('Try again for posting languages stays in place, then the language button has the focus', async ({ page }) => {
+  let failing = true; const second = hold();
+  await mockApi(page, { 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed(),
+    'GET /search-options': async () => { if (failing) return unavailable; await second.held; return undefined; } });
+  await page.goto('/');
+  const again = page.locator('#posting-languages-unavailable').getByRole('button', { name: 'Try again' });
+  await expect(again).toBeVisible();
+  failing = false;
+  await press(again);
+  await expect(again).toHaveAttribute('aria-disabled', 'true');
+  await expect(again).toBeFocused();
+  second.release();
+  await expect(page.locator('#posting-languages')).toBeEnabled();
+  await expect(page.locator('#posting-languages')).toBeFocused();
+});

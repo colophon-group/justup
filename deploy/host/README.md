@@ -109,8 +109,8 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    mkfs.ext4 -q /var/lib/justup-preview.disk
    ```
 
-2. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the run
-   that built it. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
+2. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the job
+   `Build and verify release` that built it, not of another job of the run. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
    archive as root.
 
    ```sh
@@ -237,7 +237,8 @@ page and what the code reads differ, or when the list names other files than the
 ### Get the release
 
 The `Release build` workflow builds each commit on `main` without any credential and keeps the archive for 30 days.
-Do not build a release on a machine that holds the deployment key: the build runs the code of npm packages.
+Do not build a release on a machine that holds the deployment key: its web build runs the code of npm packages.
+On GitHub only the job `Build the web files` does; the archive is made by the job `Build and verify release`.
 
 ```sh
 gh run list --workflow release-build.yml --event push --branch main --commit <commit>
@@ -246,8 +247,8 @@ gh run download <run-id> --name justup-release --dir <new-directory>
 shasum -a 256 <new-directory>/justup-release.tar.gz
 ```
 
-The run has to be green. The checksum has to be the `archiveSha256` in its summary, and `buildId` there is the build ID
-to deploy. The host checks every file against it.
+The run has to be green. The checksum has to be the `archiveSha256` in the summary of the job `Build and verify release`,
+and `buildId` there is the build ID to deploy. Every job of a run can write a summary, so take it from no other. The host checks every file against it.
 
 GitHub deletes the archive after 30 days and refuses to
 [re-run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) a workflow after
