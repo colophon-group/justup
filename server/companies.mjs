@@ -67,6 +67,11 @@ function candidateData(value) {
   if (!evidenceUrls.some((url) => withinDomain(new URL(url).hostname, root))) throw problem('invalid_input');
   return { name: text(value.name, 200), domain: root, websiteUrl, evidenceUrls };
 }
+/** The name and website an operator approves for the catalogue, held to the rules for a researched company. */
+export function reviewedCompany(value) {
+  exactKeys(value, ['name', 'websiteUrl']);
+  return { name: text(value.name, 200), websiteUrl: validateCompanyUrl(value.websiteUrl, { official: true }) };
+}
 function resolutionData(wrapper) {
   let encoded;
   try { encoded = JSON.stringify(wrapper); } catch { throw problem('invalid_input'); }
@@ -104,6 +109,32 @@ function transaction(db, fn) {
   try { const result = fn(); db.exec(`RELEASE ${name}`); return result; } catch (error) {
     db.exec(`ROLLBACK TO ${name}; RELEASE ${name}`); throw error;
   }
+}
+// A request's text is what the reader typed first, then their answer to each question, joined like this by the request page.
+const ANSWER_JOIN = ' — ';
+/** The reader's first text, and their latest answer or null. */
+export function requestParts(input) {
+  const parts = input.split(ANSWER_JOIN);
+  return { lead: parts[0], answer: parts.length > 1 ? parts.at(-1) : null };
+}
+/**
+ * The website a text consists of, or null. It is a URL or a host, with or without a path; punctuation after it and a
+ * `#` part are dropped. A website inside a sentence is not one, and neither are initials such as U.K. The address is
+ * still to be validated. A `bare` one, without scheme and path, may also be a name such as J.Crew.
+ */
+function website(value) {
+  const typed = value.replace(/#.*$/u, '').replace(/[.,;:!?)\]]+$/u, '');
+  if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(typed)) return { address: typed, bare: false };
+  if (!/^[^\s/:@?]+\.(?:[^\s/:@?.]{2,}|\d)(?:[/?]\S*)?$/u.test(typed)) return null;
+  return { address: `https://${typed}`, bare: !/[/?]/u.test(typed) };
+}
+/**
+ * What the websites in a request's text are for. `alone` is the one a lookup starts from by itself: the whole text, or
+ * the latest answer. `earlier` is the latest one before an answer in other words.
+ */
+export function requestWebsites(input) {
+  const sites = input.split(ANSWER_JOIN).map(website), alone = sites.at(-1);
+  return { alone, earlier: alone ? null : sites.findLast(site => site !== null) ?? null };
 }
 function normalizedInput(body) {
   exactKeys(body, ['input', 'requestKey'], ['domain', 'careerUrl', 'scope']);
@@ -180,7 +211,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     const listed=found.status==='candidate'&&companyId?feed.listedCompany?.(companyId):null;
     // Shared progress from before this request would tell its requester that someone else asked first.
     if(setup?.updatedAt&&Date.parse(setup.updatedAt)<found.created_at)setup.updatedAt=new Date(found.created_at).toISOString();
-    return { id: found.id, input: found.input_text, scope: found.scope, status: found.status,
+    const { alone } = requestWebsites(found.input_text);
+    return { id: found.id, input: found.input_text, ...(alone ? { inputWebsite: alone.address } : {}), scope: found.scope, status: found.status,
       companyId,setup:setup&&{...setup,priority:found.acceptance_priority},
       ...(found.monitoring_started_at == null ? {} : {monitoringStartedAt:new Date(found.monitoring_started_at).toISOString()}),
       candidate:candidate?{...candidate,companyId,...(beingAdded?{coverage:{state:'being_added'}}:listed?{coverage:listed.coverage,setup:listed.setup}:{})}:null, previewRevision: found.preview_revision,
@@ -233,8 +265,11 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if (db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n >= maxPerOwner) {
       throw lastingLimit('The request limit has been reached.');
     }
-    const companies = feed.companies({ q: input.input, limit: 50 }).items;
-    const exact = companies.filter((company) => fold(company.name) === fold(input.input)).filter((company) => {
+    // An answer that repeats the first text is the full name, which the catalogue may have, and so may be a bare host such as E.ON.
+    const { lead, answer } = requestParts(input.input);
+    const name = answer !== null && (requestWebsites(input.input).alone?.bare || ` ${fold(answer)} `.includes(` ${fold(lead)} `)) ? answer : input.input;
+    const companies = feed.companies({ q: name, limit: 50 }).items;
+    const exact = companies.filter((company) => fold(company.name) === fold(name)).filter((company) => {
       if (!input.domain && !input.careerUrl) return true;
       try {
         const knownHost = new URL(validateCompanyUrl(company.websiteUrl, { official: true })).hostname;
