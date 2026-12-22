@@ -87,7 +87,7 @@ test('the fallbacks in the list are the ones the code uses', () => {
 
 test('a complete set opens the site in every language, in private files that pass the check', async () => {
   const { directory, report } = await write(FULL);
-  assert.equal(report.siteOpen, true);
+  assert.equal(report.noticesApproved, true);
   assert.deepEqual((await readdir(directory)).sort(), [...FILES].sort());
   assert.equal((await stat(directory)).mode & 0o777, 0o700);
   for (const file of FILES) assert.equal((await stat(join(directory, file))).mode & 0o777, 0o600);

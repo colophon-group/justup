@@ -126,7 +126,7 @@ async function checked(values, release) {
 function report(values) {
   const names = test => SETTINGS.filter(test).map(({ name }) => name);
   const given = setting => values.has(setting.name);
-  return { siteOpen: on(values, 'JUSTUP_POLICIES_REVIEWED'), given: names(setting => given(setting) && used(setting, values)),
+  return { noticesApproved: on(values, 'JUSTUP_POLICIES_REVIEWED'), given: names(setting => given(setting) && used(setting, values)),
     default: names(setting => !given(setting) && used(setting, values)), notUsed: names(setting => given(setting) && !used(setting, values)) };
 }
 
