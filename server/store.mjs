@@ -11,11 +11,13 @@ import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
 export const SOURCE_WINDOW_MS = 14 * DAY_MS;
-export const RETENTION_MS = 30 * DAY_MS;
+// Postings are kept from UTC midnight this many days ago, so 14 whole UTC days
+// can always be counted; the feed itself shows only the source window.
+export const POSTING_RETENTION_DAYS = 16;
+export const RUN_RETENTION_MS = 30 * DAY_MS;
 export const MAX_BODY_BYTES = 512 * 1024;
 export const MAX_SWEEP_JOBS = 200_000;
 export const BODY_ERRORS = Object.freeze(['body_unavailable', 'body_missing', 'body_too_large', 'body_invalid_utf8', 'body_invalid_html', 'body_invalid_source']);
-const BODY_FIELDS = ['bodyFetchedAt', 'bodyUrl', 'bodySha256', 'textSha256', 'bodyBytes', 'truncated', 'aiEligible', 'bodyError'];
 export function problem(code, status = 400, message = 'Invalid request.') {
   return Object.assign(new Error(message), { code, status });
 }
@@ -23,8 +25,8 @@ export function problem(code, status = 400, message = 'Invalid request.') {
 export function lastingLimit(message) {
   return Object.assign(problem('task_limit', 429, message), { retryAfter: null });
 }
-export function transaction(db, work) {
-  db.exec('BEGIN IMMEDIATE');
+export function transaction(db, work, mode = 'IMMEDIATE') {
+  db.exec(`BEGIN ${mode}`);
   try {
     const result = work();
     if (result && typeof result.then === 'function') throw new TypeError('Transactions must be synchronous.');
@@ -64,57 +66,59 @@ function strings(value, max = 32) {
 function number(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
-const EMPLOYMENT = new Set(['full_time', 'part_time', 'contract', 'temporary', 'volunteer', 'full_or_part']);
-function normalizedJob(raw, snapshotAt, verifiedAt) {
+/** The employment types a job can carry. The browser has a translated label for each. */
+export const EMPLOYMENT_TYPES = new Set(['full_time', 'part_time', 'contract', 'temporary', 'volunteer', 'full_or_part']);
+const EVIDENCE = Object.freeze({ source: 'jobseek_public', normalizationVersion: 1 });
+const UNDESCRIBED = JSON.stringify({ ...EVIDENCE, bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null,
+  bodyBytes: 0, truncated: false, aiEligible: false, bodyError: null });
+function checkedEvidence(evidence) {
+  if (evidence?.source !== EVIDENCE.source || evidence.normalizationVersion !== EVIDENCE.normalizationVersion) throw problem('invalid_import');
+  return evidence;
+}
+// The listing fields of one swept record. Observation times are returned
+// beside the stored JSON, so an unchanged posting has unchanged JSON.
+function normalizedListing(raw, startedAt) {
   if (!raw || raw.active !== true || raw.reserved !== false || raw.hasContent !== true) throw problem('invalid_import');
-  const first = timestamp(raw.firstObserved);
-  if (first > snapshotAt || first < snapshotAt - SOURCE_WINDOW_MS) throw problem('invalid_import');
-  // A source clock ahead of ours cannot make a record newer than its observation.
-  const last = raw.lastObserved == null ? null : Math.min(timestamp(raw.lastObserved), verifiedAt);
+  const first = timestamp(raw.firstObserved), observedAt = timestamp(checkedEvidence(raw.evidence).metadataFetchedAt);
+  if (first > startedAt || first < startedAt - SOURCE_WINDOW_MS || observedAt < startedAt) throw problem('invalid_import');
   if (!Array.isArray(raw.locations) || raw.locations.length > 64) throw problem('invalid_import');
-  const bodyText = raw.bodyText == null ? null : (string(raw.bodyText, MAX_BODY_BYTES), raw.bodyText);
-  if (bodyText && Buffer.byteLength(bodyText) > MAX_BODY_BYTES) throw problem('invalid_import');
-  const textHash = bodyText ? createHash('sha256').update(bodyText).digest('hex') : null;
-  const evidence = raw.evidence;
-  if (!evidence || evidence.source !== 'jobseek_public' || evidence.normalizationVersion !== 1
-      || evidence.textSha256 !== textHash || !Number.isInteger(evidence.bodyBytes)
-      || evidence.bodyBytes < 0 || evidence.bodyBytes > MAX_BODY_BYTES || typeof evidence.truncated !== 'boolean'
-      || (evidence.truncated && bodyText != null)
-      || (evidence.bodyError != null && !BODY_ERRORS.includes(evidence.bodyError))) throw problem('invalid_import');
-  const metadataFetchedAt = timestamp(evidence.metadataFetchedAt);
-  const bodyFetchedAt = evidence.bodyFetchedAt == null ? null : timestamp(evidence.bodyFetchedAt);
-  // Every record of a sweep is observed during that sweep.
-  if (metadataFetchedAt < snapshotAt || metadataFetchedAt > verifiedAt
-      || (bodyFetchedAt != null && (bodyFetchedAt < snapshotAt || bodyFetchedAt > verifiedAt))) throw problem('invalid_import');
-  if (evidence.bodySha256 != null && !/^[a-f0-9]{64}$/.test(evidence.bodySha256)) throw problem('invalid_import');
   // Stored tags are canonical, so they match canonical selections exactly.
   const locales = postingLanguageTags(strings(raw.locales, MAX_POSTING_TAGS));
-  const employmentTypes = strings(raw.employmentTypes).filter((t) => EMPLOYMENT.has(t));
-  const job = {
+  const listing = {
     id: string(raw.id, 128), companyId: string(raw.companyId, 128), companyName: string(raw.companyName),
     companySlug: string(raw.companySlug, 200, true), title: string(raw.title, 1000), sourceUrl: url(raw.sourceUrl),
-    firstObserved: new Date(first).toISOString(), lastObserved: last == null ? null : new Date(last).toISOString(),
+    firstObserved: new Date(first).toISOString(),
     locales, locations: raw.locations.map((l) => ({ id: string(l.id, 200, true), name: string(l.name, 200, true),
       workplace: ['onsite', 'remote', 'hybrid'].includes(l.workplace) ? l.workplace : null,
-      geoType: string(l.geoType, 100, true) })), employmentTypes,
+      geoType: string(l.geoType, 100, true) })), employmentTypes: strings(raw.employmentTypes).filter((t) => EMPLOYMENT_TYPES.has(t)),
     seniority: raw.seniority == null ? null : { id: string(raw.seniority.id, 100, true), name: string(raw.seniority.name, 200, true) },
     occupation: raw.occupation == null ? null : { id: string(raw.occupation.id, 100), name: string(raw.occupation.name, 200) },
     salary: raw.salary == null ? null : { min: number(raw.salary.min), max: number(raw.salary.max), currency: string(raw.salary.currency, 10, true), period: string(raw.salary.period, 30, true) },
     experience: { min: number(raw.experience?.min), max: raw.experience?.max === 99 ? null : number(raw.experience?.max), openEnded: raw.experience?.openEnded === true || raw.experience?.max === 99 },
-    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(metadataFetchedAt).toISOString(),
-      bodyFetchedAt: bodyFetchedAt == null ? null : new Date(bodyFetchedAt).toISOString(), bodyUrl: evidence.bodyUrl == null ? null : url(evidence.bodyUrl),
-      bodySha256: evidence.bodySha256 ?? null, textSha256: textHash, normalizationVersion: 1,
-      bodyBytes: evidence.bodyBytes, truncated: evidence.truncated, aiEligible: Boolean(bodyText && [...bodyText].length >= 200 && bodyFetchedAt != null),
-      bodyError: evidence.bodyError ?? null },
   };
-  // A record without a body observation or body error keeps the stored description.
-  const bodyObserved = bodyFetchedAt != null || job.evidence.bodyError != null || bodyText != null;
-  return { job, first, last, bodyText, textHash, bodyObserved };
+  // A source clock ahead of ours cannot make a record newer than its observation.
+  const sourceAt = Math.max(first, raw.lastObserved == null ? 0 : Math.min(timestamp(raw.lastObserved), observedAt));
+  return { id: listing.id, companyId: listing.companyId, first, sourceAt, observedAt, json: boundedJson(listing, 16_384) };
 }
-// Whether a record passes the sweep validation, so one malformed source
-// document is withheld instead of rejecting the whole sweep.
-export function admissibleJob(raw, snapshotAt, verifiedAt) {
-  try { normalizedJob(raw, snapshotAt, verifiedAt); return true; } catch { return false; }
+// One description observation, or null when the record carries none.
+function normalizedDescription({ bodyText: rawText = null, evidence }, startedAt) {
+  checkedEvidence(evidence);
+  const text = rawText == null ? null : (string(rawText, MAX_BODY_BYTES), rawText);
+  if (text && Buffer.byteLength(text) > MAX_BODY_BYTES) throw problem('invalid_import');
+  const textHash = text ? createHash('sha256').update(text).digest('hex') : null;
+  if (evidence.textSha256 !== textHash || !Number.isInteger(evidence.bodyBytes)
+      || evidence.bodyBytes < 0 || evidence.bodyBytes > MAX_BODY_BYTES || typeof evidence.truncated !== 'boolean'
+      || (evidence.truncated && text != null)
+      || (evidence.bodyError != null && !BODY_ERRORS.includes(evidence.bodyError))
+      || (evidence.bodySha256 != null && !/^[a-f0-9]{64}$/.test(evidence.bodySha256))) throw problem('invalid_import');
+  const fetchedAt = evidence.bodyFetchedAt == null ? null : timestamp(evidence.bodyFetchedAt);
+  if (fetchedAt != null && fetchedAt < startedAt) throw problem('invalid_import');
+  if (fetchedAt == null && evidence.bodyError == null && text == null) return null;
+  const json = boundedJson({ ...EVIDENCE, bodyFetchedAt: fetchedAt == null ? null : new Date(fetchedAt).toISOString(),
+    bodyUrl: evidence.bodyUrl == null ? null : url(evidence.bodyUrl), bodySha256: evidence.bodySha256 ?? null, textSha256: textHash,
+    bodyBytes: evidence.bodyBytes, truncated: evidence.truncated, aiEligible: Boolean(text && [...text].length >= 200 && fetchedAt != null),
+    bodyError: evidence.bodyError ?? null }, 16_384);
+  return { json, text, textHash, observedAt: fetchedAt ?? startedAt, failed: evidence.bodyError != null };
 }
 function applyStorageMode(path, mode, allowMissing = false) {
   let info;
@@ -126,8 +130,14 @@ function applyStorageMode(path, mode, allowMissing = false) {
   // A peer service can use a group-private file but cannot change its mode.
   if ((info.mode & 0o7777) !== mode) chmodSync(path, mode);
 }
-const metadata = (job) => JSON.stringify({ ...job, evidence: undefined });
 const RUN_ERROR = /^[a-z][a-z0-9_]{0,63}$/u;
+// Whether `part` of `total` is too large to be ordinary change: at least 25 and more than a fifth.
+export const largeShare = (part, total) => part >= 25 && part > total * 0.2;
+// A sweep is staged in this connection's temporary database: a file SQLite
+// deletes when the connection closes. It takes no lock on the application
+// database, adds nothing to its WAL, and keeps memory independent of the window.
+const DROP_STAGES = ['swept_jobs', 'swept_descriptions', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_withdrawn']
+  .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join('');
 
 export function openStore(path = ':memory:', { sharedState = false } = {}) {
   const mode = sharedState ? 0o660 : 0o600;
@@ -141,7 +151,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
   const db = new DatabaseSync(path);
   try {
     if (path !== ':memory:') applyStorageMode(path, mode);
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA max_page_count = 262144;');
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
     if (path !== ':memory:') for (const file of sidecars) applyStorageMode(file, mode, true);
     assertCurrentSchema(db, { allowEmpty: true });
   } catch (error) {
@@ -160,118 +170,171 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     CREATE TABLE IF NOT EXISTS justup_jobs (
       id TEXT PRIMARY KEY, company_id TEXT NOT NULL, first_seen_at INTEGER NOT NULL,
       active INTEGER NOT NULL CHECK (active IN (0,1)), reserved INTEGER NOT NULL CHECK (reserved IN (0,1)),
-      verified_at INTEGER NOT NULL, closed_observed_at INTEGER, evidence_hash TEXT,
-      data_json TEXT NOT NULL, body_text TEXT
+      -- 1 while the last successful sweep returned the posting; only such a job is shown.
+      listed INTEGER NOT NULL CHECK (listed IN (0,1)), closed_observed_at INTEGER, evidence_hash TEXT,
+      data_json TEXT NOT NULL, body_text TEXT,
+      CHECK (listed = 0 OR (active = 1 AND reserved = 0))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS justup_jobs_order ON justup_jobs(first_seen_at DESC, id);
-    CREATE INDEX IF NOT EXISTS justup_jobs_company ON justup_jobs(company_id);
-    CREATE TABLE IF NOT EXISTS job_source_identities (
-      id TEXT PRIMARY KEY, company_id TEXT NOT NULL, first_seen_at INTEGER NOT NULL,
-      verified_at INTEGER NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)),
-      reserved INTEGER NOT NULL CHECK(reserved IN (0,1))
+    CREATE INDEX IF NOT EXISTS justup_jobs_listed ON justup_jobs(first_seen_at DESC, id) WHERE listed = 1;
+    CREATE INDEX IF NOT EXISTS justup_jobs_company ON justup_jobs(company_id, first_seen_at DESC, id);
+    CREATE TABLE IF NOT EXISTS justup_companies (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT, newest_posting_at INTEGER NOT NULL
     ) STRICT;
-    CREATE INDEX IF NOT EXISTS job_source_identities_company ON job_source_identities(company_id);
     PRAGMA user_version = ${SCHEMA_VERSION};
   `));
-  // Retain source lifecycle independently from bounded bodies/metadata, including
-  // when reopening a database with the earlier identity-only additive schema.
-  const identityColumns = new Set(db.prepare('PRAGMA table_info(job_source_identities)').all().map((column) => column.name));
-  for (const [name, definition] of [['verified_at','INTEGER NOT NULL DEFAULT 0'],['active','INTEGER NOT NULL DEFAULT 0 CHECK(active IN (0,1))'],['reserved','INTEGER NOT NULL DEFAULT 1 CHECK(reserved IN (0,1))']]) {
-    if (!identityColumns.has(name)) db.exec(`ALTER TABLE job_source_identities ADD COLUMN ${name} ${definition}`);
-  }
-  db.exec(`INSERT OR IGNORE INTO job_source_identities(id,company_id,first_seen_at,verified_at,active,reserved)
-    SELECT id,company_id,first_seen_at,verified_at,active,reserved FROM justup_jobs;
-    UPDATE job_source_identities SET (verified_at,active,reserved)=(SELECT verified_at,active,reserved FROM justup_jobs WHERE id=job_source_identities.id)
-      WHERE verified_at=0 AND EXISTS(SELECT 1 FROM justup_jobs WHERE id=job_source_identities.id);`);
   initializeCompanyIdentities(db);
   const latestSweep = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
   const latestRun = () => db.prepare('SELECT * FROM justup_ingest_runs ORDER BY id DESC LIMIT 1').get() ?? null;
-  // What the ingest needs before it sweeps: open jobs to look up when absent,
-  // jobs whose description needs no fetch (stored, final, or missing since
-  // `missingBefore`), and companies with a known website.
-  function ingestState({ windowStart, missingBefore }) {
-    return {
-      openIds: new Set(db.prepare('SELECT id FROM justup_jobs WHERE active=1 AND reserved=0 AND first_seen_at>=?').all(windowStart).map(r => r.id)),
-      describedIds: new Set(db.prepare(`SELECT id FROM justup_jobs WHERE json_extract(data_json,'$.evidence.bodyFetchedAt') IS NOT NULL
-        AND NOT (json_extract(data_json,'$.evidence.bodyError') IS 'body_missing' AND json_extract(data_json,'$.evidence.bodyFetchedAt')<?)`)
-        .all(new Date(missingBefore).toISOString()).map(r => r.id)),
-      identifiedCompanies: new Set(db.prepare('SELECT source_company_id FROM justup_company_aliases').all().map(r => r.source_company_id)),
-    };
+  // One sweep of the source window: stage records as they arrive, then commit
+  // the difference to the stored window. Nothing is visible before the commit.
+  // A new sweep replaces an unfinished one of the same store.
+  function beginSweep(startedAt) {
+    if (!Number.isSafeInteger(startedAt)) throw problem('invalid_import');
+    db.exec(`${DROP_STAGES}
+      CREATE TEMP TABLE swept_jobs (position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, company_id TEXT NOT NULL,
+        first_seen_at INTEGER NOT NULL, source_at INTEGER NOT NULL, asset_locale TEXT, data_json TEXT NOT NULL) STRICT;
+      CREATE TEMP TABLE swept_descriptions (id TEXT PRIMARY KEY, evidence_hash TEXT, evidence_json TEXT NOT NULL,
+        failed INTEGER NOT NULL, body_text TEXT) STRICT;
+      CREATE TEMP TABLE swept_closures (id TEXT PRIMARY KEY, active INTEGER NOT NULL, reserved INTEGER NOT NULL, observed_at INTEGER NOT NULL) STRICT;`);
+    const windowStart = startedAt - SOURCE_WINDOW_MS;
+    let staged = 0, observedThrough = startedAt;
+    const addJob = db.prepare(`INSERT INTO swept_jobs(id,company_id,first_seen_at,source_at,asset_locale,data_json)
+      VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`);
+    const addDescription = db.prepare('INSERT INTO swept_descriptions(id,evidence_hash,evidence_json,failed,body_text) VALUES(?,?,?,?,?)');
+    const addClosure = db.prepare('INSERT INTO swept_closures(id,active,reserved,observed_at) VALUES(?,?,?,?)');
+    const stagedJob = db.prepare('SELECT 1 FROM swept_jobs WHERE id=?');
+    const absent = db.prepare(`SELECT id FROM justup_jobs j WHERE id>? AND active=1 AND reserved=0 AND first_seen_at>=?
+      AND NOT EXISTS(SELECT 1 FROM swept_jobs s WHERE s.id=j.id) ORDER BY id LIMIT ?`);
+    // A deferred transaction over temporary tables takes no lock on the application database.
+    const stageAll = (work) => transaction(db, work, 'DEFERRED');
+    // Stage open listings. A record staged before is ignored; a malformed one
+    // is withheld and counted, so it cannot reject the sweep.
+    function stage(records) {
+      let added = 0, rejected = 0;
+      stageAll(() => {
+        for (const raw of records) {
+          let job;
+          try { job = normalizedListing(raw, startedAt); } catch { rejected++; continue; }
+          if (!addJob.run(job.id, job.companyId, job.first, job.sourceAt, raw.assetLocale ?? null, job.json).changes) continue;
+          observedThrough = Math.max(observedThrough, job.observedAt);
+          added++;
+        }
+      });
+      staged += added;
+      if (staged > MAX_SWEEP_JOBS) throw problem('sweep_too_large');
+      return { added, rejected };
+    }
+    // Stage one description observation of a staged job.
+    function describe(id, record) {
+      const description = normalizedDescription(record, startedAt);
+      if (!description) return;
+      addDescription.run(id, description.textHash, description.json, description.failed ? 1 : 0, description.text);
+      observedThrough = Math.max(observedThrough, description.observedAt);
+    }
+    // Stage closures and reservations the source reported for known postings.
+    function close(observations) {
+      stageAll(() => {
+        for (const o of observations) {
+          const id = string(o.id, 128), observedAt = timestamp(o.observedAt);
+          if ((o.active !== false && o.reserved !== true) || observedAt < startedAt || stagedJob.get(id)) throw problem('invalid_import');
+          addClosure.run(id, o.active === false ? 0 : 1, o.reserved === true ? 1 : 0, observedAt);
+          observedThrough = Math.max(observedThrough, observedAt);
+        }
+      });
+    }
+    // Stored open jobs of the window that are not staged, in ID order after `after`.
+    const absentOpen = (after, limit) => absent.all(after, windowStart, limit).map((row) => row.id);
+    // The listed postings of the window, and how many of them the commit would
+    // withdraw without a closure: `missing` are not staged, `redated` are staged
+    // with another discovery time and therefore withheld.
+    const absence = () => ({ ...db.prepare(`SELECT count(*) AS listed,
+      count(*) FILTER (WHERE s.id IS NULL AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id)) AS missing,
+      count(*) FILTER (WHERE s.first_seen_at<>j.first_seen_at) AS redated
+      FROM justup_jobs j LEFT JOIN swept_jobs s ON s.id=j.id WHERE j.listed=1 AND j.first_seen_at>=?`).get(windowStart) });
+    // Every staged company in sweep order, and whether its official host is recorded.
+    const companies = () => db.prepare(`SELECT company_id AS companyId,
+      EXISTS(SELECT 1 FROM justup_company_aliases a WHERE a.source_company_id=s.company_id) AS identified
+      FROM swept_jobs s GROUP BY company_id ORDER BY min(position)`).all().map((row) => ({ companyId: row.companyId, identified: row.identified === 1 }));
+    // Staged jobs that need a description: none was read, or it was missing
+    // when last asked before `missingBefore`.
+    function undescribed({ missingBefore, limit }) {
+      const from = `FROM swept_jobs s LEFT JOIN justup_jobs j ON j.id=s.id WHERE json_extract(j.data_json,'$.evidence.bodyFetchedAt') IS NULL
+        OR (json_extract(j.data_json,'$.evidence.bodyError') IS 'body_missing' AND json_extract(j.data_json,'$.evidence.bodyFetchedAt')<?)`;
+      const before = new Date(missingBefore).toISOString();
+      return { total: db.prepare(`SELECT count(*) AS n ${from}`).get(before).n,
+        jobs: db.prepare(`SELECT s.id,s.asset_locale AS assetLocale ${from} ORDER BY s.position LIMIT ?`).all(before, limit) };
+    }
+    // Write only what differs from the stored window. The comparison runs
+    // before the transaction, so the write lock is held for the changes alone.
+    // A source that answers with a fraction of its postings must not hide the
+    // rest, so a large absence is refused unless `acceptDrop` is set.
+    function commit({ verifiedAt, found = null, companyIdentities: identities = [], acceptDrop = false }) {
+      if (!Number.isSafeInteger(verifiedAt) || verifiedAt < observedThrough || verifiedAt > Date.now() + 60_000
+          || (found != null && (!Number.isSafeInteger(found) || found < 0))) throw problem('invalid_import');
+      const companyIdentities = validateCompanyIdentities(identities);
+      const { listed, missing, redated } = absence(), withdrawn = missing + redated;
+      if (!acceptDrop && largeShare(withdrawn, listed)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
+      db.exec(`-- Source discovery time is immutable: a record that changes it is withheld.
+        CREATE TEMP TABLE sweep_changes AS SELECT s.id AS id, j.id IS NULL AS added,
+            j.id IS NOT NULL AND (j.active=0 OR j.reserved=1 OR json_remove(j.data_json,'$.evidence')<>s.data_json
+              OR (d.id IS NOT NULL AND d.evidence_hash IS NOT j.evidence_hash)) AS updated
+          FROM swept_jobs s LEFT JOIN justup_jobs j ON j.id=s.id LEFT JOIN swept_descriptions d ON d.id=s.id
+          WHERE j.id IS NULL OR (j.first_seen_at=s.first_seen_at AND (j.listed=0 OR d.id IS NOT NULL
+            OR json_remove(j.data_json,'$.evidence')<>s.data_json));
+        CREATE TEMP TABLE sweep_withdrawn AS SELECT j.id AS id FROM justup_jobs j WHERE j.listed=1
+          AND NOT EXISTS(SELECT 1 FROM swept_jobs s WHERE s.id=j.id AND s.first_seen_at=j.first_seen_at);
+        -- A company is named as in its newest posting.
+        CREATE TEMP TABLE swept_companies AS SELECT company_id AS id, first_seen_at AS newest_posting_at,
+            json_extract(data_json,'$.companyName') AS name, json_extract(data_json,'$.companySlug') AS slug
+          FROM (SELECT *, row_number() OVER (PARTITION BY company_id ORDER BY first_seen_at DESC, id) AS newest FROM swept_jobs) WHERE newest=1;`);
+      const one = (sql) => db.prepare(sql).get();
+      const conflicts = one('SELECT count(*) AS n FROM swept_jobs s JOIN justup_jobs j ON j.id=s.id WHERE j.first_seen_at<>s.first_seen_at').n;
+      const newestSourceAt = one('SELECT max(source_at) AS at FROM swept_jobs').at;
+      const changes = one('SELECT count(*) FILTER (WHERE added) AS added, count(*) FILTER (WHERE updated) AS updated FROM sweep_changes');
+      const generation = randomUUID();
+      return transaction(db, () => {
+        // Sweeps are serial: one that overlaps a committed sweep compared
+        // itself with an older window and may hold older observations.
+        if (latestSweep()?.finished_at > startedAt) throw problem('stale_import', 409, 'A newer sweep is already present.');
+        const counts = { seen: staged - conflicts, new: changes.added, updated: changes.updated,
+          closed: one('SELECT count(*) AS n FROM swept_closures c JOIN justup_jobs j ON j.id=c.id WHERE j.active=1 AND j.reserved=0').n,
+          failed: conflicts + one('SELECT count(*) AS n FROM swept_descriptions WHERE failed=1').n };
+        db.prepare(`INSERT INTO justup_jobs(id,company_id,first_seen_at,active,reserved,listed,closed_observed_at,evidence_hash,data_json,body_text)
+          SELECT s.id,s.company_id,s.first_seen_at,1,0,1,NULL, iif(d.id IS NULL,j.evidence_hash,d.evidence_hash),
+            json_set(s.data_json,'$.evidence',json(coalesce(d.evidence_json,json_extract(j.data_json,'$.evidence'),?))),
+            iif(d.id IS NULL,j.body_text,d.body_text)
+          FROM sweep_changes c JOIN swept_jobs s ON s.id=c.id LEFT JOIN justup_jobs j ON j.id=s.id LEFT JOIN swept_descriptions d ON d.id=s.id
+          WHERE true ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,active=1,reserved=0,listed=1,closed_observed_at=NULL,
+            evidence_hash=excluded.evidence_hash,data_json=excluded.data_json,body_text=excluded.body_text`).run(UNDESCRIBED);
+        db.exec(`UPDATE justup_jobs SET listed=0 WHERE id IN (SELECT id FROM sweep_withdrawn);
+          UPDATE justup_jobs SET active=c.active,reserved=c.reserved,closed_observed_at=iif(c.active=1,NULL,c.observed_at)
+            FROM swept_closures c WHERE justup_jobs.id=c.id AND (justup_jobs.active<>c.active OR justup_jobs.reserved<>c.reserved);
+          INSERT INTO justup_companies(id,name,slug,newest_posting_at) SELECT id,name,slug,newest_posting_at FROM swept_companies
+            WHERE true ON CONFLICT(id) DO UPDATE SET name=excluded.name,slug=excluded.slug,newest_posting_at=max(newest_posting_at,excluded.newest_posting_at)
+            WHERE name<>excluded.name OR slug IS NOT excluded.slug OR newest_posting_at<excluded.newest_posting_at;`);
+        recordCompanyIdentities(db, companyIdentities, verifiedAt);
+        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed)
+          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
+          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed);
+        db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RUN_RETENTION_MS);
+        // A posting older than the window cannot be listed again: its discovery time never changes.
+        db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run((Math.floor(startedAt / DAY_MS) - POSTING_RETENTION_DAYS) * DAY_MS);
+        return { generation, ...counts, withdrawn };
+      });
+    }
+    return { stage, describe, close, absentOpen, absence, companies, undescribed, commit, discard: () => db.exec(DROP_STAGES) };
   }
-  // One complete sweep of the source window. Everything commits together or not at all.
+  // One complete sweep given as a single value. A malformed record rejects it.
   function importSnapshot(snapshot) {
-    if (!snapshot || snapshot.schemaVersion !== 1 || !Array.isArray(snapshot.jobs) || snapshot.jobs.length > MAX_SWEEP_JOBS
-        || !Array.isArray(snapshot.observations ?? []) || (snapshot.observations ?? []).length > MAX_SWEEP_JOBS
-        || (snapshot.found != null && (!Number.isSafeInteger(snapshot.found) || snapshot.found < 0))) throw problem('invalid_import');
-    const snapshotAt = timestamp(snapshot.snapshotAt), verifiedAt = timestamp(snapshot.verifiedAt);
-    if (verifiedAt < snapshotAt || verifiedAt > Date.now() + 60_000) throw problem('invalid_import');
-    const jobs = snapshot.jobs.map((r) => normalizedJob(r, snapshotAt, verifiedAt));
-    const companyIdentities = validateCompanyIdentities(snapshot.companyIdentities);
-    const ids = new Set(jobs.map((j) => j.job.id));
-    if (ids.size !== jobs.length) throw problem('invalid_import');
-    const observations = (snapshot.observations ?? []).map((o) => {
-      if (o.active !== false && o.reserved !== true) throw problem('invalid_import');
-      const id = string(o.id, 128), observedAt = timestamp(o.observedAt);
-      if (ids.has(id) || observedAt < snapshotAt || observedAt > verifiedAt) throw problem('invalid_import');
-      ids.add(id);
-      return { id, active: o.active !== false, reserved: o.reserved === true, observedAt };
-    });
-    const newestSourceAt = Math.min(verifiedAt, jobs.reduce((newest, { first, last }) => Math.max(newest, first, last ?? 0), -1));
-    const generation = randomUUID();
-    return transaction(db, () => {
-      const previous = latestSweep();
-      if (previous && previous.finished_at > verifiedAt) throw problem('stale_import', 409, 'A newer sweep is already present.');
-      const counts = { seen: 0, new: 0, updated: 0, closed: 0, failed: 0 };
-      const identity = db.prepare('SELECT company_id,first_seen_at,verified_at FROM job_source_identities WHERE id=?');
-      const stored = db.prepare('SELECT active,reserved,verified_at,data_json,body_text,evidence_hash FROM justup_jobs WHERE id=?');
-      const rememberIdentity = db.prepare(`INSERT INTO job_source_identities(id,company_id,first_seen_at,verified_at,active,reserved) VALUES(?,?,?,?,1,0)
-        ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,verified_at=excluded.verified_at,active=1,reserved=0`);
-      const upsert = db.prepare(`INSERT INTO justup_jobs (id, company_id, first_seen_at, active, reserved, verified_at, closed_observed_at, evidence_hash, data_json, body_text)
-        VALUES (?, ?, ?, 1, 0, ?, NULL, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
-        company_id=excluded.company_id,active=1,reserved=0,verified_at=excluded.verified_at,closed_observed_at=NULL,
-        evidence_hash=excluded.evidence_hash,data_json=excluded.data_json,body_text=excluded.body_text`);
-      for (const { job, first, bodyText, textHash, bodyObserved } of jobs) {
-        const known = identity.get(job.id);
-        // Source discovery time is immutable: a record that changes it is
-        // withheld and counted as failed. A changed company is the source's
-        // correction and is applied.
-        if (known && known.first_seen_at !== first) { counts.failed++; continue; }
-        const observedAt = Date.parse(job.evidence.metadataFetchedAt);
-        // An older observation never undoes newer lifecycle evidence.
-        if (known && observedAt < known.verified_at) continue;
-        if (job.evidence.bodyError) counts.failed++;
-        const prior = stored.get(job.id);
-        let evidenceHash = textHash, body = bodyText;
-        if (prior) {
-          const before = JSON.parse(prior.data_json);
-          if (!bodyObserved) {
-            for (const field of BODY_FIELDS) job.evidence[field] = before.evidence?.[field] ?? job.evidence[field];
-            evidenceHash = prior.evidence_hash; body = prior.body_text;
-          }
-          if (!prior.active || prior.reserved || metadata(before) !== metadata(job) || evidenceHash !== prior.evidence_hash) counts.updated++;
-        } else counts.new++;
-        counts.seen++;
-        rememberIdentity.run(job.id, job.companyId, first, observedAt);
-        upsert.run(job.id, job.companyId, first, observedAt, evidenceHash, boundedJson(job, 16_384), body);
-      }
-      recordCompanyIdentities(db, companyIdentities, verifiedAt);
-      const close = db.prepare('UPDATE justup_jobs SET active=?,reserved=?,verified_at=?,closed_observed_at=? WHERE id=?');
-      const rememberObservation = db.prepare('UPDATE job_source_identities SET active=?,reserved=?,verified_at=? WHERE id=?');
-      const lifecycle = db.prepare('SELECT active,reserved,verified_at FROM job_source_identities WHERE id=?');
-      for (const o of observations) {
-        const prior = lifecycle.get(o.id);
-        if (!prior || o.observedAt < prior.verified_at) continue;
-        if (prior.active && !prior.reserved) counts.closed++;
-        close.run(o.active ? 1 : 0, o.reserved ? 1 : 0, o.observedAt, o.active ? null : o.observedAt, o.id);
-        rememberObservation.run(o.active ? 1 : 0, o.reserved ? 1 : 0, o.observedAt, o.id);
-      }
-      db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed)
-        VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?)`).run(generation, snapshotAt, verifiedAt,
-        newestSourceAt < 0 ? null : newestSourceAt, snapshot.found ?? null, counts.seen, counts.new, counts.updated, counts.closed, counts.failed);
-      db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RETENTION_MS);
-      db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run(snapshotAt - RETENTION_MS);
-      return { generation, ...counts };
-    });
+    if (snapshot?.schemaVersion !== 1 || !Array.isArray(snapshot.jobs) || !Array.isArray(snapshot.observations ?? [])) throw problem('invalid_import');
+    const sweep = beginSweep(timestamp(snapshot.snapshotAt));
+    try {
+      if (sweep.stage(snapshot.jobs).added !== snapshot.jobs.length) throw problem('invalid_import');
+      for (const job of snapshot.jobs) sweep.describe(job.id, job);
+      sweep.close(snapshot.observations ?? []);
+      return sweep.commit({ verifiedAt: timestamp(snapshot.verifiedAt), found: snapshot.found, companyIdentities: snapshot.companyIdentities });
+    } finally { sweep.discard(); }
   }
   // A failed run, with the source's count for the window when the source reported one.
   function recordFailedRun({ startedAt, finishedAt, error, found = null }) {
@@ -281,5 +344,5 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,found,error)
       VALUES ('failed',?,?,?,?)`).run(startedAt, finishedAt, found, error));
   }
-  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, ingestState, importSnapshot, recordFailedRun, close: () => db.close() };
+  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, recordFailedRun, close: () => db.close() };
 }

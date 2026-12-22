@@ -30,7 +30,7 @@ tool = importlib.util.module_from_spec(spec)
 loader.exec_module(tool)
 
 CONFIG = {"api.env": b"JUSTUP_TRUSTED_INGRESS_SECRET=synthetic\n", "runner.env": b"# none\n", "runner.json": b"{}", "tunnel.env": b"TUNNEL_TOKEN=synthetic\n",
-          "alert.env": b"JUSTUP_ALERT_EMAIL=operator@example.org\n"}
+          "alert.env": b"JUSTUP_ALERT_EMAIL=operator@example.org\nJUSTUP_ALERT_MAX_DAILY=5\n", "ingest.env": b"# defaults\n"}
 
 
 def request(archive, config=None, extra=()):
@@ -106,11 +106,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((self.root / "usr/local/sbin/justup-deploy").stat().st_mode & 0o7777, 0o755)
         volume = self.root / "srv/justup_preview"
         self.assertEqual((volume / "state").stat().st_mode & 0o777, 0o770)
-        self.assertEqual((volume / "state/private-generation").stat().st_mode & 0o7777, 0o640)
         self.assertEqual([command[2:] for command in self.commands if command[:2] == ("systemctl", "start")], [(tool.MOUNT,)])
-        generation = (volume / "state/private-generation").read_text()
-        self.install()
-        self.assertEqual((volume / "state/private-generation").read_text(), generation)
 
     def test_install_refuses_an_earlier_installation_and_leaves_it(self):
         old = self.root / "etc/systemd/system/justup-preview-model.service"
@@ -199,6 +195,9 @@ class DeployTest(unittest.TestCase):
             "manifest does not match": lambda: tool.handle(self.host, [], f"deploy {'a' * 64}", request(archive.read_bytes())),
             "lacks configuration: tunnel.env": lambda: self.deploy(config={name: value for name, value in CONFIG.items() if name != "tunnel.env"}),
             "not a setting": lambda: self.deploy(config={**CONFIG, "api.env": f"JUSTUP_BUILD_ID={build}\n".encode()}),
+            "needs JUSTUP_ALERT_MAX_DAILY": lambda: self.deploy(config={**CONFIG, "alert.env": b"JUSTUP_ALERT_EMAIL=operator@example.org\n"}),
+            "must be below signInMail.alertReserve": lambda: self.deploy(config={**CONFIG, "runner.json": b'{"signInMail":{"alertReserve":5}}'}),
+            "not a configuration with signInMail": lambda: self.deploy(config={**CONFIG, "runner.json": b'{"signInMail":{}}'}),
             "Unexpected entry in the request: ../escape": lambda: self.deploy(extra=[("../escape", b"")]),
             "Unexpected entry in the request: config/other": lambda: self.deploy(extra=[("config/other", b"")]),
             "could not be stored|lacks files|ends early": lambda: tool.handle(self.host, [], f"deploy {build}", request(archive.read_bytes()[:-2000])),
@@ -304,16 +303,6 @@ class DeployTest(unittest.TestCase):
         self.host.version = answer
         self.assertEqual(self.host.status()["current"]["buildId"], RELEASES[0][1])
         self.assertFalse(self.host.activating())
-
-    def test_a_link_in_place_of_the_generation_file_is_not_followed(self):
-        self.install()
-        generation, target = self.root / "srv/justup_preview/state/private-generation", self.root / "shadow"
-        target.write_text("root only\n")
-        target.chmod(0o600)
-        generation.unlink()
-        generation.symlink_to(target)
-        self.install()
-        self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("root only\n", 0o600))
 
     def test_an_extended_header_is_refused_without_reading_it(self):
         self.install()

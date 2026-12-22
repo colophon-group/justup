@@ -3,6 +3,7 @@ import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
+import type { LiveUnavailable } from "../../api/liveResults.ts";
 import type { CompanyRequestPrefill, Session } from "../../api/types.ts";
 import { Dialog } from "../../shared/Dialog.tsx";
 import { LandingOverview } from "./LandingOverview.tsx";
@@ -24,7 +25,7 @@ interface Props {
   onCompanyRequest: (prefill: CompanyRequestPrefill) => void;
   onPersistenceReady: (bridge: { flush: (signal?: AbortSignal) => Promise<void> } | null) => void;
   onVisitorRebootstrap: () => Promise<void>;
-  onLiveInvalidated: () => void;
+  onLiveInvalidated: (reason: LiveUnavailable) => void;
 }
 export function SearchWorkspace({
   client,
@@ -357,7 +358,7 @@ export function SearchWorkspace({
           onSignIn={onSignIn}
           onLiveInvalidated={reason => {
             if (reason === 'search_changed') workspace.invalidateAcceptedSearch(search.id, search.revision);
-            onLiveInvalidated();
+            onLiveInvalidated(reason);
           }}
           viewed={workspace.viewed}
           onViewed={session?.capabilities.viewed ? workspace.markViewed : undefined}

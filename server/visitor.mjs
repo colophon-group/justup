@@ -3,10 +3,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { POLICY_LOCALES } from './policies.mjs';
 import { lastingLimit,problem,transaction } from './store.mjs';
-import { createProcessingAdmission,privateGeneration as visitorPrivateGeneration } from './processing-admission.mjs';
-export { visitorPrivateGeneration };
+import { noDeletionJournal } from './deletion-journal.mjs';
+import { createProcessingAdmission } from './processing-admission.mjs';
 
 const DAY = 86_400_000;
+const CLEANUP_BATCH = 100;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const GUEST = Object.freeze({kind:'guest',fullAccess:false,legacy:false,premium:false,billingEnabled:false,until:null});
@@ -23,7 +24,9 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
     id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
     submissions INTEGER NOT NULL DEFAULT 0, handed_to TEXT, handed_at INTEGER) STRICT;
     CREATE INDEX IF NOT EXISTS justup_visitors_expiry ON justup_visitors(expires_at);
+    CREATE INDEX IF NOT EXISTS justup_visitors_handed_to ON justup_visitors(handed_to) WHERE handed_to IS NOT NULL;
     CREATE TABLE IF NOT EXISTS justup_retired_visitor_tokens(token_hash TEXT PRIMARY KEY,expires_at INTEGER NOT NULL) STRICT;
+    CREATE INDEX IF NOT EXISTS justup_retired_visitor_tokens_expiry ON justup_retired_visitor_tokens(expires_at);
     CREATE TABLE IF NOT EXISTS justup_workspaces (owner_id TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_recovered_drafts(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,text TEXT NOT NULL,created_at INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_recovered_drafts_owner ON justup_recovered_drafts(owner_id);
@@ -31,10 +34,6 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
   if(!db.prepare('PRAGMA table_info(justup_workspaces)').all().some(c=>c.name==='revision'))db.exec('ALTER TABLE justup_workspaces ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
   if(!db.prepare('PRAGMA table_info(justup_visitors)').all().some(c=>c.name==='interface_locale'))db.exec("ALTER TABLE justup_visitors ADD COLUMN interface_locale TEXT NOT NULL DEFAULT 'en'");
   const visitorRow=id=>db.prepare('SELECT * FROM justup_visitors WHERE id=? AND handed_to IS NULL AND expires_at>?').get(id,now());
-  // No new visitor is admitted while private storage has a pending deletion or
-  // no readable generation. Isolated databases have no generation file.
-  const isolated=config.dbPath==null||config.dbPath===':memory:';
-  const issuing=()=>isolated||visitorPrivateGeneration(config)!==null;
   const {processingAvailable,refreshAvailability,processingPolicy}=createProcessingAdmission({db,now,config,availability:visitorAvailability});
   function principal(id,{allowUnavailable=false,locale}={}) {
     if(typeof id!=='string')return null;
@@ -62,7 +61,6 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
     ??db.prepare('SELECT 1 FROM justup_retired_visitor_tokens WHERE token_hash=?').get(hash(token)));
   function remove(id) {
     const row=db.prepare('DELETE FROM justup_visitors WHERE id=? RETURNING token_hash').get(id);if(!row)return false;
-    db.prepare('DELETE FROM justup_retired_visitor_tokens WHERE expires_at<=?').run(now());
     db.prepare('INSERT OR REPLACE INTO justup_retired_visitor_tokens VALUES(?,?)').run(row.token_hash,now()+Math.max(ttl,DAY));
     return true;
   }
@@ -71,7 +69,7 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
     if(!POLICY_LOCALES.includes(locale)||!processingAvailable(locale))throw problem('dependency_unavailable',503);
     function allocate() {
       const current=fromToken(token,{locale});if(current)return {principal:current,token};
-      if(!TOKEN.test(token??'')||!issuing()||tokenRetired(token))throw problem('unauthenticated',401);
+      if(!TOKEN.test(token??'')||tokenRetired(token))throw problem('unauthenticated',401);
       beforeAllocate?.();
       const id=`visitor:${randomUUID()}`,at=now();
       db.prepare('INSERT INTO justup_visitors(id,token_hash,created_at,expires_at,interface_locale) VALUES(?,?,?,?,?)').run(id,hash(token),at,at+ttl,locale);
@@ -92,7 +90,7 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
   function admitMatching(owner,locale) {
     if(!principal(owner,{locale}))throw problem('policy_unavailable',503);
   }
-  return {principal,fromToken,tokenRetired,open,admit,recordSubmission,admitMatching,processingAvailable,processingPolicy,refreshAvailability,issuing,remove,maxVisitors};
+  return {principal,fromToken,tokenRetired,open,admit,recordSubmission,admitMatching,processingAvailable,processingPolicy,refreshAvailability,remove,maxVisitors};
 }
 
 // Backups may hold visitors who deleted their data since. In a restored database
@@ -101,32 +99,29 @@ export function expireRestoredVisitors(db) {
   if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_visitors'").get())db.prepare('UPDATE justup_visitors SET expires_at=0').run();
 }
 
-export function createVisitorService({db,feed,tasks,intent,matching,identity,config={},now=Date.now,beforePrivateDelete,withPrivateTransaction,records}={}) {
+export function createVisitorService({db,feed,tasks,intent,matching,identity,config={},now=Date.now,recordDeletion=noDeletionJournal,records}={}) {
   if(!identity||!intent||!feed||!tasks||!db)throw new TypeError('Visitor services are required.');
   const ownerOf=viewer=>viewer?.visitor?.id??viewer?.account?.id??null;
   const publicVisitor=viewer=>viewer?.visitor?{expiresAt:new Date(viewer.expiresAt).toISOString()}:null;
   const emptyWorkspace=()=>({revision:0,state:{activeSearchId:null,drafts:{}},viewed:[],recoveredDrafts:[]});
-  // Account data leaves through the private-deletion barrier, which invalidates
-  // backups. Visitor data is temporary and never enters it: preparing a restored
-  // database expires every visitor (expireRestoredVisitors).
-  function accountDeletion(work) {
-    if(typeof beforePrivateDelete!=='function'||typeof withPrivateTransaction!=='function')throw problem('deletion_unavailable',503);
-    return withPrivateTransaction(()=>{beforePrivateDelete();return work();});
-  }
+  // Visitor deletions are not recorded in the deletion journal: preparing a
+  // restored database expires every visitor (expireRestoredVisitors).
   const visitorDeletion=work=>db.isTransaction?work():transaction(db,work);
   function deleteVisitor(id) {
     intent.deleteAccountData(id);matching?.deleteAccountData?.(id);tasks.deleteOwner(id);deleteAccountData(id);
     return identity.remove(id);
   }
   function cleanup() {
-    const expired=db.prepare('SELECT id FROM justup_visitors WHERE expires_at<=?').all(now());
-    if(expired.length)visitorDeletion(()=>{for(const row of expired)deleteVisitor(row.id);});
+    const at=now(),expired=db.prepare('SELECT id FROM justup_visitors WHERE expires_at<=? ORDER BY expires_at LIMIT ?');
+    // One transaction per batch lets the queue write in between.
+    for(let batch;(batch=expired.all(at,CLEANUP_BATCH)).length;)visitorDeletion(()=>{for(const row of batch)deleteVisitor(row.id);});
+    if(db.prepare('SELECT 1 FROM justup_retired_visitor_tokens WHERE expires_at<=? LIMIT 1').get(at))db.prepare('DELETE FROM justup_retired_visitor_tokens WHERE expires_at<=?').run(at);
   }
   // A full table gives up its spent sign-in receipts first, then the visitor idle longest.
   function makeRoom() {
     while(db.prepare('SELECT count(*) AS n FROM justup_visitors').get().n>=identity.maxVisitors)
       deleteVisitor(db.prepare(`SELECT v.id FROM justup_visitors v LEFT JOIN justup_workspaces w ON w.owner_id=v.id
-        ORDER BY v.handed_to IS NULL,max(v.created_at,coalesce(w.updated_at,0)),v.id LIMIT 1`).get().id);
+        ORDER BY v.handed_to IS NULL,max(v.created_at,coalesce(w.updated_at,0),coalesce((SELECT max(s.updated_at) FROM justup_searches s WHERE s.owner_id=v.id),0)),v.id LIMIT 1`).get().id);
   }
   const allocating=options=>({...options,beforeAllocate(){options.beforeAllocate?.();makeRoom();}});
   function semanticallyEmpty(owner) {
@@ -157,9 +152,10 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     });
   }
   function workspace(owner) {
-    const visible=new Set(feed.eligibleJobs({viewer:identity.principal(owner,{allowUnavailable:true})}).map(job=>job.id));
     const state=db.prepare('SELECT state_json,revision FROM justup_workspaces WHERE owner_id=?').get(owner);
-    return {recoveredDrafts:db.prepare('SELECT id,text,created_at FROM justup_recovered_drafts WHERE owner_id=? ORDER BY created_at,id').all(owner).map(r=>({id:r.id,text:r.text,createdAt:new Date(r.created_at).toISOString()})),revision:state?.revision??0,state:state?JSON.parse(state.state_json):{activeSearchId:null,drafts:{}},viewed:db.prepare('SELECT job_id AS jobId,first_viewed_at AS at FROM justup_viewed WHERE owner_id=? ORDER BY first_viewed_at,job_id').all(owner).filter(r=>visible.has(r.jobId)).map(r=>({jobId:r.jobId,firstViewedAt:new Date(r.at).toISOString()}))};
+    const viewed=db.prepare('SELECT job_id AS jobId,first_viewed_at AS at FROM justup_viewed WHERE owner_id=? ORDER BY first_viewed_at,job_id').all(owner);
+    const visible=feed.visibleIds(viewed.map(r=>r.jobId),{viewer:identity.principal(owner,{allowUnavailable:true})});
+    return {recoveredDrafts:db.prepare('SELECT id,text,created_at FROM justup_recovered_drafts WHERE owner_id=? ORDER BY created_at,id').all(owner).map(r=>({id:r.id,text:r.text,createdAt:new Date(r.created_at).toISOString()})),revision:state?.revision??0,state:state?JSON.parse(state.state_json):{activeSearchId:null,drafts:{}},viewed:viewed.filter(r=>visible.has(r.jobId)).map(r=>({jobId:r.jobId,firstViewedAt:new Date(r.at).toISOString()}))};
   }
   function validateWorkspace(owner,body) {
     keys(body,['expectedRevision','activeSearchId','drafts']);
@@ -293,15 +289,19 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     if(ctx.method==='POST'&&/^\/workspace\/recovered-drafts\/[^/]+$/.test(ctx.path)){
       keys(ctx.body,['expectedRevision','action']);
       if(!Number.isSafeInteger(ctx.body.expectedRevision)||ctx.body.expectedRevision<0||!['use','discard'].includes(ctx.body.action))throw problem('invalid_input');
-      return {status:200,body:(ctx.viewer.visitor?visitorDeletion:accountDeletion)(()=>{
+      return {status:200,body:transaction(db,()=>{
         const current=workspace(owner);if(current.revision!==ctx.body.expectedRevision)throw problem('revision_conflict',409);
         const id=ctx.path.split('/')[3],draft=db.prepare('SELECT text FROM justup_recovered_drafts WHERE owner_id=? AND id=?').get(owner,id);if(!draft)throw problem('not_found',404);
         const state=current.state;
         if(ctx.body.action==='use'){
           const previous=state.drafts.new;state.drafts.new=draft.text;state.activeSearchId=null;
-          if(previous&&previous!==draft.text)db.prepare('UPDATE justup_recovered_drafts SET text=?,created_at=? WHERE owner_id=? AND id=?').run(previous,now(),owner,id);
+          // The swapped-out text is another record: a deletion entry for it must not match the text used here.
+          if(previous&&previous!==draft.text)db.prepare('UPDATE justup_recovered_drafts SET id=?,text=?,created_at=? WHERE owner_id=? AND id=?').run(randomUUID(),previous,now(),owner,id);
           else db.prepare('DELETE FROM justup_recovered_drafts WHERE owner_id=? AND id=?').run(owner,id);
-        }else db.prepare('DELETE FROM justup_recovered_drafts WHERE owner_id=? AND id=?').run(owner,id);
+        }else {
+          if(!ctx.viewer.visitor)recordDeletion('recovered_draft',id);
+          db.prepare('DELETE FROM justup_recovered_drafts WHERE owner_id=? AND id=?').run(owner,id);
+        }
         recoveryBudget(owner);
         if(Buffer.byteLength(JSON.stringify(state))>60_000)throw lastingLimit();
         db.prepare('INSERT INTO justup_workspaces(owner_id,state_json,updated_at,revision) VALUES(?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at,revision=excluded.revision').run(owner,JSON.stringify(state),now(),current.revision+1);
@@ -321,7 +321,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
       return savepoint(db,()=>{
         const current=identity.principal(owner,{allowUnavailable:true});if(!current)throw problem('unauthenticated',401);
         // The caller cannot use this write to probe withheld identifiers.
-        if(!feed.eligibleJobs({viewer:current}).some(j=>j.id===ctx.body.jobId))throw problem('not_found',404);
+        if(!feed.visibleIds([ctx.body.jobId],{viewer:current}).has(ctx.body.jobId))throw problem('not_found',404);
         if(db.prepare('SELECT count(*) n FROM justup_viewed WHERE owner_id=?').get(owner).n>=1000&&!db.prepare('SELECT 1 FROM justup_viewed WHERE owner_id=? AND job_id=?').get(owner,ctx.body.jobId))throw lastingLimit();
         db.prepare('INSERT OR IGNORE INTO justup_viewed VALUES(?,?,?)').run(owner,ctx.body.jobId,now());
         try{records?.observe({ownerId:owner,event:'source_open_reported',key:ctx.body.jobId,viewer:current,locale:ctx.interfaceLocale,outcome:'accepted'});}catch{}
@@ -330,9 +330,10 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     }
     return null;
   }
-  return {identity,publicVisitor,cleanup,handoff,visitorRoute,route:stateRoute,deleteAccountData,emptyWorkspace,bootstrapWorkspace,searchCreated,searchDeleted,
+  return {identity,publicVisitor,cleanup,handoff,visitorRoute,route:stateRoute,deleteAccountData,
+    replayDeletion:{recovered_draft(id){db.prepare('DELETE FROM justup_recovered_drafts WHERE id=?').run(id);}},emptyWorkspace,bootstrapWorkspace,searchCreated,searchDeleted,
     currentSession(token,options){cleanup();return identity.fromToken(token,options);},sessionExists:token=>identity.fromToken(token,{allowUnavailable:true})!==null,
-    tokenRetired:token=>identity.tokenRetired(token),issuing:()=>identity.issuing(),admitCreation:body=>intent.admitVisitorCreation(body),refreshAvailability:()=>identity.refreshAvailability(),
+    tokenRetired:token=>identity.tokenRetired(token),admitCreation:body=>intent.admitVisitorCreation(body),refreshAvailability:()=>identity.refreshAvailability(),
     discardEmptySession(token){const current=identity.fromToken(token,{allowUnavailable:true});if(current)reclaimEmptyVisitor(current.visitor.id);},
     openSession(token,options){cleanup();return identity.open(token,allocating(options));},
     capabilities:()=>({visitorSearch:POLICY_LOCALES.some(locale=>identity.processingAvailable(locale)),viewed:true,hiddenMatchCounts:typeof feed.restrictedLatestJobs==='function'})};

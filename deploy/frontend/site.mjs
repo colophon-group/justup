@@ -97,29 +97,39 @@ export async function deploySite(directory, buildId, { site = SITE, env = proces
 const versionMessage = sourceSha => `Justup ${sourceSha}`;
 const commitOf = version => /^Justup ([a-f0-9]{40})$/u.exec(version.annotations?.['workers/message'] ?? '')?.[1];
 
-// The newest version from before the active one that holds another commit. Repeating a rollback goes further back.
-export function previousVersion(versions, activeId) {
-  const sorted = versions.toSorted((a, b) => a.metadata.created_on.localeCompare(b.metadata.created_on));
-  const active = sorted.findIndex(version => version.id === activeId), commit = commitOf(sorted[active] ?? {});
-  const target = commit && sorted.slice(0, active).findLast(version => commitOf(version) && commitOf(version) !== commit);
-  if (!target) throw new Error('No earlier release among the last ten versions. Name one: rollback <version-id>');
-  return target.id;
+// The version of another commit that served before the active one. Going back to a version abandons those made after it,
+// so a release that was rolled back is never the answer.
+export function previousVersion(versions, deployments) {
+  const byId = new Map(versions.map(version => [version.id, version])), served = [];
+  for (const { versions: shares } of deployments.toSorted((a, b) => a.created_on.localeCompare(b.created_on))) {
+    // Versions that shared the traffic, or are too old for the list, say nothing sure about what came before.
+    const version = shares.length === 1 ? byId.get(shares[0].version_id) : undefined;
+    if (!version) { served.length = 0; continue; }
+    while (served.length && served.at(-1).metadata.created_on >= version.metadata.created_on) served.pop();
+    served.push(version);
+  }
+  const commit = served.length ? commitOf(served.at(-1)) : undefined;
+  const target = commit && served.findLast(version => commitOf(version) && commitOf(version) !== commit);
+  if (!target) throw new Error('The last ten deployments show no earlier release. The Cloudflare dashboard lists older versions.');
+  return target;
 }
 
+// The operator names the version, so that a command sent twice changes nothing the second time. Without a name it only says
+// which one served before.
 export async function rollbackSite(versionId, { site = SITE, env = process.env, run = execute } = {}) {
   checkSite(site);
   if (versionId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(versionId)) throw new Error('A version ID is a UUID');
   const secrets = credentials(env);
   return inPrivateDirectory(async home => {
     const wrangler = wranglerIn(home, secrets, env, run), named = ['--name', site.worker];
-    let target = versionId;
-    if (!target) {
-      const { versions } = JSON.parse(wrangler('deployments', 'status', ...named, '--json'));
-      if (versions.length !== 1) throw new Error('Two versions share the traffic. Name one: rollback <version-id>');
-      target = previousVersion(JSON.parse(wrangler('versions', 'list', ...named, '--json')), versions[0].version_id);
+    const list = what => JSON.parse(wrangler(what, 'list', ...named, '--json')), deployments = list('deployments');
+    if (!versionId) {
+      const before = previousVersion(list('versions'), deployments);
+      throw new Error(`Name the version to return to. Before the active one served ${commitOf(before)}: rollback ${before.id}`);
     }
-    wrangler('rollback', target, ...named, '--yes', '--message', 'Return to an earlier release');
-    return { worker: site.worker, version: target };
+    const active = deployments.toSorted((a, b) => a.created_on.localeCompare(b.created_on)).at(-1)?.versions ?? [], changed = active.length !== 1 || active[0].version_id !== versionId;
+    if (changed) wrangler('rollback', versionId, ...named, '--yes', '--message', 'Return to an earlier release');
+    return { worker: site.worker, version: versionId, changed };
   });
 }
 

@@ -14,10 +14,10 @@ function importSamples() {
     evidence: { source: 'jobseek_public', metadataFetchedAt: iso(at), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false }, ...changes });
   runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), observations: [], jobs: [
     job('assembled-engineer', 3, { experience: { min: 2.5, max: 4 }, locations: [{ name: 'Office A', workplace: 'hybrid' }, { name: 'Office B', workplace: 'remote' }],
-      occupation: { id: 'developer', name: 'Software developers' }, salary: { min: 90000, max: 120000, currency: 'USD', period: 'year' } }),
+      occupation: { id: '1', name: 'Software Engineer' }, salary: { min: 90000, max: 120000, currency: 'USD', period: 'year' } }),
     job('sample-usd-year', 4, { experience: { min: 5, max: 99 }, locations: [{ name: 'Office A', workplace: 'remote' }],
-      occupation: { id: 'developer', name: 'Software developers' }, salary: { min: 110000, max: 150000, currency: 'USD', period: 'year' } }),
-    job('sample-usd-month', 5, { occupation: { id: 'archivist', name: 'Archivists & curators' }, salary: { min: 7000, max: null, currency: 'USD', period: 'month' } }),
+      occupation: { id: '1', name: 'Software Engineer' }, salary: { min: 110000, max: 150000, currency: 'USD', period: 'year' } }),
+    job('sample-usd-month', 5, { occupation: { id: '8', name: 'Data Scientist' }, salary: { min: 7000, max: null, currency: 'USD', period: 'month' } }),
     job('sample-eur-hour', 6, { salary: { min: null, max: 45, currency: 'EUR', period: 'hour' } }),
     job('sample-incomplete', 7, { salary: { min: 30000, max: 40000, currency: null, period: 'year' } }),
     job('sample-unknown', 8),
@@ -27,8 +27,8 @@ function importSamples() {
 async function expectSamples(page) {
   const roles = page.getByRole('region', { name: 'Where the demand is.' });
   await expect(roles.locator('.report-role-row')).toHaveCount(2);
-  await expect(roles.locator('.report-role-row').first()).toContainText('Software developers');
-  await expect(roles.locator('.report-role-row').last()).toContainText('Archivists & curators');
+  await expect(roles.locator('.report-role-row').first()).toContainText('Software Engineering');
+  await expect(roles.locator('.report-role-row').last()).toContainText('Data & AI');
   await expect(roles.locator('.report-coverage')).toHaveText('3 labelled · 3 unlabelled');
   await expect(roles.locator('.report-levels li')).toHaveText(['2.5–4 years 17%', 'From 5 years 17%']);
   const metrics = page.getByRole('region', { name: 'Listing snapshot' });
@@ -66,6 +66,6 @@ test('stale and absent real sample evidence omit numerical sections while retain
   await page.goto(runtime.origin + '/companies/assembled');
   await expect(page.getByRole('heading', { name: 'Assembled Company', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Where the demand is.' })).toContainText('No recent sample');
-  await expect(page.locator('#company-page')).not.toContainText(/Software developers|USD 90,000|listings report pay|Historical hiring data is not available/);
+  await expect(page.locator('#company-page')).not.toContainText(/Software Engineering|USD 90,000|listings report pay|Historical hiring data is not available/);
   await context.close();
 });

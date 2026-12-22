@@ -6,6 +6,7 @@ import { isAbsolute, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { normalizedEmail } from '../server/account-provider-clients.mjs';
+import { SCHEMA_VERSION } from '../server/schema.mjs';
 
 const LOCALES = ['en', 'de', 'fr', 'it', 'es'];
 const fail = code => Object.assign(new Error('Account test journey did not complete.'), { code });
@@ -71,7 +72,7 @@ export async function runAccountTestJourney({ packet, readCode, saveRecovery, cl
   async function checkCandidate() {
     const version = await request('/version');
     requireProof(version.status === 200 && version.body.sourceCommit === packet.sourceCommit
-      && version.body.buildIdentity === packet.buildIdentity && version.body.schemaVersion === 2, 'candidate_changed');
+      && version.body.buildIdentity === packet.buildIdentity && version.body.schemaVersion === SCHEMA_VERSION, 'candidate_changed');
     const state = await session();
     requireProof(state.policies?.reviewed === true && state.policies.locale === packet.locale
       && state.policies.version === packet.policyVersion, 'policy_changed');
