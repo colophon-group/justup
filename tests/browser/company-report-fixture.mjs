@@ -106,6 +106,12 @@ export function emptySampleCompanyReport(companyId) {
     roleSalaries: { state: 'available', period: 'year', currencies: [] },
     skills: { state: 'available', sampleSize: 0, items: [] } };
 }
+// Four listings, as a reader without full access gets them.
+export function thinCompanyReport(companyId) {
+  const tooFew = { state: 'too_few', sampleSize: 4, minimum: 5 };
+  return { ...companyReportSample(companyId), hiringRoles: tooFew, experienceMix: tooFew, workplaceMix: tooFew, hiringFootprint: tooFew,
+    reportedSalaries: { ...tooFew, reportedSampleSize: 2 } };
+}
 // A named report whose listing sample is unavailable: the chart stays, the sample figures do not.
 export function unavailableSampleCompanyReport(companyId) {
   const report = fullCompanyReport(companyId);

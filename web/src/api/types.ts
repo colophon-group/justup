@@ -156,14 +156,16 @@ export type CompanySetup =
   | { state: "queued" | "in_progress" | "blocked"; updatedAt: string | null }
   | { state: "monitoring"; updatedAt: string; verifiedAt: string; expiresAt: string };
 // Public report projection. Historical analytics and private source identities stay out of hydration.
-export type CompanyRoleSample = { state: "unavailable" } | {
+export type CompanyRoleSample = CompanyTooFewListings | { state: "unavailable" } | {
   state: "available";
   sampleSize: number;
   labelledSampleSize: number;
   unknownSampleSize: number;
   items: { id: string; name: string; count: number }[];
 };
-export type CompanySalarySample = { state: "unavailable" } | {
+/** The server left out what it knows for this reader: the sample has fewer listings than `minimum`. Full access shows it. */
+export interface CompanyTooFewListings { state: "too_few"; sampleSize: number; minimum: number }
+export type CompanySalarySample = (CompanyTooFewListings & { reportedSampleSize: number }) | { state: "unavailable" } | {
   state: "available";
   sampleSize: number;
   reportedSampleSize: number;
@@ -172,15 +174,16 @@ export type CompanySalarySample = { state: "unavailable" } | {
   unknownSampleSize: number;
   groups: { currency: string; period: string; sampleSize: number; min: number | null; max: number | null }[];
 };
-export interface CompanyHiringFootprint {
+export type CompanyHiringFootprint = CompanyTooFewListings | {
   state: "observed" | "unknown";
   source: "geonames_place_countries_v1";
   sampleSize: number;
   knownSampleSize: number;
   unknownSampleSize: number;
   countries: { code: string; count: number }[];
-}
+};
 type CompanyListingMix<Item> =
+  | CompanyTooFewListings
   | { state: "unavailable" }
   | { state: "available"; sampleSize: number; labelledSampleSize: number; unknownSampleSize: number; items: Item[] };
 export type CompanyExperienceMix = CompanyListingMix<{ min: number | null; max: number | null; count: number }>;
