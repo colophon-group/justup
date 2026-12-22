@@ -54,7 +54,8 @@ test('a slow or failing host answers within the given time, and requests keep th
   assert.equal(f.source.calls.body.filter((id) => id === 'busy').length, 2);
   // The wait the host asks for is longer than the caller has.
   const started = f.now();
-  assert.deepEqual(await f.reader.read(job('limited'), { until: started + 15_000 }), { error: 'deferred', retryAt: started + 30_000 });
+  const deferred = await f.reader.read(job('limited'), { until: started + 15_000 });
+  assert.deepEqual(deferred, { error: 'deferred', retryAt: f.urls.at(-1)[1] + 30_000 });
   assert.ok(f.now() < started + 15_000); assert.equal(f.source.calls.body.filter((id) => id === 'limited').length, 1);
   // Aborting the task sends nothing more.
   const before = f.urls.length;
