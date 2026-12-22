@@ -969,7 +969,7 @@ class DeployTest(unittest.TestCase):
         self.with_backup()
         shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
         before, key, opened = self.state(), "a" * 64, "2025-12-15T08:00:00Z"
-        for word in ("", " 2027-01-15", " 2027-02-30T08:00:00Z", " 2027-01-15T08:00:60Z", " 2027-01-15T24:00:00Z", " 1970-01-01T00:00:00Z", " 2026-01-02T00:00:00Z", " 2027-01-15T08:00:00+01:00", " Never", f" {SET}"):
+        for word in ("", " 2027-01-15", " 2027-02-30T08:00:00Z", " 2027-01-15T08:00:60Z", " 2025-12-15T24:00:00Z", " 1970-01-01T00:00:00Z", " 2026-01-02T00:00:00Z", " 2027-01-15T08:00:00+01:00", " Never", f" {SET}"):
             with self.subTest(word):
                 with self.assertRaisesRegex(tool.Refused, "State when Plus opened.*nothing was done"):
                     self.ask(f"restore {SET} {SET}{word}")
