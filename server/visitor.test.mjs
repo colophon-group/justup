@@ -15,6 +15,7 @@ import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createMatchingService } from './matching.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
+import { SWEEP_TTL_MS } from './feed.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
 import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -741,6 +742,16 @@ test('policy-paused stored workspace reads retain current paid viewed access wit
   s.accounts.get('one').access={...s.accounts.get('one').access,fullAccess:false};
   assert.deepEqual((await c.request('/workspace')).body.viewed,[]);
   assert.equal(s.app.store.db.prepare("SELECT count(*) n FROM justup_viewed WHERE owner_id='one'").get().n,1);
+});
+
+test('viewed marks are returned while listings are out of date, within current access, and none is added',async t=>{
+  const s=await setup(t),c=s.client();await c.session();await c.login('one');const viewed=async()=>(await c.request('/workspace')).body.viewed.map(item=>item.jobId).sort();
+  for(const jobId of ['hidden-accepted','visible-accepted'])assert.equal((await c.request('/viewed',{method:'POST',body:{jobId}})).status,200);
+  s.advance(SWEEP_TTL_MS);
+  assert.deepEqual(await viewed(),['hidden-accepted','visible-accepted']);
+  assert.equal((await c.request('/viewed',{method:'POST',body:{jobId:'visible-rejected'}})).status,404);
+  s.accounts.get('one').access={...s.accounts.get('one').access,fullAccess:false};
+  assert.deepEqual(await viewed(),['visible-accepted']);
 });
 
 test('persisted account session survives a policy-closed restart while query and company processing stop',async t=>{
