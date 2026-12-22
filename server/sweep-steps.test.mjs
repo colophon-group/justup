@@ -108,9 +108,9 @@ function importer(t, jobs, start) {
   const store = openStore(); t.after(() => store.close());
   let at = start; const source = createFakeSource({ jobs }), lines = [];
   const client = createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, sleep: async (ms) => { at += ms; }, now: () => at, timeoutMs: 1000 });
-  async function run({ ends = Infinity } = {}) {
+  async function run({ ends = Infinity, acceptDrop = false } = {}) {
     let pauses = 0;
-    const result = await runIngest({ store, client, now: () => at, log: (line) => lines.push(line), sleep: async () => { if (++pauses >= ends) throw Object.assign(new Error('ended'), { code: 'ended_early' }); } })
+    const result = await runIngest({ store, client, acceptDrop, now: () => at, log: (line) => lines.push(line), sleep: async () => { if (++pauses >= ends) throw Object.assign(new Error('ended'), { code: 'ended_early' }); } })
       .then((summary) => summary.seen, (error) => error.code);
     return { result, pauses };
   }
@@ -148,6 +148,25 @@ test('runs that end early for days neither block the import nor hide a loss from
     f.source.jobs.splice(0, Infinity, ...complete); f.set(f.now() + HOUR);
     const eligible = complete.filter((job) => job.first_seen_at * 1000 >= f.now() - 14 * DAY_MS).length;
     assert.equal((await f.run()).result, eligible, 'a complete answer does');
+  }
+});
+
+test('an accepted loss whose run ends early is recorded by the repeat with the flag, and the next runs count from there', async (t) => {
+  const start = Date.parse('2026-11-01T12:00:00Z');
+  // A loss that the day's limit refuses, and one that only the limit of a single run refuses.
+  for (const [left, ends] of [[600, 1], [600, 2], [780, 1]]) {
+    const f = importer(t, Array.from({ length: 1000 }, (_, index) => sourceDocument(`job-${index}`, start - DAY_MS - index * 1000)), start);
+    let hour = 0; const next = (count, options) => { f.set(start + ++hour * HOUR); f.source.jobs.splice(count); return f.run(options); };
+    assert.equal((await f.run()).result, 1000);
+    assert.equal((await next(left)).result, 'sweep_incomplete');
+    // Some or all of its closures are written; the record is not.
+    assert.equal((await next(left, { acceptDrop: true, ends })).result, 'ended_early');
+    assert.ok(f.store.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE active=0').get().n >= 200);
+    assert.equal((await next(left, { acceptDrop: true })).result, left);
+    assert.equal(f.store.latestSweep().drop_accepted, 1, `${left} left, ended after step ${ends}`);
+    // Both are within the limits of a day that starts at the accepted run.
+    for (const later of [left - 10, Math.round(left * 0.85)]) assert.equal((await next(later)).result, later);
+    assert.equal((await next(Math.round(left * 0.7))).result, 'sweep_incomplete');
   }
 });
 
