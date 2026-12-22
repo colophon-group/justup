@@ -110,9 +110,9 @@ test('warned company prefill survives explicit confirmation without creating a c
 });
 test('known imported company without eligible jobs compiles to a fresh zero result and never a missing-company hint',async t=>{
   let sent;const f=fixture({search_intent:async input=>{sent=input;return output({companyInclude:['known-old']});}});t.after(()=>f.db.close());
-  f.db.exec('CREATE TABLE justup_jobs(company_id TEXT,first_seen_at INTEGER,data_json TEXT)');
+  f.db.exec('CREATE TABLE justup_jobs(company_id TEXT,first_seen_at INTEGER,data_json TEXT);CREATE TABLE justup_companies(id TEXT,name TEXT,slug TEXT,newest_posting_at INTEGER)');
   const metadata={companyId:'known-old',companyName:'Known Old',companySlug:'known-old',locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],employmentTypes:['full_time'],locales:['en'],seniority:null,id:'must-not-enter-capabilities',title:'must-not-enter-capabilities',bodyText:'must-not-enter-capabilities'};
-  f.db.prepare('INSERT INTO justup_jobs VALUES(?,?,?)').run('known-old',at-20*86400000,JSON.stringify(metadata));f.feed.eligibleJobs=()=>[];
+  f.db.prepare('INSERT INTO justup_jobs VALUES(?,?,?)').run('known-old',at-20*86400000,JSON.stringify(metadata));f.db.prepare('INSERT INTO justup_companies VALUES(?,?,?,?)').run('known-old','Known Old','known-old',at-20*86400000);f.feed.eligibleJobs=()=>[];
   const caps=f.service.compilerCapabilities();assert.equal(caps.values.companies[0].id,'known-old');assert.equal(JSON.stringify(caps).includes('must-not-enter-capabilities'),false);
   const reference=output({},[{id:'company',text:'Company known-old',handling:'unsatisfied',reason:'No current jobs.',bindings:[],companyReference:{input:'known-old',scope:null}}]);assert.equal(compileIntent(reference,caps,{query:'Jobs at known-old'}).value.warnings.some(w=>w.companyRequestPrefill),false);
   const created=await f.route('POST','/searches',{query:'Jobs at known-old',requestKey:'known'}),done=await f.run(created.body.task.id);assert.equal(done.task.status,'succeeded');assert.equal(JSON.stringify(sent).includes('must-not-enter-capabilities'),false);

@@ -291,8 +291,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_jobs'").get())return jobCatalogue(feed.eligibleJobs({viewer:{account:{id:'catalogue'}}}));
     const distinct=path=>db.prepare(`SELECT DISTINCT e.value AS v FROM justup_jobs j,json_each(j.data_json,'${path}') e`).all().map(r=>r.v);
     return {
-      companies:db.prepare(`SELECT company_id AS companyId,json_extract(data_json,'$.companyName') AS companyName,json_extract(data_json,'$.companySlug') AS companySlug
-        FROM justup_jobs GROUP BY 1,2,3 ORDER BY max(first_seen_at) DESC,company_id`).all()
+      companies:db.prepare('SELECT id AS companyId,name AS companyName,slug AS companySlug FROM justup_companies ORDER BY newest_posting_at DESC,id').all()
         .map(r=>({...r,companyId:feed.canonicalCompanyId?.(r.companyId)??r.companyId,sourceCompanyId:r.companyId})),
       locations:db.prepare(`SELECT DISTINCT json_extract(e.value,'$.name') AS name,json_extract(e.value,'$.workplace') AS workplace FROM justup_jobs j,json_each(j.data_json,'$.locations') e`).all(),
       employmentTypes:distinct('$.employmentTypes'), postingLanguages:[...new Set(distinct('$.locales').map(postingLanguageTag).filter(Boolean))],
@@ -431,7 +430,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   const acceptedRows=owner=>db.prepare('SELECT * FROM justup_searches WHERE owner_id=? AND accepted_json IS NOT NULL ORDER BY id').all(owner);
   const revisionKey=rows=>JSON.stringify(rows.map(r=>[r.id,r.revision]));
   function evidenceKey(viewer){
-    const identity=jobs=>jobs.map(j=>[j.id,j.evidenceHash??null,j.verifiedAt??null,j.firstObserved,j.companyId]);
+    const identity=jobs=>jobs.map(j=>[j.id,j.evidenceHash??null,j.firstObserved,j.companyId]);
     return hash({coverage:feed.coverage(),visible:identity(feed.eligibleJobs({viewer})),hidden:viewer.access?.fullAccess===true?[]:identity(feed.restrictedLatestJobs?.()??[])});
   }
   async function snapshot({ownerId,viewer,activeSearchId,activeRevision}={}) {
