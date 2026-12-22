@@ -302,11 +302,17 @@ test('a sweep that loses a large share of the listed postings fails before any l
   answer(all.slice(0, 239)); await refused({ received: 239, distinct: 239, missing: 61 });
   answer(all.slice(0, 240)); f.advance(60_000);
   assert.equal((await f.run()).closed, 60); assert.equal(listed(), 240);
-  // An operator accepts a genuine drop for one run; the next run is guarded again.
-  answer(all.slice(0, 50)); f.advance(60_000);
-  assert.equal((await f.run({ acceptDrop: true })).seen, 50); assert.equal(listed(), 50);
+  // An operator accepts a genuine drop of a number of postings for one run. When the source then answers with far fewer,
+  // the run is refused as before.
+  for (const [count, acceptedDrop] of [[0, 250], [20, 250], [50, 100]]) {
+    answer(all.slice(0, count)); f.advance(60_000);
+    await assert.rejects(f.run({ acceptedDrop }), { code: 'sweep_incomplete' }); assert.equal(listed(), 240);
+  }
+  // A few more may close meanwhile. The next run is guarded again.
+  answer(all.slice(0, 48)); f.advance(60_000);
+  assert.equal((await f.run({ acceptedDrop: 250 })).seen, 48); assert.equal(listed(), 48);
   answer(all.slice(0, 10)); f.advance(60_000);
-  await assert.rejects(f.run(), { code: 'sweep_incomplete' }); assert.equal(listed(), 50);
+  await assert.rejects(f.run(), { code: 'sweep_incomplete' }); assert.equal(listed(), 48);
 });
 
 // Runs an hour apart, each finding `counts[n]` postings; returns how many each listed, or its error.
@@ -358,24 +364,41 @@ test('postings that grow too old are no loss, however many arrived on one day', 
   assert.deepEqual([f.lines.at(-1).refused.expected, f.lines.at(-1).refused.distinct], [600, 444]);
 });
 
+// The number that `justup-deploy accept-drop` writes for the last refused run.
+const loss = (f) => { const { expected, distinct, missing, redated } = f.lines.at(-1).refused; return Math.max(missing, expected - distinct) + redated; };
+
 test('an operator accepts a loss once, and the next runs count from there', async (t) => {
   // A loss of 32%, and one of 22% that only the limit of a single run refuses.
   for (const [before, left] of [[[1000, 820], 672], [[1000], 780]]) {
     const f = await hourly(t, before);
     assert.equal(await f.run(left), 'sweep_incomplete');
-    assert.equal(await f.run(left, { acceptDrop: true }), left);
+    assert.equal(await f.run(left, { acceptedDrop: loss(f) }), left);
     assert.equal(f.store.latestSweep().drop_accepted, 1);
     const next = Math.round(left * 0.85);
     assert.deepEqual([await f.run(left - 10), await f.run(next), await f.run(Math.round(left * 0.7))], [left - 10, next, 'sweep_incomplete']);
     // One large loss needs the same decision.
     assert.equal(await f.run(100), 'sweep_incomplete');
-    assert.equal(await f.run(100, { acceptDrop: true }), 100);
+    assert.equal(await f.run(100, { acceptedDrop: loss(f) }), 100);
     assert.equal(await f.run(99), 99);
   }
 });
 
+test('an accepted number is not added up over the two rules, whatever each of them counts', async (t) => {
+  const f = setup(t, { count: 1000 }), all = [...f.source.jobs];
+  const run = async (jobs, options) => { f.source.jobs.splice(0, Infinity, ...jobs); f.advance(3_600_000); return await f.run(options).then((summary) => summary.seen, (error) => error.code); };
+  await run(all); const listed = all.slice(180); assert.equal(await run(listed), 820);
+  assert.equal(await run(listed.slice(148)), 'sweep_incomplete');
+  // 148 postings are missing, but the day has lost 328 of its 1000. That is the number, and it is twice what this run would withdraw.
+  const acceptedDrop = loss(f), late = Array.from({ length: 1000 }, (_, index) => sourceDocument(`late-${index}`, AT - DAY_MS)); assert.equal(acceptedDrop, 328);
+  // Of 820 listed postings one run withdraws the accepted 328 and a fifth of the other 492: 426. New postings hide a loss from the day, and never from the run.
+  assert.equal(await run([...listed.slice(427), ...late], { acceptedDrop }), 'sweep_incomplete');
+  // Without new ones the day stops earlier: the accepted 328 and a quarter of the other 672, so 504 stay.
+  assert.equal(await run(listed.slice(317), { acceptedDrop }), 'sweep_incomplete');
+  assert.equal(await run([...listed.slice(426), ...late], { acceptedDrop }), 1394);
+});
+
 test('a flag on a run that needs none is not recorded, and leaves the day in force', async (t) => {
-  const f = await hourly(t, [1000, 820, 820], (index) => ({ acceptDrop: index === 2 }));
+  const f = await hourly(t, [1000, 820, 820], (index) => ({ acceptedDrop: index === 2 ? 1000 : 0 }));
   assert.equal(f.store.latestSweep().drop_accepted, 0);
   assert.equal(await f.run(672), 'sweep_incomplete');
 });
@@ -417,7 +440,7 @@ test('malformed postings are counted as failed, and a large share of them fails 
   assert.deepEqual([summary.found, summary.seen, summary.failed], [100, 80, 20]);
   const g = setup(t, { count: 100 });
   for (const job of g.source.jobs.slice(0, 25)) delete job.company_name;
-  await assert.rejects(g.run({ acceptDrop: true }), { code: 'source_field_missing' });
+  await assert.rejects(g.run({ acceptedDrop: 100 }), { code: 'source_field_missing' });
   assert.equal(g.store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n, 0);
 });
 
@@ -580,7 +603,7 @@ test('an empty lookup closes nothing, and one with only its control postings clo
   await assert.rejects(f.run(), { code: 'lookup_incomplete' });
   assert.deepEqual([f.openCount(), f.store.latestRun().error], [100, 'lookup_incomplete']);
   // Accepting a drop does not lift the check of a lookup.
-  await assert.rejects(f.run({ acceptDrop: true }), { code: 'lookup_incomplete' });
+  await assert.rejects(f.run({ acceptedDrop: 1e6 }), { code: 'lookup_incomplete' });
   assert.equal(f.openCount(), 100);
   f.answer((result) => result); f.advance(60_000);
   assert.equal((await f.run()).closed, 1);
@@ -647,7 +670,7 @@ test('ordinary closures all commit; a large drop is refused before any lookup un
   await assert.rejects(over.run(), { code: 'sweep_incomplete' });
   assert.deepEqual([over.lookups().length, over.openCount(), over.lines.at(-1).status], [0, 100, 'failed']);
   over.advance(60_000);
-  assert.equal((await over.run({ acceptDrop: true })).closed, 25);
+  assert.equal((await over.run({ acceptedDrop: 25 })).closed, 25);
 });
 
 test('a lookup keeps open what came back without content or against the contract', async (t) => {
@@ -754,8 +777,10 @@ test('the command exits non-zero and records the failure when the source cannot 
   const env = { PATH: process.env.PATH, JUSTUP_DB_PATH: dbPath, JUSTUP_INGEST_KEY_URL: 'https://127.0.0.1:9/key',
     JUSTUP_INGEST_SEARCH_ORIGIN: 'https://127.0.0.1:9' };
   const command = fileURLToPath(new URL('./ingest.mjs', import.meta.url));
-  assert.match(spawnSync(process.execPath, [command, '--accept'], { env, encoding: 'utf8' }).stderr, /Usage: node server\/ingest\.mjs \[--accept-drop\]/);
-  const result = spawnSync(process.execPath, [command, '--accept-drop'], { env, encoding: 'utf8', timeout: 30_000 });
+  for (const args of [['--accept'], ['--accept-drop'], ['--accept-drop', ''], ['--accept-drop', '-1'], ['--accept-drop', '5', '6']]) {
+    assert.match(spawnSync(process.execPath, [command, ...args], { env, encoding: 'utf8' }).stderr, /Usage: node server\/ingest\.mjs \[--accept-drop <postings>\]/);
+  }
+  const result = spawnSync(process.execPath, [command, '--accept-drop', '100'], { env, encoding: 'utf8', timeout: 30_000 });
   assert.equal(result.status, 1);
   const line = JSON.parse(result.stdout.trim().split('\n').at(-1));
   assert.equal(line.status, 'failed'); assert.equal(line.error, 'source_unreachable');

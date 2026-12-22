@@ -208,7 +208,7 @@ test('the commit refuses to withdraw a large share of listed postings unless the
   assert.equal(s.importSnapshot(snapshot(jobs.slice(40), { observations: closed })).closed, 40); assert.equal(listed(), 60);
   const sweep = s.beginSweep(AT); sweep.stage(jobs.slice(90));
   assert.throws(() => sweep.commit({ verifiedAt: AT }), { code: 'sweep_incomplete' });
-  assert.equal(sweep.commit({ verifiedAt: AT, acceptDrop: true }).seen, 10); assert.equal(listed(), 10);
+  assert.equal(sweep.commit({ verifiedAt: AT, acceptedDrop: 90 }).seen, 10); assert.equal(listed(), 10);
 });
 test('staging a sweep takes no lock: another process writes and reads the previous window until the commit', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-sweep-')); t.after(() => rmSync(dir, { recursive: true, force: true }));

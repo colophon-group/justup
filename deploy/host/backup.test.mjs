@@ -12,8 +12,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
-import { openStore, transaction } from '../../server/store.mjs';
-import { KEPT_SETS, backUp, backupSettings, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
+import { finish, openStore, transaction } from '../../server/store.mjs';
+import { generatedJobs, searchState, seededRandom, WINDOW_AT } from '../../server/fixtures/window-store.mjs';
+import { KEPT_SETS, backUp, backupSettings, bytesForNewSet, createList, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
 import { DATABASE, JOURNAL, PACKED, checkSet, packDatabase, readManifest, reading, unpackDatabase, writeManifest } from './backup-set.mjs';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, start = Date.parse('2026-01-10T00:20:00Z');
@@ -22,20 +23,21 @@ const hex = key => key.export({ format: 'der', type: 'spki' }).subarray(-32).toS
 const { publicKey, privateKey } = generateKeyPairSync('ed25519'), other = generateKeyPairSync('ed25519');
 const HOST = hex(publicKey);
 
-// A running application's database and journal, a bucket that keeps a copy of each packed directory and refuses to
-// overwrite one, and a clock.
+// A running application's database and journal, a bucket that keeps a copy of each packed directory, refuses to
+// overwrite one and lists those of the last five days, and a clock.
 function host(t) {
-  const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-backup-test-'))), state = join(volume, 'state'), backups = join(volume, 'backups');
-  mkdirSync(state); mkdirSync(backups);
-  const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE));
+  const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-backup-test-'))), state = join(volume, 'state'), journals = join(volume, 'journal'), backups = join(volume, 'backups');
+  for (const directory of [state, journals, backups]) mkdirSync(directory);
+  const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE), { path: join(journals, JOURNAL), sharedState: true });
   const self = {
     store,
-    volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, free: 2 ** 40, settings: true, key: privateKey,
+    volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, stored: new Map(), leftover: [], unlisted: false, free: 2 ** 40, settings: true, key: privateKey,
     remove: id => transaction(store.db, () => self.journal.record('account', id)),
     run: () => backUp({ volume, clock: () => { self.onClock?.(); return self.now; }, free: () => self.free, signer: () => self.key ?? readSigningKey('not a key'), connect: () => {
       if (!self.settings) backupSettings({});
       return { seal: async (directory, names, output) => writeFileSync(output, JSON.stringify(Object.fromEntries(names.map(name => [name, readFileSync(join(directory, name)).toString('base64')])))),
-        put: async (key, file) => { if (self.offline) throw new Error('offline'); assert.ok(!self.bucket.has(key), key); self.bucket.set(key, JSON.parse(readFileSync(file, 'utf8'))); } };
+        put: async (key, file) => { if (self.offline) throw new Error('offline'); assert.ok(!self.bucket.has(key), key); self.bucket.set(key, JSON.parse(readFileSync(file, 'utf8'))); self.stored.set(key, { bytes: statSync(file).size, at: self.now }); },
+        list: async () => { if (self.unlisted) throw new Error('refused'); return [...self.leftover, ...[...self.stored].map(([key, object]) => ({ key, ...object })).filter(({ at }) => self.now - at < 5 * DAY)]; } };
     } }),
     sets: () => readdirSync(backups).filter(name => name.endsWith('Z')).sort(),
     // What the owner has after opening an object.
@@ -101,6 +103,35 @@ test('a backup while the ingest writes holds the database as it was before', asy
   copy.close();
 });
 
+test('a backup between two steps of an import is restored whole, and the next import completes it', async t => {
+  const site = host(t), before = generatedJobs(900, 40, seededRandom(5)), at = WINDOW_AT + HOUR;
+  const after = [...before.slice(40).map((job, index) => index % 5 ? job : { ...job, title: `${job.title} II` }), { ...before[50], id: 'only-later', title: 'Lighthouse keeper' }];
+  const sweep = (store, jobs, time) => {
+    const one = store.beginSweep(time), observedAt = new Date(time).toISOString();
+    one.stage(jobs.map(job => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: observedAt } })));
+    one.close(one.absentOpen('', 10_000).map(id => ({ id, active: false, reserved: false, observedAt })));
+    return one.write({ verifiedAt: time, found: jobs.length, companyIdentities: [] });
+  };
+  finish(sweep(site.store, before, WINDOW_AT));
+  const { generation } = site.store.latestSweep(), steps = sweep(site.store, after, at);
+  for (let step = 0; step < 2; step++) assert.ok(!steps.next().done);
+  assert.equal(site.store.latestSweep().generation, generation, 'the import has not ended');
+  site.now = at;
+  const { set } = await site.run(), directory = join(site.backups, set), restored = join(site.volume, 'restored.sqlite');
+  await opens(directory); copyFileSync(join(directory, DATABASE), restored);
+  await prepareRestoredDatabase({ dbPath: restored, journalPath: site.journalPath, now: () => at });
+  const store = openStore(restored);
+  try {
+    assert.deepEqual(store.db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check), ['ok']);
+    // Finds the title of every listed posting in the title index.
+    assert.deepEqual(searchState(store.db), searchState(site.store.db));
+    finish(sweep(store, after, at + HOUR)); finish(steps);
+    assert.deepEqual(searchState(store.db), searchState(site.store.db));
+    assert.equal(searchState(store.db).feed.filter(row => row.title_fold === 'lighthouse keeper').length, 1);
+    assert.deepEqual(store.db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check), ['ok']);
+  } finally { store.close(); }
+});
+
 test('an identity that is no UUID never becomes part of an address', async t => {
   const site = host(t);
   site.store.db.exec("UPDATE justup_deletion_journal SET journal_id='../other'");
@@ -114,7 +145,7 @@ test('a set can be restored with a later journal, and is refused with one older 
   site.remove('account-gone');
   await site.run();
   const set = join(site.backups, site.sets()[0]), restored = join(site.volume, 'restored.sqlite');
-  assert.deepEqual(readdirSync(set).sort(), [JOURNAL, 'manifest.json', 'manifest.sig', PACKED, 'sent'].sort(), 'The volume holds the database compressed');
+  assert.deepEqual(readdirSync(set).sort(), [JOURNAL, 'checked', 'manifest.json', 'manifest.sig', PACKED, 'sent'].sort(), 'The volume holds the database compressed');
   await opens(set);
   copyFileSync(join(set, DATABASE), restored);
   site.now += HOUR; site.remove('account-later');
@@ -290,7 +321,7 @@ test('the journal is sent whatever else fails, and the run reports every failure
 test('old sets make room for a new one, but the newest that can be restored stays', async t => {
   const site = host(t), aside = join(site.volume, 'aside'), database = join(site.state, DATABASE);
   const size = path => statSync(path, { throwIfNoEntry: false })?.size ?? 0, stored = name => size(join(site.backups, name, PACKED)) + size(join(site.backups, name, JOURNAL));
-  const needed = () => 2 * (size(database) + size(`${database}-wal`)) + 1280 * 1024 ** 2;
+  const needed = () => bytesForNewSet(size(database) + size(`${database}-wal`));
   for (let day = 0; day < 4; day++, site.now += DAY) await site.run();
   const [first, , third, fourth] = site.sets();
   // One byte more than the oldest set gives: the two oldest go.
@@ -308,17 +339,39 @@ test('old sets make room for a new one, but the newest that can be restored stay
   assert.deepEqual(site.sets(), [good, setName(site.now)]);
   renameSync(aside, site.journalPath);
 
+  // A set that was never sent goes last, although it is the older one, and then the operator hears of it.
+  site.now += DAY; site.free = 2 ** 40; site.offline = true;
+  await assert.rejects(site.run(), { codes: ['journal_upload_failed', 'backup_upload_failed'] });
+  const unsent = setName(site.now);
+  site.offline = false; site.now += DAY; await site.run();
+  const sent = setName(site.now);
+  site.now += DAY; await site.run();
+  for (const set of site.sets()) if (set < unsent) rmSync(join(site.backups, set), { recursive: true });
+  site.now += DAY; site.free = needed() - stored(sent); await site.run();
+  assert.deepEqual([site.sets().includes(unsent), site.sets().includes(sent)], [true, false]);
+  site.now += DAY; site.free = needed() - site.sets().slice(0, 2).reduce((sum, name) => sum + stored(name), 0);
+  await assert.rejects(site.run(), { codes: ['unsent_set_deleted'] });
+  assert.deepEqual([site.sets().includes(unsent), site.sets().at(-1)], [false, setName(site.now)]);
+
   site.now += DAY; site.free = 0;
   const before = site.sets(), live = readFileSync(database);
   await assert.rejects(site.run(), { code: 'backup_no_room' });
   assert.deepEqual([site.sets(), readFileSync(database)], [before, live], 'Nothing is given up when that would not be enough');
 });
 
-test('after the clock jumped, the set just taken is the one that is sent', async t => {
+test('a database of 2 GiB fits beside its newest set on the volume', () => {
+  const MIB = 1024 ** 2;
+  // What is free of the 8 GiB beside the releases, Claude Code, the database and one set.
+  assert.ok(bytesForNewSet(2048 * MIB) <= 4130 * MIB);
+  // A small database still leaves room for the next sweep.
+  assert.ok(bytesForNewSet(100 * MIB) >= 1024 * MIB);
+});
+
+test('a set from the future counts as expired, and the set just taken is the one that is sent', async t => {
   const site = host(t);
   site.now = start + 3 * DAY; await site.run();
   site.now = start; await site.run();
-  assert.deepEqual(site.sets(), [setName(start), setName(start + 3 * DAY)]);
+  assert.deepEqual(site.sets(), [setName(start)]);
   assert.equal(readManifest(site.open(site.keys('sets').at(-1)), { publicKey: HOST, now: site.now }).set, setName(start));
 });
 
@@ -356,6 +409,34 @@ test('a failed upload fails the run, and the next one sends the same set', async
   assert.equal((await site.run()).taken, false);
   assert.deepEqual(site.sets(), sets);
   assert.equal(site.bucket.size, 2);
+});
+
+test('once a day the bucket has to hold the set, whole, and nothing older than seven days', async t => {
+  const site = host(t);
+  await site.run();
+  // The set of this day was found, so nothing is asked again before the next one.
+  site.leftover = [{ key: 'throwaway/old', bytes: 1, at: site.now - 8 * DAY }]; site.unlisted = true;
+  site.now += HOUR; await site.run();
+  site.now += DAY;
+  await assert.rejects(site.run(), { codes: ['bucket_not_listed'] });
+  site.unlisted = false; site.now += HOUR;
+  await assert.rejects(site.run(), { codes: ['bucket_keeps_too_long'] });
+  const object = site.stored.get(site.keys('sets')[1]);
+  object.bytes--; site.now += HOUR;
+  await assert.rejects(site.run(), { codes: ['bucket_set_missing', 'bucket_keeps_too_long'] });
+  object.bytes++; site.leftover = []; site.now += HOUR; await site.run();
+});
+
+test('a journal is added only when there is room to check the set', async t => {
+  const site = host(t), aside = join(site.volume, 'aside');
+  renameSync(site.journalPath, aside);
+  await assert.rejects(site.run(), { code: 'journal_copy_failed' });
+  renameSync(aside, site.journalPath);
+  site.free = 256 * 1024 ** 2; site.now += HOUR;
+  await assert.rejects(site.run(), { codes: ['backup_no_room'] });
+  assert.equal(existsSync(join(site.backups, site.sets()[0], JOURNAL)), false);
+  site.free = 2 ** 40; site.now += HOUR; await site.run();
+  assert.ok(existsSync(join(site.backups, site.sets()[0], JOURNAL)));
 });
 
 test('a database that cannot be opened is not kept as a set', async t => {
@@ -407,6 +488,18 @@ test('requests carry the signature that AWS documents for its example', () => {
   const headers = signRequest({ method: 'GET', url: 'https://examplebucket.s3.amazonaws.com/test.txt', headers: { range: 'bytes=0-9' }, payloadSha256: createHash('sha256').digest('hex'),
     accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', region: 'us-east-1', now: Date.parse('2013-05-24T00:00:00Z') });
   assert.equal(headers.authorization, 'AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41');
+});
+
+test('the signature covers the query, as in the second example of AWS, and the list is read to its end', async () => {
+  const example = { method: 'GET', payloadSha256: createHash('sha256').digest('hex'), accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', region: 'us-east-1', now: Date.parse('2013-05-24T00:00:00Z') };
+  assert.match(signRequest({ ...example, url: 'https://examplebucket.s3.amazonaws.com/?prefix=J&max-keys=2' }).authorization, /Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7$/u);
+  const asked = [], page = (name, more) => `<?xml version="1.0"?><ListBucketResult><Name>justup-backups</Name>${more}<Contents><Key>${name}</Key><LastModified>2026-01-10T00:00:00.000Z</LastModified><Size>5</Size></Contents></ListBucketResult>`;
+  const answers = [page('one', '<IsTruncated>true</IsTruncated><NextContinuationToken>a/b+c=</NextContinuationToken>'), page('two', '<IsTruncated>false</IsTruncated>')];
+  const list = createList({ endpoint: ENDPOINT, accessKeyId: 'synthetic', secretAccessKey: 'synthetic', request: async url => {
+    const answer = answers.shift(); asked.push(url.href); return new Response(answer ?? 'no', { status: answer ? 200 : 403 }); } });
+  assert.deepEqual(await list(), ['one', 'two'].map(key => ({ key, bytes: 5, at: Date.parse('2026-01-10T00:00:00Z') })));
+  assert.deepEqual(asked, [`${ENDPOINT}/justup-backups?list-type=2`, `${ENDPOINT}/justup-backups?list-type=2&continuation-token=a%2Fb%2Bc%3D`]);
+  await assert.rejects(list(), /403/u);
 });
 
 test('an object is stored under its key, and a refusal is an error', async t => {
@@ -461,23 +554,15 @@ function guide(site) {
     }
     run_as() (
       set -o pipefail; [ "$1" = justup-preview-api ] || exit 9; shift; environment=(); umask 007; cd '${checkout}'
-      while [ $# -gt 0 ]; do case "$1" in -p) shift 2;; -E) environment+=("$2"); shift 2;; *) break;; esac; done
+      while [ $# -gt 0 ]; do case "$1" in
+        -p) case "$2" in BindPaths=*) source=\${2#BindPaths=}; [ -d "\${source%%:*}" ] || { echo 'no such directory to bind' >&2; exit 226; };; esac; shift 2;;
+        -E) environment+=("$2"); shift 2;; *) break;; esac; done
       env "\${environment[@]}" "$@" 2>&1 | cat -v
     )`;
   // `shell` is what the root shell knows: without the functions it is a new one.
   const run = (script, shell = functions) => spawnSync('bash', ['-c', `${here(shell)}\n${stand}\n${here(script)}`], { encoding: 'utf8', env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1' } });
-  return { text, block, run, works: (script, shell) => { const done = run(script, shell); assert.equal(done.status, 0, done.stdout + done.stderr); return done.stdout; } };
+  return { block, run, works: (script, shell) => { const done = run(script, shell); assert.equal(done.status, 0, done.stdout + done.stderr); return done.stdout; } };
 }
-// A host with a set of a database with these accounts.
-async function restorable(t, ids, { dayBefore = false } = {}) {
-  const site = host(t), steps = guide(site);
-  site.store.db.exec('CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL) STRICT');
-  for (const id of ids) site.store.db.prepare('INSERT INTO auth_accounts VALUES(?,?,1)').run(id, `${id}@example.test`);
-  if (dayBefore) { site.now = Date.now() - HOUR - DAY; await site.run(); }
-  site.now = Date.now() - HOUR; await site.run();
-  return { ...steps, site, accounts: () => reading(join(site.state, DATABASE), db => db.prepare('SELECT id FROM auth_accounts ORDER BY id').all().map(({ id }) => id)) };
-}
-
 test('the programs that the guide starts reach no more of the network than the units do', t => {
   const { works } = guide(host(t)), text = readFileSync(new URL('./README.md', import.meta.url), 'utf8'), unit = readFileSync(new URL('./justup-preview-runner.service', import.meta.url), 'utf8');
   // One option for each range: systemd-run reads no list that has a name in it. `hostname` stands for GNU's, which prints the host's own addresses.
@@ -491,159 +576,106 @@ test('the programs that the guide starts reach no more of the network than the u
   for (const call of calls) assert.match(call, /-p PrivateNetwork=yes|"\$\{public\[@\]\}"/u);
 });
 
-// The steps of a restore on the same host, up to the database that is in place.
-function restore({ block, site }) {
-  const heading = 'Restore', name = site.sets().at(-1);
-  return { name, bring: block(heading, 'cp -RP /srv/justup_preview/backups/').replace('<UTC time>', name), check: block(heading, 'cp -RP $state/deletion-journal.jsonl'),
-    prepare: block(heading, '--prepare-restored-db'), undo: block('Undo an unfinished restore', '/refused-') };
+// A host with a set of a database with these accounts, whose journal is lost everywhere.
+async function restorable(t, ids) {
+  const site = host(t), { block, run, works } = guide(site), heading = 'When the journal is lost everywhere';
+  site.store.db.exec('CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL) STRICT');
+  for (const id of ids) site.store.db.prepare('INSERT INTO auth_accounts VALUES(?,?,1)').run(id, `${id}@example.test`);
+  site.now = Date.now() - HOUR; await site.run();
+  rmSync(site.journalPath);
+  const [name] = site.sets();
+  return { block: mark => block(heading, mark), run, works, site, name,
+    bring: block(heading, 'cp -RP /srv/justup_preview/backups/').replace('<UTC time>', name), check: block(heading, 'hand_over'), place: block(heading, 'mv -T $state'),
+    start: block(heading, '--new-deletion-journal'), prepare: block(heading, '--prepare-restored-db'), finish: block(heading, 'rm -f preview.sqlite-wal'), undo: block('Undo an unfinished restore', '/refused-'),
+    found: id => block(heading, '"kind":"account"').replace('<time>', String(Date.now())).replace('<id>', id),
+    aside: prefix => readdirSync(join(site.volume, 'restore')).filter(name => name.startsWith(prefix)),
+    accounts: () => reading(join(site.state, DATABASE), db => db.prepare('SELECT id FROM auth_accounts ORDER BY id').all().map(({ id }) => id)) };
 }
-const aside = (site, prefix) => readdirSync(join(site.volume, 'restore')).filter(name => name.startsWith(prefix));
 
-test('the guide restores a set with the live journal, and the old state directory goes aside as a whole', async t => {
-  const { block, run, works, site, accounts } = await restorable(t, ['gone', 'stays']), { name, bring, check, prepare, undo } = restore({ block, site });
-  site.remove('gone');
-  const secret = join(site.volume, 'root-only'), before = readFileSync(site.journalPath, 'utf8');
+test('the guide restores a set without any journal, keeps what only the log holds, and follows no link in the state directory', async t => {
+  const { block, run, works, site, name, bring, check, place, start, prepare, finish, undo, found, aside, accounts } = await restorable(t, ['gone', 'stays']);
+  const secret = join(site.volume, 'root-only');
   writeFileSync(secret, 'root');
   // What a service that was broken into can leave there.
   symlinkSync(secret, join(site.state, 'restored.sqlite'));
-  writeFileSync(join(site.volume, 'restore/checked'), 'live\n');
+  writeFileSync(join(site.volume, 'restore/checked'), 'lost\n');
   works(bring); assert.ok(!existsSync(join(site.volume, 'restore/checked')), 'a check counts only for its own set');
   assert.ok(works(check).includes(`"set": "${name}"`));
+  works(place);
+  assert.equal(statSync(site.state).mode & 0o7777, 0o2770);
+  // A second time it would replace the only copy of the database that was there before.
+  assert.notEqual(run(place).status, 0);
+  writeFileSync(join(site.state, `${DATABASE}-wal`), 'old');
+  assert.match(run(start).stdout, /preview.sqlite-wal is there already/u);
+  rmSync(join(site.state, `${DATABASE}-wal`));
+  assert.match(works(start), /"deletionJournal":"new"/u);
+  works(found('gone'));
+  // A process that is killed leaves its last writes in the -wal alone.
+  spawnSync(process.execPath, ['--no-warnings', '-e', `const db = new (require('node:sqlite').DatabaseSync)(${JSON.stringify(join(site.state, DATABASE))});
+    db.exec("PRAGMA journal_mode=WAL; INSERT INTO auth_accounts VALUES('late','late@example.test',1)"); process.kill(process.pid, 'SIGKILL');`]);
+  symlinkSync(secret, join(site.state, 'restored.sqlite'));
   assert.match(works(prepare), /"deletionsRepeated":1/u);
-  assert.deepEqual([accounts(), readFileSync(secret, 'utf8'), statSync(site.state).mode & 0o7777], [['stays'], 'root', 0o2770]);
+  assert.deepEqual(aside('old'), ['old']);
+  works(finish);
+  assert.deepEqual([accounts(), readFileSync(secret, 'utf8'), aside('old'), aside('replaced-').length], [['late', 'stays'], 'root', [], 1]);
   // The comparison with Stripe and the services open it as other users of the group.
   assert.equal(statSync(join(site.state, DATABASE)).mode & 0o777, 0o660);
-  const [replaced, ...others] = aside(site, 'replaced-');
-  assert.deepEqual([others, aside(site, 'old')], [[], []]);
-  assert.equal(readFileSync(join(site.volume, 'restore', replaced, JOURNAL), 'utf8'), before);
-  assert.match(works(block('Restore', '--skip')), /"restoredBilling": "skipped"/u);
-  // Neither a repeated preparation nor an undo that comes too late touches the restored database.
-  assert.notEqual(run(prepare).status, 0);
+  // `restore-opened` deletes the directory that the unit shows as /var/tmp.
+  rmSync(join(site.volume, 'restore/work'), { recursive: true });
+  assert.match(works(block('Address or number').replace(/read -rp '[^']*' known/u, "known='Stays@Example.test'")), /id: 'stays'/u);
+  assert.match(works(block('--skip')), /"restoredBilling": "skipped"/u);
+  // Neither a repeated step nor an undo that comes too late touches the restored database.
+  writeFileSync(join(site.state, `${DATABASE}-wal`), '');
+  for (const step of [place, finish]) assert.notEqual(run(step).status, 0);
+  assert.ok(existsSync(join(site.state, `${DATABASE}-wal`)));
   assert.match(works(undo), /Nothing to put back/u);
-  assert.deepEqual(accounts(), ['stays']);
-  // Another restore within the seven days, with the set of the first one still there. It takes longer than the second in which
-  // this test does both, so the first directory gets an earlier name.
-  renameSync(join(site.volume, 'restore', replaced), join(site.volume, 'restore/replaced-20260101T000000Z'));
+  assert.deepEqual(accounts(), ['late', 'stays']);
+  // Another restore within the seven days, with the set of the first one still there.
   assert.notEqual(run(bring).status, 0); assert.ok(!existsSync(join(site.volume, 'restore/set', name)));
   rmSync(join(site.volume, 'restore/set'), { recursive: true });
-  works(bring); works(check); works(prepare);
-  assert.deepEqual([accounts(), aside(site, 'replaced-').length], [['stays'], 2]);
+  works(bring); works(check); works(place);
+  assert.deepEqual([aside('old'), aside('replaced-').length], [['old'], 1]);
 });
 
-test('an unfinished restore is undone without deleting a database, and the next attempt takes the live journal anew', async t => {
-  const { block, run, works, site, accounts } = await restorable(t, ['gone', 'later', 'stays']), { bring, check, prepare, undo } = restore({ block, site });
-  const deletes = id => { site.remove(id); site.store.db.prepare('DELETE FROM auth_accounts WHERE id=?').run(id); };
-  deletes('gone'); works(bring); works(check);
-  const original = readFileSync(site.journalPath, 'utf8'), copy = join(site.volume, 'restore/work/journal', JOURNAL);
-  writeFileSync(copy, 'damaged'); assert.notEqual(run(prepare).status, 0); assert.deepEqual(aside(site, 'old'), [], 'not the live journal');
-  works(check); rmSync(join(site.volume, 'restore/work/set', DATABASE));
-  assert.notEqual(run(prepare).status, 0);
-  assert.deepEqual([aside(site, 'old'), existsSync(join(site.state, DATABASE))], [['old'], false]);
-  const skip = run(block('Restore', '--skip')); assert.deepEqual([skip.status, skip.stdout], [1, ''], 'the comparison waits for the end of the restore');
-  // Again without the undo: `mv` refuses and changes nothing.
-  renameSync(join(site.volume, 'restore/work/journal'), join(site.volume, 'restore/work/kept')); mkdirSync(join(site.volume, 'restore/work/journal'));
-  writeFileSync(join(site.volume, 'restore/work/journal', JOURNAL), `${JSON.stringify({ journal: '00000000-0000-4000-8000-000000000000', since: 1 })}\n`);
-  writeFileSync(join(site.volume, 'restore/checked'), 'bucket\n'); assert.match(run(prepare).stderr, /not empty|ENOTEMPTY/u);
-  assert.equal(readFileSync(join(site.volume, 'restore/old', JOURNAL), 'utf8'), original);
-  // Not under running services, and in a new shell without the functions.
-  writeFileSync(join(site.volume, 'running'), '');
-  assert.match(run(undo, '').stderr, /Justup runs/u); assert.deepEqual(aside(site, 'old'), ['old']);
-  rmSync(join(site.volume, 'running'));
-  works(undo, '');
-  assert.deepEqual([accounts(), readFileSync(site.journalPath, 'utf8'), aside(site, 'old')], [['later', 'stays'], original, []]);
-  assert.ok(existsSync(join(site.volume, 'restore', aside(site, 'refused-')[0], JOURNAL)));
-  // Cut off between the two moves.
-  renameSync(site.state, join(site.volume, 'restore/old'));
-  works(undo);
-  assert.deepEqual([accounts(), aside(site, 'old'), aside(site, 'refused-').length], [['later', 'stays'], [], 1]);
-  works(check); works(prepare);
-  assert.deepEqual([accounts(), aside(site, 'old')], [['later', 'stays'], []]);
-});
-
-test('a preparation goes on only from a check that succeeded and with the journal of that moment', async t => {
-  const { block, run, works, site, accounts } = await restorable(t, ['later', 'stays'], { dayBefore: true }), { bring, check, prepare, undo } = restore({ block, site });
-  const refused = message => { const { status } = run(prepare); assert.notEqual(status, 0, message); assert.deepEqual([accounts(), aside(site, 'old')], [['later', 'stays'], []], message); };
-  // The journal of the day before does not cover the set, whose database is unpacked by then.
-  renameSync(site.open(site.keys('sets').at(-1)), join(site.volume, 'restore/set')); renameSync(site.open(site.keys('journals')[0]), join(site.volume, 'restore/journal'));
-  const late = run(block('Restore', '<backupPublicKey> /var/tmp/journal'));
-  assert.deepEqual([late.status, /journal_older_than_database/u.test(late.stdout + late.stderr)], [1, true]);
-  refused('the check refused');
-  rmSync(join(site.volume, 'restore/set'), { recursive: true });
-  // Broken off after the check. Justup runs again, and somebody deletes an account.
-  works(bring); works(check);
-  writeFileSync(join(site.volume, 'running'), ''); refused('Justup runs'); rmSync(join(site.volume, 'running'));
-  site.remove('later');
-  refused('the live journal has gone on');
-  works(check); assert.match(works(undo, ''), /Nothing to put back/u);
-  refused('the undo took the copies');
-  works(check);
-  assert.match(works(prepare), /"deletionsRepeated":1/u);
-  assert.deepEqual(accounts(), ['stays']);
-});
-
-test('in a new shell without the functions, no step of a restore changes anything', async t => {
-  const { text, run, site, accounts } = await restorable(t, ['stays']);
-  const part = text.slice(text.indexOf('\n### Restore\n'), text.indexOf('\n## justup-deploy\n')), steps = [...part.matchAll(/^ *```sh\n([^]*?)^ *```$/gmu)].map(([, script]) => script).filter(script => /\$(?:state|aside)\b/u.test(script));
-  assert.equal(steps.length, 9);
+test('in a new shell without the functions, no step of the restore without a journal changes anything', async t => {
+  const { run, site, accounts } = await restorable(t, ['stays']), text = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
+  const part = text.slice(text.indexOf('\n### When the journal is lost everywhere\n'), text.indexOf('\n## justup-deploy\n'));
+  const steps = [...part.matchAll(/^ *```sh\n([^]*?)^ *```$/gmu)].map(([, script]) => script).filter(script => /\$\{?(?:state|aside)\b/u.test(script));
+  assert.equal(steps.length, 8);
   for (const step of steps) {
-    // The next command of the same paste is what must not run.
-    const done = run(step, '');
-    assert.notEqual(done.status, 0, step); assert.match(done.stderr, /(?:state|aside): parameter/u, step);
-    assert.deepEqual([accounts(), readdirSync(join(site.volume, 'restore'))], [['stays'], []]);
+    assert.notEqual(run(step, '').status, 0, step);
+    assert.deepEqual([accounts(), readdirSync(join(site.volume, 'restore')), readdirSync(join(site.volume, 'journal'))], [['stays'], [], []]);
   }
 });
 
-test('after losing the host, the guide takes the journal from the bucket, but never on a host that has a newer one of the same database', async t => {
-  const { block, run, works, site, accounts } = await restorable(t, ['gone', 'later', 'stays']), { check, prepare, undo } = restore({ block, site }), checkBoth = block('Restore', '<backupPublicKey> /var/tmp/journal');
-  site.remove('gone'); site.now = Date.now(); await site.run();
-  renameSync(site.open(site.keys('sets')[0]), join(site.volume, 'restore/set')); renameSync(site.open(site.keys('journals').at(-1)), join(site.volume, 'restore/journal'));
-  // The new host with the empty database of its first deployment.
-  renameSync(site.state, join(site.volume, 'lost')); mkdirSync(site.state); chmodSync(site.state, 0o2770);
-  const mask = process.umask(0o007);
-  try {
-    const store = openStore(join(site.state, DATABASE), { sharedState: true });
-    openDeletionJournal({ db: store.db, path: site.journalPath }); store.close();
-  } finally { process.umask(mask); }
-  const fresh = readFileSync(site.journalPath, 'utf8'), refused = message => {
-    works(checkBoth); const done = run(prepare);
-    assert.notEqual(done.status, 0); assert.match(done.stdout, message); assert.deepEqual(aside(site, 'old'), []);
-  };
-  assert.notEqual(fresh.split('\n')[0], readFileSync(join(site.volume, 'restore/journal', JOURNAL), 'utf8').split('\n')[0]);
-  // Nothing tells whose journal these are.
-  for (const damaged of ['', fresh.slice(0, 30), `{}\n${fresh}`]) { writeFileSync(site.journalPath, damaged); refused(/journal of this host is damaged/u); }
-  // Without a journal there is no newer one: the state directory goes aside, and only the missing set stops the rest.
-  rmSync(site.journalPath); works(checkBoth); rmSync(join(site.volume, 'restore/work/set', DATABASE));
-  assert.notEqual(run(prepare).status, 0); assert.deepEqual(aside(site, 'old'), ['old']); works(undo, '');
-  writeFileSync(site.journalPath, fresh);
-  works(checkBoth); writeFileSync(join(site.volume, 'restore/work/journal', JOURNAL), '');
-  assert.match(run(prepare).stdout, /copy of the journal cannot be read/u); assert.deepEqual(aside(site, 'old'), []);
-  works(checkBoth);
-  assert.match(works(prepare), /"deletionsRepeated":1/u);
-  assert.deepEqual(accounts(), ['later', 'stays']);
-  // The site is open again and somebody deletes an account. The copy from the bucket does not know that.
-  writeFileSync(site.journalPath, `${JSON.stringify({ at: Date.now(), kind: 'account', id: 'later' })}\n`, { flag: 'a' });
-  refused(/use the check for the same host/u);
-  works(undo, ''); works(check);
-  assert.match(works(prepare.replace('replaced-$(', 'replaced-again-$(')), /"deletionsRepeated":2/u);
-  assert.deepEqual(accounts(), ['stays']);
-});
-
-test('the guide restores a set without any journal, and repeats the deletions that were found', async t => {
-  const { block, run, works, site, accounts } = await restorable(t, ['gone', 'stays']), { bring, undo } = restore({ block, site }), heading = 'When the journal is lost everywhere';
-  rmSync(site.journalPath);
-  const check = block(heading, 'hand_over'), start = block(heading, '--new-deletion-journal');
-  works(bring); works(check);
-  // Refused, undone and tried again.
+test('an unfinished restore without any journal is undone without deleting a database, and the next attempt keeps the deletions that were found', async t => {
+  const { block, run, works, site, bring, check, place, start, prepare, finish, undo, found, aside, accounts } = await restorable(t, ['gone', 'stays']);
+  works(bring); works(check); works(place);
   rmSync(join(site.volume, 'restore/work/set', DATABASE));
-  assert.notEqual(run(start).status, 0); assert.deepEqual(aside(site, 'old'), ['old']);
-  works(undo); assert.deepEqual([accounts(), aside(site, 'old')], [['gone', 'stays'], []]);
+  assert.notEqual(run(start).status, 0);
+  const skip = run(block('--skip')); assert.deepEqual([skip.status, skip.stdout], [1, ''], 'the comparison waits for the end of the restore');
+  // Not under running services, and in a new shell without the functions.
+  writeFileSync(join(site.volume, 'running'), '');
+  assert.match(run(undo, '').stderr, /Justup runs/u); assert.deepEqual(aside('old'), ['old']);
+  rmSync(join(site.volume, 'running'));
+  works(undo, '');
+  assert.deepEqual([accounts(), aside('old'), aside('refused-').length], [['gone', 'stays'], [], 1]);
+  // Cut off between the two moves.
+  renameSync(site.state, join(site.volume, 'restore/old'));
+  works(undo);
+  assert.deepEqual([accounts(), aside('old'), aside('refused-').length], [['gone', 'stays'], [], 1]);
+  // Without a new check nothing moves.
+  assert.notEqual(run(place).status, 0); assert.deepEqual(aside('old'), []);
+  works(check); works(undo); assert.notEqual(run(place).status, 0, 'the undo took the copies');
   works(check);
-  assert.match(works(start), /"deletionJournal":"new"/u);
-  // What a step 4 that was cut off can leave: a log that SQLite would apply to the fresh copy.
-  const left = join(site.state, 'restored.sqlite'); copyFileSync(join(site.state, DATABASE), left);
-  const cut = new DatabaseSync(left); cut.exec("PRAGMA journal_mode=WAL; INSERT INTO auth_accounts VALUES('ghost','ghost@example.test',1)");
-  copyFileSync(`${left}-wal`, `${left}.kept`); cut.close(); renameSync(`${left}.kept`, `${left}-wal`);
-  works(block(heading, '"kind":"account"').replace('<time>', String(Date.now())).replace('<id>', 'gone'));
-  assert.match(works(block(heading, '--prepare-restored-db')), /"deletionsRepeated":1/u);
-  assert.deepEqual([accounts(), statSync(join(site.state, DATABASE)).mode & 0o777, aside(site, 'old'), aside(site, 'replaced-').length], [['stays'], 0o660, [], 1]);
+  writeFileSync(join(site.volume, 'running'), ''); assert.notEqual(run(place).status, 0); rmSync(join(site.volume, 'running'));
+  assert.deepEqual(aside('old'), []);
+  works(place); works(start); works(found('gone'));
+  // The names of what goes aside have the second in them.
+  rmSync(join(site.volume, 'restore', aside('refused-')[0]), { recursive: true });
+  works(undo); works(check); works(place);
+  assert.match(works(start), /"deletionsKept":1/u);
+  assert.match(works(prepare), /"deletionsRepeated":1/u);
+  works(finish);
+  assert.deepEqual([accounts(), aside('old'), aside('replaced-').length], [['stays'], [], 1]);
 });
