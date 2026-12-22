@@ -46,6 +46,7 @@ release refuses the file:
 | `database_unreadable` | is a link, no regular file, not readable or no SQLite database |
 | `database_other_release` | has the schema of another release |
 | `database_not_live` | is a backup, or its restore was not finished |
+| `database_has_old_wal` | is a backup with a `-wal` or `-shm` file beside it, which can be that of another database. Only the commands that [prepare one by hand](#when-the-journal-is-lost-everywhere) say this. Move those files away first |
 
 When the file was lost, leave everything in `state/` as it is, because a `-wal` file there can hold the last changes, and
 [restore](#restore) a backup.
@@ -415,6 +416,7 @@ order it, and the site stays closed until step 7. Work as root on the host:
 4. Prepare a copy, which repeats these deletions, ends all sessions and pauses paid access, and put it in place:
 
    ```sh
+   rm -f $state/restored.sqlite $state/restored.sqlite-wal $state/restored.sqlite-shm
    install -o justup-preview-api -g justup-preview-state -m 660 $state/preview.sqlite $state/restored.sqlite
    as_api --prepare-restored-db $state/restored.sqlite
    rm -f $state/preview.sqlite-wal $state/preview.sqlite-shm
