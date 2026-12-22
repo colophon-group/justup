@@ -129,7 +129,7 @@ test('the probe tells what it reaches', async t => {
 const isRunner = process.platform === 'linux' && process.env.CI === 'true';
 test('the API answers but opens no connection, and the tunnel reaches nothing on the host but the API', { skip: isRunner ? false : 'only the CI machine starts units' }, async t => {
   const directory = await temporary(t), main = fileURLToPath(new URL('../../server/main.mjs', import.meta.url)), id = `justup-test-${process.pid}`;
-  const NETWORK = /^(?:RestrictAddressFamilies|IPAddress(?:Allow|Deny)|SystemCall(?:Filter|ErrorNumber|Architectures)|InaccessiblePaths)=/u;
+  const NETWORK = /^(?:RestrictAddressFamilies|IPAddress(?:Allow|Deny)|SystemCall(?:Filter|ErrorNumber|Architectures))=/u;
   const start = (unit, name, options, command) => ['-n', 'systemd-run', '--quiet', '--collect', `--unit=${unit}`, `--uid=${process.getuid()}`, ...options,
     ...units.get(name).split('\n').filter(line => NETWORK.test(line)).map(line => `--property=${line}`), ...command];
   const [, host] = /^Environment=JUSTUP_HOST=(.+)$/mu.exec(units.get('justup-preview-api.service')), secret = 'A'.repeat(43);
@@ -158,7 +158,9 @@ test('the API answers but opens no connection, and the tunnel reaches nothing on
   assert.deepEqual(JSON.parse(execFileSync(node, rest, { encoding: 'utf8' })), all, 'Without limits everything is reached');
   const inside = (name, extra, ...more) => JSON.parse(execFileSync('sudo', start(`${id}-probe`, name, ['--pipe', '--wait', ...more], command(extra)), { encoding: 'utf8', timeout: 60_000 }));
   assert.deepEqual(inside('justup-preview-api.service'), Object.fromEntries(Object.keys(targets).map(name => [name, 'EPERM'])));
-  const tunnel = inside('justup-preview-tunnel.service', { systemBus }, `--property=IPAddressDeny=${own}`);
+  // The unit also hides /home, where the checkout of the CI machine is.
+  assert.match(units.get('justup-preview-tunnel.service'), /^InaccessiblePaths=(?:.* )?-\/run\/dbus /mu);
+  const tunnel = inside('justup-preview-tunnel.service', { systemBus }, '--property=InaccessiblePaths=-/run/dbus', `--property=IPAddressDeny=${own}`);
   assert.deepEqual(Object.keys(tunnel).filter(name => tunnel[name] === 'reached'), ['api'], JSON.stringify(tunnel));
 });
 
