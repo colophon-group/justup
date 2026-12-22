@@ -151,6 +151,26 @@ for(const others of [false,true])test(`deleting a request and asking again looks
   assert.equal(after.setup.state,'queued');assert.equal(after.setup.revision,1);
 });
 
+// One account's two requests, with Alice's wording in the shared entry or without it.
+for(const [title,again,sameId] of [
+  ['the same name at another address',candidate('Quillmoss GmbH',{websiteUrl:'https://quillmoss.example.org/en'}),true],
+  ['another name at another address',candidate('Quillmoss',{websiteUrl:'https://quillmoss.example.org/en'}),false],
+])for(const others of [false,true])test(`two requests for ${title} ${sameId?'share an ID':'have two IDs'} ${others?'also after another account asked':'for the only requester'}`,async t=>{
+  const f=await fixture(t);if(others)await f.request('alice');
+  const one=await f.request('bob',candidate('Quillmoss GmbH')),two=await f.request('bob',again,'Another scope');
+  assert.equal(one.companyId===two.companyId,sameId);
+  const own=sameId?[one.companyId]:[one.companyId,two.companyId];
+  assert.deepEqual(new Set(f.reading.follows('bob').items.map(item=>item.companyId)),new Set(own));
+  assert.equal((await f.get('/account/companies?view=requested','bob')).body.items.length,own.length);
+  // The operator sees one row for each company: with Alice's request, all three lead to hers.
+  const queue=f.progress.pending({limit:50}).items;
+  assert.equal(queue.length,others||sameId?1:2);
+  assert.equal(new Set(queue.map(item=>item.companyId)).size,queue.length);
+  await f.route('bob','DELETE',`/company-requests/${two.id}`);
+  assert.equal((await f.get(`/companies/${one.companyId}`,'bob')).status,200);
+  assert.equal((await f.get(`/companies/${two.companyId}`,'bob')).status,sameId?200:404);
+});
+
 test('recording current monitoring puts the company into the catalogue for everyone, and an unavailable receipt does not',async t=>{
   const f=await fixture(t),{id,companyId}=await f.request('alice'),shared=requestedCompanyId(f.db,companyId);
   f.recordMonitoring(companyId,{current:false});
