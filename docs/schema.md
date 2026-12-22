@@ -56,8 +56,8 @@ with `reportRefusal`. No other file may use SQLite; a test checks that.
 
 ## Prepare a restored database
 
-Restore a backup to a new separate file, then prepare it with
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite`. The command checks the epoch and
+The host's [`restore`](../deploy/host/README.md#restore) command puts a backup in place. It prepares a separate copy with
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite`, which checks the epoch and
 the journal, marks the copy as being prepared, revokes every restored session, repeats the deletions made since the backup and sets the live mark last. A copy whose preparation was cut off is never
 prepared again: start from the backup. It
 refuses the live database path and never activates or overwrites the live database.

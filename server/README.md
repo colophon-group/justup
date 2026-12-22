@@ -103,15 +103,7 @@ The [host files](../deploy/host/README.md#backups) take, check, sign and expire 
 - Delete each backup, on and off the host, seven days after it was taken.
 - Copy the journal off the host more often than the backups, and always right after taking a backup: a journal copy older than the newest deletion in a backup cannot prepare that backup. A restore after losing the host repeats only the deletions in the latest copy.
 
-Restore in this order:
-
-1. Stop the API, the queue runner, the hourly job ingest and the backup, the last two with their timers. No deletion may follow the journal copy, and nothing may write while the file is replaced.
-2. After losing the host, put the latest journal copy in the journal's place. It must be a regular file with one link, owned by the API user, with mode `0600`, or `0640` in shared storage. On the same host, keep the journal that is there. Without any copy of it, follow [Recover the journal](#recover-the-journal) first.
-3. Copy the backup to a separate file and prepare it as the API user with the command below. Read `journalLastEntryAt` in its output: deletions after that time are not in the journal copy. The command cannot see how many there were; after losing the host they come back.
-4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
-5. Compare the database with Stripe: `node server/restored-billing.mjs --check`, with the environment and configuration of the queue runner, which holds the Stripe key. Neither the API nor the queue runner starts before this has completed. Keep the output, and handle what it lists as described below.
-6. Start the API, the queue runner and the timers of the ingest and the backup.
-7. Look up each account named in a `billing_check_unresolved` line in Stripe. `check_failures` in `justup_billing_accounts` counts the failures since its last successful check. Its paid access stays paused until a check succeeds.
+The host's [`restore`](../deploy/host/README.md#restore) command puts a backup in place, after a loss of the host too. It stops everything that writes, prepares a copy, moves the old database away with its `-wal` and `-shm` files, because an old `-wal` beside a new database corrupts it, and compares the new one with Stripe before anything starts. Afterwards, look up each account named in a `billing_check_unresolved` line in Stripe. `check_failures` in `justup_billing_accounts` counts the failures since its last successful check. Its paid access stays paused until a check succeeds.
 
 The comparison changes one thing at Stripe: it expires every open checkout, so that nobody can pay for a checkout this database does not know. It never charges, cancels or refunds. It then links a customer, and its one live subscription, to the account that holds the same `justup_reference`, and the check that the queue runner makes after its start settles paid access. It prints `{restoredBilling:"checked",customersLinked,subscriptionsLinked,unmatchedSubscriptions:[{subscription,customer}],unmatchedCustomers}` with Stripe IDs only:
 
