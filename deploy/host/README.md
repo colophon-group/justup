@@ -350,7 +350,8 @@ Before the services start, the database is compared with Stripe. Handle everythi
 [Operate backups](../../server/README.md#operate-backups) says. Without sales the runner has no Stripe key. The restore then
 looks for customers of Stripe in the set and in the present database before it stops anything. With none, it opens the site
 without a comparison. When it finds one, it is refused: deploy a configuration with the key first. Neither the API nor the
-runner starts on a restored database before the comparison is recorded in it.
+runner starts on a restored database before the comparison is recorded in it. With an entry in `unmatchedSubscriptions` the
+site comes back closed, so that nobody who pays already buys again. Handle the list, then send `open <build-id>`.
 
 When the present database is lost, a deployment and a rollback are refused. When it is broken inside, no release becomes healthy
 on it, and they end with `activating` true. A restore works in both cases, and starts the release that proved healthy last or
@@ -401,12 +402,12 @@ After losing the host:
    ssh root@<host> rm -r /root/justup-release /root/justup-release.tar.gz
    ```
 
-   On a host where a release has already proved healthy, leave out the release and its build ID.
+   On a host where a release has already proved healthy, send `close` first, and leave out the release and its build ID. That
+   restore compares with Stripe and starts Justup by itself, but closed.
 3. [Deploy](#deploy) the release with its configuration. While the restore is open this starts nothing.
    [Repeat the deletions](#make-up-for-what-came-after-the-last-copies) made after the last copy of the journal. Then send
-   `check-billing`, which compares the database with Stripe and opens the site, or
-   leaves it closed when somebody pays whom the backup does not know. Without sales, if nobody ever paid, send
-   `skip-billing` instead.
+   `check-billing`, which compares the database with Stripe and starts Justup. Without sales, if nobody ever paid, send
+   `skip-billing` instead. The first release on a host starts closed, until you send `open`.
 4. Every model provider is halted after a restore. Compare each provider's console with the totals that the first command
    prints, then clear both halts:
 
@@ -423,20 +424,22 @@ After losing the host:
 
 After losing the host, what happened after the last copies is missing:
 
-- **Deletions** made after the journal copy are back. Repeat them between the deployment and `check-billing`, while the
-  restore is open and nothing runs. `journalCopiedAt` in the answer to `restore-opened` is the time of the copy. Look for
-  proven deletions since then as in step 4 of the [next section](#when-the-journal-is-lost-everywhere). When there are some, add
-  them and do its step 5. The owner decides before the site opens how the people with an account are told that something they
-  deleted may be back and has to be deleted again.
-- **Purchases** made after the set are in the list that `check-billing` prints. With an entry in `unmatchedSubscriptions` the
-  site comes back closed, so that nobody who pays already buys again. Handle every entry as
-  [Operate backups](../../server/README.md#operate-backups) says. Then only this opens the site:
-
-  ```sh
-  ssh justup-deploy@<host> open <build-id>
-  ```
-
+- **Deletions** made after the journal copy are back. `journalCopiedAt` in the answer to `restore-opened` is the time of the
+  copy. Look for proven deletions since then as in step 4 of the [next section](#when-the-journal-is-lost-everywhere), add them
+  and do its step 5, between the deployment and `check-billing`, while nothing runs. When the restore has started Justup by
+  itself, [stop it](#stop-justup) for this, do step 6 too, and start the tunnel after it.
+- **Purchases** made after the set are in the list that the comparison with Stripe prints. Handle every entry as
+  [Operate backups](../../server/README.md#operate-backups) says.
 - **Accounts, searches and company requests** made after the set are gone, and nothing brings them back.
+
+While the site is closed, a deleted account that is back harms nobody: the restore has ended every session, no one can sign
+in or search, no page shows an account, and Justup sends readers no mail but sign-in codes. So the site opens only when both lists are
+handled and the owner has decided how the people with an account are told that something they deleted may be back and has
+to be deleted again:
+
+```sh
+ssh justup-deploy@<host> open <build-id>
+```
 
 ### When the journal is lost everywhere
 
@@ -492,7 +495,8 @@ order it, and the site stays closed until step 8. Work as root on the host:
 
    For each proven deletion, append a line to `/srv/justup_preview/journal/deletion-journal.jsonl` with the time in
    milliseconds and the account's ID: `{"at":<time>,"kind":"account","id":"<id>"}`. This prints the ID. Type the address of
-   the request, or the `sub_…` or `cus_…` number from Stripe, then press Enter and Ctrl-D:
+   the request, or the `sub_…` or `cus_…` number from Stripe, then press Enter and Ctrl-D. An account's address has only
+   unaccented letters, so write a domain with others in its `xn--` form:
 
    ```sh
    runuser -u justup-preview-api -- /srv/justup_preview/current/runtime/bin/node --no-warnings -e '
@@ -512,7 +516,8 @@ order it, and the site stays closed until step 8. Work as root on the host:
    something they deleted may be back.
 
 5. Prepare a copy, which repeats these deletions, ends all sessions, pauses paid access and halts both model providers, and put it in
-   place. When a command fails, the ones after it do not run. First prepare it:
+   place. The copy is made by SQLite, because after a killed process the newest changes are only in the `-wal`. When a command
+   fails, the ones after it do not run. First prepare it:
 
    ```sh
    cd /srv/justup_preview/current/app
@@ -520,7 +525,10 @@ order it, and the site stays closed until step 8. Work as root on the host:
    as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
      JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
    rm -f $state/restored.sqlite $state/restored.sqlite-wal $state/restored.sqlite-shm &&
-     install -o justup-preview-api -g justup-preview-state -m 660 $state/preview.sqlite $state/restored.sqlite &&
+     runuser -u justup-preview-api -- env state=$state ../runtime/bin/node --no-warnings -e '
+       const { DatabaseSync } = require("node:sqlite"), { state } = process.env;
+       new DatabaseSync(`${state}/preview.sqlite`, { readOnly: true }).prepare("VACUUM INTO ?").run(`${state}/restored.sqlite`);' &&
+     chmod 660 $state/restored.sqlite &&
      as_api --prepare-restored-db $state/restored.sqlite
    ```
 
@@ -534,8 +542,9 @@ order it, and the site stays closed until step 8. Work as root on the host:
    ```
 
 6. Compare the database with Stripe, and handle everything the answer lists as
-   [Operate backups](../../server/README.md#operate-backups) says. The API does not start before this has completed. No
-   restore of `justup-deploy` is open here, so the command only compares and starts nothing:
+   [Operate backups](../../server/README.md#operate-backups) says. The API does not start before this has completed. When
+   `restoreUnfinished` in `status` is false, the command only compares and starts nothing. When it is true, send `close` first,
+   because the command then ends that restore and starts Justup:
 
    ```sh
    ssh justup-deploy@<host> check-billing
