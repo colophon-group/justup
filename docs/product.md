@@ -49,6 +49,8 @@ line (posting languages and "Followed only") and a list of results.
 - **Scrolling.** Older matches are revealed one row at a time as the reader scrolls
   ([motion](motion-design.md)). "Looking for more matches" and "No more matches in the last 14 days" are
   distinct states.
+- **Empty results.** The end of an empty feed says what to do next: change the search or ask for a company;
+  with "Followed only" on, follow a first company, or turn the limit off.
 - **Live arrivals.** While a search is open, new matching postings arrive over Server-Sent Events and are
   inserted without moving the row being read ([live results](live-results.md)).
 
@@ -90,7 +92,7 @@ searches, drafts and viewed postings into the account.
   period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
   server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus or a failed renewal payment) to the membership
   page. Language & display: interface language (browser preference or one of the
-  five), and Reduce motion. Links to the privacy notice and terms sit at its foot.
+  five; on a language address such as `/de/` it shows that language), and Reduce motion. Links to the privacy notice and terms sit at its foot.
 
 ## Companies
 

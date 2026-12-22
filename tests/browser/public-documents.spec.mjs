@@ -81,6 +81,7 @@ test('catalogue continuation keeps buffered rows and reports stale cursors witho
   for (let index = 0; index < 25 && pages === 0; index++) { await page.locator('#company-tail').scrollIntoViewIfNeeded(); await page.waitForTimeout(460); }
   await expect(page.locator('#company-scroll-status')).toContainText('The catalogue changed');
   await expect(page.getByRole('button', { name: 'Reload directory' })).toBeVisible();
+  await expect(page.locator('#company-tail').getByRole('link')).toHaveCount(0);
   await expect(rows).toHaveCount(20); expect(pages).toBe(1);
   await page.waitForTimeout(600); expect(pages).toBe(1);
   await expect(page.locator('#company-scroll-status')).not.toContainText('All companies in our catalogue.');
@@ -259,4 +260,23 @@ test('a mismatched company identity cannot publish wrong facts under the request
   await expect(page.locator('#company-page [role=status]')).toHaveText('Le répertoire des entreprises n’a pas pu être vérifié. Réessayez dans un instant.');
   expect(await page.content()).not.toContain('WRONG_COMPANY_CANARY');
   expect(await page.locator('head').innerHTML()).not.toContain('Wrong company facts.');
+});
+
+test('the edition date hydrates from the server render and then shows the reader\'s own day', async ({ page }) => {
+  const problems = []; page.on('pageerror', error => problems.push(error.message));
+  page.on('console', message => { if (message.type() === 'error' && /hydrat/i.test(message.text())) problems.push(message.text()); });
+  await mockApi(page, { 'GET /session': session({ user: null }) });
+  // Fix the server's render time: Sunday in UTC is already Monday in this file's time zone, UTC+14.
+  let rendered;
+  await page.route(origin + '/', async route => {
+    const response = await route.fetch(), html = await response.text();
+    rendered = html.match(/&quot;renderedAt&quot;:&quot;([^&]+)&quot;/)[1];
+    const serverDate = /(<time id="edition-date")[^>]*>[^<]*</;
+    expect(html).toMatch(serverDate);
+    await route.fulfill({ response, body: html.replaceAll(rendered, '2026-12-06T12:00:00.000Z').replace(serverDate, '$1 datetime="2026-12-06">SUNDAY, 6 DECEMBER 2026<') });
+  });
+  await page.goto('/');
+  await expect(page.locator('#edition-date')).toHaveText('MONDAY, 7 DECEMBER 2026');
+  await expect(page.locator('#edition-date')).toHaveAttribute('datetime', '2026-12-07');
+  expect(problems).toEqual([]);
 });

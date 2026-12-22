@@ -40,7 +40,7 @@ export function AccessNotice({ access, hidden, onSignIn }: Props) {
         <p>{access.kind === "visitor" ? t("Sign in for a free week of full access. Older matches are available below.")
           : access.ended === "free_period" ? t("Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.")
           : access.ended === "payment_due" ? t("Your last payment failed. Update your payment method to get full access back.")
-          : access.ended === "paid" ? t("Paid access has ended.")
+          : access.ended === "paid" ? `${t("Paid access has ended.")} ${t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}`
           : t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}</p>
         {countStatus ? <p id="hidden-matches-status" className="small-print" role="status">{countStatus}</p> : null}
       </div>

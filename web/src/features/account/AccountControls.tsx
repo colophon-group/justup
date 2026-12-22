@@ -6,6 +6,7 @@ import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { type ApiClient, ApiError, errorText, isAbortError } from '../../api/client';
 import type { RegistrationAcceptance, Session } from '../../api/types';
+import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog';
 import { accountInitials, accountPlan, type AccountPlan } from '../../shared/account.ts';
 import type { MessageKey } from '../../i18n/messages.ts';
@@ -50,10 +51,11 @@ export interface AccountControlsProps {
   onBeforeAuthenticate?: (signal: AbortSignal) => Promise<void>;
 }
 export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
-  const { t, notice, override, locale, browserLanguages } = useInterfaceLocale();
+  const { t, notice, override, explicitRequestLocale, locale, browserLanguages } = useInterfaceLocale();
   const state = accessState(session), access = accessText(state, locale);
   const browserLocale = resolveInterfaceLocale({ browserLanguages });
   const suspended = useDialogSuspended();
+  const confirm = useConfirmation();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [invitation, setInvitation] = useState('');
@@ -151,6 +153,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
       await client.logout(action.abort.signal);
       if (!action.valid()) return;
       onDialogChange(null);
+      confirm('You’re signed out.');
       await onSignedOut();
     } catch (error) { if (action.valid() && !isAbortError(error)) setAccountError(errorText(error)); }
     finally { if (action.valid()) setBusy(false); }
@@ -165,6 +168,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
       await client.deleteAccount(confirmation, deleteKey.current, action.abort.signal);
       if (!action.valid()) return;
       onDialogChange(null);
+      confirm('Your account has been deleted.');
       await onSignedOut();
     } catch (error) { if (action.valid() && !isAbortError(error)) setDeleteError(errorText(error)); }
     finally { if (action.valid()) setBusy(false); }
@@ -201,7 +205,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
             <section className="settings-section" id="settings-display" aria-labelledby="settings-display-title">
               <span className="eyebrow" id="settings-display-title">{t("Language & display")}</span>
               <label className="settings-label" htmlFor="interface-language">{t("Interface language")}</label>
-              <select id="interface-language" value={override ?? ''} disabled={interfaceLanguage.disabled} aria-disabled={interfaceLanguage.busy} aria-busy={interfaceLanguage.busy}
+              <select id="interface-language" value={explicitRequestLocale ?? override ?? ''} disabled={interfaceLanguage.disabled} aria-disabled={interfaceLanguage.busy} aria-busy={interfaceLanguage.busy}
                 onChange={event => { if (!interfaceLanguage.busy) void interfaceLanguage.choose(parseInterfaceLocale(event.target.value)); }}>
                 <option value="">{t("Browser preference")}</option>
                 {interfaceLanguage.supported.map(value => <option key={value} value={value}>{localeName[value]}</option>)}
@@ -230,8 +234,8 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
         <button id="auth-submit" className="button dark" disabled={busy}>{t("Continue ↗")}</button>
         <p id="auth-status" role="status">{notice(authError)}</p>
       </form>
-      <p id="sign-in-unavailable" role="status" hidden={loginEnabled}>{!session || reviewed ? t("Account access is unavailable right now. Please try again later.") : t("Account access is unavailable until the published notices and data protections are verified for this service.")}</p>
-      {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("For account access, the reviewed notices are in {language}.", {language: localeName[policyLinks.fallbackLocale]})}</p> : null}
+      <p id="sign-in-unavailable" role="status" hidden={loginEnabled}>{t("Sign-in is unavailable right now. Try again later.")}</p>
+      {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("Our privacy notice and terms are in {language}.", {language: localeName[policyLinks.fallbackLocale]})}</p> : null}
       <p className="small-print">{t("Before signing in, read our")}{" "}<a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")}>{t("Privacy notice")}</a>{" "}{t("and")}{" "}<a href={policyLinks?.usage ?? policyDocument(locale, "usage")}>{t("Terms")}</a>.</p>
     </Dialog>
     <Dialog id="delete-account-dialog" open={dialog === 'delete-account'} onClose={() => onDialogChange(null)} labelledBy="delete-account-title">
