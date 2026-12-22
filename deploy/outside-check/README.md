@@ -6,7 +6,7 @@ read_when: Deploying, proving or removing the outside check, or changing what it
 # Outside check
 
 The Worker `justup-outside-check` asks for the public page and `/api/v1/health` every five minutes. It mails the operator
-once when a problem starts and once when it is over, and once when the build ID at `/api/v1/version` changes. It uses
+when a problem starts, once a day while it lasts, when it is over, and when the build ID at `/api/v1/version` changes. It uses
 nothing on the host, so it also speaks when the host cannot.
 
 | Problem | When |
@@ -27,11 +27,13 @@ minutes after it dies.
   A site that is down or names no build has not changed. On a day that had a mail, it waits for the next mail about a
   problem or for the next day, so that builds do not use up the mails. It then names the last ID told, the newest one and
   how many came between.
+- The first mail of a UTC day repeats every problem that is still open, with the time it was first seen, so nothing else can use
+  up that mail. Each mail says what readers notice and what to do, and its subject names the most serious problem.
 - It sends at most 3 mails a UTC day; the third says so, and the next day begins with the state.
   They count toward `JUSTUP_MAIL_ALERT_RESERVE_DAILY` and `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` of the [host](../host/settings.md): 3 and 93.
 - When its memory fails, it sends one mail a day that covers every problem, and does not tell when they end. A site that is
   well gets no mail then, and a new build stays untold while the memory cannot be read. If it can read its memory but not
-  write that a problem ended, one mail a day says so while the site is well: a new outage may then stay untold. A new build
+  write that a problem ended, one mail a day says so while the site is well. A problem that starts on that day may stay untold. A new build
   that it cannot write is told once a day. Only a memory that fails on a day that already had mails can
   bring more than three.
 - A mail that Resend does not take is sent again at the next look, and Resend delivers a repeated one once. After three
@@ -60,9 +62,9 @@ It reads these from the environment and uploads code, schedule, memory and secre
 
 ## Prove
 
-1. Deploy it while the site does not answer, such as before the site's first deployment. "Justup, seen from outside: a
-   problem started" arrives within 25 minutes; Cloudflare can need 15 of them to start a new schedule.
-2. Deploy the site. "Justup, seen from outside: a problem ended" arrives within 10 minutes once an import was accepted. If
+1. Deploy it while the site does not answer, such as before the site's first deployment. "Justup, seen from outside: New: No
+   answer from the site" arrives within 25 minutes; Cloudflare can need 15 of them to start a new schedule.
+2. Deploy the site. "Justup, seen from outside: Over: No answer from the site" arrives within 10 minutes once an import was accepted. If
    it names only the first problem, the next mail tells the rest.
 3. Without the second mail, open `/api/v1/health` and compare it with the table above. If the address is well and the mails
    say that the service is not ready, the site's Worker got no client address (`CF-Connecting-IP`) with the check's requests

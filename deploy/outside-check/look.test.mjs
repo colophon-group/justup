@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CHECKS } from '../frontend/health.mjs';
-import { MAX_IMPORT_AGE_MS, check } from './look.mjs';
+import { MAX_IMPORT_AGE_MS, PROBLEMS, check } from './look.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, origin = 'https://preview.justup.work', NOON = Date.parse('2026-01-01T12:00:00Z');
 const page = () => new Response('<h1>Justup</h1>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
@@ -42,14 +42,15 @@ function world({ at = NOON } = {}) {
   };
   return w;
 }
-const STARTED = 'a problem started', ENDED = 'a problem ended';
+const dayOf = at => new Date(at).toISOString().slice(0, 10);
+const STARTED = 'New: No answer from the site', ENDED = 'Over: No answer from the site', STILL = 'Still wrong: No answer from the site';
 
 test('the first run ever sends nothing for a healthy site and one mail for a missing one', async () => {
   const well = world(); await well.look();
   assert.deepEqual([well.inbox.length, well.tries, well.state.build.told, well.state.waiting], [0, 1, well.build, null]);
   const missing = world(); missing.down(); await missing.look();
   assert.deepEqual([missing.subjects, missing.tries], [[STARTED], 4]);
-  assert.match(missing.inbox[0].text, /^The site does not answer.* Seen at 2026-01-01 12:03 UTC\.\n$/u);
+  assert.match(missing.inbox[0].text, /^The site does not answer.*\nWhat to do: .*\nFirst seen at 2026-01-01 12:03 UTC\.\n$/u);
 });
 
 test('an outage gives one mail when it starts and one when it is over', async () => {
@@ -57,7 +58,7 @@ test('an outage gives one mail when it starts and one when it is over', async ()
   assert.deepEqual(w.subjects, [STARTED]);
   w.up(); await w.watch(NOON + 6 * HOUR);
   assert.deepEqual(w.subjects, [STARTED, ENDED]);
-  assert.match(w.inbox[1].text, /^No answer from the site: this is over\. It was first seen at 2026-01-01 12:03 UTC\.\n$/u);
+  assert.match(w.inbox[1].text, /^No answer from the site: this is over\. It was first seen at 2026-01-01 12:03 UTC\.\n\nNothing is wrong now\.\n$/u);
 });
 
 test('three failed tries and a good one are not a problem', async () => {
@@ -75,25 +76,25 @@ test('a site that keeps coming and going sends three mails a day, and the next d
   assert.deepEqual(w.subjects, [STARTED, ENDED, STARTED]);
   assert.match(w.inbox[2].text, /This is the last mail today: the limit of 3 a day is reached\. The first look after 2026-01-02 00:00 UTC tells what is wrong then\.\n$/u);
   w.up(); await w.watch(midnight + 2 * HOUR);
-  assert.deepEqual(w.subjects.slice(3), ['mails go on']);
-  assert.match(w.inbox[3].text, /^No more mails were sent on 2026-01-01.*\n\nNothing is wrong now\.\n$/u);
+  assert.deepEqual(w.subjects.slice(3), [ENDED]);
+  assert.match(w.inbox[3].text, /^No more mails were sent on 2026-01-01.*this is over.*\n\nNothing is wrong now\.\n$/su);
   w.down(); await w.watch(midnight + 3 * HOUR); w.up(); await w.watch(midnight + 4 * HOUR);
   assert.deepEqual(w.subjects.slice(4), [STARTED, ENDED]);
   assert.match(w.inbox[5].text, /last mail today/u);
 });
 
-test('an outage over midnight is told once, also when the day before had no mails left', async () => {
+test('an outage over midnight is told again on the new day, also when the day before had no mails left', async () => {
   const midnight = Date.parse('2026-01-02T00:00:00Z'), quiet = world({ at: midnight - HOUR });
   quiet.down(); await quiet.watch(midnight + 5 * HOUR);
-  assert.deepEqual(quiet.subjects, [STARTED]);
+  assert.deepEqual(quiet.subjects, [STARTED, STILL]);
   quiet.up(); await quiet.look();
-  assert.deepEqual(quiet.subjects, [STARTED, ENDED]);
+  assert.deepEqual(quiet.subjects, [STARTED, STILL, ENDED]);
 
   const spent = world({ at: midnight - 4 * HOUR });
   for (const step of ['down', 'up', 'down', 'up', 'down']) { spent[step](); await spent.look(); spent.at += 5 * MINUTE; }
   await spent.watch(midnight + 5 * HOUR);
-  assert.deepEqual(spent.subjects, [STARTED, ENDED, STARTED, 'mails go on']);
-  assert.match(spent.inbox[3].text, /Wrong now:\n\nThe site does not answer.* Seen since 2026-01-01 /u);
+  assert.deepEqual(spent.subjects, [STARTED, ENDED, STARTED, STILL]);
+  assert.match(spent.inbox[3].text, /^No more mails were sent on 2026-01-01.*Still wrong:\n\nThe site does not answer.*\nFirst seen at 2026-01-01 /su);
 });
 
 test('a slow answer is given up after 15 seconds and counts as a failed try', async t => {
@@ -140,7 +141,7 @@ test('what an unreachable site hides is neither over nor new', async () => {
 test('problems found together share a mail', async () => {
   const w = world(); w.answer = () => w.health({ ready: false, coverage: { verifiedAt: new Date(NOON).toISOString(), stale: true }, ingest: { lastSuccess: null } });
   await w.look();
-  assert.equal(w.inbox.length, 1); assert.equal(w.inbox[0].text.match(/Seen at/gu).length, 3);
+  assert.equal(w.inbox.length, 1); assert.equal(w.inbox[0].text.match(/First seen at/gu).length, 3);
 });
 
 test('a run cut off after sending repeats the same mail, and it arrives once', async () => {
@@ -167,8 +168,8 @@ test('without a memory one mail a day covers every problem, and neither an end n
     const w = Object.assign(world({ at: Date.parse('2026-01-01T06:00:00Z') }), broken);
     w.importedAt = w.at - 7 * HOUR; assert.equal((await w.look()).remembers, false); w.at += 5 * MINUTE;
     w.down(); await w.watch(Date.parse('2026-01-02T03:00:00Z'));
-    assert.deepEqual(w.subjects, ['a problem', 'a problem']);
-    for (const { text } of w.inbox) assert.match(text, /^Something is wrong, and.*cannot use its memory.*- The site does not answer.*- No import/su);
+    assert.deepEqual(w.subjects, ['Something is wrong', 'Something is wrong']);
+    for (const { text } of w.inbox) assert.match(text, /^Something is wrong, and.*cannot use its memory.*The site does not answer.*No import/su);
     w.importedAt = null; w.up(); await w.watch(Date.parse('2026-01-02T06:00:00Z'));
     assert.equal(w.inbox.length, 2);
   }
@@ -177,22 +178,58 @@ test('without a memory one mail a day covers every problem, and neither an end n
 test('a memory that can be read but not written does not tell a known problem again', async () => {
   const w = world(); w.importedAt = NOON - 7 * HOUR; await w.look(); w.at += 5 * MINUTE;
   w.writes = false; w.down(); await w.look();
-  assert.deepEqual(w.subjects, [STARTED, 'a problem']); assert.match(w.inbox[1].text, /^Something is wrong/u);
+  assert.deepEqual(w.subjects, ['New: No new listings', 'Something is wrong']); assert.match(w.inbox[1].text, /^Something is wrong/u);
   const known = world(); known.down(); await known.look(); known.writes = false; await known.look(); assert.equal(known.inbox.length, 1);
+  await known.watch(NOON + 59 * HOUR); assert.deepEqual(known.subjects, [STARTED, 'Something is wrong', 'Something is wrong']);
 });
 
-test('an end that cannot be recorded is told once a day, with the warning that a new outage may stay silent', async () => {
+test('an end that cannot be recorded is told once a day, and a later outage once a day too', async () => {
   const w = world(); w.down(); await w.look(); w.at += 5 * MINUTE;
   w.writes = false; w.up(); assert.equal((await w.look()).remembers, false); await w.watch(NOON + 3 * HOUR);
-  assert.deepEqual(w.subjects, [STARTED, ENDED]);
-  assert.match(w.inbox[1].text, /^A problem of the site is over, but .* cannot write .* A new outage may not be told/u);
+  assert.deepEqual(w.subjects, [STARTED, 'Over: a problem']);
+  assert.match(w.inbox[1].text, /^A problem of the site is over, but .* cannot write .* A new problem that starts today may stay untold/u);
   w.at = NOON + 72 * HOUR; w.down(); await w.look();
-  assert.equal(w.inbox.length, 2, 'the memory still says that this outage was told');
+  assert.deepEqual(w.subjects.slice(2), ['Something is wrong']);
   w.at += 5 * MINUTE; w.writes = true; w.up(); await w.look(); w.at += 5 * MINUTE; w.down(); await w.look();
-  assert.deepEqual(w.subjects, [STARTED, ENDED, ENDED, STARTED]);
+  assert.deepEqual(w.subjects, [STARTED, 'Over: a problem', 'Something is wrong', ENDED, STARTED]);
 });
 
-const [A, B, C] = ['a', 'b', 'c'].map(digit => digit.repeat(64)), CHANGED = 'the build changed';
+test('two weeks of outage give one mail a day, with builds and other problems inside it, and one at the end', async () => {
+  const w = world(); await w.look(); w.at += 5 * MINUTE; w.down(); await w.watch(NOON + 14 * 24 * HOUR);
+  assert.deepEqual(w.subjects, [STARTED, ...Array(14).fill(STILL)]);
+  assert.deepEqual(new Set(w.inbox.map(({ at }) => dayOf(at))).size, 15);
+  for (const { text } of w.inbox.slice(1)) assert.match(text, /^Still wrong:\n\nThe site does not answer.*What to do: .*First seen at 2026-01-01 12:08 UTC\.\n$/su);
+  w.up(); await w.watch(w.at + 48 * HOUR); assert.deepEqual(w.subjects.slice(15), [ENDED]);
+});
+
+test('two lasting problems share the mail of the day, and the subject names the more serious one', async () => {
+  const w = world(); w.importedAt = NOON - 7 * HOUR; w.answer = () => w.health({ spend: { ok: false } }); await w.watch(NOON + 60 * HOUR);
+  assert.deepEqual(w.subjects, ['New: Service not ready (1 more wrong)', ...Array(2).fill('Still wrong: Service not ready (1 more wrong)')]);
+  assert.match(w.inbox[2].text, /^Still wrong:\n\nThe site answers, but.*First seen at 2026-01-01 .*No import of listings.*First seen at 2026-01-01 /su);
+  w.up(); await w.look(); assert.deepEqual(w.subjects.slice(3), ['Over: Service not ready (1 more wrong)']);
+  assert.match(w.inbox[3].text, /this is over.*Still wrong:\n\nNo import of listings/su);
+});
+
+test('a site that keeps coming and going and new builds leave the mail of the day its place', async () => {
+  const w = world(); w.importedAt = NOON - 7 * HOUR; await w.look(); w.at = Date.parse('2026-01-02T00:00:00Z');
+  for (let round = 0; round < 72; round++) { w.build = round.toString(16).padStart(64, '0'); if (round % 2) w.up(); else w.down(); await w.watch(w.at + HOUR); }
+  for (const day of ['2026-01-02', '2026-01-03', '2026-01-04']) {
+    const mails = w.inbox.filter(({ at }) => dayOf(at) === day); assert.equal(mails.length, 3); assert.match(mails[0].text, /No import of listings.*First seen at 2026-01-01 /su);
+  }
+});
+
+test('a refused mail of the day is tried again, and one that is refused all day is made anew', async () => {
+  const w = world(); w.down(); await w.watch(Date.parse('2026-01-02T00:00:00Z')); w.accepts = false; await w.look(); w.at += 5 * MINUTE;
+  assert.equal(w.inbox.length, 1); w.accepts = true; await w.look(); assert.deepEqual(w.subjects, [STARTED, STILL]); assert.deepEqual(w.posts.at(-1), w.posts.at(-2));
+  w.accepts = false; await w.watch(Date.parse('2026-01-04T01:00:00Z')); w.accepts = true; await w.look();
+  assert.deepEqual(w.subjects, [STARTED, STILL, STILL]); assert.match(w.inbox[2].text, /^The mail "Still wrong: .*" of 2026-01-03 .* was not accepted/u);
+});
+
+test('each problem says what readers notice and what to do, and every subject can be sent', () => {
+  for (const { name, text, effect, todo } of Object.values(PROBLEMS)) { assert.ok(text && todo); assert.match(effect, /[Rr]eaders/u); assert.ok(`Justup, seen from outside: Still wrong: ${name} (3 more wrong), New build`.length <= 100); }
+});
+
+const [A, B, C] = ['a', 'b', 'c'].map(digit => digit.repeat(64)), CHANGED = 'New build';
 
 test('a new build ID is told once with the old and the new one', async () => {
   const w = world(); await w.watch(NOON + HOUR); assert.equal(w.inbox.length, 0);
@@ -248,14 +285,14 @@ test('a mail that is refused for good gives way to the next one, which says so a
   assert.equal(w.inbox.length, 0); assert.equal(new Set(w.posts.map(({ text }) => text)).size, 1);
   w.down(); await w.look(); w.at += 5 * MINUTE;
   assert.deepEqual(w.subjects, [`${STARTED}, ${CHANGED}`]);
-  assert.match(w.inbox[0].text, new RegExp(`^The mail "${CHANGED}" of 2026-01-01 12:05 UTC was not accepted and is not sent again\\.\n\nWrong now:\n\nThe site does not answer.*from ${A} to ${B}\\.`, 'su'));
+  assert.match(w.inbox[0].text, new RegExp(`^The mail "${CHANGED}" of 2026-01-01 12:05 UTC was not accepted and is not sent again\\.\n\nThe site does not answer.*from ${A} to ${B}\\.`, 'su'));
   w.up(); await w.look(); assert.deepEqual(w.subjects.slice(1), [ENDED]);
 
   // Also when the refused one was the last of its day.
   const spent = world(); for (const step of ['down', 'up']) { spent[step](); await spent.look(); spent.at += 5 * MINUTE; }
   spent.accepts = mail => !mail.text.startsWith('No import'); spent.importedAt = spent.at - 7 * HOUR; await spent.watch(spent.at + HOUR);
   assert.equal(spent.inbox.length, 2); spent.down(); await spent.look();
-  assert.equal(spent.inbox.length, 3); assert.match(spent.inbox[2].text, /Wrong now:\n\nThe site does not answer/u);
+  assert.equal(spent.inbox.length, 3); assert.match(spent.inbox[2].text, /not sent again\.\n\nThe site does not answer.*Still wrong:\n\nNo import/su);
 });
 
 test('a mail that went out is not told again when the note of it fails', async () => {

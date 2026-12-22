@@ -27,6 +27,16 @@ test('a run mails the operator and remembers it in the object', async () => {
   assert.deepEqual([Object.keys(values.get('state').open), values.get('state').waiting], [['site'], null]);
 });
 
+test('a lasting outage is told each day, also by a Worker that was replaced in between', async () => {
+  let { env, values } = environment(); const mails = [];
+  for (let hour = 0; hour < 72; hour++) {
+    await run(env, { request: network(mails), now: () => now + hour * 3_600_000, wait });
+    const next = environment(); next.values.set('state', structuredClone(values.get('state'))); ({ env, values } = next);
+  }
+  assert.deepEqual(mails.map(({ subject }) => subject.slice(27)), ['New: No answer from the site', ...Array(3).fill('Still wrong: No answer from the site')]);
+  assert.match(mails[3].text, /First seen at 2026-01-01 12:00 UTC/u);
+});
+
 // The site's real handler behind an edge that fills in the client address from X-Real-IP, or does not.
 function site({ edge }) {
   const seen = [], mails = [], state = { apiUp: true, build: 'a'.repeat(64) };
@@ -63,7 +73,7 @@ test('a new build of the real site is told once, by a Worker that kept only its 
   const restarted = environment(); restarted.values.set('state', structuredClone(values.get('state')));
   state.build = 'b'.repeat(64);
   for (let looks = 0; looks < 2; looks++) await run(restarted.env, { request, now: () => now, wait });
-  assert.deepEqual(mails.map(({ subject }) => subject), ['Justup, seen from outside: the build changed']);
+  assert.deepEqual(mails.map(({ subject }) => subject), ['Justup, seen from outside: New build']);
   assert.match(mails[0].text, /from a{64} to b{64}\. This repeats what the site says of itself/u);
 });
 

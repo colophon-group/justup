@@ -6,18 +6,25 @@ const MINUTE_MS = 60_000, DAY_MS = 24 * 60 * MINUTE_MS;
 export const TRIES = 4, MAX_IMPORT_AGE_MS = 6 * 60 * MINUTE_MS, MAX_DAILY = 3;
 // A mail refused this often gives way to the next thing to tell.
 const MAX_REFUSALS = 3;
+const STATUS = '`ssh justup-deploy@<host> status`', HEALTH = '`node deploy/frontend/site.mjs health`';
+// The most serious first: `text` is what is wrong, `effect` what readers notice and `todo` where the operator starts.
 export const PROBLEMS = {
-  site: { name: 'No answer from the site', text: 'The site does not answer: the public page or the health address fails. The host, its network, the tunnel or the site Worker can be the cause.' },
-  service: { name: 'Service not ready', text: 'The site answers, but the service behind it is not ready: the API or the runner is away, or a part that the API checks fails, such as the deletion journal, a cleanup or a model provider. The health address says which.' },
-  imports: { name: 'No new listings', text: 'No import of listings was accepted for more than 6 hours.' },
-  paused: { name: 'Listings paused', text: 'Listings are paused, so readers see no results.' },
+  site: { name: 'No answer from the site', text: 'The site does not answer: the public page or the health address fails.', effect: 'Readers probably cannot use it at all.',
+    todo: `Run ${STATUS}. Without an answer, the host or its network is down. If all services run, look at the tunnel and the site Worker in the Cloudflare dashboard.` },
+  service: { name: 'Service not ready', text: 'The site answers, but the service behind it is not ready: the API or the runner is away, or a part that the API checks fails.', effect: 'Without the API readers see no listings, and without the runner no search is read. When only a part fails, they may notice nothing yet.',
+    todo: `Run ${HEALTH}, which names the part, then ${STATUS}.` },
+  paused: { name: 'Listings paused', text: 'Listings are paused.', effect: 'Readers see no results.', todo: `The next accepted import ends it. Run ${HEALTH}, which says why the last one failed, then ${STATUS}, which says whether its timer runs.` },
+  imports: { name: 'No new listings', text: 'No import of listings was accepted for more than 6 hours.', effect: 'Readers see no new positions, and the listings pause if it lasts.', todo: `Run ${HEALTH}, which says why the last one failed, then ${STATUS}, which says whether its timer runs.` },
 };
+const explain = key => `${PROBLEMS[key].text} ${PROBLEMS[key].effect}\nWhat to do: ${PROBLEMS[key].todo}`;
+const describe = (key, since) => `${explain(key)}\nFirst seen at ${minutes(since)}.`;
 // One text for all problems: the same mail is sent at every look of the day, and only an unchanged one is not delivered again.
-const FORGETFUL = `Something is wrong, and the outside check cannot use its memory. This is its only mail about it today, whatever else starts or ends. The health address says more. It is at least one of these:
+const FORGETFUL = `Something is wrong, and the outside check cannot use its memory. This is its only mail about it today, whatever else starts or ends; it comes every day until the problem or that of the memory ends. The Worker's cron events in the Cloudflare dashboard show the failed runs. At least one of these is wrong:
 
-${Object.values(PROBLEMS).map(({ text }) => `- ${text}`).join('\n')}
+${Object.keys(PROBLEMS).map(explain).join('\n\n')}
 `;
-const UNRECORDED = `A problem of the site is over, but the outside check cannot write that to its memory. A new outage may not be told until its memory works again.
+const UNRECORDED = `A problem of the site is over, but the outside check cannot write that to its memory. A new problem that starts today may stay untold, and a later one is told once a day without its time.
+What to do: look at the Worker's cron events in the Cloudflare dashboard.
 `;
 // `build` holds the ID that was told last, or the first one ever seen, the newest one and how often it changed between them.
 const EMPTY = { open: {}, build: null, waiting: null, sent: { day: null, count: 0 }, heldOn: null };
@@ -54,7 +61,7 @@ async function look(origin, request, now, wait) {
   }
 }
 
-const changeOf = ({ told, newest, changes }) => `The build ID that the site reports changed from ${told} to ${newest}${changes > 1 ? `, with ${changes - 1} other${changes > 2 ? 's' : ''} between` : ''}. This repeats what the site says of itself and does not prove what runs there. If you started no deployment and no rollback, someone else may have.`;
+const changeOf = ({ told, newest, changes }) => `The build ID that the site reports changed from ${told} to ${newest}${changes > 1 ? `, with ${changes - 1} other${changes > 2 ? 's' : ''} between` : ''}. This repeats what the site says of itself and does not prove what runs there. If you started no deployment and no rollback, someone else may have: compare it with ${STATUS}.`;
 
 // A site that is down or names no build has not changed.
 function noteBuild(state, id) {
@@ -74,19 +81,24 @@ function decide(state, { problems, unknown }, at) {
     else if (unknown.includes(key) && state.open[key]) open[key] = state.open[key];
   }
   const started = Object.keys(open).filter(key => !state.open[key]), ended = Object.keys(state.open).filter(key => !open[key]);
+  const lasting = Object.keys(open).filter(key => state.open[key]);
+  // What lasts is told again in the first mail of each day, before anything else can use that mail up.
+  const reminds = lasting.length && !sent && !(waiting && dayOf(Date.parse(waiting.key)) === today);
   // A new build alone uses no mail that a problem of the same day may need.
-  const changed = state.build?.changes > 0, news = started.length || ended.length || changed && !sent;
+  const changed = state.build?.changes > 0, news = started.length || ended.length || reminds || changed && !sent;
   if (!news && (waiting || !state.heldOn)) return state;
 
   // What a lost mail told of a build was not told.
   const build = waiting?.build ? { ...state.build, told: waiting.build.told, changes: waiting.build.changes + state.build.changes } : state.build, tells = build?.changes > 0 ? build : null;
-  let subject = [started.length ? 'a problem started' : ended.length && 'a problem ended', tells && 'the build changed'].filter(Boolean).join(', '), parts;
-  if (waiting || state.heldOn) {
-    const wrong = Object.entries(open).map(([key, since]) => `${PROBLEMS[key].text} Seen since ${minutes(since)}.`);
-    if (!waiting) subject = 'mails go on';
-    parts = [waiting ? `The mail "${waiting.subject}" of ${minutes(Date.parse(waiting.key))} was not accepted and is not sent again.` : `No more mails were sent on ${state.heldOn}, because the daily limit was reached.`,
-      ...wrong.length ? ['Wrong now:', ...wrong] : ['Nothing is wrong now.']];
-  } else parts = [...started.map(key => `${PROBLEMS[key].text} Seen at ${minutes(at)}.`), ...ended.map(key => `${PROBLEMS[key].name}: this is over. It was first seen at ${minutes(state.open[key])}.`)];
+  const wrong = [...started, ...lasting], [word, first] = started.length ? ['New', started[0]] : ended.length ? ['Over', ended[0]] : lasting.length ? ['Still wrong', lasting[0]] : [];
+  const others = wrong.filter(key => key !== first).length;
+  const subject = [first ? `${word}: ${PROBLEMS[first].name}${others ? ` (${others} more wrong)` : ''}` : !tells && 'Nothing is wrong now', tells && 'New build'].filter(Boolean).join(', ');
+  const parts = [];
+  if (waiting) parts.push(`The mail "${waiting.subject}" of ${minutes(Date.parse(waiting.key))} was not accepted and is not sent again.`);
+  else if (state.heldOn) parts.push(`No more mails were sent on ${state.heldOn}, because the daily limit was reached.`);
+  parts.push(...started.map(key => describe(key, open[key])), ...ended.map(key => `${PROBLEMS[key].name}: this is over. It was first seen at ${minutes(state.open[key])}.`));
+  if (lasting.length) parts.push('Still wrong:', ...lasting.map(key => describe(key, open[key])));
+  if (!wrong.length && (first || !tells || state.heldOn)) parts.push('Nothing is wrong now.');
   const last = sent >= MAX_DAILY - 1;
   if (tells) parts.push(changeOf(tells));
   if (last) parts.push(`This is the last mail today: the limit of ${MAX_DAILY} a day is reached. The first look after ${minutes(midnightAfter(at))} tells what is wrong then.`);
@@ -125,14 +137,15 @@ export async function check({ origin, request, now, wait, store, send }) {
   // Without a record of the end the problem still counts as told, so the next one like it would stay silent.
   const mayMail = !remembers && state.heldOn !== dayOf(now());
   const unrecorded = Object.keys(state.open).some(key => !seen.problems.includes(key) && !seen.unknown.includes(key));
-  if (mayMail && unrecorded) await post({ key: `${dayOf(now())}/end-not-recorded`, subject: 'a problem ended', text: UNRECORDED });
+  if (mayMail && unrecorded) await post({ key: `${dayOf(now())}/end-not-recorded`, subject: 'Over: a problem', text: UNRECORDED });
   const unread = noteBuild(state, build).build;
   if (mayMail && unread?.newest !== state.build?.newest && unread.changes) {
-    await post({ key: `${dayOf(now())}/build-not-recorded`, subject: 'the build changed', text: `${changeOf(unread)}\n\nThe outside check cannot write this to its memory and repeats it every day until it can.\n` });
+    await post({ key: `${dayOf(now())}/build-not-recorded`, subject: 'New build', text: `${changeOf(unread)}\n\nThe outside check cannot write this to its memory and repeats it every day until it can.\n` });
   }
-  // Resend delivers it once under the day's key. What is known to have been told, and a day without mails left, need none.
-  if (mayMail && seen.problems.some(key => !state.open[key])) {
-    await post({ key: `${dayOf(now())}/without-memory`, subject: 'a problem', text: FORGETFUL });
+  // Resend delivers it once under the day's key. What was told today, waits to be told or has no mails left needs none.
+  const toldToday = state.waiting || state.sent.day === dayOf(now());
+  if (mayMail && seen.problems.some(key => !state.open[key] || !toldToday)) {
+    await post({ key: `${dayOf(now())}/without-memory`, subject: 'Something is wrong', text: FORGETFUL });
   }
   return { problems: seen.problems, remembers, refusals };
 }
