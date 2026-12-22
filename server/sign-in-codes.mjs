@@ -276,19 +276,29 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
   async function sendOther({ share, claim: claimOther, compose }) {
     if (!config || active.size || candidate() || pausedMail(db, now(), 'sign_in')
         || mailLimits(db, now(), 'delete_account').some(({ period, limit }) => sends(db, period) >= Math.floor(limit * share))) return null;
-    const mail = transaction(db, () => { const claimed = claimOther(); if (claimed?.first) countMail(); return claimed; });
+    const { day, month } = periods(now()), mail = transaction(db, () => { const claimed = claimOther(); if (claimed?.first) countMail(); return claimed; });
     if (!mail) return null;
     await pace();
-    try { await client.sendNotice(compose(mail)); return { mail, sent: true, unsent: false }; }
+    try { await client.sendNotice(compose(mail)); return { mail, sent: true, unsent: false, refused: false }; }
     catch (error) {
       if (error?.code === 'provider_quota') closeQuota(error.period);
       if (error?.code === 'provider_rate_limit') nextStart = Math.max(nextStart, clock() + (error.retryAfterMs ?? 1000));
-      return { mail, sent: false, unsent: ['provider_quota', 'provider_rate_limit'].includes(error?.code) };
+      // Resend answered that it did not take the mail, so it does not count.
+      const unsent = error?.refused === true || ['provider_quota', 'provider_rate_limit'].includes(error?.code);
+      if (unsent && mail.first) db.prepare('UPDATE justup_sign_in_mail_usage SET sends=sends-1 WHERE period IN (?,?) AND sends>0').run(day, month);
+      return { mail, sent: false, unsent, refused: error?.refused === true };
     }
+  }
+  // How many such mails can still be counted until then, at most. A month that begins before it brings a new limit.
+  function roomForOther({ share, until }) {
+    const at = now(), [today, month] = mailLimits(db, at, 'delete_account').map(({ period, limit }) => ({ all: Math.floor(limit * share), left: Math.max(0, Math.floor(limit * share) - sends(db, period)) }));
+    if (!today || until <= at) return 0;
+    const days = today.left + today.all * Math.ceil((until - nextDay(at)) / 86_400_000);
+    return nextMonth(at) < until ? days : Math.min(days, month.left);
   }
   return {
     available: () => config !== undefined,
-    sendOther,
+    sendOther, roomForOther,
     // Starts what is queued. Settles when everything claimed so far, and what followed it, is done.
     async sendPending() { if (!config) return; try { fill(); } finally { while (active.size) await Promise.all(active); } },
   };

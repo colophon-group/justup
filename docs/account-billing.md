@@ -237,14 +237,19 @@ and counts all mails.
   and Resend answers a repeated ID for 24 hours without a second mail. So a mail without an answer is repeated with the same ID and text
   every ten minutes for 23 hours. After that it counts as settled, because another try could be a second mail. While 20 mails are
   without an answer, no further account is begun.
+- A mail that Resend refuses counts neither as a try nor as a sent mail. Its account comes last, ten minutes later at the earliest. After three
+  refusals in a row all mails wait for ten minutes.
 - The row is deleted with the account. An account created again is younger than the opening and gets no mail.
 
 The runner logs these events, without addresses:
 
 | Event | Meaning |
 | --- | --- |
-| `opening_mail` | Every hour: `state` (`sending` or `sale_closed`), and how many accounts are `settled`, `open` and, among the open ones, `unanswered`. The last one has `open: 0`. |
+| `opening_mail` | Every hour: `state` (`sending` or `sale_closed`), and how many accounts are `settled`, `open` and, among the open ones, `unanswered` or `refused`. The last one has `open: 0`. |
 | `opening_mail_held` | At the start and once a day: the mail waits after a restore. |
+| `opening_mail_refused` | Resend refused three mails in a row. At most once a day. |
+| `opening_mail_late` | Once a day while `open` is more than the `room` that the mail limits leave until the end, and in the last two of the seven days while anybody is open. |
+| `opening_mail_incomplete` | The seven days are over, and `open` readers did not get the mail, those refused included. |
 | `opening_mail_unconfirmed` | Resend confirmed no try for this `accountId` within 23 hours. The reader may not have the mail. |
 
 A backup does not know who was sent the mail after it was taken. A database prepared within the seven days therefore holds the

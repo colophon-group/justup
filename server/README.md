@@ -130,12 +130,12 @@ Never start the API on a file that was not prepared. Startup does not refuse a b
 
 ### Continue the mail about the opening
 
-A database prepared within seven days after Plus opened holds the [mail about it](../docs/account-billing.md#the-mail-about-the-opening), because a backup does not know who was sent it later. Nothing is sent until one of these commands has run as the API user, with `JUSTUP_DB_PATH` set and `JUSTUP_SHARED_STATE` as in the API's settings:
+A database prepared within seven days after Plus opened holds the [mail about it](../docs/account-billing.md#the-mail-about-the-opening), because a backup does not know who was sent it later. The operator says who has it, in two steps, as the API user, with `JUSTUP_DB_PATH` set and `JUSTUP_SHARED_STATE` as in the API's settings:
 
-- `node server/opening-mail.mjs --sent-to <file>`: the file names every address to which Resend shows this mail as sent, one per line. Take all of them since the opening, not only those since the backup. Their accounts count as told, and the runner continues with the others.
-- `node server/opening-mail.mjs --sent-to-nobody`: Resend shows no such mail.
+1. `node server/opening-mail.mjs --sent-to <file>`, where the file names every address to which Resend shows this mail as sent, one per line. Take all since the opening, not only those since the backup. Their accounts are marked. If Resend shows no such mail, use `--sent-to-nobody`, which changes nothing.
+2. `node server/opening-mail.mjs --release <number>`, with the number that the first step printed as `wouldGetIt`. The runner then goes on with those readers. Another number is refused, with the right one.
 
-The command prints counts only: `told` accounts, and addresses that are `unknown` because their account is gone or younger than the backup. It deletes the file and says so (`addressFile: "deleted"`). When it refuses a line it names its number, changes nothing and keeps the file. Create the file with mode `0600` in a directory in which the API user may delete it, and delete every other copy.
+The first step prints counts only: `told` accounts, `unknown` addresses, whose account is gone or younger than the backup, and `wouldGetIt`. Compare them with Resend before the second step. It can be repeated with a further file, also after the release: it only adds marks. It deletes the file and says so (`addressFile: "deleted"`); if it cannot, delete the file. When a line is no address, or no address belongs to an account, it changes nothing and keeps the file. Create the file with mode `0600` in a directory in which the API user may delete it, and delete every other copy.
 
 ### Recover the journal
 

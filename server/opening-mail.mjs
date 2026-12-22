@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { normalizedEmail } from './account-provider-clients.mjs';
 import { booleanEnv, runtimeEnv } from './config.mjs';
 import { createAccessReader } from './entitlements.mjs';
-import { OPENING_WEEK_MS, readPlusSale, releaseOpeningMail } from './plus-sales.mjs';
+import { OPENING_WEEK_MS as WEEK_MS, readPlusSale, releaseOpeningMail } from './plus-sales.mjs';
 import { openStore, transaction } from './store.mjs';
 
 const HOUR_MS = 3_600_000, KIND = 'plus_opening', LOCALES = ['en', 'de', 'fr', 'it', 'es'];
@@ -15,46 +15,52 @@ const HOUR_MS = 3_600_000, KIND = 'plus_opening', LOCALES = ['en', 'de', 'fr', '
 const REPEAT_MS = 23 * HOUR_MS, RETRY_MS = 10 * 60_000;
 // So many mails without an answer mean that sending is disturbed; no further one is begun.
 const UNANSWERED = 20;
+// After so many refusals in a row the cause is probably here, such as a wrong key, so all mails wait for RETRY_MS.
+const REFUSALS = 3;
+// How long before the end the operator hears of every reader who is still without the mail.
+const WARN_MS = 48 * HOUR_MS;
 // The part of a day's and a month's code mails up to which this mail goes. The rest is for codes.
 const SHARE = 0.7;
 // How long after its first sight a visitor sees a match; the number the notices name (`web/policies/content.ts`).
 const VISITOR_DELAY_HOURS = 48, CONTACT = 'business@colophon-group.org';
 
+// Italian: "il 9 gennaio" and "al 9 gennaio", but "l’8 gennaio" and "all’11 gennaio".
+const elided = date => /^(8|11) /.test(date), il = date => `${elided(date) ? 'l’' : 'il '}${date}`, al = date => `${elided(date) ? 'all’' : 'al '}${date}`;
 const COPY = {
   en: { subject: date => `Your access to Justup changes on ${date}`,
     text: date => `Until now, your Justup account has had full access without an end date. This changes: your full access now lasts until ${date}. You don’t need to do anything. No card is needed, and nothing will be charged.
 
-After that, you see matches ${VISITOR_DELAY_HOURS} hours after we first find them. Your searches and followed companies stay saved. If you want to keep seeing the newest matches, you can choose Plus on Justup.
+After that, you see matches ${VISITOR_DELAY_HOURS} hours after we first find them. Hiring reports then show fewer breakdowns, and your company requests no longer have priority. Your searches and followed companies stay saved. If you want to keep seeing the newest matches, you can choose Plus on Justup.
 
 The terms and the privacy notice on Justup have changed too. Questions? Write to ${CONTACT}.` },
   de: { subject: date => `Dein Zugang zu Justup ändert sich am ${date}`,
     text: date => `Bisher hatte dein Justup-Konto vollen Zugang ohne Enddatum. Das ändert sich: Du hast jetzt noch bis ${date} vollen Zugang. Du musst nichts tun. Du brauchst keine Karte, und es wird nichts abgebucht.
 
-Danach siehst du Treffer ${VISITOR_DELAY_HOURS} Stunden, nachdem wir sie zuerst gefunden haben. Deine Suchen und die Unternehmen, denen du folgst, bleiben gespeichert. Wenn du weiterhin die neuesten Treffer sehen möchtest, kannst du auf Justup Plus wählen.
+Danach siehst du Treffer ${VISITOR_DELAY_HOURS} Stunden, nachdem wir sie zuerst gefunden haben. Stellenberichte zeigen dann weniger Aufschlüsselungen, und deine Unternehmensanfragen haben keine Priorität mehr. Deine Suchen und die Unternehmen, denen du folgst, bleiben gespeichert. Wenn du weiterhin die neuesten Treffer sehen möchtest, kannst du dich auf Justup für Plus entscheiden.
 
 Auch die Nutzungsbedingungen und die Datenschutzhinweise auf Justup haben sich geändert. Fragen? Schreib an ${CONTACT}.` },
   fr: { subject: date => `Votre accès à Justup change le ${date}`,
     text: date => `Jusqu’à présent, votre compte Justup avait un accès complet sans date de fin. Cela change : votre accès complet dure maintenant jusqu’au ${date}. Vous n’avez rien à faire. Aucune carte n’est nécessaire et rien ne sera débité.
 
-Ensuite, vous verrez les offres ${VISITOR_DELAY_HOURS} heures après leur découverte. Vos recherches et entreprises suivies restent enregistrées. Si vous voulez continuer à voir les dernières offres, vous pouvez choisir Plus sur Justup.
+Ensuite, vous verrez les offres ${VISITOR_DELAY_HOURS} heures après leur découverte. Les rapports de recrutement affichent alors moins de détails, et vos demandes d’entreprises ne sont plus prioritaires. Vos recherches et entreprises suivies restent enregistrées. Si vous voulez continuer à voir les dernières offres, vous pouvez choisir Plus sur Justup.
 
-Les conditions d’utilisation et la politique de confidentialité de Justup ont aussi changé. Une question ? Écrivez à ${CONTACT}.` },
-  it: { subject: date => `Il tuo accesso a Justup cambia il ${date}`,
-    text: date => `Finora il tuo account Justup aveva l’accesso completo senza una data di fine. Ora cambia: il tuo accesso completo dura fino al ${date}. Non devi fare nulla. Non serve una carta e non ti verrà addebitato nulla.
+Les conditions d’utilisation et la notice de confidentialité de Justup ont aussi changé. Une question ? Écrivez à ${CONTACT}.` },
+  it: { subject: date => `Il tuo accesso a Justup cambia ${il(date)}`,
+    text: date => `Finora il tuo account Justup aveva l’accesso completo senza una data di fine. Ora cambia: il tuo accesso completo dura fino ${al(date)}. Non devi fare nulla. Non serve una carta e non ti verrà addebitato nulla.
 
-Dopo vedrai le offerte ${VISITOR_DELAY_HOURS} ore dopo che le abbiamo trovate per la prima volta. Le tue ricerche e le aziende seguite restano salvate. Se vuoi continuare a vedere le offerte più recenti, puoi scegliere Plus su Justup.
+Dopo vedrai le offerte ${VISITOR_DELAY_HOURS} ore dopo che le abbiamo trovate per la prima volta. I rapporti sulle offerte mostrano allora meno dettagli e le tue richieste di aziende non hanno più la priorità. Le tue ricerche e le aziende seguite restano salvate. Se vuoi continuare a vedere le offerte più recenti, puoi scegliere Plus su Justup.
 
 Sono cambiate anche le condizioni d’uso e l’informativa sulla privacy di Justup. Domande? Scrivi a ${CONTACT}.` },
   es: { subject: date => `Tu acceso a Justup cambia el ${date}`,
     text: date => `Hasta ahora, tu cuenta de Justup tenía acceso completo sin fecha de fin. Esto cambia: tu acceso completo dura ahora hasta el ${date}. No tienes que hacer nada. No necesitas tarjeta y no se te cobrará nada.
 
-Después verás las coincidencias ${VISITOR_DELAY_HOURS} horas después de que las encontremos por primera vez. Tus búsquedas y empresas seguidas se conservan. Si quieres seguir viendo las últimas coincidencias, puedes elegir Plus en Justup.
+Después verás las coincidencias ${VISITOR_DELAY_HOURS} horas después de que las encontremos por primera vez. Los informes de empleo muestran entonces menos desgloses y tus solicitudes de empresas dejan de tener prioridad. Tus búsquedas y empresas seguidas se conservan. Si quieres seguir viendo las últimas coincidencias, puedes elegir Plus en Justup.
 
 También han cambiado las condiciones de uso y el aviso de privacidad de Justup. ¿Preguntas? Escribe a ${CONTACT}.` },
 };
 /** Subject and text for one reader. The day is the one in UTC, because the server does not know the reader's time zone. */
 export function openingMail(locale, endsAt) {
-  const date = new Intl.DateTimeFormat(locale === 'en' ? 'en-GB' : locale, { dateStyle: 'long', timeZone: 'UTC' }).format(endsAt);
+  const date = new Intl.DateTimeFormat(locale === 'en' ? 'en-GB' : locale, { dateStyle: 'long', timeZone: 'UTC' }).format(endsAt).replace(/^1 (?=janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)/u, '1er ');
   return { subject: COPY[locale].subject(date), text: COPY[locale].text(date) };
 }
 
@@ -85,12 +91,19 @@ function localeOf(db, accountId) {
   return LOCALES.includes(locale) ? locale : 'en';
 }
 
+// How many accounts are done with, how many still have to get the mail, and how many of those have a try without an answer.
+function openingMailCounts({ db, now, opensAt }) {
+  const { settled, unanswered } = db.prepare('SELECT count(sent_at) settled,count(*)-count(sent_at) unanswered FROM justup_account_mails WHERE kind=?').get(KIND);
+  return { settled, unanswered, open: [...untold(db, now, opensAt)].length + unanswered };
+}
+
 // Runner side. `mailer` is the code mailer, which owns the Resend client, the count of mails and their pace. `logger` gets
 // events without addresses.
 export function createOpeningMailer({ db, mailer, now = Date.now, logger = () => {} }) {
   initialize(db);
   const log = event => { try { logger(event); } catch { /* Logging cannot stop the mail. */ } };
-  const triedAt = new Map(); let reportedAt = -Infinity, reported = '', running = false;
+  const triedAt = new Map(), refusedAt = new Map();
+  let reportedAt = -Infinity, reported = '', warnedAt = -Infinity, ended = false, running = false, refusals = 0, pausedUntil = -Infinity, pauseToldAt = -Infinity;
   const settle = mailId => { triedAt.delete(mailId); db.prepare('UPDATE justup_account_mails SET sent_at=? WHERE mail_id=? AND sent_at IS NULL').run(now(), mailId); };
   const unanswered = () => db.prepare(`SELECT m.*,a.email address FROM justup_account_mails m JOIN auth_accounts a ON a.id=m.account_id
     WHERE m.kind=? AND m.sent_at IS NULL ORDER BY m.created_at,m.mail_id`).all(KIND);
@@ -103,63 +116,88 @@ export function createOpeningMailer({ db, mailer, now = Date.now, logger = () =>
       if (now() - row.created_at >= REPEAT_MS) { settle(row.mail_id); log({ event: 'opening_mail_unconfirmed', accountId: row.account_id }); continue; }
       if (now() - (triedAt.get(row.mail_id) ?? -Infinity) < RETRY_MS || freeEnd(access(row.account_id)) === null) continue;
       triedAt.set(row.mail_id, now());
-      return { mailId: row.mail_id, email: row.address, locale: row.locale, endsAt: row.about_at, first: false };
+      return { mailId: row.mail_id, accountId: row.account_id, email: row.address, locale: row.locale, endsAt: row.about_at, first: false };
     }
     if (waiting.length >= UNANSWERED) return null;
-    for (const { id, email, endsAt } of untold(db, now, opensAt)) {
+    // Refused ones come last, so that an address Resend never takes does not hold up the others.
+    const open = [...untold(db, now, opensAt)], again = ({ id }) => now() - refusedAt.get(id) >= RETRY_MS;
+    for (const { id, email, endsAt } of [...open.filter(({ id }) => !refusedAt.has(id)), ...open.filter(({ id }) => refusedAt.has(id)).filter(again)]) {
       const mailId = mailIdOf(id), locale = localeOf(db, id);
       db.prepare('INSERT INTO justup_account_mails(mail_id,account_id,kind,locale,created_at,about_at) VALUES(?,?,?,?,?,?)').run(mailId, id, KIND, locale, now(), endsAt);
       triedAt.set(mailId, now());
-      return { mailId, email, locale, endsAt, first: true };
+      return { mailId, accountId: id, email, locale, endsAt, first: true };
     }
     return null;
   }
-  // How far it has come, whenever that changes in kind and then every hour, until nobody is left. That the mail is held
-  // needs the operator, so it has an event of its own, once a day.
+  // How far it has come, whenever that changes in kind and then every hour, until nobody is left. What needs the operator
+  // has events of its own: once a day that the mail is held or late, and once that its time ended with readers left.
   function report({ opensAt, onSale, held }) {
+    const endsAt = opensAt + WEEK_MS;
+    if (now() >= endsAt) {
+      if (ended || now() >= endsAt + WEEK_MS) return;
+      ended = true; const { settled, open } = openingMailCounts({ db, now: () => endsAt - 1, opensAt }); if (open) log({ event: 'opening_mail_incomplete', settled, open });
+      return;
+    }
     const state = held ? 'held' : onSale ? 'sending' : 'sale_closed';
-    if (now() - reportedAt < (held ? 24 : 1) * HOUR_MS && reported.startsWith(state)) return;
-    const { settled, waiting } = db.prepare('SELECT count(sent_at) settled,count(*)-count(sent_at) waiting FROM justup_account_mails WHERE kind=?').get(KIND);
-    const open = [...untold(db, now, opensAt)].length + waiting, line = `${state}:${settled}:${open}`;
-    if (held) log({ event: 'opening_mail_held', settled, open });
-    else if (open || line !== reported) log({ event: 'opening_mail', state, settled, open, unanswered: waiting });
+    if (now() - reportedAt < HOUR_MS && reported.startsWith(state)) return;
+    const { settled, open, unanswered } = openingMailCounts({ db, now, opensAt }), room = mailer.roomForOther({ share: SHARE, until: endsAt }), line = `${state}:${settled}:${open}`;
+    if (open || line !== reported) log({ event: 'opening_mail', state, settled, open, unanswered, refused: refusedAt.size });
+    if (now() - warnedAt >= 24 * HOUR_MS) {
+      const late = open > room || open && now() >= endsAt - WARN_MS;
+      if (held) log({ event: 'opening_mail_held', settled, open });
+      if (late) log({ event: 'opening_mail_late', state, settled, open, room });
+      if (held || late) warnedAt = now();
+    }
     reportedAt = now(); reported = line;
+  }
+  function refuse(accountId) {
+    refusedAt.set(accountId, now()); if (++refusals < REFUSALS) return;
+    refusals = 0; pausedUntil = now() + RETRY_MS;
+    if (now() - pauseToldAt >= 24 * HOUR_MS) { pauseToldAt = now(); log({ event: 'opening_mail_refused', refused: refusedAt.size }); }
   }
   return {
     // Sends at most one mail. The runner calls this every few seconds.
     async sendNext() {
       const sale = readPlusSale(db);
-      if (running || !mailer.available() || !sale || now() < sale.opensAt || now() >= sale.opensAt + OPENING_WEEK_MS) return false;
+      if (running || !mailer.available() || !sale || now() < sale.opensAt) return false;
       report(sale);
-      if (sale.held || !sale.onSale) return false;
+      if (sale.held || !sale.onSale || now() >= sale.opensAt + WEEK_MS || now() < pausedUntil) return false;
       running = true;
       try {
         const result = await mailer.sendOther({ share: SHARE, claim: () => claim(sale.opensAt), compose: ({ mailId, email, locale, endsAt }) => ({ mailId, email, ...openingMail(locale, endsAt) }) });
         if (!result) return false;
-        if (result.sent) settle(result.mail.mailId);
-        // Refused for the rate or a used-up quota: nothing was created, so this account is as if never tried.
-        else if (result.unsent && result.mail.first) { triedAt.delete(result.mail.mailId); db.prepare('DELETE FROM justup_account_mails WHERE mail_id=?').run(result.mail.mailId); }
+        const { mailId, accountId, first } = result.mail;
+        if (result.sent) { settle(mailId); refusedAt.delete(accountId); refusals = 0; }
+        // Resend took nothing, so this account is as if never tried. After an earlier try without an answer it may have.
+        if (result.unsent && first) { triedAt.delete(mailId); db.prepare('DELETE FROM justup_account_mails WHERE mail_id=? AND sent_at IS NULL').run(mailId); }
+        if (result.refused) refuse(accountId);
         return result.sent;
       } finally { running = false; }
     },
   };
 }
 
-// After a restore: `addresses` are those that Resend shows as recipients of this mail. Their accounts count as told, and
-// the mail goes on to the others.
-export function resumeOpeningMail({ db, addresses, now = Date.now }) {
+// After a restore the operator says who has the mail, in two steps. `markTold` takes the addresses that Resend shows as
+// recipients and marks their accounts; it can be repeated, also after the release. `releaseTo` lets the mail go on to the
+// number of readers that the first step named, so that nobody releases it without having seen that number.
+export function markTold({ db, addresses, now = Date.now }) {
+  initialize(db);
+  return transaction(db, () => {
+    const sale = readPlusSale(db); if (!sale) throw new Error('Plus was never put on sale, so there is no such mail.');
+    const accounts = [...new Set(addresses)].map(address => db.prepare('SELECT id FROM auth_accounts WHERE email=?').get(address)?.id), known = accounts.filter(Boolean);
+    if (accounts.length && !known.length) throw new Error('No address in the file belongs to an account, so it is probably the wrong list. Nothing was changed, and the file is kept.');
+    for (const id of known) db.prepare(`INSERT INTO justup_account_mails(mail_id,account_id,kind,locale,created_at,sent_at) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(mail_id) DO UPDATE SET sent_at=coalesce(sent_at,excluded.sent_at)`).run(mailIdOf(id), id, KIND, localeOf(db, id), now(), now());
+    return { openingMail: sale.held ? 'held' : 'released', told: known.length, unknown: accounts.length - known.length, wouldGetIt: openingMailCounts({ db, now, opensAt: sale.opensAt }).open };
+  });
+}
+export function releaseTo({ db, readers, now = Date.now }) {
   initialize(db);
   return transaction(db, () => {
     releaseOpeningMail(db);
-    let told = 0, unknown = 0;
-    for (const address of new Set(addresses)) {
-      const account = db.prepare('SELECT id FROM auth_accounts WHERE email=?').get(address);
-      if (!account) { unknown++; continue; }
-      told++;
-      db.prepare(`INSERT INTO justup_account_mails(mail_id,account_id,kind,locale,created_at,sent_at) VALUES(?,?,?,?,?,?)
-        ON CONFLICT(mail_id) DO UPDATE SET sent_at=coalesce(sent_at,excluded.sent_at)`).run(mailIdOf(account.id), account.id, KIND, localeOf(db, account.id), now(), now());
-    }
-    return { told, unknown };
+    const { open } = openingMailCounts({ db, now, opensAt: readPlusSale(db).opensAt });
+    if (open !== readers) throw new Error(`${open} readers would get the mail, not ${readers}. Nothing was changed.`);
+    return { openingMail: 'released', getsIt: open };
   });
 }
 
@@ -173,15 +211,15 @@ function readAddresses(path) {
 }
 // Prints counts only. The file with the addresses is deleted once their accounts are marked, and kept when anything fails before.
 export function openingMailCommand({ args, env = process.env, now }) {
-  const [mode, path] = args, nobody = mode === '--sent-to-nobody' && args.length === 1;
-  if (!nobody && !(mode === '--sent-to' && args.length === 2)) throw new Error('Usage: node server/opening-mail.mjs --sent-to <file> | --sent-to-nobody');
-  const dbPath = runtimeEnv(env, 'DB_PATH'), sharedState = booleanEnv(env, 'SHARED_STATE'), addresses = nobody ? [] : readAddresses(path);
+  const [mode, value] = args, step = `${mode} ${args.length}`, release = step === '--release 2' && /^\d{1,9}$/.test(value);
+  if (!release && !['--sent-to 2', '--sent-to-nobody 1'].includes(step)) throw new Error('Usage: node server/opening-mail.mjs --sent-to <file> | --sent-to-nobody, then --release <number of readers>');
+  const file = mode === '--sent-to' ? value : null, dbPath = runtimeEnv(env, 'DB_PATH'), sharedState = booleanEnv(env, 'SHARED_STATE'), addresses = file === null ? [] : readAddresses(file);
   if (!dbPath || !lstatSync(dbPath).isFile()) throw new Error('Name the restored application database at its live path.');
   process.umask(sharedState ? 0o007 : 0o077);
   const store = openStore(dbPath, { sharedState });
-  let result; try { result = { openingMail: 'resumed', ...resumeOpeningMail({ db: store.db, addresses, now }) }; } finally { store.close(); }
-  if (nobody) return result;
-  try { unlinkSync(path); } catch { throw new Error('The accounts are marked and the mail goes on, but the file with the addresses could not be deleted. Delete it yourself.'); }
+  let result; try { result = release ? releaseTo({ db: store.db, readers: Number(value), now }) : markTold({ db: store.db, addresses, now }); } finally { store.close(); }
+  if (file === null) return result;
+  try { unlinkSync(file); } catch { throw new Error(`The accounts are marked (${JSON.stringify(result)}), but the file with the addresses could not be deleted. Delete the file.`); }
   return { ...result, addressFile: 'deleted' };
 }
 
