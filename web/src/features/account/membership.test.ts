@@ -71,6 +71,19 @@ test('while Plus is not on sale only a subscriber has a membership page, whether
   }
 });
 
+test('a subscription whose payment failed or is being checked is managed, with no second plan offered', () => {
+  for (const plusOnSale of [true, false]) for (const [access, line] of [
+    [{ kind: 'pending', subscribed: true, description: 'Payment status is being checked.' }, 'Payment status is being checked.'],
+    [{ kind: 'expired', ended: 'paid' as const, subscribed: true }, /^Paid access has ended\. You see matches 48 hours/],
+  ] as const) {
+    const view = membershipView(session(access, reader, true, plusOnSale), 'en');
+    assert.deepEqual([view?.heading, view?.plans, view?.action], ['Your Plus edition.', false, 'manage']);
+    const shown = view?.box?.kind === 'status' ? view.box.line ?? '' : '';
+    if (typeof line === 'string') assert.equal(shown, line); else assert.match(shown, line);
+    assert.equal(membershipView(session(access, reader, false, plusOnSale), 'en')?.action, null);
+  }
+});
+
 test('the plans are USD 3 a week and USD 10 a month in every language, monthly first chosen', () => {
   assert.deepEqual(membershipPlans.map(plan => [plan.plan, planPrice(plan, 'en'), plan.per]), [['weekly', 'USD 3', '/week'], ['monthly', 'USD 10', '/month']]);
   for (const locale of ['de', 'fr', 'it', 'es'] as const) assert.deepEqual(membershipPlans.map(plan => planPrice(plan, locale)), ['USD 3', 'USD 10']);

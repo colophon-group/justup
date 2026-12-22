@@ -4,6 +4,7 @@
 import type { BillingPlan, Session } from '../../api/types.ts';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
 import type { MessageKey } from '../../i18n/messages.ts';
+import { hasSubscription } from '../../shared/account.ts';
 import { accessState, accessText } from './accessState.ts';
 
 /**
@@ -30,11 +31,11 @@ export type MembershipBox =
 export interface MembershipView {
   heading: MessageKey;
   box: MembershipBox | null;
-  /** The plan radios with their prices, for everyone without Plus. */
+  /** The plan radios with their prices, for everyone without a subscription. */
   plans: boolean;
   /**
    * The page's button, only while the server can bill: "Continue with Plus ↗" (sign-in for visitors, Stripe
-   * Checkout for accounts without Plus) or, with Plus, "Manage plan ↗" (the Stripe billing portal). Accounts
+   * Checkout for accounts without a subscription) or, with one, "Manage plan ↗" (the Stripe billing portal). Accounts
    * the server cannot sell to yet (`limited`: not verified; `pending`: payment or deletion being settled) get
    * no button.
    */
@@ -49,8 +50,15 @@ const cannotBuy = new Set(['pending']);
 export function membershipView(session: Session | null, locale: InterfaceLocale): MembershipView | null {
   if (!session) return null;
   const state = accessState(session), billing = session.capabilities.billing === true, line = accessText(state, session.plusOnSale, locale).body;
-  if (!session.plusOnSale && state.kind !== 'plus') return null;
+  const subscriber = hasSubscription(session);
+  if (!session.plusOnSale && !subscriber) return null;
   const freeHint: MessageKey = 'No automatic charge at the end of your free period.';
+  // The payment failed or is being checked: the subscription can be managed, and a second one is not offered.
+  if (subscriber && state.kind !== 'plus') return {
+    heading: 'Your Plus edition.',
+    box: { kind: 'status', eyebrow: state.kind === 'free-period' ? state.legacy ? 'Welcome month' : 'Free week active' : 'Your access', line: accessText(state, false, locale).body },
+    plans: false, action: billing ? 'manage' : null, hint: 'Cancelling renewal keeps access open through your paid period.',
+  };
   switch (state.kind) {
     case 'guest':
       return { heading: 'Keep your edition coming.', box: { kind: 'free-week' }, plans: true, action: billing ? 'sign-in' : null, hint: freeHint };

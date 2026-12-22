@@ -15,6 +15,11 @@ export function accountPlan(access: Session['access']): AccountPlan {
   return 'free';
 }
 
+/** Plus in any billing state, or a subscription that exists while its payment failed or is being checked. */
+export function hasSubscription(session: Session | null): boolean {
+  return !!session?.user && (accountPlan(session.access) === 'plus' || session.access.subscribed === true);
+}
+
 /** The name shown for an account: the part of its address before the @, with separators as spaces. */
 export function accountName(email: string): string {
   const local = email.split('@')[0] ?? '';

@@ -8,7 +8,7 @@ import { type ApiClient, errorText, isAbortError } from '../../api/client';
 import type { Session } from '../../api/types';
 import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog';
-import { accountInitials, accountName, accountPlan, type AccountPlan } from '../../shared/account.ts';
+import { accountInitials, accountName, accountPlan, type AccountPlan, hasSubscription } from '../../shared/account.ts';
 import { DeleteAccountDialog } from './DeleteAccountDialog.tsx';
 import { SignInDialog } from './SignInDialog.tsx';
 import { useLatestAction } from './useLatestAction.ts';
@@ -18,10 +18,12 @@ import { pageHref } from '../../app/useRoute.ts';
 
 const planBadge = { plus: 'PLUS', 'free-week': 'FREE WEEK', 'welcome-month': 'WELCOME MONTH', 'open-ended': null, free: 'FREE' } as const satisfies Record<AccountPlan, MessageKey | null>;
 
-/** The top bar's settings button: the word "Settings" for visitors, initials and plan badge (none for access without an end) when signed in. */
+/** The top bar's settings button: the word "Settings" for visitors, initials and plan badge (see `planBadge`) when signed in. */
 export function AccountButton({ session, onOpen }: { session: Session | null; onOpen: () => void }) {
   const { t, locale } = useInterfaceLocale();
-  const badge = session?.user ? planBadge[accountPlan(session.access)] : null;
+  const plan = session?.user ? accountPlan(session.access) : null;
+  // While Plus is not on sale only its own badge shows: "FREE" would suggest that something else costs money.
+  const badge = plan && (session?.plusOnSale || plan === 'plus') ? planBadge[plan] : null;
   return <button className="account" id="account-open" aria-label={t("Settings")} aria-haspopup="dialog" onClick={onOpen}>
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
       <circle cx="12" cy="12" r="3" />
@@ -53,7 +55,7 @@ export interface AccountControlsProps {
 }
 export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
   const { t, notice, override, explicitRequestLocale, locale, browserLanguages } = useInterfaceLocale();
-  const state = accessState(session), plusOnSale = session?.plusOnSale === true, access = accessText(state, plusOnSale, locale);
+  const state = accessState(session), plusOnSale = session?.plusOnSale === true, subscriber = hasSubscription(session), access = accessText(state, plusOnSale, locale);
   const browserLocale = resolveInterfaceLocale({ browserLanguages });
   const suspended = useDialogSuspended();
   const confirm = useConfirmation();
@@ -101,7 +103,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
               <span className="eyebrow" id="settings-access-title">{t("Your access")}</span>
               {access.heading ? <h2 id="access-plan">{access.heading}</h2> : null}
               {access.body ? <p id="account-access">{access.body}</p> : null}
-              {plusOnSale || state.kind === 'plus' ? <a className="button dark" id="access-plans" href={pageHref('membership', locale)} onClick={() => onDialogChange(null)}>{t(state.kind === 'plus' ? 'Manage plan ↗' : 'Explore Plus ↗')}</a> : null}
+              {plusOnSale || subscriber ? <a className="button dark" id="access-plans" href={pageHref('membership', locale)} onClick={() => onDialogChange(null)}>{t(subscriber ? 'Manage plan ↗' : 'Explore Plus ↗')}</a> : null}
             </section>
           </div>
           <div>

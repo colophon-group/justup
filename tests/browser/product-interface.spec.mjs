@@ -43,7 +43,7 @@ test('a visitor top bar reads nav, edition date, ink Sign in, then Settings', as
 
 for (const [kind, fullAccess, legacy, badge, german] of [['paid', true, false, 'PLUS', 'PLUS'], ['cancelled', true, false, 'PLUS', 'PLUS'], ['free', true, false, 'FREE WEEK', 'KOSTENLOSE WOCHE'], ['free', true, true, 'WELCOME MONTH', 'WILLKOMMENSMONAT'], ['expired', false, false, 'FREE', 'KOSTENLOS']]) {
   test(`a signed-in ${legacy ? 'legacy ' : ''}${kind} account shows initials and the ${badge} badge`, async ({ page }) => {
-    await mockApi(page, { 'GET /session': session({ access: { kind, fullAccess, legacy, billingEnabled: false, until: null } }) });
+    await mockApi(page, { 'GET /session': session({ access: { kind, fullAccess, legacy, billingEnabled: false, until: fullAccess ? '9999-12-31T23:59:59.000Z' : null } }) });
     await page.goto('/');
     await expect(page.locator('#header-sign-in')).toHaveCount(0);
     await expect(page.locator('#account-open .account-initials')).toHaveText('TE');

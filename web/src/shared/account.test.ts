@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { accountInitials, accountName, accountPlan } from './account.ts';
+import { accountInitials, accountName, accountPlan, hasSubscription } from './account.ts';
 
 test('the plan badge follows the server access kind', () => {
   const access = (kind: string, fullAccess: boolean, legacy = false, until: string | null = '2027-01-05T12:00:00.000Z') => ({ kind, fullAccess, legacy, billingEnabled: false, until });
@@ -22,4 +22,11 @@ test('initials are the first two characters of the account name', () => {
   assert.equal(accountInitials('tester@example.test', 'en'), 'TE');
   assert.equal(accountInitials('_ivy@example.test', 'en'), 'IV');
   assert.equal(accountInitials('élodie@example.test', 'fr'), 'ÉL');
+});
+
+test('a subscription is Plus in any billing state, or one whose payment failed or is being checked', () => {
+  const holds = (kind: string, subscribed?: boolean, user = true) => hasSubscription({ user: user ? { id: 'a', email: 'a@example.test' } : null, access: { kind, fullAccess: false, legacy: false, billingEnabled: false, subscribed } } as never);
+  for (const kind of ['paid', 'cancelled', 'past_due']) assert.equal(holds(kind), true, kind);
+  for (const kind of ['expired', 'pending', 'free']) { assert.equal(holds(kind, true), true, kind); assert.equal(holds(kind), false, kind); assert.equal(holds(kind, false), false, kind); }
+  assert.equal(holds('guest', undefined, false), false); assert.equal(hasSubscription(null), false);
 });

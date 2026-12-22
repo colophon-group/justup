@@ -20,9 +20,11 @@ const offSale = {
   visitor: { session: visitor, heading: 'Signed out', body: 'Sign in to see the newest matches.' },
   openEnded: { session: session({ access: access.openEnded }), heading: null, body: 'You have full access.' },
   freeWeek: states.freeWeek,
-  plus: states.plus,
+  plus: { ...states.plus, subscriber: true },
   freePeriodEnded: { ...states.freePeriodEnded, heading: null, body: delayed },
   paidEnded: { ...states.paidEnded, body: `Paid access has ended. ${delayed}` },
+  renewalFailed: { session: session({ access: { ...access.paidEnded, subscribed: true } }), heading: null, body: `Paid access has ended. ${delayed}`, subscriber: true },
+  paymentChecked: { session: session({ access: { ...access.visitor, kind: 'pending', subscribed: true, description: 'Payment status is being checked.' } }), heading: null, body: 'Payment status is being checked.', subscriber: true },
 };
 // D38: the product never reads as unfinished or gated.
 const unfinished = /payments are not enabled|preview|beta|coming soon|not open yet|invite|invitation/i;
@@ -72,7 +74,8 @@ for (const width of [1411, 390]) {
         if (state.heading) await expect(dialog.locator('#access-plan')).toHaveText(state.heading);
         else await expect(dialog.locator('#access-plan')).toHaveCount(0);
         await expect(dialog.locator('#account-access')).toHaveText(state.body);
-        if (name === 'plus') await expect(dialog.locator('#access-plans')).toHaveText('Manage plan ↗');
+        await expect(page.locator('#account-open .account-plan')).toHaveCount(name === 'plus' ? 1 : 0);
+        if (state.subscriber) await expect(dialog.locator('#access-plans')).toHaveText('Manage plan ↗');
         else {
           await expect(dialog.locator('#access-plans')).toHaveCount(0);
           await expect(dialog).not.toContainText(/Plus|USD|Subscribe|No card/);

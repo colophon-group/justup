@@ -296,8 +296,9 @@ for (const width of [1411, 390]) {
     });
 
     test('while Plus is not on sale a subscriber keeps the card and the billing portal, without plans', async ({ page }) => {
-      for (const kind of ['paid', 'cancelled', 'past_due']) {
-        const { membership } = await openMembership(page, offSale(account({ ...access.plus, kind })));
+      for (const state of [{ ...access.plus }, { ...access.plus, kind: 'cancelled' }, { ...access.plus, kind: 'past_due' }, { ...access.paidEnded, subscribed: true },
+        { ...access.visitor, kind: 'pending', subscribed: true, description: 'Payment status is being checked.' }]) {
+        const { membership } = await openMembership(page, offSale(account(state)));
         await expect(membership.getByRole('heading', { level: 1 })).toHaveText('Your Plus edition.');
         await expect(membership.locator('#membership-submit')).toHaveText('Manage plan ↗');
         await expect(membership.locator('.plan-option')).toHaveCount(0);
@@ -322,6 +323,30 @@ for (const width of [1411, 390]) {
       release();
       await expect(membership.locator('.membership-status')).toHaveText('Plus activeRenews on 10 January 2027.');
       await expect(membership.locator('.plan-option')).toHaveCount(0);
+    });
+
+    test('on return from Stripe an outage or a lost session keeps the check for later', async ({ page }) => {
+      const id = '6b7c8d9e-0f1a-4b2c-8d4e-5f6a7b8c9d10';
+      let current = billingOff(offSale(account(access.freePeriodEnded)));
+      await page.clock.setFixedTime(now);
+      const calls = await mockApi(page, { 'GET /session': () => current,
+        'POST /account/billing/reconcile': { status: 202, body: operation(id, 'ready', { kind: 'reconcile' }) } });
+      const checks = () => calls.filter(call => call.key === 'POST /account/billing/reconcile').length;
+      const status = page.locator('#membership-status');
+      await page.goto('/?billing=return#membership');
+      await expect(status).toHaveText('Payments are temporarily unavailable. Please try again later.');
+      await expect(page).toHaveURL(/\?billing=return#membership$/);
+      current = offSale(visitor); await page.reload();
+      await expect(status).toHaveText('Your session expired. Sign in again.');
+      await page.locator('#membership-page').getByRole('button', { name: 'Sign in ↗', exact: true }).click();
+      await expect(page.locator('#sign-in-dialog')).toBeVisible();
+      await expect(page).toHaveURL(/\?billing=return#membership$/);
+      expect(checks()).toBe(0);
+      current = offSale(account(access.freePeriodEnded)); await page.reload();
+      // The check has finished and found no payment, so the page has nothing left to show.
+      await expect(page.locator('#settings-dialog')).toBeVisible();
+      expect(checks()).toBeGreaterThan(0);
+      await expect(page).not.toHaveURL(/billing=return/);
     });
 
     test('a purchase pressed after sales closed says why, and the page stops offering Plus', async ({ page }) => {

@@ -66,7 +66,8 @@ searches, drafts and viewed postings into the account.
 - People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). The first sign-in
   creates the account. Sessions last seven days.
 - The session says whether Plus is on sale (`plusOnSale`). While it is, the interface shows prices, plans and the
-  way to them. While it is not, nobody without a subscription sees a price, a plan, the free week as an offer or
+  way to them. While it is not, nobody without a subscription (`hasSubscription`: Plus, or one whose payment failed
+  or is being checked) sees a price, a plan, a plan badge, the free week as an offer or
   a link to the Membership page; free full access without an end is shown as "You have full access.", and an
   account without full access reads that it sees matches 48 hours after they are first found.
 - Paid access uses Stripe's hosted Checkout ([billing](account-billing.md)), with `weekly` and `monthly`
@@ -77,7 +78,7 @@ searches, drafts and viewed postings into the account.
   sign in. During a free week, welcome month or Plus it shows that access with its end or renewal date when
   the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
-  plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
+  plan); with a subscription, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
   of the paid period. An account whose payment or deletion is being settled
   (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
   back from Stripe, it says "Payment status is being checked." while the server checks; access changes only

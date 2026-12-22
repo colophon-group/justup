@@ -13,7 +13,7 @@ import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice } from './memb
 
 /** How long the page waits for a billing operation before reporting a timeout. */
 const OPERATION_WAIT_MS = 60_000;
-/** Stripe returns the reader to `?billing=return#membership`. It asks for a check and proves nothing. */
+/** Stripe returns the reader to `?billing=return#membership`. It asks for a check, stays until one has finished, and proves nothing. */
 const returnedFromStripe = () => new URLSearchParams(location.search).get('billing') === 'return';
 
 /**
@@ -65,8 +65,9 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   useEffect(() => {
     if (owner && billing && returnedFromStripe()) void checkPayment();
   }, [session, owner, billing]);
-  // A payment made just before sales closed is still checked here, and a result to read keeps the page.
-  const closed = session !== null && !view && !status && !(owner && billing && returnedFromStripe());
+  // A payment made just before sales closed is still checked here, after an outage or a new sign-in if need be, and a
+  // result to read keeps the page.
+  const returned = returnedFromStripe(), closed = session !== null && !view && !status && !returned;
   useEffect(() => {
     if (!closed) return;
     replaceLocation(pageHref('jobs', locale));
@@ -96,19 +97,18 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   async function checkPayment() {
     const signal = begin();
     setBusy('payment'); setStatus('Payment status is being checked.');
-    let result = '';
     try {
       const operation = await finished(await client.reconcileBilling(requestKeys.current.payment, signal), signal);
       if (operation.status !== 'ready') throw operationError(operation);
     } catch (error) {
-      // The session is being re-read, or the page has gone: the marker stays for the next check.
-      if (signal.aborted || isAbortError(error)) return;
-      result = pageError(error);
+      // The marker stays for the next check, which a new session or a reload starts.
+      if (!signal.aborted && !isAbortError(error)) { requestKeys.current.payment = crypto.randomUUID(); setStatus(pageError(error)); setBusy(null); }
+      return;
     }
     requestKeys.current.payment = crypto.randomUUID();
     if (returnedFromStripe()) history.replaceState(history.state, '', `${location.pathname}${location.hash}`);
     await onSessionRefresh();
-    if (!signal.aborted) { setStatus(result); setBusy(null); }
+    if (!signal.aborted) { setStatus(''); setBusy(null); }
   }
   /** Starts a hosted Stripe page (Checkout or the billing portal), waits until it is ready and follows it. */
   async function openHosted(kind: 'checkout' | 'portal') {
@@ -136,13 +136,17 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
     }
   }
 
-  if (!view) return <section id="membership-page" className="page">
-    <a className="back" href={pageHref('jobs', locale)} onClick={onSettings}>{t('← Settings')}</a>
-    {status ? <>
-      <div className="section-heading"><h1>{t('Justup Plus')}</h1></div>
-      <p id="membership-status" role="status">{notice(status)}</p>
-    </> : null}
-  </section>;
+  if (!view) {
+    const waiting = !session || !returned ? '' : !owner ? 'Your session expired. Sign in again.' : !billing ? 'Payments are temporarily unavailable. Please try again later.' : '';
+    return <section id="membership-page" className="page">
+      <a className="back" href={pageHref('jobs', locale)} onClick={onSettings}>{t('← Settings')}</a>
+      {status || waiting ? <>
+        <div className="section-heading"><h1>{t('Justup Plus')}</h1></div>
+        <p id="membership-status" role="status">{notice(status || waiting)}</p>
+        {session && !owner ? <button type="button" className="button dark" onClick={onSignIn}>{t('Sign in ↗')}</button> : null}
+      </> : null}
+    </section>;
+  }
   const box = view.box;
   return <section id="membership-page" className="page">
     <a className="back" href={pageHref('jobs', locale)} onClick={onSettings}>{t('← Settings')}</a>
