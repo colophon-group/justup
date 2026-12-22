@@ -51,7 +51,9 @@ test('original session, attempt budget, expiry and restore prevent proof replay'
   const wrong=f.sent[0].code==='00000000'?'11111111':'00000000';
   for(let n=0;n<5;n++)await assert.rejects(f.confirm(owner,f.sent[0],wrong),{code:'verification_invalid'});
   await assert.rejects(f.confirm(owner),{code:'verification_locked'});
-  f.advance(600_001);f.api.cleanup();
+  f.advance(600_001);f.app.store.db.exec("CREATE TRIGGER keep_challenge BEFORE DELETE ON justup_email_challenges BEGIN SELECT raise(ABORT,'synthetic damage'); END");
+  assert.throws(()=>f.api.cleanup(),/synthetic damage/);assert.equal((await f.api.handleVerification(f.ctx(owner,undefined,'/account/verification','GET'))).status,200);
+  f.app.store.db.exec('DROP TRIGGER keep_challenge');f.api.cleanup();
   assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM justup_email_challenges').get().n,0);
   await f.start(owner,'person@example.org','after-expiry');
   f.app.auth.invalidateAllSessions();

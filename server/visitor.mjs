@@ -2,6 +2,7 @@
 // changing anonymous retention, admission, workspace state or shared-browser isolation.
 import { createHash, randomUUID } from 'node:crypto';
 import { POLICY_LOCALES } from './policies.mjs';
+import { locked,tidy } from './maintenance.mjs';
 import { lastingLimit,problem,transaction } from './store.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { createProcessingAdmission } from './processing-admission.mjs';
@@ -113,19 +114,23 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     return identity.remove(id);
   }
   function cleanup() {
-    const at=now(),expired=db.prepare('SELECT id FROM justup_visitors WHERE expires_at<=? ORDER BY expires_at LIMIT ?');
+    const at=now(),expired=db.prepare('SELECT id FROM justup_visitors WHERE expires_at<=? ORDER BY expires_at,id LIMIT ? OFFSET ?');
+    let kept=0,failure=null;
     // One transaction per batch lets the queue write in between.
-    for(let batch;(batch=expired.all(at,CLEANUP_BATCH)).length;)visitorDeletion(()=>{for(const row of batch)deleteVisitor(row.id);});
+    // A visitor that cannot be deleted is skipped and does not keep the others.
+    for(let batch;(batch=expired.all(at,CLEANUP_BATCH,kept)).length;)try{visitorDeletion(()=>{for(const row of batch)deleteVisitor(row.id);});}catch(error){
+      if(locked(error)||db.isTransaction)throw error;
+      for(const row of batch)try{visitorDeletion(()=>deleteVisitor(row.id));}catch(error){if(locked(error))throw error;kept++;failure??=error;}
+    }
     if(db.prepare('SELECT 1 FROM justup_retired_visitor_tokens WHERE expires_at<=? LIMIT 1').get(at))db.prepare('DELETE FROM justup_retired_visitor_tokens WHERE expires_at<=?').run(at);
+    if(failure)throw failure;
   }
-  // Expired visitors are refused whether or not they are erased yet, so a failing
-  // cleanup never fails a request. Maintenance repeats and reports it.
-  const tidy=()=>{try{cleanup();}catch{ /* Maintenance reports it. */ }};
   // A full table gives up its spent sign-in receipts first, then the visitor idle longest.
+  // An expired one that is still there could not be deleted, so it comes last.
   function makeRoom() {
     while(db.prepare('SELECT count(*) AS n FROM justup_visitors').get().n>=identity.maxVisitors)
       deleteVisitor(db.prepare(`SELECT v.id FROM justup_visitors v LEFT JOIN justup_workspaces w ON w.owner_id=v.id
-        ORDER BY v.handed_to IS NULL,max(v.created_at,coalesce(w.updated_at,0),coalesce((SELECT max(s.updated_at) FROM justup_searches s WHERE s.owner_id=v.id),0)),v.id LIMIT 1`).get().id);
+        ORDER BY v.expires_at<=?,v.handed_to IS NULL,max(v.created_at,coalesce(w.updated_at,0),coalesce((SELECT max(s.updated_at) FROM justup_searches s WHERE s.owner_id=v.id),0)),v.id LIMIT 1`).get(now()).id);
   }
   const allocating=options=>({...options,beforeAllocate(){options.beforeAllocate?.();makeRoom();}});
   function semanticallyEmpty(owner) {
@@ -342,9 +347,9 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
   }
   return {name:'visitors',identity,publicVisitor,cleanup,handoff,visitorRoute,route:stateRoute,deleteAccountData,
     replayDeletion:{recovered_draft(id){db.prepare('DELETE FROM justup_recovered_drafts WHERE id=?').run(id);}},emptyWorkspace,bootstrapWorkspace,searchCreated,searchDeleted,
-    currentSession(token,options){tidy();return identity.fromToken(token,options);},sessionExists:token=>identity.fromToken(token,{allowUnavailable:true})!==null,
+    currentSession(token,options){tidy(cleanup);return identity.fromToken(token,options);},sessionExists:token=>identity.fromToken(token,{allowUnavailable:true})!==null,
     tokenRetired:token=>identity.tokenRetired(token),admitCreation:body=>intent.admitVisitorCreation(body),refreshAvailability:()=>identity.refreshAvailability(),
     discardEmptySession(token){const current=identity.fromToken(token,{allowUnavailable:true});if(current)reclaimEmptyVisitor(current.visitor.id);},
-    openSession(token,options){tidy();return identity.open(token,allocating(options));},
+    openSession(token,options){tidy(cleanup);return identity.open(token,allocating(options));},
     capabilities:()=>({visitorSearch:POLICY_LOCALES.some(locale=>identity.processingAvailable(locale)),viewed:true,hiddenMatchCounts:typeof feed.restrictedLatestJobs==='function'})};
 }

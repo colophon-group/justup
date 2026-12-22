@@ -1,17 +1,18 @@
 // What a failing cleanup stops, how it is shown and when it is tried again.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { createMaintenance } from './maintenance.mjs';
 
 const AT = Date.parse('2026-12-22T12:00:00Z');
 const busy = () => { throw Object.assign(new Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 }); };
 function setup({ auth = {} } = {}) {
-  const ran = [], events = [], broken = {}; let at = AT;
+  const ran = [], events = [], broken = {}, halts = []; let at = AT;
   const step = (name) => () => { ran.push(name); broken[name]?.(); };
-  const maintenance = createMaintenance({ auth: { cleanup: step('accounts'), ...auth }, now: () => at, report: (event) => events.push(event),
+  const maintenance = createMaintenance({ auth: { cleanup: step('accounts'), ...auth }, now: () => at, halts: () => halts, report: (event) => events.push(event),
     journal: { maintain: step('journal') },
     services: [{ name: 'searches', cleanup: step('searches') }, { name: 'visitors', cleanup: step('visitors'), refreshAvailability: step('proof') }, { cleanup: step('nameless') }, {}] });
-  return { maintenance, broken, events, advance: (ms) => { at += ms; }, run: () => { ran.length = 0; return maintenance.run(); }, ran };
+  return { maintenance, halts, broken, events, advance: (ms) => { at += ms; }, run: () => { ran.length = 0; return maintenance.run(); }, ran };
 }
 
 test('one failing cleanup is named, stops nothing else and leaves sign-in open', () => {
@@ -43,7 +44,21 @@ test('a locked database ends the pass, is tried again soon and is shown only whe
   assert.equal(f.run(), 5_000); assert.deepEqual(f.ran, ['accounts'], 'nothing else waits for the same lock');
   assert.equal(f.maintenance.accountsClean(), true); assert.equal(f.maintenance.state().ok, true);
   f.advance(120_000); f.run();
-  assert.deepEqual(f.maintenance.state(), { ok: false, failing: ['database'] }); assert.equal(f.events[0].errcode, 5); assert.equal(f.maintenance.accountsClean(), true);
+  assert.deepEqual(f.maintenance.state(), { ok: false, failing: ['database'] }); assert.equal(f.events[0].code, 'ERR_SQLITE_ERROR'); assert.equal(f.events[0].errcode, 5); assert.equal(f.maintenance.accountsClean(), true);
   delete f.broken.accounts; assert.equal(f.run(), 60_000); assert.equal(f.maintenance.state().ok, true);
   const locked = setup(); locked.broken.accounts = busy; locked.run(); assert.equal(locked.maintenance.accountsClean(), false, 'a start under a lock stays closed until a pass succeeds');
+});
+
+test('a halted provider is told once, with its reason', () => {
+  const f = setup(), halt = { provider: 'anthropic', reason: 'provider_limit', since: '2026-12-22T11:00:00.000Z' }; f.halts.push(halt); f.run(); f.run();
+  assert.deepEqual(f.events, [{ event: 'provider_halted', ...halt }]); assert.equal(f.maintenance.state().ok, true);
+  f.halts.length = 0; f.run(); f.halts.push({ ...halt, since: '2026-12-22T12:30:00.000Z' }); f.run(); assert.equal(f.events.length, 2, 'a new halt after a cleared one');
+});
+
+test('a pass never waits for a lock and gives the connection its own patience back', () => {
+  const db = new DatabaseSync(':memory:'), timeout = () => db.prepare('PRAGMA busy_timeout').get().timeout, seen = []; db.exec('PRAGMA busy_timeout = 5000');
+  let fail = null;
+  const maintenance = createMaintenance({ db, auth: { cleanup() { seen.push(timeout()); fail?.(); } }, services: [], journal: { maintain() {} }, now: () => AT });
+  for (fail of [null, busy, () => { throw new Error('damaged'); }]) { maintenance.run(); assert.equal(timeout(), 5000); }
+  assert.deepEqual(seen, [0, 0, 0]); db.close();
 });

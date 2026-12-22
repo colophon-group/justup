@@ -417,6 +417,15 @@ test('a failing visitor cleanup never fails a visitor request',async t=>{
   const other=s.client();await other.session();await s.create(other);
 });
 
+test('an expired visitor that cannot be deleted keeps neither the others nor a new visitor',async t=>{
+  const s=await setup(t,{visitor:{maxVisitors:3}}),db=s.app.store.db,add=(id,expires)=>db.prepare('INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES(?,?,1,?)').run(`visitor:${id}`,id,expires);
+  for(const [id,expires] of [['first',2],['stuck',3],['last',4]])add(id,expires);
+  db.exec("CREATE TRIGGER keep_stuck BEFORE DELETE ON justup_visitors WHEN OLD.id='visitor:stuck' BEGIN SELECT raise(ABORT,'synthetic damage'); END");
+  assert.throws(()=>s.visitor.cleanup(),/synthetic damage/);const left=()=>db.prepare('SELECT id FROM justup_visitors ORDER BY created_at,id').all().map(row=>row.id);assert.deepEqual(left(),['visitor:stuck']);
+  add('live',START+DAY);add('later',START+DAY);
+  const c=s.client();await c.session();await s.create(c);assert.equal(left().length,3);assert(left().includes('visitor:stuck'));
+});
+
 test('discarding more than the durable visitor cap worth of session cookies allocates nothing and a protected first search still works',async t=>{
   const s=await setup(t,{runtime:{rateLimits:{read:1000}}});
   for(let i=0;i<205;i++){const read=await s.client().session();assert.equal(read.status,200);assert.equal(read.body.visitor,null);assert.equal(read.res.headers.getSetCookie().some(c=>c.startsWith('__Host-justup_visitor=')),true);}

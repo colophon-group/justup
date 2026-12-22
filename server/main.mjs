@@ -64,13 +64,16 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     let maintenance = null;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenance?.accountsClean() === true, report });
-    maintenance = createMaintenance({ auth, services, journal, now, report });
-    maintenance.start();
     const ledger = createSpendLedger({ db: store.db, now });
+    maintenance = createMaintenance({ auth, services, journal, db: store.db, halts: ledger.halts, now, report });
+    maintenance.start();
+    // A halt of a provider that the runner does not use stops nothing.
+    const spendOk = () => { const used = config.paidProviders?.() ?? null; return !ledger.halts().some((halt) => used === null || used.includes(halt.provider)); };
     const handler = createHandler({ auth, feed, tasks, db: store.db, services,
       policyConfig:config,
       config: { ...config, authMaintenanceReady: maintenance.accountsClean,
-        operations: () => ({ deletionJournal: { ok: journal.ok() }, maintenance: maintenance.state(), spend: { halted: ledger.halts() } }) }, now, logger });
+        // Public, so it says only whether to look; the names are in the log.
+        operations: () => ({ deletionJournal: { ok: journal.ok() }, maintenance: { ok: maintenance.state().ok }, spend: { ok: spendOk() } }) }, now, logger });
     const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 16_384 }, handler);
     server.keepAliveTimeout = 5000;
     server.maxRequestsPerSocket = 100;
@@ -87,8 +90,9 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
 export async function createConfiguredApplication({ config = {}, ...options } = {}) {
   if (!config.servicesEnabled) return createApplication({ ...options, config });
   const configured = { ...config, runnerStatusPath: config.runnerStatusPath ?? resolve(dirname(config.dbPath), 'runner-status.json') };
-  const { createApiServices, createApiReadiness } = await import('./composition.mjs');
-  return createApplication({ ...options, config: { ...configured, readiness: createApiReadiness({ config: configured, now: options.now ?? Date.now }) },
+  const { createApiServices, createApiReadiness, readRunnerStatus } = await import('./composition.mjs');
+  return createApplication({ ...options, config: { ...configured, readiness: createApiReadiness({ config: configured, now: options.now ?? Date.now }),
+    paidProviders: () => readRunnerStatus({ config: configured, now: options.now ?? Date.now }).paidProviders },
     serviceFactories: [createApiServices] });
 }
 // Makes a restored backup safe to serve: repeats the deletions made since it was
@@ -109,11 +113,11 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     expireRestoredVisitors(store.db);
     const subscriptionsPaused = services.reduce((sum, service) => sum + (service.pauseRestoredSubscriptions?.() ?? 0), 0);
     store.transaction(() => { for (const { kind, id } of deletions) replay[kind](id); });
-    for (const service of services) service.cleanup?.();
     // The spend ledger is now as old as the backup. Paid providers stay off until an
     // operator has compared each provider's console with the ledger and cleared the halt.
     const ledger = createSpendLedger({ db: store.db });
     for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database');
+    for (const service of services) service.cleanup?.();
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
       spendHalted: [...PAID_PROVIDERS] };
   } finally { store.close(); }

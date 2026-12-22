@@ -259,7 +259,9 @@ test('cursors bind owner, revision, condition, access, import generation and ten
   s.setAccess({...viewer.access,fullAccess:false});assert.throws(()=>s.page({cursor}),{code:'stale_cursor'});s.setAccess(viewer.access);
   assert.throws(() => s.page({ ownerId: 'other', cursor }), { code: 'forbidden' });
   assert.throws(() => s.page({ viewer: null, cursor }), { code: 'unauthenticated' });
-  s.advance(600_000); assert.throws(() => s.page({ cursor }), { code: 'stale_cursor', status: 409 });
+  s.advance(600_000); s.db.exec("CREATE TRIGGER keep_cursor BEFORE DELETE ON justup_match_cursors BEGIN SELECT raise(ABORT,'synthetic damage'); END");
+  assert.throws(() => s.service.cleanup(), /synthetic damage/); assert.throws(() => s.page({ cursor }), { code: 'stale_cursor', status: 409 }); s.db.exec('DROP TRIGGER keep_cursor');
+  assert.throws(() => s.page({ cursor }), { code: 'stale_cursor', status: 409 });
 });
 
 test('delivery rechecks eligible/primary membership and evidence before serializing', async (t) => {

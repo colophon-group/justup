@@ -66,7 +66,7 @@ Health reports process readiness and a separate runner availability state. The c
 
 `company-reports.mjs` serves keyless public report reads from guest-eligible structured listing samples and the existing published frozen source-history table. It never opens source files or queues work. The [company report guide](../docs/company-hiring-reports.md) defines sampled role/salary coverage, unknown periods, canonical identity, provenance and separate listing/history freshness. Its adjacent suite uses real SQLite and synthetic source/publication evidence, including the ingest run against a fake public source; it normally completes in under one second without providers.
 
-Diagnostics are optional metadata-only callbacks: request ID, route category, status and duration. There is no raw query/body/IP/token logging. Rate limits (`rate-limit.mjs`) key on ephemeral HMACs of the client network that ingress authentication returns, in one bounded table per category; sign-up and new visitors are counted by the hour and every other category by the minute. Only explicit unprotected local mode uses the network of the direct socket peer instead; other forwarding headers are ignored. No durable diagnostic log or model trace is created by core code.
+Diagnostics are optional metadata-only callbacks: request ID, route category, status and duration. An answer of 500 adds the route with its IDs left out, the error's class and code, and the first place in `server/` (`error-facts.mjs`), never the message. There is no raw query/body/IP/token logging. Rate limits (`rate-limit.mjs`) key on ephemeral HMACs of the client network that ingress authentication returns, in one bounded table per category; sign-up and new visitors are counted by the hour and every other category by the minute. Only explicit unprotected local mode uses the network of the direct socket peer instead; other forwarding headers are ignored. No durable diagnostic log or model trace is created by core code.
 
 The fixed feature composition adds bounded private journey/execution metadata and an explicit operator-reviewed synthetic/redacted evaluation collection. [Product records](../docs/product-records.md) defines the events, incomplete cohort denominators, seven-day private retention, owner deletion/handoff and aggregate-only default CLI. There is no public telemetry route or automatic user-text sampling. The existing `/viewed` write reports an outbound activation; the metric is a client report of a source opening, never an application or hire.
 
@@ -121,7 +121,13 @@ Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUS
 
 `maintenance.mjs` runs once a minute and at startup: the `cleanup()` of the accounts, then of each service, each on its own. A cleanup that fails stops nothing but itself, with one exception: while the accounts' cleanup fails, expired sessions and accounts stay stored, so sign-in and private processing answer 503 until it works again. Requests that tidy up on their way, such as a visitor's, go on when that fails.
 
-`GET /health` reports `maintenance: {ok, failing}`. `failing` holds service names, `unnamed` for a service without one, and `database` when another process has held the write lock for two minutes; a locked database is tried again every five seconds. It also reports `spend: {halted}` from the spend ledger: each model provider that stays off until an operator clears it, with the reason and the time. Neither changes `ready` or the status. The API writes `maintenance_failed` with the service, the error code and the source line to stderr when a cleanup starts to fail, and `maintenance_recovered` when it works again. The error's message is left out because it can quote private text.
+`GET /health` is public, so it reports only `maintenance: {ok}` and `spend: {ok}`; neither changes `ready` or the status. The names are in the API's log on stderr:
+
+| Event | Meaning |
+|---|---|
+| `maintenance_failed` | The cleanup of `service` starts to fail, with the error's class and code and the source line. The message is left out because it can quote private text. `unnamed` is a service without a name; `database` means that another process has held the write lock for two minutes. A pass never waits for a lock; a locked database is tried again every five seconds. |
+| `maintenance_recovered` | The cleanup of `service` works again. |
+| `provider_halted` | A model provider stays off until an operator clears it, with `provider`, `reason` and `since` from the spend ledger. Written once, and again after a restart. |
 
 ## Storage compatibility
 

@@ -118,6 +118,15 @@ test('unordered events use current subscription and failed or refunded payment c
   assert.equal(f.app.auth.session(f.owner.token).access.kind,'pending');
 });
 
+test('a failing billing cleanup stops neither another account nor its deletion',async t=>{
+  const f=await fixture(t);f.start();await f.work();f.advance(2*86_400_000);
+  f.app.store.db.exec("CREATE TRIGGER keep_url BEFORE UPDATE OF url ON justup_billing_operations BEGIN SELECT raise(ABORT,'synthetic damage'); END");
+  assert.throws(()=>f.api.cleanup(),/synthetic damage/);
+  const other=await f.app.auth.register({username:'unrelated',password:PASSWORD});
+  assert.equal(f.api.handleBilling(f.ctx(undefined,'/account/billing','GET',other)).status,200);
+  assert.deepEqual(await f.app.auth.deleteAccount(other.token,PASSWORD),{deleted:true});
+});
+
 test('password-confirmed deletion keeps all data until termination, then erases every owned billing and redemption row',async t=>{
   const f=await fixture(t);f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token,'the wrong long password'),{code:'invalid_credentials'});

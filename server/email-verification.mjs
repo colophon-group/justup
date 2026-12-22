@@ -3,6 +3,7 @@
 import { createHash,createHmac,randomUUID,timingSafeEqual } from 'node:crypto';
 import { createProcessingAdmission } from './processing-admission.mjs';
 import { normalizedEmail,createResendClient } from './account-provider-clients.mjs';
+import { tidy } from './maintenance.mjs';
 import { problem,transaction } from './store.mjs';
 
 const TTL=600_000,COOLDOWN=60_000,MAX_ATTEMPTS=5;
@@ -100,7 +101,7 @@ export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getA
   async function handleVerification(ctx) {
     if(!['/account/verification','/account/verification/confirm'].includes(ctx.path))return null;
     if([...ctx.url.searchParams].length)throw problem('invalid_query');
-    cleanup();
+    tidy(cleanup);
     if(ctx.method==='GET'&&ctx.path==='/account/verification')return {status:200,body:{verification:state(ctx.accountId,ctx.sessionHash)}};
     const current=requireCurrent(ctx);if(!configured())throw problem('verification_unavailable',503);
     if(ctx.method==='POST'&&ctx.path==='/account/verification') {
@@ -127,7 +128,7 @@ export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getA
     }
     throw problem('not_found',404);
   }
-  return {emailVerification:true,handleVerification,verifyIdentityProof,cleanup,refreshAvailability:admission.refreshAvailability,
+  return {name:'email_verification',emailVerification:true,handleVerification,verifyIdentityProof,cleanup,refreshAvailability:admission.refreshAvailability,
     capabilities:()=>({emailVerification:enabled()}),deleteAccountData:owner=>{
       // Isolated auth-factory tests may intentionally omit auth storage; no
       // challenge can have been inserted without its referenced account table.

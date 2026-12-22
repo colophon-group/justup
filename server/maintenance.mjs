@@ -1,25 +1,40 @@
 // Runs the cleanup of the accounts and of every service once a minute, each on
 // its own. Read when changing what a failing cleanup may stop or how it is shown.
+import { errorFacts } from './error-facts.mjs';
+
 const INTERVAL_MS = 60_000;
 // Another process holds the write lock, for example the ingest. The work is tried
 // again soon and counts as failing only when the lock is held for this long.
 const LOCK_RETRY_MS = 5_000;
 const LOCK_TOLERANCE_MS = 120_000;
-const locked = (error) => error?.code === 'ERR_SQLITE_ERROR' && (error.errcode & 0xff) === 5;
-// The message stays out: a parser can quote private text in it.
-const describe = (error) => ({ error: error?.code ?? error?.name ?? 'unknown', ...(error?.errcode === undefined ? {} : { errcode: error.errcode }),
-  at: /\/([\w-]+\.mjs:\d+)/u.exec(error?.stack ?? '')?.[1] ?? null });
+export const locked = (error) => error?.code === 'ERR_SQLITE_ERROR' && (error.errcode & 0xff) === 5;
+// For a request that tidies up on its way: what a cleanup removes is refused by its
+// date whether or not it is erased yet, so a failing cleanup never fails the request.
+export function tidy(cleanup) { try { cleanup(); } catch { /* The next pass repeats and reports it. */ } }
 
-export function createMaintenance({ auth, services, journal, now = Date.now, report = () => {} }) {
-  let accountsClean = false, failing = new Set(), lockedSince = null, timer = null;
+export function createMaintenance({ auth, services, journal, db = null, halts = () => [], now = Date.now, report = () => {} }) {
+  let accountsClean = false, failing = new Set(), lockedSince = null, timer = null, halted = new Set();
   const tell = (event) => { try { report(event); } catch { /* Reporting cannot stop the cleanup. */ } };
   function show(errors) {
-    for (const [service, error] of errors) if (!failing.has(service)) tell({ event: 'maintenance_failed', service, ...describe(error) });
+    for (const [service, error] of errors) if (!failing.has(service)) tell({ event: 'maintenance_failed', service, ...errorFacts(error) });
     for (const service of failing) if (!errors.has(service)) tell({ event: 'maintenance_recovered', service });
     failing = new Set(errors.keys());
   }
-  // One pass. Returns the time until the next one.
+  // A halted provider stays off until an operator clears it, so each halt is told once.
+  function tellHalts() {
+    const current = new Map(halts().map((halt) => [`${halt.provider} ${halt.since}`, halt]));
+    for (const [key, halt] of current) if (!halted.has(key)) tell({ event: 'provider_halted', ...halt });
+    halted = new Set(current.keys());
+  }
+  // One pass. Returns the time until the next one. It never waits for a lock,
+  // because this process answers nobody meanwhile.
   function run() {
+    if (!db) return pass();
+    const { timeout } = db.prepare('PRAGMA busy_timeout').get();
+    db.exec('PRAGMA busy_timeout = 0');
+    try { return pass(); } finally { db.exec(`PRAGMA busy_timeout = ${timeout}`); }
+  }
+  function pass() {
     const errors = new Map();
     const attempt = (service, work) => {
       try {
@@ -36,6 +51,7 @@ export function createMaintenance({ auth, services, journal, now = Date.now, rep
         for (const service of services) attempt(service.name ?? 'unnamed', () => service.cleanup?.());
       }
       for (const service of services) attempt(service.name ?? 'unnamed', () => service.refreshAvailability?.());
+      attempt('spend_ledger', tellHalts);
     } catch (error) {
       // Everything else would wait for the same lock, and block the process meanwhile.
       lockedSince ??= now();

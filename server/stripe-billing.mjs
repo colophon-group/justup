@@ -5,6 +5,7 @@ import {createProcessingAdmission} from './processing-admission.mjs';
 import {createStripeTestClient,verifyStripeWebhook,STRIPE_API_VERSION,STRIPE_TEST_KEY} from './account-provider-clients.mjs';
 import {stripeEventReference,stripeOffer,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,stripeHostedUrl,
   stripeSettledPeriod,stripeEntitlementSnapshot,stripeTerminationReady} from './stripe-billing-protocol.mjs';
+import {tidy} from './maintenance.mjs';
 import {createEntitlements} from './entitlements.mjs';
 import {problem,transaction} from './store.mjs';
 
@@ -274,7 +275,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
   }
   function prepareDeletion({accountId,token}) {
     const ctx={accountId,sessionHash:hash(token),interfaceLocale:'en'};current(ctx,{cleanup:true});
-    cleanup();
+    tidy(cleanup);
     let binding=accountRow(db,accountId);if(!binding)return true;
     if(freshTerminationProof(binding,now())&&!hasTerminationReceipt(db,accountId))return true;
     if(!enabled())fail('billing_termination_unavailable',503);
@@ -330,7 +331,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
   }
   function handleBilling(ctx) {
     if(!ctx.path.startsWith('/account/billing'))return null;
-    if([...ctx.url.searchParams].length)fail('invalid_query',400);cleanup();current(ctx,{cleanup:ctx.method==='GET'});
+    if([...ctx.url.searchParams].length)fail('invalid_query',400);tidy(cleanup);current(ctx,{cleanup:ctx.method==='GET'});
     if(ctx.method==='GET'&&ctx.path==='/account/billing'){
       const binding=accountRow(db,ctx.accountId),owner=liveOwner(db,ctx.accountId,now),available=enabled()&&Boolean(admission.processingPolicy(ctx.interfaceLocale)),closing=Boolean(binding?.closing_revision>0);
       const operation=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='terminate' ORDER BY created_at DESC LIMIT 1").get(ctx.accountId);

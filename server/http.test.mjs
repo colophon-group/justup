@@ -116,6 +116,9 @@ test('rate limits, sanitized errors and diagnostic metadata omit sensitive input
   const broken = await setup(t, { services: [{ route: async () => { throw new Error('password secret body'); } }] });
   const login = await broken.login(); const r = await broken.request('/searches', { headers: { Cookie: login.cookie } });
   assert.equal(r.res.status, 500); assert.equal(r.body.error.code, 'internal_error'); assert.ok(!JSON.stringify(r.body).includes('password'));
+  await broken.request('/searches/private-id/results?q=private', { headers: { Cookie: login.cookie } });
+  const failed = broken.logs.filter((log) => log.status === 500); assert.deepEqual(failed.map((log) => log.route), ['GET /searches', 'GET /searches/:id/results']);
+  assert.equal(failed[0].error, 'Error'); assert.equal(failed[0].requestId, r.body.error.requestId); assert.match(failed[0].at, /^http\.test\.mjs:\d+$/u); assert.ok(!/password|private/u.test(JSON.stringify(failed)));
 });
 test('Retry-After states the refusal\'s own wait up to a day, a minute when none is known, and nothing when no wait helps', async (t) => {
   let retryAfter;
