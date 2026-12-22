@@ -81,6 +81,9 @@ server, a passed-in function or `page.route`.
   protected. In CI, each suite has a `stay-local` test that fails when its runner was started without the block.
 - Specs need nothing: `playwright.config.mjs` loads the block, and the run fails at its end with every attempt and its
   test. `deployed.spec.mjs` checks a deployed site and does go out.
+- The API may not reach another machine on a host either; its unit forbids it. A test that passes a client in cannot show
+  that, so `deploy/host/api-stays-local.test.mjs` starts the API as a host does and calls every route that a guide names.
+  Whoever adds a passed-in client to the API calls its route there.
 - Programs that are not Node, such as `git` or Python, are not covered, nor is a Node process that such a program starts
   without its environment, as `env -i node` in a shell does.
 
