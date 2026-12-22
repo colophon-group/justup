@@ -28,8 +28,11 @@ async function verdict(token, secret, ask) {
 export async function checkPerson(request, path, env, ask) {
   const { TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET_KEY: secret } = env;
   if (![siteKey, secret].every(key => typeof key === 'string' && KEY.test(key))) return { header: null };
-  const length = Number(request.headers.get('Content-Length') ?? NaN);
-  if (request.method !== 'POST' || path !== '/api/v1/auth/code' || !(length <= MAX_BODY_BYTES)) return { header: JSON.stringify({ siteKey }) };
+  if (request.method !== 'POST' || path !== '/api/v1/auth/code') return { header: JSON.stringify({ siteKey }) };
+  // Browsers always give the length. Without it the body stays unread, and the API learns why no token was checked.
+  const length = request.headers.get('Content-Length');
+  if (length === null) return { header: JSON.stringify({ siteKey, result: { success: false, fault: 'no_length' } }) };
+  if (!(Number(length) <= MAX_BODY_BYTES)) return { header: JSON.stringify({ siteKey }) };
   const body = await request.arrayBuffer();
   let token;
   try { token = JSON.parse(new TextDecoder().decode(body)).personCheck; } catch { /* The API refuses the body. */ }

@@ -25,7 +25,7 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
   const reported = new Map(), spent = new Map();
   let fault = null;
   function tell(reason) {
-    fault = { reason, at: now() };
+    fault = { reason, at: now(), count: fault && now() - fault.at < HOUR_MS ? fault.count + 1 : 1 };
     if (now() - (reported.get(reason) ?? -Infinity) < HOUR_MS) return;
     reported.set(reason, now());
     try { report({ event: 'person_check_unavailable', reason }); } catch { /* Reporting cannot stop a request. */ }
@@ -40,7 +40,9 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
     if (!check) { tell('not_configured'); throw problem('person_check_unavailable', 503); }
     if (typeof token !== 'string' || !TOKEN.test(token)) throw problem('person_check_required', 403);
     const hash = digest(token), result = standIn ? standIn.answer(token, hostname) : check.result;
-    if (result?.token !== hash) throw problem('person_check_required', 403);
+    // A fault without a token means that the Worker could not read which one was sent.
+    const unread = result?.token === undefined && typeof result?.fault === 'string';
+    if (!unread && result?.token !== hash) throw problem('person_check_required', 403);
     if (typeof result.fault === 'string') { tell(result.fault); throw problem('person_check_unavailable', 503); }
     if (result.success !== true) { fault = null; throw problem('person_check_required', 403); }
     if (result.hostname !== hostname) { tell('other_host'); throw problem('person_check_required', 403); }
@@ -58,9 +60,10 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
     // Returns when a code may be sent to this address on behalf of this browser. The refusals are the same for every
     // address. A browser is only known for the address it signed in with, or one sign-in would open the way to any other.
     admit({ check, knownToken, email, token }) { if (!known.recognises(knownToken, email)) verify(check, token); },
-    // Missing keys harm nobody while sign-in is closed. A fault counts until a check works again, at most an hour.
+    // Missing keys harm nobody while sign-in is closed. A fault counts from the second in a row, so that one slow answer
+    // raises no alarm, until a check works again, at most an hour.
     health(check, signInOpen) {
-      const reason = !check ? 'not_configured' : fault && now() - fault.at < HOUR_MS && fault.reason !== 'not_configured' ? fault.reason : null;
+      const reason = !check ? 'not_configured' : fault?.count > 1 && now() - fault.at < HOUR_MS && fault.reason !== 'not_configured' ? fault.reason : null;
       return { ok: !signInOpen || reason === null, reason };
     } };
 }

@@ -51,7 +51,10 @@ node deploy/frontend/site.mjs rollback <version-id>
   is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
   record already serves. It uploads the code, the ingress secret and the two keys of the person check as one version.
   Without the keys it asks the API and goes on only when sign-in is closed; one key alone, or a test key of
-  Cloudflare, is always refused. Its result says `personCheck: true` or `false`.
+  Cloudflare, is always refused. Its result says `personCheck: "uploaded"`, or `"unchanged"` without keys: keys of an
+  earlier deployment then stay in use, because Cloudflare keeps every secret that a deployment does not name. To take the
+  keys away, delete both secrets of the Worker in the Cloudflare dashboard. `personCheck.reason` in `/api/v1/health` is
+  `not_configured` when the Worker has none.
 - `smoke` compares every served file with the release.
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
   [ingest sweep](../../docs/job-data.md) and the age of the listings, counted from the source's last change

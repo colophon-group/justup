@@ -294,7 +294,9 @@ async function personCheck({ env = turnstile, body = { email: 'reader@example.te
     if (url === SITEVERIFY) { asked.push(options); return cloudflare(options); }
     api = { headers: options.headers, body: await new Response(options.body).text() }; return Response.json({});
   });
-  const result = await handle(request(path, { method: 'POST', body: text, headers: { Origin: publicOrigin, 'Content-Type': 'application/json', 'Content-Length': String(text.length), ...headers } }), { ...environment(), ...env });
+  // A header with the value null is left out.
+  const sent = Object.entries({ Origin: publicOrigin, 'Content-Type': 'application/json', 'Content-Length': String(text.length), ...headers }).filter(([, value]) => value !== null);
+  const result = await handle(request(path, { method: 'POST', body: text, headers: sent }), { ...environment(), ...env });
   assert.equal(result.status, 200); assert.equal(api.body, text);
   return { header: JSON.parse(api.headers.get('X-Justup-Person-Check')), asked };
 }
@@ -319,6 +321,12 @@ test('Cloudflare is asked only about a well-formed token of a code request', asy
   const header = { siteKey: 'synthetic-site-key-value' };
   for (const options of [{ body: { email: 'reader@example.test' } }, ...[7, '', 'to ken', 't\n', 't\u00f6k', 'x'.repeat(2049)].map(token => ({ body: { personCheck: token } })), { body: [] }, { body: null }, { path: '/api/v1/auth/session' }, { headers: { 'Content-Length': '16385' } }])
     assert.deepEqual(await personCheck(options), { header, asked: [] }, JSON.stringify(options).slice(0, 80));
+});
+
+test('a code request without its length is passed on unread, and the API is told why', async () => {
+  const headers = { 'Content-Length': null };
+  assert.deepEqual(await personCheck({ headers }), { header: { siteKey: 'synthetic-site-key-value', result: { success: false, fault: 'no_length' } }, asked: [] });
+  assert.deepEqual(await personCheck({ headers, path: '/api/v1/auth/session' }), { header: { siteKey: 'synthetic-site-key-value' }, asked: [] });
 });
 
 test('a browser cannot send the answer itself, and a site without both keys tells the API nothing', async () => {

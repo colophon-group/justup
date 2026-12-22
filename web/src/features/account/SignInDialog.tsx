@@ -50,6 +50,8 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   const interrupted = useRef(stepMarked());
   const emailInput = useRef<HTMLInputElement>(null), checkArea = useRef<HTMLDivElement>(null);
   const { busy, begin, cancel } = useLatestAction();
+  // The person check under way, and what continues it once the session is confirmed again.
+  const checking = useRef<AbortSignal | null>(null), proceed = useRef<(() => void) | null>(null);
   const policyLinks = reviewedPolicyLinks(session?.policies, locale, window.location.origin);
   const usageVersion = policyLinks ? session?.policies.version : null;
   const canRequest = Boolean(usageVersion) && session?.authentication.method === 'email_code' && session.authentication.codesEnabled;
@@ -60,7 +62,9 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
 
   // Returning from the mail app revalidates the session, and closing the dialog
   // may be a slip: neither loses the code step.
-  useLayoutEffect(() => { if (suspended) { cancel(); setStatus(NO_STATUS); } }, [suspended, cancel]);
+  // Nor does it end a person check: the reader may be about to tick the box.
+  useLayoutEffect(() => { if (suspended && (checking.current?.aborted ?? true)) { cancel(); setStatus(NO_STATUS); } }, [suspended, cancel]);
+  useEffect(() => { if (!client.isSessionSuspended()) proceed.current?.(); }, [client, session, suspended]);
   useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); setEmailStep(false); }, [open, cancel]);
   useLayoutEffect(() => { setEmail(''); step.reset(); setCode(''); setEmailStep(false); }, [session?.user?.id]);
   useEffect(() => {
@@ -74,12 +78,24 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   // Loading early saves the wait after the button. A failure is told when a code is asked for.
   useEffect(() => { if (open && !suspended && canRequest && checkFirst) loadTurnstile().catch(() => {}); }, [open, suspended, canRequest, checkFirst]);
 
+  /** Runs a person check. Its token is returned when a request can be sent: not while the session is read again. */
+  async function personToken({ siteKey, action }: { siteKey: string; action: string }, container: HTMLElement, signal: AbortSignal) {
+    checking.current = signal;
+    try {
+      const token = await checkPerson({ siteKey, action, locale, container, signal,
+        onQuestion: () => { setStatus(progress('Tick the box to get your code.')); container.scrollIntoView({ block: 'nearest' }); } });
+      if (client.isSessionSuspended()) await new Promise<void>((resolve, reject) => {
+        proceed.current = resolve; signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      signal.throwIfAborted();
+      return token;
+    } finally { if (checking.current === signal) { checking.current = null; proceed.current = null; } }
+  }
   /** Sends the request with a finished person check where the server wants one. */
   async function sendRequest(body: { email: string; acceptance: TermsAcceptance }, signal: AbortSignal) {
     const checked = async () => {
       if (!personCheck || !checkArea.current) throw new Error('No place for the person check.');
-      const token = await checkPerson({ siteKey: personCheck.siteKey, action: personCheck.action, locale, container: checkArea.current, signal,
-        onQuestion: () => { setStatus(progress('Tick the box to get your code.')); checkArea.current?.scrollIntoView({ block: 'nearest' }); } });
+      const token = await personToken(personCheck, checkArea.current, signal);
       setStatus(progress('Sending the code…'));
       await client.requestSignInCode({ ...body, personCheck: token }, signal);
     };

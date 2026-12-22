@@ -141,6 +141,10 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   else if (!health.ready) found.site = 'is not ready';
   for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (!health[field]) found[name] = summary;
 
+  const PERSON = 'person check';
+  if (!health) leave(PERSON);
+  else if (health.personCheckFault) found[PERSON] = 'does not work, so nobody gets a sign-in code in a new browser; the lines person_check_unavailable in the log of the API name the reason';
+
   // Only a sweep accepted after the problem started or came back ends it: neither a run in progress nor a restarted host does.
   // The API judges the age of the listings, which also grows while the source stands still. A run in progress may be about to
   // renew them, so that alone starts no problem before it ends; the time limit of its unit bounds the wait.

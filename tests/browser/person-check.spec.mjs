@@ -68,6 +68,29 @@ test('a check that says nothing after the box was ticked ends with a message', a
   await expect(page.locator('#auth-status')).toContainText('isn’t working right now'); await expect(page.locator('#auth-submit')).toBeEnabled(); expect(requests(calls)).toEqual([]);
 });
 
+// The reader looks at another tab and comes back, and the page reads the session again.
+const comeBack = page => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+const sessionReads = calls => calls.filter(call => call.key === 'GET /session').length;
+
+test('a question is still open after a change of tabs, and its answer brings the code', async ({ page }) => {
+  const { calls } = await open(page, { outcome: 'question' });
+  await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click(); await expect(page.locator('#person-box')).toBeVisible();
+  const reads = sessionReads(calls); await comeBack(page); await expect.poll(() => sessionReads(calls)).toBeGreaterThan(reads);
+  await expect(page.locator('#person-box')).toBeVisible(); await expect(page.locator('#auth-status')).toHaveText('Tick the box to get your code.'); await expect(page.locator('#auth-submit')).toBeDisabled();
+  await page.locator('#person-box').check(); await expect(page.locator('#sign-in-code')).toBeVisible();
+  expect(await page.evaluate(() => window.personChecks.length)).toBe(1); expect(requests(calls)).toEqual([fresh]);
+});
+
+test('an answer that comes while the session is read again waits for it', async ({ page }) => {
+  let held = null, release;
+  const { calls } = await open(page, { outcome: 'question', handlers: { 'GET /session': async () => { await held; return visitor(true, 'en'); } } });
+  await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click(); await expect(page.locator('#person-box')).toBeVisible();
+  const reads = sessionReads(calls); held = new Promise(resolve => { release = resolve; });
+  await comeBack(page); await expect.poll(() => sessionReads(calls)).toBeGreaterThan(reads); await expect(page.locator('#sign-in-dialog')).toBeHidden();
+  await page.evaluate(() => { document.querySelector('#person-box').click(); }); await expect(page.locator('#person-box')).toHaveCount(0); expect(requests(calls)).toEqual([]);
+  release(); await expect(page.locator('#sign-in-code')).toBeVisible(); expect(requests(calls)).toEqual([fresh]);
+});
+
 test('closing the dialog ends an open question', async ({ page }) => {
   const { calls } = await open(page, { outcome: 'question' });
   await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click(); await expect(page.locator('#person-box')).toBeVisible();
