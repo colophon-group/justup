@@ -80,7 +80,7 @@ A deletion calls `recordDeletion(kind, id)` once, inside its write transaction a
 
 Everything that ends by itself needs no entry: preparation expires every visitor, revokes every session and runs each service's `cleanup()`, which clears email challenges, checkout links, finished billing operations and rows past their age or count limit.
 
-Preparation also pauses every subscription that has not ended, because the provider may have ended or refunded it since. The serving API then queues one reconciliation per account, at most 32 at a time, and paid access returns when the provider confirms it.
+Preparation also pauses every subscription that has not ended, because the provider may have ended or refunded it since. The serving API then queues one reconciliation per account, at most 32 at a time, and paid access returns when the provider confirms it. A check that fails for a temporary reason runs again after five minutes. The API writes `restored_subscription_unresolved` with the account ID and the reason to stderr when a check fails three times in a row, or at once when trying again cannot help, for example for a refunded payment.
 
 Entries are dropped after seven days, once every backup older than them has expired. The database stores the journal's ID, the last minute it was seen and the newest deletion in it. Preparation refuses a backup taken before the time the journal covers or bound to another journal, a journal that lacks a deletion the backup knows, and a damaged journal.
 
@@ -101,8 +101,9 @@ Restore in this order:
 4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
 5. Start the API and the queue runner.
 6. In Stripe, list the subscriptions created since the backup. The restored database does not know them, so these people are charged without getting access. Cancel each one, refund its payment and tell the person to subscribe again.
+7. Look up each account named in a `restored_subscription_unresolved` line in Stripe. `justup_billing_restored` lists every account whose check has not succeeded, with the last failure. Its paid access stays paused until a check succeeds.
 
-Never start the API on a file that was not prepared. Startup refuses most of them, but a backup taken within three minutes before a single later deletion looks like a crash before the commit, and the deleted record stays.
+Never start the API on a file that was not prepared. Startup does not refuse a backup when no deletion followed it, which is the common case: the API then runs with the old sessions and the old paid access. A backup taken within three minutes before a single later deletion is not refused either, because it looks like a crash before the commit, and the deleted record stays.
 
 ### Recover the journal
 

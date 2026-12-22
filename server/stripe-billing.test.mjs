@@ -26,7 +26,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
   const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
     allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),requiresInvitation:false,
     stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
-  let app=await createApplication({config,now});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
+  const events=[],report=event=>events.push(event);let app=await createApplication({config,now,report});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
   const state={customer:null,checkouts:[],subscription:null,invoice:null,intent:null,charge:null,calls:[],customerKeys:[],terminationKeys:[],unavailable:false};
   function called(name){state.calls.push(name);if(state.unavailable)throw Object.assign(new Error('synthetic private failure'),{code:'provider_unavailable'});}
   const client={
@@ -74,8 +74,8 @@ async function fixture(t,{storage={},hooks={}}={}) {
     return {body,signature};}
   function realRunner({observe=true,maintenance=true,onFinished=()=>{},handler}={}){return createRunner({tasks:app.tasks,handlers:{billing_terminate:handler??queue.runTask},
     ...createBillingRunnerHooks({billing:{taskFinished:task=>observe&&queue.taskFinished?.(task),reconcileCompletedTasks:()=>maintenance&&queue.reconcileCompletedTasks?.()},onTaskFinished:onFinished,beforeClaim:()=>{}})}); }
-  async function reopen(){await app.close();app=await createApplication({config,now});api=app.services.find(service=>service.stripeBilling);queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client});}
-  return {get app(){return app;},get api(){return api;},get queue(){return queue;},config,queueConfig,state,owner,ctx,start,work,paid,notification,now,reopen,realRunner,advance:ms=>{at+=ms;}};
+  async function reopen(){await app.close();app=await createApplication({config,now,report});api=app.services.find(service=>service.stripeBilling);queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client});}
+  return {events,get app(){return app;},get api(){return api;},get queue(){return queue;},config,queueConfig,state,owner,ctx,start,work,paid,notification,now,reopen,realRunner,advance:ms=>{at+=ms;}};
 }
 
 function retainSyntheticHistory(f,count){
@@ -501,7 +501,25 @@ for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['re
   f.config.dbPath=restored;await f.reopen();assert.equal(access(),'pending');
   f.api.cleanup();f.api.cleanup();const waiting=()=>f.app.store.db.prepare("SELECT count(*) n FROM justup_billing_operations WHERE request_key LIKE 'restored:%'").get().n;assert.equal(waiting(),1);
   assert.equal((await f.work()).result.status,outcome==='refunded'?'failed':'succeeded');assert.equal(access(),expected);
-  f.api.cleanup();assert.equal(waiting(),outcome==='refunded'?1:0);assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM justup_billing_restored').get().n,0);
+  f.api.cleanup();assert.equal(waiting(),0);
+  // A refunded charge fails every time: it is reported once and left to the operator.
+  f.advance(10*60_000);f.api.cleanup();assert.equal(waiting(),0);
+  assert.deepEqual(f.app.store.db.prepare('SELECT failures,failure FROM justup_billing_restored').all().map(row=>({...row})),outcome==='refunded'?[{failures:1,failure:'billing_evidence_invalid'}]:[]);
+  assert.deepEqual(f.events,outcome==='refunded'?[{event:'restored_subscription_unresolved',accountId:f.owner.account.id,reason:'billing_evidence_invalid'}]:[]);
+});
+
+test('a restored subscription is checked again after a temporary failure and an interrupted task',async t=>{
+  const f=await fixture(t),db=()=>f.app.store.db,access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;
+  f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();
+  const waiting=()=>db().prepare("SELECT count(*) n FROM justup_billing_operations WHERE request_key LIKE 'restored:%'").get().n;
+  f.api.pauseRestoredSubscriptions();assert.equal(access(),'pending');f.api.cleanup();
+  f.state.unavailable=true;assert.equal((await f.work()).result.errorCode,'billing_unavailable');f.state.unavailable=false;
+  f.api.cleanup();assert.equal(waiting(),0);assert.equal(access(),'pending');
+  f.advance(5*60_000);f.api.cleanup();assert.equal(waiting(),1);
+  db().exec("UPDATE justup_tasks SET status='failed',error_code='task_interrupted' WHERE status='pending'");
+  f.api.cleanup();assert.equal(waiting(),0);f.advance(5*60_000);f.api.cleanup();assert.equal(waiting(),1);
+  assert.equal((await f.work()).result.status,'succeeded');assert.equal(access(),'paid');
+  f.api.cleanup();assert.equal(waiting(),0);assert.equal(db().prepare('SELECT count(*) n FROM justup_billing_restored').get().n,0);assert.deepEqual(f.events,[]);
 });
 
 test('restored subscriptions enter the queue in bounded batches and closing accounts are left alone',async t=>{
@@ -513,9 +531,9 @@ test('restored subscriptions enter the queue in bounded batches and closing acco
   }
   assert.equal(f.api.pauseRestoredSubscriptions(),39);
   const count=table=>db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
-  f.api.cleanup();assert.equal(count('justup_billing_operations'),31);assert.equal(count('justup_billing_restored'),7);
-  f.api.cleanup();assert.equal(count('justup_billing_operations'),32);assert.equal(count('justup_billing_restored'),6);
-  db.exec("UPDATE justup_billing_operations SET status='ready'");f.api.cleanup();assert.equal(count('justup_billing_operations'),6);assert.equal(count('justup_billing_restored'),0);
+  f.api.cleanup();assert.equal(count('justup_billing_operations'),32);assert.equal(count('justup_billing_restored'),38);
+  f.api.cleanup();assert.equal(count('justup_billing_operations'),32);assert.equal(count('justup_billing_restored'),38);
+  db.exec("UPDATE justup_billing_operations SET status='ready'");f.api.cleanup();assert.equal(count('justup_billing_operations'),6);assert.equal(count('justup_billing_restored'),6);
   assert.equal(count('justup_tasks'),6);
 });
 

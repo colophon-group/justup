@@ -25,7 +25,7 @@ const PAID_PROVIDERS = [JEV_PROVIDER, ANTHROPIC_PROVIDER];
 
 // Accounts and feature services over one open store. The API and restore
 // preparation share them, so both delete through the same hooks.
-async function composeServices({ store, config, now, serviceFactories, authFactory, recordDeletion, available, assertAccountDeletable = true }) {
+async function composeServices({ store, config, now, serviceFactories, authFactory, recordDeletion, available, report, assertAccountDeletable = true }) {
   const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, sweepTtlMs: config.sweepTtlMs, sourceTtlMs: config.sourceTtlMs });
   const tasks = createTasks({ db: store.db, now });
   let auth;
@@ -34,7 +34,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
   services.push(createEmailVerificationApi({db:store.db,tasks,config,now,getAuth:()=>auth,
     availability:()=>config.readiness?.().capabilities?.emailVerification===true,processingAvailability:visitorAvailability}));
-  const billing=createStripeBillingApi({db:store.db,tasks,config,now,getAuth:()=>auth,
+  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,getAuth:()=>auth,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
   services.push(billing);
   if (services.some((s) => !s || typeof s.then === 'function')) throw new TypeError('Service factories must synchronously return services.');
@@ -62,7 +62,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now, report });
     let maintenanceReady=false;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
-      recordDeletion: journal.record, available: () => maintenanceReady });
+      recordDeletion: journal.record, available: () => maintenanceReady, report });
     function maintainAuth() {
       try {
         if (typeof auth.cleanup !== 'function') return;
