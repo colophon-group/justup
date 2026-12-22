@@ -40,17 +40,21 @@ const READER_BACKGROUND_KINDS = new Set(['company_resolution', 'ai_match']);
 const ownLimit = () => Object.assign(problem('task_limit', 429, 'The task limit has been reached.'), { retryAfter: 60 });
 // The client adds the wait from Retry-After to the refusal's sentence.
 const queueBusy = () => Object.assign(problem('queue_busy', 429, 'Many searches are waiting.'), { retryAfter: 60 });
-// One subscriber usually holds a whole IPv6 /48, so its /64s count as one network.
-function fairnessNetwork(network) {
-  if (network == null) return 'unknown';
-  if (typeof network !== 'string' || !network || network.length > 64) throw problem('invalid_input');
+// The network a lane share counts: an IPv4 address, or the /48 of an IPv6 /64,
+// since one subscriber usually holds a whole /48. HTTP stores only a keyed hash of it.
+export function networkGroup(network) {
   const v6 = /^([0-9a-f]{1,4}:[0-9a-f]{1,4}:[0-9a-f]{1,4}):[0-9a-f]{1,4}::\/64$/.exec(network);
   return v6 ? `${v6[1]}::/48` : network;
+}
+function checkedNetworkKey(key) {
+  if (key == null) return 'unknown';
+  if (typeof key !== 'string' || !key || key.length > 128) throw problem('invalid_input');
+  return key;
 }
 // The admission of work a signed-in reader or visitor asked for in a request.
 export function readerAdmission(ctx) {
   const access = ctx.viewer?.access;
-  return { network: ctx.network ?? null,
+  return { networkKey: ctx.networkKey ?? null,
     access: access?.fullAccess !== true ? 'open' : access.kind === 'free' && access.legacy !== true ? 'trial' : 'paid' };
 }
 export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxReceiptsPerOwner = 64,
@@ -64,13 +68,13 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, request_key TEXT NOT NULL,
     payload_json TEXT NOT NULL, output_json TEXT, status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','warning','failed','cancelled')),
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, lease_until INTEGER, lease_token TEXT, worker_id TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0, error_code TEXT, lane TEXT NOT NULL DEFAULT 'system', network TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0, error_code TEXT, lane TEXT NOT NULL DEFAULT 'system', network_key TEXT,
     claimed_at INTEGER, turn INTEGER NOT NULL DEFAULT 0 CHECK(turn IN (0,1)), UNIQUE(owner_id,kind,request_key)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS justup_tasks_owner ON justup_tasks(owner_id);
   CREATE INDEX IF NOT EXISTS justup_tasks_queue ON justup_tasks(status,created_at);`);
   const columns = new Set(db.prepare('PRAGMA table_info(justup_tasks)').all().map((column) => column.name));
-  for (const [column, definition] of [['lane', "TEXT NOT NULL DEFAULT 'system'"], ['network', 'TEXT'], ['claimed_at', 'INTEGER'],
+  for (const [column, definition] of [['lane', "TEXT NOT NULL DEFAULT 'system'"], ['network_key', 'TEXT'], ['claimed_at', 'INTEGER'],
     ['turn', 'INTEGER NOT NULL DEFAULT 0 CHECK(turn IN (0,1))']]) if (!columns.has(column)) db.exec(`ALTER TABLE justup_tasks ADD COLUMN ${column} ${definition}`);
   // Called in the same transaction as each terminal failure of their kind, with
   // {id, ownerId, kind, errorCode}, however the task failed: by its handler, by
@@ -106,7 +110,7 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
         || admission !== null && (typeof admission !== 'object' || !['paid', 'trial', 'open'].includes(admission.access))) throw problem('invalid_input');
     const json = boundedJson(payload, 16_384);
     const lane = READER_BACKGROUND_KINDS.has(kind) ? 'background' : admission === null ? 'system' : admission.access;
-    const network = STRANGER_LANES.has(lane) ? fairnessNetwork(admission?.network ?? null) : null;
+    const network = STRANGER_LANES.has(lane) ? checkedNetworkKey(admission?.networkKey ?? null) : null;
     const work=() => {
       const existing = db.prepare('SELECT * FROM justup_tasks WHERE owner_id=? AND kind=? AND request_key=?').get(ownerId, kind, requestKey);
       if (existing) {
@@ -130,7 +134,7 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
       if (db.prepare(`SELECT count(*) AS n FROM justup_tasks WHERE ${ACTIVE} AND owner_id=?`).get(ownerId).n >= maxPendingPerOwner) throw ownLimit();
       admit(lane, network);
       const id = randomUUID(), at = now();
-      db.prepare('INSERT INTO justup_tasks (id,owner_id,kind,request_key,payload_json,status,created_at,updated_at,lane,network) VALUES (?,?,?,?,?,\'pending\',?,?,?,?)')
+      db.prepare('INSERT INTO justup_tasks (id,owner_id,kind,request_key,payload_json,status,created_at,updated_at,lane,network_key) VALUES (?,?,?,?,?,\'pending\',?,?,?,?)')
         .run(id, ownerId, kind, requestKey, json, at, at, lane, network);
       return byId(id);
     };
@@ -143,19 +147,19 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
   function admit(lane, network) {
     const size = lanes[lane], inLane = db.prepare(`SELECT count(*) AS n FROM justup_tasks WHERE ${ACTIVE} AND lane=?`).get(lane).n;
     if (!STRANGER_LANES.has(lane)) { if (inLane >= size) throw queueBusy(); return; }
-    const held = db.prepare(`SELECT count(*) AS n FROM justup_tasks WHERE ${ACTIVE} AND lane=? AND network=?`).get(lane, network).n;
+    const held = db.prepare(`SELECT count(*) AS n FROM justup_tasks WHERE ${ACTIVE} AND lane=? AND network_key=?`).get(lane, network).n;
     if (held >= Math.ceil(size / 3) || inLane >= size && held > 0) throw queueBusy();
     if (inLane < size) return;
     const displaced = db.prepare(`SELECT * FROM justup_tasks t WHERE status='pending' AND lane=?
-      ORDER BY (SELECT count(*) FROM justup_tasks u WHERE u.${ACTIVE} AND u.lane=t.lane AND u.network=t.network) DESC, created_at DESC, id DESC LIMIT 1`).get(lane);
+      ORDER BY (SELECT count(*) FROM justup_tasks u WHERE u.${ACTIVE} AND u.lane=t.lane AND u.network_key=t.network_key) DESC, created_at DESC, id DESC LIMIT 1`).get(lane);
     if (!displaced) throw queueBusy();
-    db.prepare("UPDATE justup_tasks SET status='failed',error_code='queue_busy',network=NULL,updated_at=? WHERE id=?").run(now(), displaced.id);
+    db.prepare("UPDATE justup_tasks SET status='failed',error_code='queue_busy',network_key=NULL,updated_at=? WHERE id=?").run(now(), displaced.id);
     failed([db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(displaced.id)]);
   }
   function recoverWithinTransaction() {
     const exhausted = db.prepare("SELECT id FROM justup_tasks WHERE status='running' AND lease_until<=? AND attempts>=?").all(now(), maxAttempts);
     db.prepare(`UPDATE justup_tasks SET status=CASE WHEN attempts>=? THEN 'failed' ELSE 'pending' END,
-      error_code=CASE WHEN attempts>=? THEN 'task_interrupted' ELSE NULL END,network=CASE WHEN attempts>=? THEN NULL ELSE network END,updated_at=?,lease_until=NULL,lease_token=NULL,worker_id=NULL
+      error_code=CASE WHEN attempts>=? THEN 'task_interrupted' ELSE NULL END,network_key=CASE WHEN attempts>=? THEN NULL ELSE network_key END,updated_at=?,lease_until=NULL,lease_token=NULL,worker_id=NULL
       WHERE status='running' AND lease_until<=?`).run(maxAttempts, maxAttempts, maxAttempts, now(), now());
     failed(exhausted.map(({ id }) => db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(id)).filter((row) => row?.status === 'failed'));
   }
@@ -192,7 +196,7 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
     if (!TERMINAL.has(status) || status === 'cancelled' || (errorCode != null && !KIND.test(errorCode))) throw problem('invalid_input');
     const json = boundedJson(output);
     const work = () => {
-      const changed = db.prepare(`UPDATE justup_tasks SET status=?,output_json=?,error_code=?,network=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?
+      const changed = db.prepare(`UPDATE justup_tasks SET status=?,output_json=?,error_code=?,network_key=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?
         WHERE id=? AND status='running' AND lease_token=? AND lease_until>?`).run(status, json, errorCode, now(), id, leaseToken, now()).changes === 1;
       if (changed && status === 'failed') failed([db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(id)]);
       return changed;
@@ -236,7 +240,7 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
   }
   // A cancelled task that no worker ever claimed leaves nothing to report, so it is
   // deleted; one that ran keeps a cancelled receipt.
-  const CANCEL = "SET status='cancelled',payload_json='null',output_json=NULL,network=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?";
+  const CANCEL = "SET status='cancelled',payload_json='null',output_json=NULL,network_key=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?";
   const UNCLAIMED = "status='pending' AND attempts=0 AND kind<>?";
   function cancelOwner(ownerId) {
     db.prepare(`DELETE FROM justup_tasks WHERE owner_id=? AND ${UNCLAIMED}`).run(ownerId, CLEANUP_KIND);

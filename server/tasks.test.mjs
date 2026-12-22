@@ -4,7 +4,7 @@ import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore } from './store.mjs';
-import { createTasks } from './tasks.mjs';
+import { createTasks, networkGroup } from './tasks.mjs';
 function setup(t, config = {}) {
   const s = openStore(); t.after(() => s.close()); let at = 100_000;
   return { db: s.db, tasks: createTasks({ db: s.db, now: () => at, ...config }), advance: (v) => { at += v; } };
@@ -95,7 +95,7 @@ test('an owner keeps its newest receipts and never refuses another owner; receip
 test('each lane keeps its own places; in a lane of strangers a network holding nothing displaces the largest network\'s newest waiting task', (t) => {
   const {tasks,db,advance}=setup(t,{lanes:{system:2,background:3,paid:2,trial:3,open:6}});
   const displaced=[];tasks.onTerminalFailure('search_intent',failure=>displaced.push(failure));
-  const ask=(ownerId,network,access='open',extra={})=>{advance(1);return tasks.enqueue(input({ownerId,admission:{network,access},...extra}));};
+  const ask=(ownerId,network,access='open',extra={})=>{advance(1);return tasks.enqueue(input({ownerId,admission:{networkKey:network,access},...extra}));};
   const [a1]=[ask('a1','198.51.100.7'),ask('a2','198.51.100.7')];
   assert.throws(()=>ask('a3','198.51.100.7'),{code:'queue_busy',status:429,retryAfter:60},'a network holds at most a third of the lane');
   const b=[ask('b1','198.51.100.8'),ask('b2','198.51.100.8')];ask('c1','198.51.100.9');ask('d1','198.51.100.10');
@@ -109,19 +109,20 @@ test('each lane keeps its own places; in a lane of strangers a network holding n
   assert.throws(()=>ask('p3','198.51.100.11','paid'),{code:'queue_busy'});
   assert.equal(ask('company','198.51.100.7','open',{kind:'company_resolution'}).status,'pending','reader background work has its own lane');
   assert.equal(tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'})).status,'pending');
-  // The /64s of one /48 count as one network.
-  ask('t1','2001:db8:1:1::/64','trial');
-  assert.throws(()=>ask('t2','2001:db8:1:2::/64','trial'),{code:'queue_busy'});
+  // Admission counts the key it is given; HTTP gives one key per IPv4 address or IPv6 /48.
+  assert.deepEqual(['2001:db8:1:1::/64','2001:db8:1:2::/64','198.51.100.7'].map(networkGroup),['2001:db8:1::/48','2001:db8:1::/48','198.51.100.7']);
+  ask('t1','key-one','trial');
+  assert.throws(()=>ask('t2','key-one','trial'),{code:'queue_busy'});
   const lease=tasks.claim({workerId:'worker'});
   assert.equal(lease.id,a1.id);
   assert.equal(tasks.complete(lease.id,lease.leaseToken,{status:'succeeded'}),true);
-  assert.equal(db.prepare('SELECT network FROM justup_tasks WHERE id=?').get(lease.id).network,null,'a finished task keeps no network');
-  assert.throws(()=>tasks.enqueue(input({ownerId:'x',admission:{network:'n',access:'full'}})),{code:'invalid_input'});
+  assert.equal(db.prepare('SELECT network_key FROM justup_tasks WHERE id=?').get(lease.id).network_key,null,'a finished task keeps no network key');
+  assert.throws(()=>tasks.enqueue(input({ownerId:'x',admission:{networkKey:'n',access:'full'}})),{code:'invalid_input'});
 });
 test('with default lanes, networks refilling first never shut out a newcomer, a free-week reader or a paying reader', (t) => {
   for (const attackers of [6, 20]) {
     const {tasks,advance}=setup(t);
-    const ask=(ownerId,network,access,kind='search_intent')=>{advance(1);try{return tasks.enqueue(input({ownerId,kind,requestKey:`k-${ownerId}`,admission:{network,access}}));}catch(error){if(error.code==='queue_busy')return null;throw error;}};
+    const ask=(ownerId,network,access,kind='search_intent')=>{advance(1);try{return tasks.enqueue(input({ownerId,kind,requestKey:`k-${ownerId}`,admission:{networkKey:network,access}}));}catch(error){if(error.code==='queue_busy')return null;throw error;}};
     for (let round=0;round<3;round++) for (let n=0;n<attackers;n++) for (let v=0;v<8;v++) ask(`r${round}-n${n}-v${v}`,`10.0.${n}.1`,'open');
     assert.ok(ask('newcomer','192.0.2.1','open'),`${attackers} networks: a newcomer gets in`);
     for (let n=0;n<3;n++) for (let v=0;v<8;v++) ask(`trial-n${n}-v${v}`,`10.1.${n}.1`,'trial');
@@ -134,14 +135,14 @@ test('twelve accounts with four company requests each all get research started',
   const admitted=new Set();
   for (let account=0;account<12;account++) for (let request=0;request<4;request++) {
     advance(1);
-    try { tasks.enqueue(input({ownerId:`account-${account}`,kind:'company_resolution',requestKey:`r${request}`,admission:{network:`10.2.${account}.1`,access:'paid'}})); admitted.add(account); }
+    try { tasks.enqueue(input({ownerId:`account-${account}`,kind:'company_resolution',requestKey:`r${request}`,admission:{networkKey:`10.2.${account}.1`,access:'paid'}})); admitted.add(account); }
     catch (error) { assert.equal(error.code,'queue_busy'); }
   }
   assert.equal(admitted.size,12);
 });
 test('waiting background work gets a turn after four searches and is not preempted on it', (t) => {
   const {tasks,advance}=setup(t);
-  const company=tasks.enqueue(input({ownerId:'reader',kind:'company_resolution',admission:{network:'n',access:'paid'}}));
+  const company=tasks.enqueue(input({ownerId:'reader',kind:'company_resolution',admission:{networkKey:'n',access:'paid'}}));
   const claims=[];
   for (let i=0;i<6;i++) {
     advance(1000);

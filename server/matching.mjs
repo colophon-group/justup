@@ -196,7 +196,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     db.prepare('DELETE FROM justup_match_cursors WHERE scan_id=? AND token_hash NOT IN (SELECT token_hash FROM justup_match_cursors WHERE scan_id=? ORDER BY created_at DESC,rowid DESC LIMIT 64)').run(scanId, scanId);
     return token;
   }
-  function pageInternal({ ownerId, searchId, revision, configuration, jobs, viewer, network = null, cursor = null, limit = 12,
+  function pageInternal({ ownerId, searchId, revision, configuration, jobs, viewer, networkKey = null, cursor = null, limit = 12,
     coverage = feed.coverage(), generation = feed.generation() } = {}, hidden=false,snapshot=false) {
     const sessionDeadline = typeof viewer?.expiresAt === 'number' ? viewer.expiresAt : Date.parse(viewer?.expiresAt);
     const suppliedOwner=viewer?.visitor?.id??viewer?.account?.id;
@@ -257,7 +257,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       const current=new Map(currentJobs(scan,viewer).map(j=>[j.id,j]));
       const accepted=rows(scan.id).filter(r=>r.decision==='accepted'&&current.has(r.job_id)&&fingerprint(current.get(r.job_id))===r.evidence_hash).length;
       const unresolved=rows(scan.id).some(r=>r.decision==null||r.decision==='insufficient_evidence');
-      if(!coverage.stale&&(!snapshot||createdScan))schedule(scan,viewer.interfaceLocale,readerAdmission({network,viewer}));
+      if(!coverage.stale&&(!snapshot||createdScan))schedule(scan,viewer.interfaceLocale,readerAdmission({networkKey,viewer}));
       return coverage.stale?{status:'unavailable',count:null}:!unresolved?{status:'exact',count:accepted}:accepted?{status:'lower_bound',count:accepted}:rows(scan.id).every(r=>r.decision==null)?{status:available()?'pending':'unavailable',count:null}:{status:'lower_bound',count:0};
     }
     const current = new Map(feed.eligibleJobs({ viewer }).map((j) => [j.id, j]));
@@ -277,7 +277,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     }
     if(!snapshot)db.prepare('UPDATE justup_match_scans SET delivered=max(delivered,?),updated_at=? WHERE id=?').run(next, now(), scan.id);
     scan = scanById(scan.id);
-    if (!coverage.stale&&(!snapshot||createdScan)) schedule(scan,viewer.interfaceLocale,readerAdmission({network,viewer}));
+    if (!coverage.stale&&(!snapshot||createdScan)) schedule(scan,viewer.interfaceLocale,readerAdmission({networkKey,viewer}));
     scan = scanById(scan.id);
     const all = rows(scan.id), remaining = all.filter((r) => r.position >= next), pending = remaining.some((r) => r.decision == null);
     // A capped snapshot can have more confirmed rows to deliver even when the
