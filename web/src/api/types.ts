@@ -260,6 +260,8 @@ export interface Job {
   locations: { name: string; workplace?: string }[];
   employmentTypes: string[];
   salary: Salary | null;
+  /** Technology names from the source, three at most; never translated. */
+  skills: string[];
   viewed?: boolean;
   isNew?: boolean;
 }

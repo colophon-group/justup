@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { jobOrder, reconcileLive } from './liveFeed.ts';
 import { decodeLiveSnapshot } from '../../api/liveResults.ts';
-const job = (id: string, firstObserved = '2026-11-01T12:00:00Z') => ({ id, firstObserved, title: id, company: { id: 'c', name: 'Company' }, sourceUrl: 'https://example.test/jobs/' + id, locations: [], employmentTypes: [], salary: null });
+const job = (id: string, firstObserved = '2026-11-01T12:00:00Z') => ({ id, firstObserved, title: id, company: { id: 'c', name: 'Company' }, sourceUrl: 'https://example.test/jobs/' + id, locations: [], employmentTypes: [], salary: null, skills: [] });
 const event = (ids: string[], retained = ids, complete = true, asOf = '2026-11-02T12:00:00Z') => decodeLiveSnapshot({ schemaVersion: 1, scope: 'active_search', searchId: 's', revision: 1, asOf, reason: 'changed', searches: [{ searchId: 's', revision: 1, items: ids.map(id => job(id)), continuation: { state: 'open', cursor: null }, ai: { status: 'not_required' }, reconciliation: { complete, retainedItemIds: retained } }] }, 's', 1);
 test('baseline and prefix expansion never label accepted older rows New or invent retained rows', () => {
   const first = reconcileLive([job('older')], event(['a'], ['a', 'b', 'older']), null)!;

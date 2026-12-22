@@ -213,7 +213,7 @@ test('logout and deletion mutations send the JSON object required by the HTTP bo
   }
 });
 
-test('reported salary ranges show their currency, bounds in thousands and any period other than a year, while unknown pay is omitted', async ({ page }) => {
+test('reported salary ranges show their currency, bounds in thousands and any period other than a year, skills follow the pay, and unknown pay is omitted', async ({ page }) => {
   const cases = [
     { salary: { min: 80000, max: 110000, currency: 'USD', period: 'year' }, expected: 'USD 80k–110k' },
     { salary: { min: 6000, max: null, currency: 'CHF', period: 'month' }, expected: 'From CHF 6k / month' },
@@ -222,8 +222,10 @@ test('reported salary ranges show their currency, bounds in thousands and any pe
     { salary: { min: 400, max: 500, currency: 'GBP', period: 'fortnight' }, expected: 'GBP 400–500 / fortnight' },
     { salary: null, expected: null },
     { salary: { min: null, max: null, currency: 'USD', period: 'year' }, expected: null },
+    { salary: { min: 80000, max: 110000, currency: 'USD', period: 'year' }, skills: ['Go'], expected: 'USD 80k–110k · Go' },
+    { salary: null, skills: ['Go', 'Terraform'], expected: 'Go · Terraform' },
   ];
-  await page.setViewportSize({ width: 1280, height: 2400 }); await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed(cases.map((item, index) => ({ ...job(index), salary: item.salary }))) }); await page.goto('/');
+  await page.setViewportSize({ width: 1280, height: 2400 }); await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed(cases.map((item, index) => ({ ...job(index), salary: item.salary, skills: item.skills ?? [] }))) }); await page.goto('/');
   for (const [index, item] of cases.entries()) {
     const row = page.locator(`[data-job="job-${index}"]`); await expect(row).toBeVisible();
     if (item.expected) await expect(row.locator('.job-salary')).toHaveText(item.expected);

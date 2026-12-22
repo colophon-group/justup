@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore, DAY_MS } from './store.mjs';
-import { createFeed, SWEEP_TTL_MS, SOURCE_TTL_MS } from './feed.mjs';
+import { createFeed, publicJob, SWEEP_TTL_MS, SOURCE_TTL_MS } from './feed.mjs';
 const AT = Date.parse('2026-10-31T12:00:00Z'), iso = (v) => new Date(v).toISOString();
 const viewer = { account: { id: 'account-a' }, access: { fullAccess: true } };
 function setup(t, options = {}) {
@@ -25,6 +25,12 @@ test('guest 48h boundary and signed-in 14d boundary are enforced before projecti
   const text = JSON.stringify(feed.list());
   for (const forbidden of ['fresh', 'bodyText', 'evidenceHash', 'bodyUrl', 'evidence']) assert.ok(!text.includes(forbidden));
   assert.equal(feed.list().items[0].locations[0].workplace, null);
+});
+test('a public posting names at most three technologies, in source order and without their IDs', () => {
+  const posting = { id: 'a', title: 'Role', companyId: 'company', companyName: 'Example', locations: [] };
+  const technologies = ['Go', 'Terraform', 'Kafka', 'AWS'].map((name, index) => ({ id: `technology-${index}`, name }));
+  assert.deepEqual(publicJob({ ...posting, technologies }).skills, ['Go', 'Terraform', 'Kafka']);
+  assert.deepEqual(publicJob({ ...posting, technologies: [] }).skills, []);
 });
 test('independent age expiry and sweep age never invent closure', (t) => {
   const { s, feed, add, advance } = setup(t); add([['expiry', 14], ['valid', 3]]);

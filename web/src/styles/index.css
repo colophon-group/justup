@@ -168,8 +168,9 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .job-title { overflow-wrap: anywhere; font-size: var(--text-row); line-height: 1.22; font-weight: 700; letter-spacing: -.55px; margin: 0 0 8px; }
 .job-title a { font: inherit; }
 .job-facts { display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: 12px; line-height: 1.7; }
-.job-salary { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; margin-top: 6px; font-size: var(--text-meta); font-weight: 600; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.job-salary { overflow-wrap: anywhere; margin-top: 6px; font-size: var(--text-meta); font-weight: 600; line-height: 1.5; font-variant-numeric: tabular-nums; }
 .job-fact, .job-pay { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.job-pay { vertical-align: top; }
 /* Restrained listing cues share one line weight and inherit the viewed colour. */
 .listing-icon { display: inline-block; width: 13px; height: 13px; flex: 0 0 13px; }
 .job-company { position: relative; z-index: 2; display: flex; align-items: center; gap: 8px; width: fit-content; margin: -6px; padding: 6px; border: 1px solid transparent; font-size: 13px; font-weight: 700; }

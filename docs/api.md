@@ -132,13 +132,16 @@ Results example:
     "employmentTypes":["full_time"],
     "postingLanguages":["en"],
     "seniority":null,
-    "salary":null
+    "salary":null,
+    "skills":["Go","Terraform"]
   }],
   "continuation":{"cursor":"opaque","state":"open","retryAfterMs":null},
   "ai":{"status":"not_required"},
   "coverage":{"verifiedAt":"2026-10-31T15:00:00Z","stale":false}
 }
 ```
+
+`skills` holds up to three technology names from the source, in its order, and is empty when the source names none.
 
 Use continuation states `open`, `pending`, `paused`, `exhausted`, `failed`. Empty pending/open batches are not exhaustion. Cursors bind revision, scan position, access mode and imported evidence generation; stale cursors return 409. Ordering is descending source first-observed time with stable posting ID as tie-breaker.
 

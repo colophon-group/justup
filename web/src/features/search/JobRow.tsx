@@ -116,12 +116,16 @@ export function JobRow({
               </span>
             ) : null}
           </div>
-          {pay ? (
+          {pay || job.skills.length ? (
             <div className="job-salary">
-              <span className="job-pay">
-                <ListingIcon kind="salary" />
-                {pay}
-              </span>
+              {pay ? (
+                <span className="job-pay">
+                  <ListingIcon kind="salary" />
+                  {pay}
+                </span>
+              ) : null}
+              {pay && job.skills.length ? " · " : null}
+              {job.skills.length ? <span className="job-skills">{job.skills.join(" · ")}</span> : null}
             </div>
           ) : null}
         </div>
