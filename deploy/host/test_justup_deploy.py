@@ -683,33 +683,36 @@ class DeployTest(unittest.TestCase):
             self.ask("check-billing")
             self.assertEqual((self.ask("status")["open"], self.api_opened_by()), (opens, opens))
 
-    def test_what_a_restore_keeps_closed_stays_closed_until_it_is_opened(self):
+    def test_a_restore_ends_closed_while_somebody_pays_whom_the_database_does_not_know(self):
+        unmatched = {"restoredBilling": "checked", "unmatchedSubscriptions": [{"subscription": "sub_1", "customer": "cus_1"}]}
         for deploys in (False, True):
             with self.subTest(deploys=deploys):
                 self.setUp()
                 self.with_backup()
                 self.ask(f"open {RELEASES[0][1]}")
-                # As `restore` does once it knows that somebody paid whom the database does not know.
-                compare, synced = self.host.compare_billing, []
-                sync = self.host.sync
+                synced, sync, finish = [], self.host.sync, self.host.finish_restore
                 self.host.sync = lambda directory: (synced.append(directory), sync(directory))
-                self.host.compare_billing = lambda: (compare(), self.host.keep_closed())[0]
+                # The mark is on disk before anything starts.
+                self.host.finish_restore = lambda: (self.assertIn(self.host.link("current"), synced), self.assertEqual(self.started(), []), finish())[-1]
+                self.billing = unmatched
                 self.commands.clear()
                 if deploys:
                     self.billing = self.failure("stripe_refused")
                     with self.assertRaises(tool.Refused):
                         self.ask(f"restore {SET} {SET}")
-                    self.billing = {"restoredBilling": "checked"}
+                    self.billing = unmatched
                     self.deploy(1)
-                    self.ask("check-billing")
+                    self.assertEqual(self.ask("check-billing"), unmatched)
                 else:
-                    self.ask(f"restore {SET} {SET}")
+                    self.assertEqual(self.ask(f"restore {SET} {SET}")["billing"], unmatched)
                 self.assertEqual((self.ask("status")["open"], self.api_opened_by()), (False, False))
-                self.assertIn(self.host.link("current"), synced)
-                self.host.compare_billing = compare
                 build = RELEASES[int(deploys)][1]
                 self.assertEqual((self.deploy(1 - int(deploys))["open"], self.back()["open"]), (False, False))
                 self.assertEqual(self.ask(f"open {build}")["open"], True)
+                self.host.finish_restore = finish
+                # With no restore open the comparison only prints the list.
+                self.assertEqual(self.ask("check-billing"), unmatched)
+                self.assertEqual((self.ask("status")["open"], self.api_opened_by()), (True, True))
 
     def test_a_restore_that_did_nothing_leaves_an_open_site_open(self):
         self.with_backup()

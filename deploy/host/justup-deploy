@@ -1279,10 +1279,11 @@ class Host:
         told.unlink(missing_ok=True)
 
     def compare_billing(self) -> dict:
-        """The API opens a restored database only after this. The runner's user holds the only Stripe key."""
+        """The API opens a restored database only after this. The runner's user holds the only Stripe key. While somebody pays whom
+        the database does not know, the restore ends closed, so that nobody who pays already buys again."""
         slot = self.link("current")
         try:
-            return json.loads(self.transient(("server/restored-billing.mjs", "--check"), user="justup-preview-runner", temporary=f"{VOLUME}/tmp/runner", seconds=15 * 60, more={
+            result = json.loads(self.transient(("server/restored-billing.mjs", "--check"), user="justup-preview-runner", temporary=f"{VOLUME}/tmp/runner", seconds=15 * 60, more={
                 "EnvironmentFile": f"{VOLUME}/current/config/runner.env", "Environment": f"JUSTUP_RUNNER_CONFIG={VOLUME}/releases/{slot.name}/config/runner.json", **self.public_only()}))
         except subprocess.CalledProcessError as error:
             code = self.failure_code(error)
@@ -1299,6 +1300,10 @@ class Host:
                 way = "If nobody ever paid, send skip-billing. Otherwise deploy" if mark["billing"] == "unknown" else "Deploy"
             raise Refused(f"The comparison with Stripe failed: {BILLING_FAILURES.get(code, 'internal error')}. What was stopped stays stopped. "
                           f"{way} a configuration with a working key, and send check-billing") from None
+        # Without an open restore this only compares, and changes nothing about the site.
+        if result.get("unmatchedSubscriptions") and self.restoring():
+            self.keep_closed()
+        return result
 
     @staticmethod
     def failure_code(error: subprocess.CalledProcessError) -> str:
