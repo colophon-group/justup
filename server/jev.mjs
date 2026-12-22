@@ -13,6 +13,9 @@ export const JEV_INPUT_NANODOLLARS_PER_TOKEN = 42;
 // TypeSafe's free monthly top-up. Spend at or past it would be paid.
 const TOP_UP_NANODOLLARS = 5_000_000_000;
 const MAX_REQUEST_BYTES = 28_000;
+const MAX_QUESTION_BYTES = 14_000;
+const MAX_INPUT_TOKENS = 60_000;
+const MAX_CANDIDATES = 24;
 // TypeSafe's context window bounds what one request can be billed, whatever its
 // reservation. A request admitted just under the monthly limit can overrun it by
 // at most this before the halt stops JEV.
@@ -97,13 +100,13 @@ function question(job) {
 
 // UTF-8 bytes times two plus framing is deliberately more conservative than an
 // ordinary token estimate. It is a reservation, not measured tokenizer output.
-export function planJevBatch(condition, jobs, { maxCandidates = 24, maxRequestBytes = MAX_REQUEST_BYTES,
-  maxQuestionBytes = 14_000, maxInputTokens = 60_000 } = {}) {
+export function planJevBatch(condition, jobs, { maxCandidates = MAX_CANDIDATES, maxRequestBytes = MAX_REQUEST_BYTES,
+  maxQuestionBytes = MAX_QUESTION_BYTES, maxInputTokens = MAX_INPUT_TOKENS } = {}) {
   const state = sharedState(canonicalCondition(condition));
-  if (!Array.isArray(jobs) || !Number.isInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > 24
+  if (!Array.isArray(jobs) || !Number.isInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > MAX_CANDIDATES
       || !Number.isInteger(maxRequestBytes) || maxRequestBytes < 1024 || maxRequestBytes > MAX_REQUEST_BYTES
-      || !Number.isInteger(maxQuestionBytes) || maxQuestionBytes < 1024 || maxQuestionBytes > 14_000
-      || !Number.isInteger(maxInputTokens) || maxInputTokens < 1 || maxInputTokens > 60_000) throw new JevError('invalid_request');
+      || !Number.isInteger(maxQuestionBytes) || maxQuestionBytes < 1024 || maxQuestionBytes > MAX_QUESTION_BYTES
+      || !Number.isInteger(maxInputTokens) || maxInputTokens < 1 || maxInputTokens > MAX_INPUT_TOKENS) throw new JevError('invalid_request');
   const selected = [], skipped = [], seen = new Set(), questions = Object.create(null);
   for (const job of jobs) {
     if (!evidenceEligible(job)) { skipped.push(job?.id); continue; }
@@ -124,13 +127,27 @@ export function planJevBatch(condition, jobs, { maxCandidates = 24, maxRequestBy
   return { request, selected, skipped, requestBytes: bytes(request), reservation: { inputTokens: bytes(request) * 2 + 1024 } };
 }
 
-// Identifies the prompt and the settings that decide a verdict. It is the hash of
-// a full batch as sent (model, rules, criteria, question layout, postings per
-// request) with the byte limit and thresholds, so none can change without it.
-const PROBE = Array.from({ length: 25 }, (_, i) => ({ id: `${i}`, title: 'title', companyName: 'company', bodyText: 'text '.repeat(40),
-  evidenceHash: 'hash', evidence: { aiEligible: true, truncated: false } }));
-export const PROMPT_VERSION = `justup-residual-${createHash('sha256')
-  .update(JSON.stringify([planJevBatch('condition', PROBE).request, MAX_REQUEST_BYTES, DECISION])).digest('hex').slice(0, 16)}`;
+// Identifies the prompt and the settings that decide a verdict: the hash of sample
+// batches as sent, the postings they skip, the limits and the thresholds. The
+// samples hold what a change to the text would alter: a condition and a posting
+// with mixed case, accents and line endings, a posting that just fits a question, the
+// longest title and company name, one posting past each limit and a full batch.
+const sample = (id, bodyText, fields = {}) => ({ id, title: 'Köchin / CHEF', companyName: 'Société Exemple', bodyText,
+  evidenceHash: 'hash', evidence: { aiEligible: true, truncated: false }, ...fields });
+const SAMPLE_CONDITION = '  Keine Rufbereitschaft,\r\nE\u0301quipe  à ZÜRICH\r"Four-day" week ';
+const SAMPLE_TEXT = 'Première ligne\r\n\tZWEITE  Zeile <b>&amp;</b> E\u0301.\n'.repeat(5);
+const longText = (length) => 'Lange Zeile. '.repeat(1200).slice(0, length);
+// The longest description that fits one question.
+const ROOM = MAX_QUESTION_BYTES - bytes({ state: sharedState(canonicalCondition(SAMPLE_CONDITION)), question: question(sample('near', '')) });
+const SAMPLE_BATCHES = [
+  [sample('mixed', SAMPLE_TEXT), sample('short', 'x'.repeat(199)), sample('near', longText(ROOM)), sample('over', longText(ROOM + 1))],
+  [sample('long', SAMPLE_TEXT, { title: 'T'.repeat(4000), companyName: 'C'.repeat(2000) }),
+    sample('title', SAMPLE_TEXT, { title: 'T'.repeat(4001) }), sample('company', SAMPLE_TEXT, { companyName: 'C'.repeat(2001) })],
+  Array.from({ length: MAX_CANDIDATES + 1 }, (_, i) => sample(`${i}`, 'x'.repeat(200))),
+];
+export const PROMPT_VERSION = `justup-residual-${createHash('sha256').update(JSON.stringify([
+  SAMPLE_BATCHES.map((jobs) => { const { request, skipped } = planJevBatch(SAMPLE_CONDITION, jobs); return [request, skipped]; }),
+  MAX_REQUEST_BYTES, MAX_QUESTION_BYTES, MAX_INPUT_TOKENS, MAX_CANDIDATES, DECISION])).digest('hex').slice(0, 16)}`;
 // evidence-v1 names how a stored description becomes text (server/ingest.mjs); raise it with that conversion.
 export const CLASSIFIER_VERSION = `${JEV_MODEL}/${PROMPT_VERSION}/evidence-v1`;
 

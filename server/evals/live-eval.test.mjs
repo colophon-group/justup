@@ -12,6 +12,8 @@ import { readCases } from './model-eval.mjs';
 import { companyMeter, evaluateCompanies, evaluateIntent, evaluateWire, ledgerSpend, negatesTerm } from './live-eval.mjs';
 import { ceilingLimits, parseArguments, runLiveEval } from './live-eval-cli.mjs';
 
+// Never created: a run without its key stops before it saves anything.
+const SAVE = '--save-to=/nonexistent/evals';
 const FIELDS = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
 const intentCases = readCases('intent').cases;
 
@@ -191,16 +193,17 @@ test('the Wire check passes an edition naming the largest change and fails a bus
 });
 
 test('the command line takes a bounded ceiling, never runs live in CI and reads no key on a dry run', async () => {
-  assert.deepEqual(parseArguments(['intent']), { evaluation: 'intent', ceilingNanodollars: 1_000_000_000, dryRun: false });
+  assert.deepEqual(parseArguments(['intent']), { evaluation: 'intent', ceilingNanodollars: 1_000_000_000, dryRun: false, saveTo: null });
   assert.equal(parseArguments(['wire', '--ceiling-usd=0.25', '--dry-run']).ceilingNanodollars, 250_000_000);
-  for (const argv of [[], ['jev'], ['matching', '--ceiling-usd=0.31'], ['matching', '--record', '--dry-run'], ['matching', '--record', '--development'], ['intent', '--record'], ['intent', '--ceiling-usd=6'], ['intent', '--ceiling-usd=0'], ['intent', '--ceiling-usd=0.0000000001'], ['intent', '--key=x']]) assert.throws(() => parseArguments(argv), /Usage/u);
+  for (const argv of [[], ['jev'], ['matching', '--ceiling-usd=0.31'], ['matching', '--record', '--dry-run'], ['matching', '--record', '--development'], ['intent', '--record'], ['intent', '--save-to=relative'], ['intent', '--ceiling-usd=6'], ['intent', '--ceiling-usd=0'], ['intent', '--ceiling-usd=0.0000000001'], ['intent', '--key=x']]) assert.throws(() => parseArguments(argv), /Usage/u);
   await assert.rejects(runLiveEval(['intent'], { env: { CI: 'true', ANTHROPIC_API_KEY: 'k'.repeat(40) } }), /never run in CI/u);
   await assert.rejects(runLiveEval(['company'], { env: { CI: 'true' } }), /never run in CI/u);
-  await assert.rejects(runLiveEval(['company'], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40) } }), /Claude Code executable is not configured/u);
-  await assert.rejects(runLiveEval(['company'], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40), JUSTUP_CLAUDE_CODE_PATH: '/nonexistent/claude' } }), /Claude Code executable is not configured/u);
+  await assert.rejects(runLiveEval(['company', SAVE], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40) } }), /Claude Code executable is not configured/u);
+  await assert.rejects(runLiveEval(['company', SAVE], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40), JUSTUP_CLAUDE_CODE_PATH: '/nonexistent/claude' } }), /Claude Code executable is not configured/u);
   const company = await runLiveEval(['company', '--dry-run'], { env: { CI: 'true' } });
   assert.equal(company.model, 'fake-model'); assert.equal(company.toolVersion, 'fake-harness'); assert.equal(company.cases.length, 20);
-  await assert.rejects(runLiveEval(['intent'], { env: {} }), /ANTHROPIC_API_KEY/u);
+  await assert.rejects(runLiveEval(['intent'], { env: {} }), /need --save-to/u);
+  await assert.rejects(runLiveEval(['intent', SAVE], { env: {} }), /ANTHROPIC_API_KEY/u);
   const dry = await runLiveEval(['intent', '--dry-run'], { env: { CI: 'true' } });
   assert.equal(dry.dryRun, true); assert.equal(dry.model, 'fake-model'); assert.equal(dry.cases.length, 32);
 });

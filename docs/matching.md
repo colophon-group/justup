@@ -263,19 +263,23 @@ API while app rows survive.
 ## Qualification
 
 The live filter starts only with a recorded pass of its own version. `CLASSIFIER_VERSION` is the model, a hash of
-a full request batch with the byte limit and thresholds, and the version of the description text. A change to the
-rules, criteria, question layout, batch size or thresholds therefore changes it. The text version (`evidence-v1`) is the
-one part raised by hand, with the HTML conversion in `server/ingest.mjs`.
+sample request batches with the planner's limits and the thresholds, and the version of the description text. A change
+to the rules, criteria, question layout, limits, thresholds or handling of the condition and posting text therefore
+changes it. The number of postings per request is fixed with it and is no operator setting; `matching` in the
+configuration takes `workMs` and `lookahead` only. The text version (`evidence-v1`) is the one part raised by hand, with
+the HTML conversion in `server/ingest.mjs`.
 
-`server/jev-qualification.json` holds the pass: classifier version, date, hash of the held-out cases and the counts of
-each round per posting language. `null` means that no run has passed. With `jev` configured, the runner stops at
-startup when the pass is missing or of another version. A test in `server/evals/matching-eval.test.mjs` fails when a
-recorded pass no longer covers the version, the cases or the pass mark, and is skipped with "NOT QUALIFIED" while none
-is recorded.
+`server/jev-qualification.json` holds the pass: classifier version, hash of the held-out cases, commit, date, number of
+calls, cost, and the counts of each round per posting language. `null` means that no run has passed. With `jev`
+configured, the runner stops at startup when the pass is missing, incomplete, below the mark or of another version, and
+its log says which of the two: "The live AI filter has no recorded evaluation pass." or "The recorded evaluation pass of
+the AI filter is invalid or for another version." `server/jev-qualification.mjs` holds the mark and this check. The same
+check runs in `server/evals/matching-eval.test.mjs`, there with the hash of the cases. That test is skipped with "NOT
+QUALIFIED" while no pass is recorded.
 
 `node server/evals/live-eval-cli.mjs matching --record` measures the filter and writes the file after a pass. The
-[evaluation guide](../server/evals/README.md) has the cases, the pass mark and the limits. It is not a measurement of
-real postings: the cases are synthetic.
+[evaluation guide](../server/evals/README.md#the-ai-filter) has the cases, the pass mark and the limits. It is not a
+measurement of real postings: the cases are synthetic.
 
 Also measure actual-slice acceptance, throughput,
 p50/p95 latency, priced usage, ready-buffer starvation and failure recovery.

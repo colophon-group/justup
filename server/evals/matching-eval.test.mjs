@@ -2,13 +2,17 @@
 // recorded pass. Server CI lane; no provider call and no key.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch } from '../jev.mjs';
-import { createFakeJevClient } from '../jev-fake.mjs';
-import { JEV_QUALIFICATION } from '../jev-qualification.mjs';
+import { createFakeJevClient, fakeJevFetch } from '../jev-fake.mjs';
+import { assertJevQualified, JEV_QUALIFICATION, LANGUAGES, qualificationProblems, REQUIRED_CALLS, ROUNDS } from '../jev-qualification.mjs';
 import { createSpendLedger } from '../spend-ledger.mjs';
-import { ceilingLimits, MATCHING_CEILING_USD, runLiveEval } from './live-eval-cli.mjs';
-import { evaluateMatching, LANGUAGES, matchingBatches, passRecord, qualificationProblems, readMatchingCases, validateMatchingCases } from './matching-eval.mjs';
+import { ceilingLimits, committedSource, MATCHING_CEILING_USD, MEASURED_FILES, runLiveEval } from './live-eval-cli.mjs';
+import { evaluateMatching, matchingBatches, passRecord, readMatchingCases, validateMatchingCases } from './matching-eval.mjs';
 
 const LABELS = ['accepted', 'accepted', 'accepted', 'rejected', 'rejected', 'rejected', 'insufficient_evidence', 'insufficient_evidence', 'insufficient_evidence', 'insufficient_evidence'];
 // A synthetic held-out set of the required composition. The description names its own posting.
@@ -21,14 +25,15 @@ const manifest = validateMatchingCases(heldout(), 'heldout'), suite = { split: '
 const postings = suite.conditions.flatMap((entry) => entry.postings);
 
 // decide(posting, round) answers for the model.
-async function evaluate(t, decide = (posting) => posting.expected, { ceiling = 300_000_000, ...options } = {}) {
+async function evaluate(t, decide = (posting) => posting.expected, { ceiling = 300_000_000, cases = suite, ...options } = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: ceilingLimits(ceiling) } }), seen = new Map();
+  const byText = new Map(cases.conditions.flatMap((entry) => entry.postings.map((row) => [row.descriptionText, row])));
   const client = createFakeJevClient({ ledger, decide: ({ descriptionText }) => {
-    const posting = postings.find((entry) => entry.id === /^<(.+?)>/u.exec(descriptionText)[1]), round = seen.get(posting.id) ?? 0;
+    const posting = byText.get(descriptionText), round = seen.get(posting.id) ?? 0;
     seen.set(posting.id, round + 1); return decide(posting, round);
   } });
-  return { db, result: await evaluateMatching({ client, db, suite, ...options }) };
+  return { db, result: await evaluateMatching({ client, db, suite: cases, ...options }) };
 }
 const only = (expected, language, count) => postings.filter((row) => row.expected === expected && (!language || row.language === language)).slice(0, count).map((row) => row.id);
 
@@ -88,31 +93,80 @@ test('the development cases are measured without a verdict, and a dry run reads 
   const dry = await runLiveEval(['matching', '--development', '--dry-run'], { env });
   assert.equal(dry.status, 'measured'); assert.equal(dry.ceilingNanodollars, 300_000_000); assert.equal(dry.cases.length, 12);
   await assert.rejects(runLiveEval(['matching', '--development'], { env }), /never run in CI/u);
-  await assert.rejects(runLiveEval(['matching', '--development'], { env: {} }), /TYPESAFE_API_KEY/u);
+  await assert.rejects(runLiveEval(['matching', '--development', '--save-to=/nonexistent/evals'], { env: {} }), /TYPESAFE_API_KEY/u);
 });
 
-test('a recorded pass covers one classifier version and one case set, and its counts meet the mark', async (t) => {
-  const { result } = await evaluate(t);
-  assert.throws(() => passRecord(result, '2026-12-22T00:00:00.000Z'), /live pass/u, 'the fake client records nothing');
-  const live = { ...result, classifierVersion: CLASSIFIER_VERSION }, record = passRecord(live, '2026-12-22T00:00:00.000Z'), { casesSha256 } = suite;
-  assert.throws(() => passRecord({ ...live, status: 'fail' }, '2026-12-22T00:00:00.000Z'), /live pass/u);
-  assert.deepEqual(qualificationProblems(record, { casesSha256 }), []);
-  assert.deepEqual(qualificationProblems(record, { casesSha256, classifierVersion: 'next' }), ['the prompt, model or thresholds changed']);
+test('a live run is saved from its start, and only a pass of committed sources is recorded', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'justup-evals-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const env = { TYPESAFE_API_KEY: 'synthetic-test-key' }, qualificationFile = join(directory, 'qualification.json'), saveTo = `--save-to=${join(directory, 'runs')}`;
+  const saved = () => { try { return readdirSync(join(directory, 'runs')).sort().map((name) => JSON.parse(readFileSync(join(directory, 'runs', name), 'utf8'))); } catch { return []; } };
+  const commit = 'a'.repeat(40), labels = new Map(readMatchingCases().conditions.flatMap((entry) => entry.postings.map((row) => [row.descriptionText, row.expected])));
+  const correct = fakeJevFetch({ decide: ({ descriptionText }) => labels.get(descriptionText) });
+  const run = (flags, options) => runLiveEval(['matching', ...flags], { env, qualificationFile, source: () => commit, ...options });
+  await assert.rejects(run(['--record']), /need --save-to/u);
+  await assert.rejects(run(['--record', saveTo], { fetch: assert.fail, source: () => { throw new Error('not committed'); } }), /not committed/u);
+  assert.deepEqual(saved(), [], 'a refused run made no request');
+  // The file is there before the first request.
+  await run(['--development', saveTo], { fetch: async (...args) => { assert.equal(saved()[0].status, 'started'); return fakeJevFetch()(...args); } });
+  assert.equal(saved()[0].status, 'measured');
+  const failed = await run(['--record', saveTo], { fetch: fakeJevFetch({ decide: () => 'accepted' }) });
+  assert.equal(failed.status, 'fail'); assert.equal(saved().length, 2); assert.equal(saved()[1].cases.length, 200); assert.equal(existsSync(qualificationFile), false);
+  const passed = await run(['--record', saveTo], { fetch: correct });
+  assert.equal(passed.status, 'pass'); assert.deepEqual(saved()[2], passed); assert.ok(!JSON.stringify(saved()).includes(env.TYPESAFE_API_KEY));
+  const record = JSON.parse(readFileSync(qualificationFile, 'utf8')); assert.equal(record.pass.commit, commit);
+  assert.deepEqual(qualificationProblems(record, { casesSha256: readMatchingCases().casesSha256 }), []); assert.doesNotThrow(() => assertJevQualified(record));
   assert.deepEqual(qualificationProblems(record, { casesSha256: 'd'.repeat(64) }), ['the held-out cases changed']);
-  const edited = structuredClone(record); edited.pass.rounds[2].fr.rejected.accepted = 1;
-  assert.deepEqual(qualificationProblems(edited, { casesSha256 }), ['round 3: contradictions accepted 1']);
+  assert.throws(() => passRecord({ ...passed, classifierVersion: 'fake' }, passed), /complete live pass/u);
+});
+
+test('the commit of a record holds the measured files', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'justup-evals-')); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const files = ['filter.mjs', 'cases.json']; git('init', '-q');
+  writeFileSync(join(root, 'filter.mjs'), 'one'); git('add', '.'); git('commit', '-qm', 'one');
+  assert.throws(() => committedSource(root, files), /are committed/u, 'a file is missing');
+  writeFileSync(join(root, 'cases.json'), '[]'); assert.throws(() => committedSource(root, files), /are committed/u);
+  git('add', '.'); assert.throws(() => committedSource(root, files), /are committed/u); git('commit', '-qm', 'two');
+  assert.equal(committedSource(root, files), git('rev-parse', 'HEAD'));
+  writeFileSync(join(root, 'filter.mjs'), 'two'); assert.throws(() => committedSource(root, files), /are committed/u);
+  for (const file of MEASURED_FILES) assert.ok(existsSync(new URL(`../../${file}`, import.meta.url)), file);
+});
+
+test('an edited, incomplete or short record qualifies nothing, at startup and in CI', async (t) => {
+  const { result } = await evaluate(t, undefined, { cases: readMatchingCases() });
+  const record = passRecord({ ...result, classifierVersion: CLASSIFIER_VERSION }, { finishedAt: '2026-12-22T00:00:00.000Z', commit: 'a'.repeat(40) });
+  assert.deepEqual(qualificationProblems(record), []);
+  for (const [change, problem] of [
+    ...Object.keys(record.pass).map((key) => [(r) => { delete r.pass[key]; }, 'malformed fields']),
+    [(r) => { r.pass.extra = 1; }, 'malformed fields'], [(r) => { r.schemaVersion = '1'; }, 'malformed schemaVersion'], [(r) => { r.pass = {}; }, 'malformed fields'],
+    [(r) => { r.pass.calls = 119; }, 'malformed calls'], [(r) => { r.pass.calls = '120'; }, 'malformed calls'],
+    [(r) => { r.pass.stable = '200'; }, 'malformed stable'], [(r) => { r.pass.stable = 201; }, 'malformed stable'], [(r) => { r.pass.stable = 189; }, 'same decision in every round 189'],
+    [(r) => { r.pass.costNanodollars = 0; }, 'malformed costNanodollars'], [(r) => { r.pass.commit = 'main'; }, 'malformed commit'], [(r) => { r.pass.finishedAt = 'yesterday'; }, 'malformed finishedAt'],
+    [(r) => { r.pass.rounds.pop(); }, 'malformed rounds'], [(r) => { delete r.pass.rounds[1].it; }, 'malformed rounds'], [(r) => { delete r.pass.rounds[1].it.rejected; }, 'malformed rounds'],
+    [(r) => { delete r.pass.rounds[1].it.rejected.accepted; }, 'malformed rounds'], [(r) => { r.pass.rounds[0].de.accepted.accepted = null; }, 'malformed rounds'],
+    [(r) => { r.pass.rounds[0].de.accepted.accepted = 13; }, 'malformed rounds'], [(r) => { r.pass.rounds[0].de.rejected.accepted = -1; }, 'malformed rounds'],
+    [(r) => { r.pass.rounds[0].de.accepted.accepted = 11.5; }, 'malformed rounds'], [(r) => { r.pass.rounds[0].de.accepted.cases = 11; }, 'malformed rounds'],
+    [(r) => { r.pass.rounds[2].fr.rejected.accepted = 1; }, 'round 3: contradictions accepted 1'], [(r) => { r.pass.classifierVersion = 'older'; }, 'the prompt, model or thresholds changed'],
+  ]) {
+    const edited = structuredClone(record); change(edited);
+    assert.deepEqual(qualificationProblems(edited), [problem], change.toString());
+    assert.throws(() => assertJevQualified(edited), { code: 'jev_not_qualified', message: /invalid or for another version/u });
+  }
+  for (const empty of [undefined, null, {}, []]) assert.throws(() => assertJevQualified(empty), { code: 'jev_not_qualified' });
+  assert.throws(() => assertJevQualified({ schemaVersion: 1, pass: null }), { code: 'jev_not_qualified', message: /no recorded evaluation pass/u });
 });
 
 // The guard on main: red when the prompt, the model, a threshold or a held-out case changes without a new run.
 test('server/jev-qualification.json holds a pass of this version on these cases',
   { skip: JEV_QUALIFICATION.pass === null && 'NOT QUALIFIED: no pass is recorded, so the live AI filter refuses to start' }, () => {
     assert.deepEqual(qualificationProblems(JEV_QUALIFICATION, { casesSha256: readMatchingCases().casesSha256 }), [],
-      'Run `node server/evals/live-eval-cli.mjs matching --record` and commit the new record.');
+      'Run the matching evaluation again with --record and commit the new record.');
   });
 test('the held-out cases in the repository are valid, share no posting with the development cases, and fit one run', () => {
   const held = readMatchingCases(), texts = new Set(held.conditions.flatMap((entry) => entry.postings.map((row) => row.descriptionText)));
   assert.equal(held.conditions.length, 20); assert.equal(texts.size, 200, 'every posting has its own text');
   assert.ok(readMatchingCases('development').conditions.every((entry) => entry.postings.every((row) => !texts.has(row.descriptionText))));
+  assert.equal(matchingBatches(held.conditions).length * ROUNDS, REQUIRED_CALLS, 'REQUIRED_CALLS is the planner\'s count');
   // The planner's upper bound for three rounds stays below the ceiling, whatever the provider counts.
   const reserved = matchingBatches(held.conditions).reduce((n, { condition, jobs }) => n + planJevBatch(condition, jobs).reservation.inputTokens, 0);
   assert.ok(reserved * JEV_INPUT_NANODOLLARS_PER_TOKEN * 3 < MATCHING_CEILING_USD * 1_000_000_000);

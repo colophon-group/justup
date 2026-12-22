@@ -17,7 +17,7 @@ Read [the model guide](../../docs/models.md) before changing a prompt or a model
 | `live-eval.mjs`, `live-eval-cli.mjs` | Live evaluation of search interpretation, company resolution and the Hiring Wire editorial on the production code path; each emits a verdict and redacted measurements. |
 | `matching-development.json` | 12 labelled synthetic postings for the AI filter, used while changing its prompt. |
 | `matching-heldout.json` | The 200 labelled synthetic postings a pass is measured on. Never used to tune the prompt or the thresholds. |
-| `matching-eval.mjs` | Loader of the matching cases, the evaluation of the AI filter, its pass mark and the check of the recorded pass. |
+| `matching-eval.mjs` | Loader of the matching cases, and the evaluation of the AI filter. Its pass mark and the check of the recorded pass are in `server/jev-qualification.mjs`. |
 
 Local tests (`model-eval.test.mjs`, `live-eval.test.mjs`, `matching-eval.test.mjs` and the adjacent server suites) make no provider calls.
 
@@ -28,10 +28,10 @@ development key in `ANTHROPIC_API_KEY`, and for `company` the absolute path of a
 (2.1.286 or newer) in `JUSTUP_CLAUDE_CODE_PATH`. `matching` reads `TYPESAFE_API_KEY` instead:
 
 ```sh
-node server/evals/live-eval-cli.mjs intent [--ceiling-usd=1]
-node server/evals/live-eval-cli.mjs wire [--ceiling-usd=1]
-node server/evals/live-eval-cli.mjs company [--ceiling-usd=1]
-node server/evals/live-eval-cli.mjs matching [--ceiling-usd=0.3] [--development] [--record]
+node server/evals/live-eval-cli.mjs intent [--ceiling-usd=1] --save-to=<directory>
+node server/evals/live-eval-cli.mjs wire [--ceiling-usd=1] --save-to=<directory>
+node server/evals/live-eval-cli.mjs company [--ceiling-usd=1] --save-to=<directory>
+node server/evals/live-eval-cli.mjs matching [--ceiling-usd=0.3] [--development] [--record] --save-to=<directory>
 ```
 
 | Evaluation | Runs | Passes when |
@@ -55,7 +55,7 @@ text in `observed.aiConditionText`.
 
 `matching` sends the postings of each condition to the JEV client in the batches the queue plans, in three rounds.
 A posting counts as accepted only when the client accepts it, thresholds included. Each round has to meet every mark on
-its own (`PASS_MARK`):
+its own (`PASS_MARK` in `server/jev-qualification.mjs`):
 
 | Measure | Pass |
 | --- | --- |
@@ -70,7 +70,8 @@ and 16 of them per posting language. The marks are not scaled. Labels are commit
 changed because of a result. A changed prompt means a new run.
 
 `--record` writes `server/jev-qualification.json` after a pass, which the live filter needs to start
-([matching](../../docs/matching.md#qualification)). `--development` runs the development cases instead and ends as
+([matching](../../docs/matching.md#qualification)). It refuses to start a run while the filter, its cases, the evaluation or the
+mark differ from the last commit, and stores that commit. `--development` runs the development cases instead and ends as
 `measured`, with exit code 0 and nothing recorded. A held-out run makes 120 requests and reserves at most 0.18 USD.
 The ceiling is 0.30 USD, by default and at most.
 
@@ -78,7 +79,9 @@ The ceiling is 0.30 USD, by default and at most.
 
 Each run spends through its own in-memory spend ledger whose every limit equals the ceiling (default 1 USD,
 at most 5 USD), so the adapter refuses the first request that would cross it and the run ends as
-`interrupted`. The output is JSON on stdout: the verdict, each case's outcome, repeat consistency, p50 and p95
+`interrupted`. A live run needs `--save-to`, an absolute directory outside the
+repository. It writes a file there before its first request and replaces it with the output at the end, passed or
+failed, so every run leaves a trace. The output is JSON, also on stdout: the verdict, each case's outcome, repeat consistency, p50 and p95
 latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. `modelCalls`
 counts calls to the model client: one per search interpretation attempt, and one per Wire editorial however
 many tool turns it takes, and one per company resolution that reached the model, whatever its stages and
