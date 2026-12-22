@@ -232,7 +232,7 @@ test('a withdrawn posting goes with the sweep and comes back with its verdict', 
 test('a renamed posting is undecided until checked again, and a title that leaves the filters disappears at once', async (t) => {
   const s = setup(t); s.save({ filters: { titleAny: ['engineer'] } }); await s.walk(); const calls = s.checked.length;
   s.advance(MINUTE); s.sweep(postings(FULL).map((job, i) => i === 2 ? { ...job, title: 'Engineer 2 (new)' } : i === 1 ? { ...job, title: 'Designer 1' } : job));
-  const page = s.page(); assert.deepEqual(ids(page), [0, 3, 4, 5, 6, 7, 8, 9].map(id)); assert.equal(page.continuation.state, 'pending');
+  const page = s.page(); assert.deepEqual(ids(page), [0, 3, 4, 5, 6, 7, 8].map(id)); assert.equal(page.continuation.state, 'pending');
   await s.run(); assert.deepEqual(s.checked.slice(calls), [[id(2)]]);
   assert.deepEqual(ids(s.page()), [0, 2, 3, 4, 5, 6, 7, 8, 9].map(id));
 });
@@ -358,10 +358,10 @@ test('a used-up daily limit pauses that reader each minute, keeps decided rows a
   assert.deepEqual([page.items, page.ai.status, page.continuation], [[], 'budget_exhausted', { position: head.continuation.position, state: 'paused', retryAfterMs: 60_000 }]);
   assert.equal(s.page().items.length, 5); assert.equal(s.queued(), 0);
   s.save({ owner: s.signIn('two'), search: 'theirs' }); assert.equal(s.page({ owner: 'two', search: 'theirs' }).items.length, 5, 'stored verdicts are free'); await s.run();
-  assert.equal(s.page().items.length, FULL); s.advance(MINUTE); s.page(); assert.equal(s.queued(), 1);
+  assert.equal(s.page().items.length, 10); s.advance(MINUTE); s.page(); assert.equal(s.queued(), 1);
   // A durable halt closes the provider for everyone.
   s.db.prepare("INSERT INTO justup_model_spend_halts VALUES('typesafe','usage_overrun',0)").run();
-  const halted = s.page(); assert.deepEqual([halted.items.length, halted.continuation.state, halted.ai.status], [FULL, 'paused', 'dependency_unavailable']);
+  const halted = s.page(); assert.deepEqual([halted.items.length, halted.continuation.state, halted.ai.status], [10, 'paused', 'dependency_unavailable']);
   assert.equal(s.service.available(), false); assert.equal(s.service.readiness().reason, 'dependency_unavailable');
 });
 

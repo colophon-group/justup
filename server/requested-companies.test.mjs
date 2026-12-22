@@ -104,12 +104,12 @@ async function sourceOfRequest(t) {
   return {f,plain,ids:[companyId,requestedCompanyId(f.db,companyId)]};
 }
 
-test('feed page: the postings of a company being added stay with their source and name no request',async t=>{
+test('search results: the postings of a company being added stay with their source and name no request',async t=>{
   const {f,plain,ids}=await sourceOfRequest(t);
   for(const viewer of VIEWERS) {
-    const first=f.feed.list({viewer,limit:1}),rest=f.feed.list({viewer,limit:1,cursor:first.continuation.cursor});
+    const results=(from,options)=>from.feed.searchResults({},{viewer,scope:{},...options}),first=results(f,{limit:1}),rest=results(f,{limit:1,cursor:first.continuation.cursor});
     assert.deepEqual([first,rest].flatMap(page=>page.items.map(item=>[item.id,item.company.id,item.company.name])),[['listed-job','listed','Listed Company'],['source-job',SOURCE,'Source Name']]);
-    assert.deepEqual(f.feed.list({viewer}),plain.feed.list({viewer}));
+    assert.deepEqual(results(f),results(plain));
     for(const id of ids)assert.equal(JSON.stringify([first,rest]).includes(id),false);
   }
 });

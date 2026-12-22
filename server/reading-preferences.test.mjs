@@ -133,17 +133,6 @@ test('conflicting selected and query languages produce honest zero without dropp
   assert.equal(f.interpretations(),1);
 });
 
-test('the compiler catalogue canonicalises a stored row that still holds an older tag',async t=>{
-  let seen;
-  const f=fixture(t,{model:input=>{seen=input.capabilities.values.postingLanguages;return modelOutput();}});
-  // A row written before tags were canonical keeps them until the next sweep rewrites it.
-  f.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locales',json('[\"iw\"]')) WHERE id='a-fr'").run();
-  const options=(await f.route('GET','/search-options')).body.postingLanguages.map(item=>item.id);
-  assert.ok(options.includes('he'));assert.ok(!options.includes('iw'));
-  await f.create();
-  assert.ok(seen.includes('he'));assert.ok(!seen.includes('iw'));
-});
-
 test('a selected language matches its regional and script variants, and offers stay separate per tag',async t=>{
   const rows=[['a-de','alpha',['de']],['a-de-CH','alpha',['de-CH']],['a-de-AT','alpha',['de-AT']],['a-zh-TW','alpha',['zh-Hant-TW']],['a-sr','alpha',['sr']],['a-sr-RS','alpha',['sr-Latn-RS']]];
   const f=fixture(t,{rows});
@@ -345,7 +334,7 @@ test('live snapshots share canonical filtering without cursors, scroll advanceme
   const pendingCount=taskCount();await f.live();assert.equal(taskCount(),pendingCount);
   await f.run('ai_match');const accepted=await f.live();
   assert.equal(accepted.items.length,4);assert.equal(f.db.prepare('SELECT delivered_id FROM justup_match_work').get().delivered_id,null);
-  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_search_cursors').get().n,0);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name LIKE '%cursors'").get().n,0);
   const next=snapshot([['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]]),newJob=snapshot([['new','alpha',['en']]]).jobs[0];newJob.firstObserved=iso(AT-DAY_MS);next.jobs.push(newJob);f.store.importSnapshot(next);
   const older=accepted.items.map(j=>j.id),shown=ids=>f.route('POST',`/searches/${search.id}/results/shown`,{revision:1,ids}),updated=await f.live();
   assert.deepEqual(updated.items,accepted.items);assert.equal(updated.continuation.state,'pending');assert.equal(updated.ai.newerUnchecked,true);

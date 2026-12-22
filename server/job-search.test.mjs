@@ -84,7 +84,7 @@ function searchState(db) {
   for (const row of feed) assert.equal(find.get(`"${row.title_fold.replaceAll('"', '""')}"`, row.seq).n, 1, row.title_fold);
   assert.deepEqual(db.prepare('SELECT rowid FROM justup_job_titles ORDER BY rowid').all().map((row) => row.rowid), feed.map((row) => row.seq).sort((a, b) => a - b));
   return { feed: feed.map(({ seq, ...row }) => row),
-    sets: db.prepare('SELECT kind,values_json FROM justup_value_sets ORDER BY kind,values_json').all().map((row) => ({ ...row })),
+    sets: db.prepare('SELECT kind,values_json,name FROM justup_value_sets ORDER BY kind,values_json').all().map((row) => ({ ...row })),
     members: db.prepare(`SELECT m.kind,s.values_json,m.value,m.observed FROM justup_value_set_members m JOIN justup_value_sets s ON s.id=m.set_id AND s.kind=m.kind ORDER BY m.kind,s.values_json,m.value`).all().map((row) => ({ ...row })) };
 }
 

@@ -32,7 +32,7 @@ test('distinct source IDs sharing an official host keep separate catalogue, foll
   assert.deepEqual(f.reading.follows('alice').items.map(item=>item.companyId),['source-a']);
   assert.equal(f.reports.report('source-a').companyId,'source-a');assert.equal(f.reports.report('source-a').hiringRoles.sampleSize,1);
   assert.equal(f.reports.report('source-b').companyId,'source-b');assert.equal(f.reports.report('source-b').hiringRoles.sampleSize,1);
-  assert.deepEqual(f.feed.eligibleJobs({viewer:{account:{id:'alice'},access:{fullAccess:true}}}).map(job=>job.companyId),['source-a','source-b']);
+  for(const id of ['source-a','source-b'])assert.deepEqual(f.feed.companyPositions(id,{viewer:{account:{id:'alice'},access:{fullAccess:true}}}).items.map(job=>job.company.id),[id]);
   f.load([['source-b','Subsidiary B'],['source-a','Subsidiary A']]);
   assert.equal(f.feed.company('source-a').id,'source-a');assert.equal(f.feed.company('source-b').id,'source-b');
   assert.deepEqual(f.db.prepare('SELECT id FROM justup_companies ORDER BY id').all().map(row=>row.id),['source-a','source-b']);

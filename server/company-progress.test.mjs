@@ -345,7 +345,7 @@ test('a retired scope receipt cannot withdraw a newer verified revision', async 
   assert.equal(f.feed.company(f.id).setup.state,'monitoring');
 });
 
-test('a requested company lists verified source-company posts and invalidates the mapped cursor on withdrawal', async t=>{
+test('a requested company lists verified source-company posts and none after withdrawal, also with an earlier cursor', async t=>{
   const f=fixture(t), request=await f.accept(), sourceCompanyId=randomUUID(), board=randomUUID(), revision=randomUUID();
   const approval={schemaVersion:1, companyId:f.id, expectedRevision:1, sourceCompanyId,
     receipts:[sourceReceipt(sourceCompanyId,board,revision,AT)],requests:[{id:request.id,scope:null}]};
@@ -367,10 +367,10 @@ test('a requested company lists verified source-company posts and invalidates th
   assert.equal(positions.items[0].company.id,f.id);
   assert.equal(positions.items[0].id,'role-1');
   assert.equal(positions.continuation.state,'open');
-  assert.equal(f.feed.list().items[0].company.id,sourceCompanyId);
+  assert.equal(f.feed.searchResults({}, { scope: {} }).items[0].company.id,sourceCompanyId);
   f.advance(500);
   apply({...approval,expectedRevision:2,requests:[],
     receipts:[sourceReceipt(sourceCompanyId,board,revision,f.now(),false)]});
-  assert.throws(()=>f.feed.companyPositions(f.id,{cursor:positions.continuation.cursor}),{code:'stale_cursor'});
+  assert.deepEqual(f.feed.companyPositions(f.id,{cursor:positions.continuation.cursor}).items,[]);
   assert.deepEqual(f.feed.companyPositions(f.id,{}).items,[]);
 });
