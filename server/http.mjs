@@ -5,7 +5,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { POLICY_LOCALES,policyState,policyScopes,requestLocale,validatePolicyConfig } from './policies.mjs';
 import { problem, boundedJson } from './store.mjs';
 import { emailSessionHash } from './email-verification.mjs';
-import { createTrustedIngress } from './ingress.mjs';
+import { clientSite, createTrustedIngress } from './ingress.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
 import { TASK_ERROR_MESSAGES } from './tasks.mjs';
 
@@ -351,7 +351,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         }
         let ownerToken=visitorToken,opened;
         const mayAllocate=hint=>visitorService.issuing()&&hint===visitorHint(guestToken)&&!visitorService.tokenRetired(hint);
-        const allocation={locale:interfaceLocale,beforeAllocate:()=>limit(network,'visitor')};
+        const allocation={locale:interfaceLocale,beforeAllocate:()=>{limit(network,'visitor');limit(clientSite(network),'visitorSite');}};
         if((path==='/visitor/workspace'&&['GET','PATCH'].includes(method)||path==='/visitor/searches'&&method==='GET')&&!viewer&&!visitorService.currentSession(ownerToken,{locale:interfaceLocale})){
           if(!mayAllocate(ownerToken))throw problem('unauthenticated',401);
           if(method==='GET')return finish(200,path==='/visitor/searches'?{items:[]}:visitorService.emptyWorkspace());

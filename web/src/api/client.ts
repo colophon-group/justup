@@ -66,6 +66,8 @@ interface Options {
   key?: string | undefined;
   keepalive?: boolean;
   expectedVisitorReclamation?: boolean;
+  /** The request ends the session, so finding it already ended is not an expiry. */
+  endsSession?: boolean;
 }
 interface ClientOptions {
   fetch?: typeof fetch;
@@ -262,6 +264,8 @@ export class ApiClient {
         );
         if (
           response.status === 401 &&
+          path !== "/session" &&
+          !options.endsSession &&
           sessionVersion === this.sessionVersion &&
           !(options.expectedVisitorReclamation && path === "/visitor/workspace" && method === "PATCH") &&
           ["unauthenticated", "session_expired"].includes(code)
@@ -522,7 +526,12 @@ export class ApiClient {
     return this.request(`/account/billing/operations/${id(operationId)}`, decodeBillingOperation, { signal });
   }
   async logout(signal?: AbortSignal) {
-    await this.request("/session/logout", ignored, { method: "POST", signal });
+    try {
+      await this.request("/session/logout", ignored, { method: "POST", signal, endsSession: true });
+    } catch (error) {
+      // Already over, for example after an expiry or a sign-out in another tab: the reader is signed out.
+      if (!(error instanceof ApiError && error.status === 401)) throw error;
+    }
     this.onAuthenticationChanged?.();
   }
   async deleteAccount(password: string, key?: string, signal?: AbortSignal) {

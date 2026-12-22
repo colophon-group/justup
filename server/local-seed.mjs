@@ -33,17 +33,18 @@ const IMPORTED = ['Quillfeather Labs', 'Brindlewick Analytics', 'Marrowgate Robo
 // Requested companies and the setup each one reaches.
 const REQUESTED = [['Velvetmoss Cooperative', 'queued'], ['Zephyrquill Studios', 'queued'], ['Orchardlamp Robotics', 'in_progress'],
   ['Tumblestone Bakeries', 'blocked'], ['Wickerbeam Systems', 'monitoring'], ['Glasswren Labs', 'monitoring']];
+// Jobseek's occupation IDs and names; it has none for nurses, so those postings are unlabelled.
 const ROLES = [
-  { titles: ['Software Engineer', 'Backend Engineer', 'Frontend Engineer', 'Platform Engineer'], occupation: ['15-1252', 'Software developers'], band: 1.15 },
-  { titles: ['Data Analyst', 'Data Engineer', 'Data Scientist'], occupation: ['15-2051', 'Data scientists'], band: 1.05 },
-  { titles: ['Product Designer', 'UX Designer', 'Visual Designer'], occupation: ['27-1024', 'Graphic designers'], band: 0.9 },
-  { titles: ['Product Manager', 'Technical Product Manager'], occupation: ['11-2021', 'Marketing and product managers'], band: 1.2 },
-  { titles: ['Registered Nurse', 'Clinic Nurse'], occupation: ['29-1141', 'Registered nurses'], band: 0.8 },
-  { titles: ['Accountant', 'Financial Controller'], occupation: ['13-2011', 'Accountants and auditors'], band: 0.95 },
-  { titles: ['Sales Representative', 'Account Executive'], occupation: ['41-4011', 'Sales representatives'], band: 0.85 },
-  { titles: ['Marketing Specialist', 'Content Marketing Lead'], occupation: ['13-1161', 'Marketing specialists'], band: 0.85 },
-  { titles: ['Customer Support Specialist', 'Support Engineer'], occupation: ['43-4051', 'Customer service representatives'], band: 0.65 },
-  { titles: ['Logistics Coordinator', 'Warehouse Supervisor'], occupation: ['43-5011', 'Cargo and freight agents'], band: 0.7 },
+  { titles: ['Software Engineer', 'Backend Engineer', 'Frontend Engineer', 'Platform Engineer'], occupation: ['1', 'Software Engineer'], band: 1.15 },
+  { titles: ['Data Analyst', 'Data Engineer', 'Data Scientist'], occupation: ['8', 'Data Scientist'], band: 1.05 },
+  { titles: ['Product Designer', 'UX Designer', 'Visual Designer'], occupation: ['13', 'Designer'], band: 0.9 },
+  { titles: ['Product Manager', 'Technical Product Manager'], occupation: ['10', 'Product Manager'], band: 1.2 },
+  { titles: ['Registered Nurse', 'Clinic Nurse'], occupation: null, band: 0.8 },
+  { titles: ['Accountant', 'Financial Controller'], occupation: ['96', 'Accountant'], band: 0.95 },
+  { titles: ['Sales Representative', 'Account Executive'], occupation: ['36', 'Account Executive'], band: 0.85 },
+  { titles: ['Marketing Specialist', 'Content Marketing Lead'], occupation: ['27', 'Marketing Manager'], band: 0.85 },
+  { titles: ['Customer Support Specialist', 'Support Engineer'], occupation: ['26', 'Support Engineer'], band: 0.65 },
+  { titles: ['Logistics Coordinator', 'Warehouse Supervisor'], occupation: ['97', 'Supply Chain Manager'], band: 0.7 },
 ];
 const SENIORITY = [['junior', 'Junior', 0.75], ['mid', 'Mid-level', 1], ['senior', 'Senior', 1.3], ['lead', 'Lead', 1.5]];
 // GeoNames country IDs give the company report's globe its country evidence.
@@ -101,7 +102,7 @@ export function syntheticSnapshot(at) {
       locations: [countryLevel ? { id: place.geonames, name: place.country, workplace, geoType: 'country' }
         : { id: null, name: `${place.city}, ${place.country}`, workplace, geoType: 'city' }],
       employmentTypes: [employment], seniority: { id: seniorityId, name: seniorityName },
-      occupation: rng.next() < 0.85 ? { id: role.occupation[0], name: role.occupation[1] } : null,
+      occupation: rng.next() < 0.85 && role.occupation ? { id: role.occupation[0], name: role.occupation[1] } : null,
       salary, experience: { min: Math.round(2 * level), max: level >= 1.3 ? 99 : Math.round(2 * level) + 3 }, bodyText: body,
       evidence: { source: 'jobseek_public', metadataFetchedAt: iso(snapshotAt), bodyFetchedAt: iso(snapshotAt), bodyUrl: null, bodySha256: null,
         textSha256: sha256(body), bodyBytes: Buffer.byteLength(body), normalizationVersion: 1, truncated: false },

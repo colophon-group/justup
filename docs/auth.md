@@ -56,7 +56,7 @@ configuration. The record is private and is absent from session projections.
 Registration and acceptance grant no free period; independent email control and
 explicit activation remain separate actions.
 
-The feature-owned table is additive within epoch 2. Reopening existing storage
+The feature-owned table is additive within the schema epoch. Reopening existing storage
 creates no historical acceptance, changes no prior identity or deadline and
 never infers agreement from an invitation or current notice. The trusted
 low-level `auth.register(input,{registrationAcceptance})` option supplies the

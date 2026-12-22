@@ -192,12 +192,12 @@ ordinary receipt eviction or a new queue, service or outbox.
 
 Provider bindings and operation reservations exist **before** the first external
 mutation. Their foreign keys use `ON DELETE RESTRICT`, so an older or unaware
-epoch-2 API cannot erase ownership while leaving a possible renewal. Closure
+API cannot erase ownership while leaving a possible renewal. Closure
 fences queued and in-flight checkout. The queue first cancels the recorded
 subscription and every other live one, each on its own, so that no failing list
 keeps a subscription running. It then expires the open hosted sessions, cancels
-any subscription one of them started meanwhile (also when Stripe refuses an expiry because the reader has just paid), and verifies against the same
-closure revision that the customer has no open session and no live subscription.
+any subscription one of them started meanwhile (also when Stripe refuses an expiry
+because the reader has just paid), and verifies against the same closure revision that the customer has no open session and no live subscription.
 Lists are read in pages, up to 200 entries; a longer list is not a proof. A session
 whose creation went unanswered can still appear for up to six minutes, because it asks
 for 31 minutes and Stripe refuses one with 25 minutes or less to run. The proof waits for
@@ -230,7 +230,7 @@ hosted URLs. Completed and failed checkout and portal operations are removed aft
 checks after an hour; the current checkout
 reference, unresolved outcomes and termination remain until resolved, superseded
 by a safely admitted checkout, or account deletion. Adding the current-checkout
-field to older epoch-2 storage automatically anchors only an unambiguous single
+field to older storage automatically anchors only an unambiguous single
 checkout and still requires provider confirmation. Competing generations or
 missing history stay held for operator reconciliation; local or provider event
 timestamps never select ownership. URL expiry is enforced

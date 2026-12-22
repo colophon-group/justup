@@ -21,7 +21,7 @@ import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { sessionOwner } from '../api/sessionOwner.ts';
-import { confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
+import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
 
 export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap | undefined }) {
   const { t, locale, explicitRequestLocale, notice: localizeNotice } = useInterfaceLocale();
@@ -58,11 +58,14 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const monitoringClock = positionsReady && session.serverTime
     ? {serverTime:Date.parse(session.serverTime),monotonic:sessionRequestStart.monotonic} : null;
   const heldFocus = useRef<{ element: HTMLElement | null; scroll: { left: number; top: number } | null; selection: [number | null, number | null] | null } | null>(null);
-  const consumedDeadline = useRef<string | null>(null);
+  // The confirmed session whose deadline already led to a read. A newly confirmed one gets its own.
+  const consumedDeadline = useRef<Session | null>(null);
   const ownershipUncertain = useRef(false);
   // The account may have changed since the last confirmed session (another tab, a sign-in here, a refused result stream, a restored page); only a successful read settles it.
   const ownerInDoubt = useRef(false);
   const networkReturned = useRef(false);
+  // The session the server refused. The next successful read asks the reader to sign in again.
+  const refusedSession = useRef<Session | null>(null);
   const [companyPrefill, setCompanyPrefill] =
     useState<CompanyRequestPrefill | null>(null);
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
@@ -95,6 +98,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     heldFocus.current = null;
     ownershipUncertain.current = false;
     ownerInDoubt.current = false;
+    refusedSession.current = null;
     setBarrier('open');
     client.setSession(null);
     sessionRef.current = null;
@@ -104,13 +108,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     setDialog(null);
   }, [client]);
   expiryHandler.current = () => {
-    requestGeneration.current++;
-    sessionRequest.current?.abort();
+    const refused = sessionRef.current;
     clearPrivate();
-    setConnecting(false);
-    setNotice("Your session expired. Reconnect before signing in again.");
-    setSignInReason("Your session expired. Reconnect before signing in again.");
-    setDialog("sign-in");
+    refusedSession.current = refused;
+    void refreshSession();
   };
   visitorExpiryHandler.current = () => {
     requestGeneration.current++;
@@ -139,16 +140,31 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     setBarrier(nextBarrier);
     const controller = new AbortController();
     sessionRequest.current = controller;
-    const started = { wall: Date.now(), monotonic: performance.now() };
+    let started = { wall: Date.now(), monotonic: performance.now() };
     setConnecting(true);
     if (!previous) setNotice("Connecting to the edition…");
     try {
-      const next = await client.getSession(controller.signal);
-      if (generation !== requestGeneration.current || controller.signal.aborted)
-        return;
+      const superseded = () => generation !== requestGeneration.current || controller.signal.aborted;
+      let next = await client.getSession(controller.signal);
+      if (superseded()) return;
+      // The deadline passed while the answer travelled, but not yet on the server. Read once more when it has.
+      const left = sessionDeadlineRemaining(next, started.wall, started.wall) ?? 0;
+      if (left > 0 && expiredSessionSnapshot(next, started.wall)) {
+        await new Promise(resolve => setTimeout(resolve, left));
+        if (superseded()) return;
+        started = { wall: Date.now(), monotonic: performance.now() };
+        next = await client.getSession(controller.signal);
+        if (superseded()) return;
+      }
       if (expiredSessionSnapshot(next, started.wall)) {
         if (nextBarrier === 'inert') setBarrier('hidden');
         throw new Error("Your session expired. Reconnect before signing in again.");
+      }
+      const refused = refusedSession.current;
+      // The server still names the session it just refused. Asking again would repeat the refusal.
+      if (refused && sessionOwner(refused) === sessionOwner(next) && refused.csrfToken === next.csrfToken) {
+        refusedSession.current = null;
+        throw new Error("The service is unavailable. Please try again.");
       }
       const changedOwner = sessionOwner(previous) !== sessionOwner(next);
       // A retired owned visitor intentionally receives a new unallocated hint
@@ -168,6 +184,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         setCompanyPrefill(null);
         setDialog(null);
       }
+      if (!next.user && (refused?.user || accountSessionExpired(previous, next))) openSignIn("Your session expired. Sign in again.");
+      refusedSession.current = null;
       sessionRef.current = next;
       client.setSession(next, Boolean(reclaimedVisitor || sameGuestBootstrap));
       setSession(next);
@@ -189,7 +207,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
-  }, [client]);
+  }, [client, openSignIn]);
   const recoverAuthentication = useCallback((username: string) => refreshSession(false, username), [refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   useLayoutEffect(() => {
@@ -230,10 +248,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     if (!session || barrier === 'hidden') return;
     const delay = nextSessionDeadline(session, sessionStartedAt, Date.now());
     if (delay === null) return;
-    const key = JSON.stringify([sessionOwner(session), session.user ? session.expiresAt : session.visitor?.expiresAt, session.access.fullAccess ? session.access.until : null]);
-    if (consumedDeadline.current === key) return;
+    if (consumedDeadline.current === session) return;
     const timer = setTimeout(() => {
-      if ((sessionDeadlineRemaining(session, sessionStartedAt, Date.now()) ?? Infinity) <= 0) consumedDeadline.current = key;
+      if ((sessionDeadlineRemaining(session, sessionStartedAt, Date.now()) ?? Infinity) <= 0) consumedDeadline.current = session;
       void refreshSession();
     }, delay);
     return () => clearTimeout(timer);

@@ -10,6 +10,7 @@ import { createApplication } from './main.mjs';
 import { createEmailVerificationRunner } from './email-verification.mjs';
 import { createResendClient } from './account-provider-clients.mjs';
 import { createRunner } from './runner.mjs';
+import { SCHEMA_VERSION } from './schema.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { runAccountTestJourney } from '../scripts/account-test-journey.mjs';
 
@@ -130,7 +131,7 @@ test('a same-origin operator packet reaches only its approved HTTPS API before c
   await assert.rejects(runAccountTestJourney({ packet,
     fetchImpl: async url => {
       calls.push(url);
-      return new Response(JSON.stringify({ sourceCommit: 'e'.repeat(40), buildIdentity: packet.buildIdentity, schemaVersion: 2 }),
+      return new Response(JSON.stringify({ sourceCommit: 'e'.repeat(40), buildIdentity: packet.buildIdentity, schemaVersion: SCHEMA_VERSION }),
         { headers: { 'Cache-Control': 'private, no-store' } });
     },
     saveRecovery: () => { recovery++; }, clearRecovery: () => {},
