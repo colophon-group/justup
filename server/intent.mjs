@@ -10,7 +10,7 @@ import { lastingLimit } from './store.mjs';
 import { fold, observedSeniority, observedValues } from './job-search.mjs';
 import { widerEmploymentTypes } from './employment-types.mjs';
 import { languageMatcher, languageRanges } from './language-tags.mjs';
-import { foldPlaceName, isSentName, placeValue, placeValueName, places, sentName, widerPlaces, WORLDWIDE } from './places.mjs';
+import { isSentName, placeValue, placeValueName, places, sentName, widerPlaces, WORLDWIDE } from './places.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
 const schema = JSON.parse(schemaBytes);
@@ -54,7 +54,7 @@ function catalogueIndex(caps,earlier=[]){
   for(const value of earlier)group(earlierPlaces,placeValueName(value),value);
   const index={
     earlierPlaces,
-    mentioned:s=>once(mentions,s,text=>places().mentioned(text).map(found=>found.places.map(({id})=>id))),
+    mentioned:s=>once(mentions,s,text=>places().mentioned(text).map(found=>({name:found.name,ids:found.places.map(({id})=>id)}))),
     fold:s=>once(folds,s,fold),
     words:s=>once(texts,s,text=>foldedWords(index.fold(text))),
     of(field){
@@ -91,7 +91,7 @@ function lookUp(found,value,catalogue){
 // The six entries whose names hold the most words of the value; ties in ID order.
 function alternatives(catalogue,field,value){
   if(!KEYS.includes(field)||TEXT_KEYS.has(field))return [];
-  if(field==='locations')return placeNames(catalogue.mentioned(value).flat()).slice(0,6);
+  if(field==='locations')return placeNames(catalogue.mentioned(value).flatMap(({ids})=>ids)).slice(0,6);
   const found=catalogue.of(field),tokens=catalogue.words(value).split(' ').filter(t=>t.length>1),scores=new Map(),best=[];
   const score=text=>{let n=scores.get(text);if(n===undefined){n=0;for(const t of tokens)if(text.includes(t))n++;scores.set(text,n);}return n;};
   found.ranked??=found.all.map(v=>({id:v.id,texts:[v.id,...ownNames(v)].filter(Boolean).map(catalogue.words)})).sort((a,b)=>a.id.localeCompare(b.id));
@@ -163,10 +163,9 @@ function companyPrefill(r,catalogue,query){
 // How surely a requirement names this place, in the words of the value or in others that mean the same place, as "München" does for
 // Munich: 2, or 1 when the words may mean something else, or 0.
 function statesPlace(catalogue,text,value,ids){
-  // A short name has to be a word of its own: "US" is not in "business".
-  const name=foldPlaceName(value),said=` ${foldPlaceName(text)} `;
-  if(name.length>1&&said.includes(name.length<4?` ${name} `:name)||catalogue.mentioned(text).some(meanings=>sameValues(meanings,ids)))return 2;
-  return ids.length?Math.min(...ids.map(id=>places().states(text,value,id))):0;
+  const whole=places().names(text,value);if(whole===2)return whole;
+  const named=Math.max(whole,...catalogue.mentioned(text).filter(found=>sameValues(found.ids,ids)).map(({name})=>places().names(text,name)));
+  return named===2||!ids.length?named:Math.max(named,Math.min(...ids.map(id=>places().states(text,value,id))));
 }
 export function compileIntent(raw, capabilities,{query,prior}={}) {
   const diagnostics = validateModelData(raw, schema);
@@ -180,7 +179,7 @@ export function compileIntent(raw, capabilities,{query,prior}={}) {
   // names, as in "not in India", is accounted for there.
   const anywhere=f.locations?.length===1&&f.locations[0]===WORLDWIDE;
   if(anywhere){
-    const placed=r=>r.bindings.some(b=>b.field==='locations'),idsIn=texts=>texts.flatMap(text=>catalogue.mentioned(text)).flat();
+    const placed=r=>r.bindings.some(b=>b.field==='locations'),idsIn=texts=>texts.flatMap(text=>catalogue.mentioned(text)).flatMap(({ids})=>ids);
     const elsewhere=new Set([WORLDWIDE,...idsIn(data.requirements.filter(r=>!placed(r)).map(r=>r.text))]);
     const missing=[...new Set(idsIn([query??'',...data.requirements.filter(placed).map(r=>r.text)]))].filter(id=>!elsewhere.has(id));
     if(missing.length)diagnostics.push({path:'$.configuration.filters.locations',code:'place_left_out',value:named[0],alternatives:placeNames(missing).slice(0,6)});

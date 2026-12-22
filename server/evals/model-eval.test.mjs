@@ -5,8 +5,8 @@ import { readCases,validateIntentCases,validateCompanyCases } from './model-eval
 
 test('intent and company cases keep their fixed size, ids and thresholds',()=>{
   const intent=readCases('intent'),company=readCases('company');
-  assert.equal(intent.cases.length,33);assert.equal(company.cases.length,18);
-  assert.equal(new Set([...intent.cases,...company.cases].map(entry=>entry.id)).size,51);
+  assert.equal(intent.cases.length,36);assert.equal(company.cases.length,18);
+  assert.equal(new Set([...intent.cases,...company.cases].map(entry=>entry.id)).size,54);
   for(const entry of intent.cases)assert.equal(Object.keys(entry.expected.filters).some(key=>key.startsWith('body')),false,entry.id);
   const broken=structuredClone(intent);broken.cases[0].expected.filters={bodyAll:['python']};assert.throws(()=>validateIntentCases(broken),/unavailable/);
   const dropped=structuredClone(intent);dropped.cases.pop();assert.throws(()=>validateIntentCases(dropped),/unavailable/);

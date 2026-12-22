@@ -17,6 +17,8 @@ const LETTERS={ß:'ss',ø:'o',æ:'ae',œ:'oe',ł:'l',đ:'d',ð:'d',þ:'th',ı:'i
 // Words after which a place is likely. Italian and Spanish "a" is not here, because it is also the English article.
 // Then the codes that readers also write small.
 const PLACE_PREPOSITIONS=new Set(['in','near','nach','bei','à','en']),LOWER_CASE_CODES=new Set(['uk','eu']);
+// "Jobs in Italien" is the country. "En italien" is the language, so "en" is not here.
+const COUNTRY_PREPOSITIONS=new Set(['in','nach']);
 const ORDINARY_WORDS=new Set(JSON.parse(readFileSync(new URL('./data/ordinary-words.json',import.meta.url),'utf8')));
 // How adjectives of a country begin, in the five languages: "canad" in Canadian, canadien and canadese.
 const ADJECTIVES=JSON.parse(readFileSync(new URL('./data/country-adjectives.json',import.meta.url),'utf8')),MAX_ENDING=6;
@@ -43,15 +45,22 @@ const german=name=>name.normalize('NFC').replace(/[äöüÄÖÜ]/g,letter=>({ä:
 /** Every form a name is found by. German also writes "Köln" as "Koeln". */
 const forms=name=>/[äöüÄÖÜ\u0308]/.test(name)?[foldPlaceName(name),foldPlaceName(german(name))]:[foldPlaceName(name)];
 let languages=null;
-/** Whether the adjectives of a country are also the name of a language, or this one begins such a name in the text: "Swiss German". */
-function isLanguage(country,word,said) {
-  if(!languages){
-    const letters=[...'abcdefghijklmnopqrstuvwxyz'],codes=[...letters.flatMap(one=>letters.map(two=>one+two)),'gsw'];
-    languages=[...new Set(LANGUAGES.flatMap(locale=>{const names=new Intl.DisplayNames([locale],{type:'language',fallback:'none'});return codes.map(code=>[code,names.of(code)]).filter(([,name])=>name)
-      .map(([code,name])=>code==='gsw'&&!name.includes(' ')?null:foldPlaceName(name)).filter(Boolean);}))];
-  }
-  return languages.some(name=>name.includes(' ')?name.startsWith(`${word} `)&&said.includes(` ${name} `):ADJECTIVES[country].some(stem=>name.startsWith(stem)));
+/** The folded names of all languages with a code of two letters, in the five languages, and of Swiss German. */
+function languageNames() {
+  if(languages)return languages;
+  const letters=[...'abcdefghijklmnopqrstuvwxyz'],codes=[...letters.flatMap(one=>letters.map(two=>one+two)),'gsw'];
+  // "Schweizerdeutsch" is one word and begins like an adjective of the country.
+  return languages=new Set(LANGUAGES.flatMap(locale=>{
+    const names=new Intl.DisplayNames([locale],{type:'language',fallback:'none'});
+    return codes.map(code=>[code,names.of(code)]).filter(([code,name])=>name&&(code!=='gsw'||name.includes(' '))).map(([,name])=>foldPlaceName(name));
+  }));
 }
+/** Whether the adjectives of a country are also the name of a language, or this one begins such a name in the text: "Swiss German". */
+const isLanguage=(country,word,said)=>[...languageNames()].some(name=>name.includes(' ')?name.startsWith(`${word} `)&&said.includes(` ${name} `):ADJECTIVES[country].some(stem=>name.startsWith(stem)));
+const wordsOf=text=>[...text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)];
+/** Whether a word begins with a capital inside a sentence. */
+const capital=(text,words,at)=>at>0&&/^\p{Lu}/u.test(words[at][0])&&!/[.!?:;\n•]/u.test(text.slice(words[at-1].index+words[at-1][0].length,words[at].index));
+const follows=(words,at,prepositions)=>at>0&&prepositions.has(words[at-1][0].toLowerCase());
 const written=text=>text.normalize('NFC').toLowerCase().trim();
 function hash(text) {
   let value=0x811c9dc5;for(let index=0;index<text.length;index++)value=Math.imul(value^text.charCodeAt(index),0x01000193);return value>>>0;
@@ -197,18 +206,36 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     const rows=meanings(text.trim());return {ids:rows.slice(0,MAX_MEANINGS).map(idOf),total:rows.length};
   }
   /**
+   * Whether a word of a text, folded as `form`, is the name of a language rather than of a place: "German" is also a region on the Isle of Man, "Russe" a city.
+   * The shown name of a country is the country where it is written as a place: "Jobs in Italien".
+   */
+  function isSpoken(form,text,words,at) {
+    if(!languageNames().has(form))return false;
+    const country=rowsOf(form).some(row=>types[row]===COUNTRY&&LANGUAGES.some(locale=>foldPlaceName(nameOf(row,locale))===form));
+    return !country||!(capital(text,words,at)||follows(words,at,COUNTRY_PREPOSITIONS));
+  }
+  /** How surely a text holds a name as whole words: 2, or 1 when it is also a language, or 0. */
+  function names(text,name) {
+    const form=foldPlaceName(name);
+    if(form.length<2||!` ${foldPlaceName(text)} `.includes(` ${form} `))return 0;
+    if(form.length===2&&!LOWER_CASE_CODES.has(form)&&!wordsOf(text).some(([word])=>word===form.toUpperCase()))return 0;
+    if(!languageNames().has(form)||form.includes(' '))return 2;
+    const words=wordsOf(text);
+    return words.every(([word],at)=>foldPlaceName(word)!==form||isSpoken(form,text,words,at))?1:2;
+  }
+  /**
    * The names of places in a text, each with what it can mean, strongest first: ordinary words last, then by size. A word
    * such as "can" or "Bank" counts only where the text marks it as a place. Still each is only a hint.
    */
   function mentioned(text) {
-    const query=text.slice(0,MAX_QUERY),words=[...query.matchAll(/[\p{L}\p{N}\p{M}]+/gu)],folded=words.map(([word])=>foldPlaceName(word));
+    const query=text.slice(0,MAX_QUERY),words=wordsOf(query),folded=words.map(([word])=>foldPlaceName(word));
     const used=new Set(),found=new Map(),known=new Map();
-    // Capitalised inside a sentence, or after a preposition of place.
-    const marked=at=>at>0&&(PLACE_PREPOSITIONS.has(words[at-1][0].toLowerCase())||/^\p{Lu}/u.test(words[at][0])&&!/[.!?:;\n•]/u.test(query.slice(words[at-1].index+words[at-1][0].length,words[at].index)));
+    // An ordinary word counts with a capital inside a sentence or after a preposition of place. A language has a capital anywhere in English.
+    const marked=(at,ordinary)=>follows(words,at,PLACE_PREPOSITIONS)||ordinary&&capital(query,words,at);
     for(let size=MAX_NAME_WORDS;size>0;size--)for(let first=0;first+size<=words.length;first++){
       const last=words[first+size-1],form=size===1?folded[first]:folded.slice(first,first+size).join(' ');
-      const ordinary=size===1&&ORDINARY_WORDS.has(form);
-      if(size===1&&(form.length<3&&words[first][0]!==words[first][0].toUpperCase()&&!LOWER_CASE_CODES.has(form)||ordinary&&!marked(first)))continue;
+      const spoken=size===1&&isSpoken(form,query,words,first),ordinary=spoken||size===1&&ORDINARY_WORDS.has(form);
+      if(size===1&&(form.length<3&&words[first][0]!==words[first][0].toUpperCase()&&!LOWER_CASE_CODES.has(form)||ordinary&&!marked(first,!spoken)))continue;
       let taken=false;for(let at=first;at<first+size;at++)taken||=used.has(at);if(taken)continue;
       const end=last.index+last[0].length,open=query.slice(words[first].index,end),name=/\([^)]*$/.test(open)&&query[end]===')'?`${open})`:open;
       if(!known.has(name))known.set(name,meanings(name));
@@ -269,7 +296,7 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     }
     return [...all];
   }
-  return {size:count,has,place,parents:parentsOf,countryCode,label,find,mentioned,states,expand};
+  return {size:count,has,place,parents:parentsOf,countryCode,label,find,mentioned,names,states,expand};
 }
 
 let shared=null;

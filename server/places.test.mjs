@@ -281,3 +281,25 @@ test('an adjective that is also a language, an ordinary word or another place ne
   for(const word of spoken)for(const [code,id] of countries)assert.notEqual(places.states(`${word} required`,places.label(id),id),2,`${word}: ${code}`);
   assert.deepEqual([...new Set(certain)].sort(),['AE','AR','AT','AU','BE','BR','CA','CH','CL','CO','EG','GB','IL','IN','KE','MX','MY','NG','NZ','PK','SA','SG','US','ZA']);
 });
+
+test('the name of a language is no hint of a place and never proves one alone, whatever language it is',()=>{
+  const letters=[...'abcdefghijklmnopqrstuvwxyz'],codes=letters.flatMap(one=>letters.map(two=>one+two)),both=[];
+  for(const locale of LANGUAGES){
+    const languages=new Intl.DisplayNames([locale],{type:'language',fallback:'none'});
+    for(const name of codes.map(code=>languages.of(code)).filter(name=>name&&!/[^\p{L}\p{M}]/u.test(name))){
+      for(const text of [`${name}-speaking manager`,`${name} courant`,`Senior sales manager, ${name.toLowerCase()} courant`]){
+        assert.ok(places.names(text,name)<2,text);
+        assert.ok(!places.mentioned(text).some(found=>foldPlaceName(found.name)===foldPlaceName(name)),text);
+      }
+      if(ids(name).length)both.push(foldPlaceName(name));
+    }
+  }
+  for(const name of ['german','russe','corse','chino','persian','italien'])assert.ok(both.includes(name),name);
+  // Written as a place, it is a hint, and the shown name of a country is that country.
+  assert.deepEqual(places.mentioned('emplois en Corse').map(({name})=>name),['Corse']);assert.equal(places.names('emplois en Corse','Corse'),1);
+  assert.deepEqual([places.names('Jobs in Italien','Italien'),places.names('Jobs in Nauru','Nauru'),places.names('cours en italien','Italien')],[2,2,1]);
+});
+
+test('a name counts only as whole words',()=>{
+  assert.deepEqual([places.names('Career for a woman','Oman'),places.names('Jobs in Oman','Oman'),places.names('Romania','Oman'),places.names('Contact us','US'),places.names('Jobs in the US','US')],[0,2,0,0,2]);
+});

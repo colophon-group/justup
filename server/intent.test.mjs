@@ -122,6 +122,14 @@ test('a place and its country may stand apart in the words of the reader',()=>{
   for(const [text,value] of [['Jobs in London','London, Canada'],['Jobs in Georgia','Georgia, US']])
     assert.ok(inPlace(text,[value]).diagnostics.some(d=>d.code==='unimplemented_primary_requirement'),text);
 });
+test('a language that shares its name with a place limits no search without a question',()=>{
+  for(const [text,value,id] of [['German-speaking sales manager','German','9782171'],['Russe courant','Russe','727523']]){
+    const {value:compiled}=inPlace(text,[value]);assert.deepEqual(compiled.configuration.filters.locations,[id]);
+    assert.deepEqual(compiled.warnings.map(({code,places})=>[code,places]),[['ambiguous_place',[id]]],text);
+    assert.deepEqual(intentModelInput({query:text,capabilities:intentCapabilities([job('a')])}).capabilities.values.locations,[],text);
+  }
+  assert.ok(inPlace('Career for a woman',['Oman']).diagnostics.some(d=>d.code==='unimplemented_primary_requirement'));
+});
 test('words that may not mean the place are searched and asked about once',()=>{
   for(const [text,value,id] of [['German-speaking sales manager','Germany','2921044'],['polish the UI','Poland','798544'],['Jobs in London or in Canada','London, Canada','6058560'],['Canadian jobs, London only','London, Canada','6058560']]){
     const {value:compiled}=inPlace(text,[value]);assert.deepEqual(compiled.configuration.filters.locations,[id]);
