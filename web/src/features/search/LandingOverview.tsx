@@ -11,7 +11,7 @@ const features = [
   ],
   [
     "See what we monitor.",
-    "See which companies we check, when we last checked them and the career pages we track. Request any company we’re missing.",
+    "See which companies we monitor and open their hiring reports. Request any company we’re missing.",
   ],
   [
     "No agencies. No reposts.",

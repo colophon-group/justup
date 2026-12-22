@@ -192,7 +192,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
           : status === 'idle' ? <p>{t('The company catalogue is unavailable until the service reconnects.')}</p>
             : visible.length < rows.length || revealing || nextCursor ? null
               : rows.length && whole ? <p><span className="end-mark" aria-hidden="true">—</span>{t(catalogueEndLine(view, search.query))}</p> : null}
-      {nextCursor ? <a className="text-link" href={`${pageHref('companies', locale)}?${next}`} onClick={event => { event.preventDefault(); if (error) reload(); else more(); }}>{t(error ? 'Reload directory ↗' : 'More companies ↗')}</a> : null}
+      {nextCursor && !error ? <a className="text-link" href={`${pageHref('companies', locale)}?${next}`} onClick={event => { event.preventDefault(); more(); }}>{t('More companies ↗')}</a> : null}
     </div></div>
   </section>;
 }

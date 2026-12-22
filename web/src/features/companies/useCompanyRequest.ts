@@ -24,6 +24,8 @@ export function useCompanyRequest(client: ApiClient, active: boolean, accountEpo
   useEffect(() => {
     if (active) {
       if (lookingUp.current && pending.current) void resolveLookup(pending.current.input, pending.current.scope);
+      // A lookup that did not settle here may have ended on the server meanwhile.
+      else if (request?.status === 'pending') void refresh();
       return;
     }
     generation.current++; controller.current?.abort();
