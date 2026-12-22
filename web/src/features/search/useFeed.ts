@@ -34,6 +34,7 @@ const emptyFeed = (key: string): Feed => ({
   loading: false,
   error: null,
 });
+const QUESTION_RETRY_MS = 5000;
 export function useFeed(
   client: ApiClient,
   search: Search | undefined,
@@ -73,27 +74,33 @@ export function useFeed(
       if (updated !== publishedFeed.current) { publishedFeed.current = updated; setFeed(updated); }
     } else feedRef.current = updated;
   }, []);
+  // The last page held rows the reader already has: larger pages pass them sooner.
+  const skipping = useRef(false);
   // While the AI filter still had rows to check, rows it accepts are additions the reader did not page to.
   const awaitsMore = (current: Feed) => current.received && current.continuation.state === "pending";
   const ask = useCallback((ids: string[]) => {
     question.current?.controller.abort(); question.current = null;
     if (!search || !ids.length) return;
     const asked = { ids: new Set(ids), controller: new AbortController() }; question.current = asked;
-    void (async () => {
-      for (let start = 0; start < ids.length; start += SHOWN_ROWS_LIMIT) {
-        const part = ids.slice(start, start + SHOWN_ROWS_LIMIT).filter(id => asked.ids.has(id));
-        if (!part.length) continue;
+    const run = async () => {
+      while (asked.ids.size) {
+        const part = [...asked.ids].slice(0, SHOWN_ROWS_LIMIT);
         const matching = await client.getMatchingRows(search.id, search.revision, part, asked.controller.signal, scope);
         if (question.current !== asked) return;
         const gone = new Set(part.filter(id => asked.ids.has(id) && !matching.has(id)));
+        for (const id of part) asked.ids.delete(id);
         if (!gone.size) continue;
         for (const id of gone) seenIds.current.delete(id);
         if (!deferredCommit.current) before.current();
         updateFeed(current => current.key === key ? { ...current, jobs: current.jobs.filter(job => !gone.has(job.id)),
           immediateIds: new Set([...current.immediateIds].filter(id => !gone.has(id))) } : current);
       }
-    // A failed question removes nothing. The next connection asks again.
-    })().catch(() => {}).finally(() => { if (question.current === asked) question.current = null; });
+    };
+    // A failed question removes nothing. It is repeated once, and the next connection asks again.
+    void run().catch(async () => {
+      await new Promise(resolve => window.setTimeout(resolve, QUESTION_RETRY_MS));
+      if (question.current === asked) await run();
+    }).catch(() => {}).finally(() => { if (question.current === asked) question.current = null; });
   }, [client, key, scope, search?.id, search?.revision, updateFeed]);
   const load = useCallback(
     async (cursor: string | null, replace = false, metadataOnly = false) => {
@@ -117,6 +124,7 @@ export function useFeed(
           cursor,
           request.signal,
           scope,
+          (cursor ? skipping.current : !replace && feedRef.current.jobs.length > 0) ? 50 : 12,
         );
         if (epoch !== generation.current || request.signal.aborted) return;
         if (page.searchId !== search.id || page.revision !== search.revision)
@@ -163,6 +171,8 @@ export function useFeed(
         )
           throw new Error("The service returned an unreadable response. Please retry.");
         if (next && next !== cursor) seenCursors.current.add(next);
+        skipping.current = !replace && page.items.some(job => seenIds.current.has(job.id));
+        for (const job of page.items) question.current?.ids.delete(job.id);
         const fresh = page.items.filter((job) => {
           if (!replace && seenIds.current.has(job.id)) return false;
           seenIds.current.add(job.id);
@@ -192,6 +202,8 @@ export function useFeed(
       } catch (error) {
         if (epoch === generation.current && !isAbortError(error)) hiddenChecks.current = 30;
         if (epoch === generation.current && cursor && error instanceof ApiError && ['stale_cursor', 'invalid_cursor'].includes(error.code)) {
+          // The reader's access changed: rows it opens were there before, until the next snapshot says what is newer.
+          memory.current = { ...memory.current, newest: undefined };
           recoverCursor = true; return;
         }
         if (isAbortError(error) && epoch === generation.current && !request.signal.aborted) interrupted.current = { cursor, replace, metadataOnly };
@@ -334,6 +346,8 @@ export function useFeed(
       generation.current++;
       controller.current?.abort();
       inFlight.current = false;
+      // Withdrawn rows leave with the replaced list, or with the answer about the held ones.
+      if (!replace) ask(feedRef.current.jobs.map(job => job.id));
       void load(null, replace);
     },
   };

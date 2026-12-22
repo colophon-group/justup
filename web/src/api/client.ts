@@ -387,10 +387,11 @@ export class ApiClient {
     cursor?: string | null,
     signal?: AbortSignal,
     scope: SearchScope = "account",
+    limit = 12,
   ) {
     const query = new URLSearchParams({
       revision: String(revision),
-      limit: "12",
+      limit: String(limit),
     });
     if (cursor) query.set("cursor", cursor);
     return this.request(

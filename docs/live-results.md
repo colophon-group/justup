@@ -25,7 +25,8 @@ An event has `event: snapshot`, an opaque 43-character `id`, and JSON data:
   "revision": 1,
   "asOf": "2026-11-01T12:00:00.000Z",
   "reason": "initial",
-  "basis": "Vq3…",
+  "basis": "9f2c…",
+  "access": "41ab…",
   "newestVisible": "2026-11-01T11:58:00.000Z",
   "searches": [{
     "searchId": "saved-search",
@@ -41,19 +42,19 @@ An event has `event: snapshot`, an opaque 43-character `id`, and JSON data:
 
 Opening snapshots use `initial`, `resumed` or `recovery`; normal subsequent changes use `changed`. Frame order and the current transport scope govern reconciliation; `asOf` is a server timestamp and is not a monotonic sequence across reconnects or clock corrections.
 
-`searches` covers only the explicitly selected search. Its absence says nothing about inactive tabs. `items` contains the newest results, at most 96. `basis` is an opaque value that changes with the import and with the reader's access. `newestVisible` is when the newest posting this reader may see was first observed, whatever the search, or null; it alone causes no event. Reconcile the items by stable posting identity, preserving existing row nodes, reading anchor, selection and focus. An item's first-observed timestamp and ID determine its order. Duplicate events or reconnects do not create duplicate rows or mark existing rows as new arrivals.
+`searches` covers only the explicitly selected search. Its absence says nothing about inactive tabs. `items` contains the newest results, at most 96. `basis` is an opaque value that changes with the import and with the reader's access; `access` changes with the access alone. `newestVisible` is when the newest posting this reader may see was first observed, whatever the search, or null; it alone causes no event. Reconcile the items by stable posting identity, preserving existing row nodes, reading anchor, selection and focus. An item's first-observed timestamp and ID determine its order. Duplicate events or reconnects do not create duplicate rows or mark existing rows as new arrivals.
 
 A snapshot whose `continuation.state` is `exhausted` is the whole result: the browser removes every other row. Any other snapshot says nothing about rows outside it. The browser asks about those on the first snapshot of each connection and whenever `basis` changes. A deleted or revised active search closes the connection with `search_changed`; reload accepted search state before opening a new revision.
 
 `POST /api/v1/searches/{id}/results/shown`, or the same path under `/visitor`, takes `{"revision":1,"ids":["…"]}` and answers `{"searchId":"…","revision":1,"matching":["…"]}`. It accepts 1 to 200 distinct IDs of 1 to 128 characters and needs the request token like every other `POST`. It writes nothing, starts no AI check and counts against the read limit. With an AI condition a row also needs a stored accepted decision for its current text. Closed, withheld, rejected and unknown postings are all just missing from the answer, so it reveals nothing about them. An unknown search returns 404, another revision 409 and out-of-date listings 503.
 
-The answer removes only rows it was asked about. A row that a later snapshot delivers leaves the running question, and a new question replaces the running one. More than 200 rows are asked about in consecutive requests. A failed question removes nothing; the next connection asks again.
+The answer removes only rows it was asked about. A row that a later snapshot delivers leaves the running question, and a new question replaces the running one. More than 200 rows are asked about in consecutive requests. A failed question removes nothing. The browser repeats it once after five seconds, and the next connection asks again. A manual check also asks about the held rows.
 
 No withheld posting identity, URL, title or body enters a snapshot. Fresh exhausted zero, pending classification and paused import or provider states stay distinct. Missing or stale coverage cannot claim that zero matches is authoritative.
 
-The browser keeps its own pagination cursor and end below the snapshot. It starts again at the first result, skipping rows it holds, when a full snapshot contains none of the held rows, when `basis` changes after it had reached the end, or when the AI filter finishes or pauses while the reader holds rows below the snapshot. The last case brings matches accepted above the reader and deeper than the snapshot; it happens once each time checking stops, not after each batch. A stale cursor also restarts pagination without removing rows.
+The browser keeps its own pagination cursor and end below the snapshot. It starts again at the first result, skipping rows it holds, when more rows arrived above the held ones than the snapshots covered, when a full snapshot follows an empty list, when `basis` changes after it had reached the end, or when the AI filter finishes or pauses while the reader holds rows below the snapshot. The last case brings matches accepted above the reader and deeper than the snapshot; it happens once each time checking stops, not after each batch. While pages contain rows it holds, it reads 50 rows at a time instead of 12. A stale cursor also restarts pagination without removing rows.
 
-The browser remembers every posting it was given for this search during the visit, and `newestVisible` of the first snapshot. A row is New if it was never seen and was first observed later than that, whether a snapshot or a page brings it. An older row that the AI filter accepts late, that is listed again or that moves up after a withdrawal is not New; an arrival whose check comes late is. A posting that the source found earlier but delivered late is not marked. A row accepted late joins in its place, and screen readers hear that more positions were added. Before the first snapshot nothing is New. The memory belongs to the mounted owner, search and revision. Viewed removes the marker. The navigation cue targets already inserted arrivals.
+The browser remembers every posting it was given for this search during the visit, and `newestVisible` of the first snapshot. A row is New if it was never seen and was first observed later than that, whether a snapshot or a page brings it. An older row that the AI filter accepts late, that is listed again or that moves up after a withdrawal is not New; an arrival whose check comes late is. A posting that the source found earlier but delivered late is not marked. A row accepted late joins in its place, and screen readers hear that more positions were added. Before the first snapshot nothing is New. After a change of `access` the next snapshot counts as a first one, so postings that full access opens are not New. The memory belongs to the mounted owner, search and revision. Viewed removes the marker. The navigation cue targets already inserted arrivals.
 
 Existing row keys, focus and selection survive reconciliation. The browser captures a visible row before changing results and compensates its offset before paint; editor/header contexts retain their document position. Active pointer/touch gestures and scrolling defer DOM commits until settling while folding every frame and answer in order. Interrupted gestures reset on blur, visibility or authority changes. Reveal admissions are pruned to current rows, so removed identities cannot accumulate or bypass the viewport gate when older rows return. Live arrivals and the first page of a search enter immediately; later buffered rows remain gated by their actual visible slot and the 450 ms reveal cadence, including reduced motion.
 
@@ -72,11 +73,12 @@ The settings in `config.liveResults` limit how many streams are open at once:
 | Setting | Default | Counts |
 |---|---|---|
 | `maxConnections` | 128 | All streams |
+| `maxAiConnections` | 16 | Streams of searches with an AI condition, whose first snapshot after a sweep walks the whole window |
 | `maxVisitorConnections` | 96 | Streams of signed-out readers |
-| `maxConnectionsPerNetwork` | 16 | Streams from one client network |
+| `maxVisitorConnectionsPerNetwork` | 16 | Streams of signed-out readers from one client network |
 | `maxConnectionsPerOwner` | 2 | Streams of one account or visitor |
 
-A stream over a limit is refused with 429. The reader then sees the ordinary list with "Check for new positions" and no error. That check reads the list again, so withdrawn positions leave and new ones appear without the New mark, and it tries the stream again. The page also retries by itself up to eight times without changing the text, and turns live when a place is free.
+A stream over a limit is refused with 429. The reader then sees the ordinary list with "Check for new positions" and no error. That check replaces the list, so withdrawn positions leave and new ones appear without the New mark, and it tries the stream again. The page also retries by itself up to eight times without changing the text, and turns live when a place is free.
 
 Oversize projections fail closed with `dependency_unavailable`. A blocked response queues no additional frame and is destroyed if it has not drained within five seconds. Disconnects release state; resume metadata is limited to 1,024 opaque identities for ten minutes and contains no posting payload. Application shutdown closes services and their timers before closing HTTP and SQLite. No transaction is held for the duration of a connection.
 

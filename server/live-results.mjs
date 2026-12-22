@@ -14,9 +14,9 @@ const REFRESH_MS = 60_000;
 export function createLiveResultsService({ db, feed, intent, now = Date.now, config = {} } = {}) {
   if (!db || typeof intent?.snapshot !== 'function' || typeof intent.snapshotKey !== 'function' || typeof feed?.generation !== 'function' || typeof feed.newestVisible !== 'function') throw new TypeError('Canonical search snapshots are required.');
   const options = { pollMs: 1000, heartbeatMs: 15_000, lifetimeMs: 300_000, drainMs: 5000,
-    maxConnections: 128, maxVisitorConnections: 96, maxConnectionsPerNetwork: 16, maxConnectionsPerOwner: 2, maxEventBytes: 1_048_576, ...config.liveResults };
+    maxConnections: 128, maxAiConnections: 16, maxVisitorConnections: 96, maxVisitorConnectionsPerNetwork: 16, maxConnectionsPerOwner: 2, maxEventBytes: 1_048_576, ...config.liveResults };
   const bounds = { pollMs: [10, 5000], heartbeatMs: [20, 30_000], lifetimeMs: [100, 600_000],
-    drainMs: [20, 10_000], maxConnections: [1, 1024], maxVisitorConnections: [1, 1024], maxConnectionsPerNetwork: [1, 1024], maxConnectionsPerOwner: [1, 2], maxEventBytes: [1024, 1_048_576] };
+    drainMs: [20, 10_000], maxConnections: [1, 1024], maxAiConnections: [1, 32], maxVisitorConnections: [1, 1024], maxVisitorConnectionsPerNetwork: [1, 1024], maxConnectionsPerOwner: [1, 2], maxEventBytes: [1024, 1_048_576] };
   for (const [name, [min, max]] of Object.entries(bounds)) if (!Number.isSafeInteger(options[name]) || options[name] < min || options[name] > max) throw new TypeError('Invalid live result bounds.');
   const connections = new Set(), identities = new Map(), cache = new Map();
   let timer = null, polling = false, closed = false;
@@ -71,14 +71,16 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
     }
     const request = { ownerId: connection.ownerId, viewer, searchId: connection.searchId, revision: connection.revision };
     let saved = cache.get(cacheKey(connection));
-    if (!saved || saved.access !== access || saved.refreshAt <= at || saved.key !== intent.snapshotKey(request)) {
+    // Read before the snapshot: whatever changes while it is computed changes the key of the next poll.
+    const key = intent.snapshotKey(request);
+    if (!saved || saved.access !== access || saved.refreshAt <= at || saved.key !== key) {
       const generation = feed.generation();
       const newest = feed.newestVisible(viewer), search = await intent.snapshot(request);
       if (!connections.has(connection) || closed) return;
       // Hides the import and the access from the client and tells it when either changed.
       const basis = hash({ generation, access });
       const retry = search.continuation.state === 'paused' ? search.continuation.retryAfterMs ?? REFRESH_MS : REFRESH_MS;
-      saved = { search, basis, newestVisible: newest === null ? null : new Date(newest).toISOString(), generation, access, fingerprint: fingerprintOf(basis, search), key: intent.snapshotKey(request),
+      saved = { search, basis, newestVisible: newest === null ? null : new Date(newest).toISOString(), generation, access, fingerprint: fingerprintOf(basis, search), key,
         refreshAt: at + Math.max(1, Math.min(REFRESH_MS, retry)) };
       cache.set(cacheKey(connection), saved);
     }
@@ -94,7 +96,7 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
         ? connection.lastEventId == null ? 'initial' : prior?.scope === scope && prior.until > at ? 'resumed' : 'recovery' : 'changed';
       const id = remember(scope);
       const data = JSON.stringify({ schemaVersion: 1, scope: 'active_search', searchId: connection.searchId,
-        revision: connection.revision, asOf: new Date(at).toISOString(), reason, basis: saved.basis, newestVisible: saved.newestVisible, searches: [saved.search] });
+        revision: connection.revision, asOf: new Date(at).toISOString(), reason, basis: saved.basis, access: saved.access, newestVisible: saved.newestVisible, searches: [saved.search] });
       const frame = `id: ${id}\nevent: snapshot\ndata: ${data}\n\n`;
       if (Buffer.byteLength(frame) > options.maxEventBytes) return unavailable(connection, 'dependency_unavailable');
       if (write(connection, frame)) {
@@ -123,15 +125,17 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
     if (lastEventId != null && (typeof lastEventId !== 'string' || !TOKEN.test(lastEventId))) throw problem('invalid_cursor');
     const viewer = readAuthority(), ownerId = ownerOf(viewer);
     if (!ownerId) throw problem('unauthenticated', 401);
-    const accepted = db.prepare('SELECT revision FROM justup_searches WHERE owner_id=? AND id=? AND accepted_json IS NOT NULL').get(ownerId, searchId);
+    const accepted = db.prepare("SELECT revision,json_extract(accepted_json,'$.configuration.residualAi') IS NOT NULL AS ai FROM justup_searches WHERE owner_id=? AND id=? AND accepted_json IS NOT NULL").get(ownerId, searchId);
     if (!accepted) throw problem('not_found',404);
     if (accepted.revision !== revision) throw problem('revision_conflict',409);
-    // Signed-out readers leave places for accounts, and no owner or network takes all of either.
-    const visitor = Boolean(viewer.visitor), open = (test) => [...connections].filter(test).length;
-    if (connections.size >= options.maxConnections || visitor && open(c => c.visitor) >= options.maxVisitorConnections
+    // The first snapshot of an AI search after a sweep walks the whole window, so few of them run at once. Signed-out readers
+    // leave places for accounts, and no owner and no network of signed-out readers takes all of theirs.
+    const visitor = Boolean(viewer.visitor), ai = accepted.ai === 1, open = (test) => [...connections].filter(test).length;
+    if (connections.size >= options.maxConnections || ai && open(c => c.ai) >= options.maxAiConnections
+        || visitor && open(c => c.visitor) >= options.maxVisitorConnections
         || open(c => c.ownerId === ownerId) >= options.maxConnectionsPerOwner
-        || networkKey !== null && open(c => c.networkKey === networkKey) >= options.maxConnectionsPerNetwork) throw problem('rate_limit', 429);
-    const connection = { req, res, readAuthority, authorityKey, ownerId, visitor, networkKey, searchId, revision,
+        || visitor && networkKey !== null && open(c => c.visitor && c.networkKey === networkKey) >= options.maxVisitorConnectionsPerNetwork) throw problem('rate_limit', 429);
+    const connection = { req, res, readAuthority, authorityKey, ownerId, visitor, ai, networkKey, searchId, revision,
       revisionKey: JSON.stringify([[searchId, revision]]), lastEventId, openedAt: now(), lastWrite: now(),
       blocked: false, access: accessKey(viewer), fingerprint: null };
     connection.onClose = () => stop(connection, true);

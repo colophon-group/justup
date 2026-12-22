@@ -11,8 +11,11 @@ export interface LiveMemory {
   checking: boolean;
   /** The import and access of the last snapshot. */
   basis: string | null;
+  access: string | null;
+  /** Rows may be missing just above this held row, until a snapshot reaches it or paging begins again. */
+  gap: Pick<Job, 'id' | 'firstObserved'> | null;
 }
-export const NO_MEMORY: LiveMemory = { seen: new Set(), newest: undefined, checking: false, basis: null };
+export const NO_MEMORY: LiveMemory = { seen: new Set(), newest: undefined, checking: false, basis: null, access: null, gap: null };
 // Decoded timestamps are UTC; preserve fractional precision beyond Date's milliseconds.
 const timestampOrder = (value: string) => value.slice(0, 19) + (value.match(/\.(\d+)(?:Z|\+00:00)$/)?.[1] ?? '').padEnd(9, '0');
 export const jobOrder = (a: Pick<Job, 'id' | 'firstObserved'>, b: Pick<Job, 'id' | 'firstObserved'>): number => {
@@ -37,7 +40,8 @@ export function reconcileLive(held: Job[], event: LiveSnapshot, memory: LiveMemo
   const changed = memory.basis !== event.basis, overlaps = items.some(item => byId.has(item.id));
   const outside = held.filter(job => !delivered.has(job.id)).map(job => job.id);
   if (whole) for (const id of outside) byId.delete(id);
-  const newest = memory.newest === undefined ? event.newestVisible : memory.newest, arrivals: string[] = [], joined: string[] = [];
+  // More access shows older postings. They were there before, so none of them is new.
+  const newest = memory.newest === undefined || memory.access !== event.access ? event.newestVisible : memory.newest, arrivals: string[] = [], joined: string[] = [];
   // The snapshot shows rows accepted late only among the first ones. Deeper ones come by paging again once checking stops.
   const matching = event.page.ai.status === 'matching', checking = memory.checking && !changed;
   for (const item of items) {
@@ -46,9 +50,13 @@ export function reconcileLive(held: Job[], event: LiveSnapshot, memory: LiveMemo
     if (!previous) (isNew ? arrivals : joined).push(item.id);
     byId.set(item.id, { ...item, isNew });
   }
+  const bottom = items.at(-1);
+  let gap = memory.gap ?? (bottom && !overlaps ? held[0] ?? null : null);
+  if (whole || gap && bottom && jobOrder(bottom, gap) >= 0) gap = null;
+  const restart = continuation.state === 'open' && (gap !== null || !held.length || ended && changed && memory.basis !== null
+    || checking && !matching && outside.length > 0);
   return { jobs: [...byId.values()].sort(jobOrder), arrivals, joined,
-    memory: { seen: new Set([...memory.seen, ...held.map(job => job.id), ...delivered]), newest, checking: matching, basis: event.basis },
+    memory: { seen: new Set([...memory.seen, ...held.map(job => job.id), ...delivered]), newest, checking: matching, basis: event.basis, access: event.access, gap: restart ? null : gap },
     ask: whole ? [] : event.reason !== 'changed' || changed ? outside : null,
-    restart: continuation.state === 'open' && (held.length > 0 && items.length > 0 && !overlaps || ended && changed && memory.basis !== null
-      || checking && !matching && outside.length > 0) };
+    restart };
 }

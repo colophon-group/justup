@@ -140,7 +140,7 @@ test('a settled reconnect keeps its evidence notice and fetches only when retain
   await reveal(page, 14);
   await expect(page.locator('[data-job="job-14"]')).toBeVisible();
   await expect(page.locator('#feed-status')).toHaveText(notice);
-  expect(reads().slice(2).map(call => call.query.cursor)).toEqual([undefined, '12']);
+  expect(reads().slice(2).map(call => [call.query.cursor, call.query.limit])).toEqual([[undefined, '50']]);
   expect(await older.evaluate(element => element === document.querySelector('[data-job="job-13"]'))).toBe(true);
   await expect(page.locator('#new-results')).toHaveCount(0);
 });
@@ -502,4 +502,32 @@ test('two tabs at different depths each ask about their own rows and keep the re
   for (const id of [1, 5]) await expect(other.locator(`[data-job="job-${id}"]`)).toHaveCount(1);
   for (const tab of [page, other]) await expect(tab.locator('.is-new')).toHaveCount(0);
   await other.close();
+});
+test('without a stream a manual check removes withdrawn rows below the first page and keeps the place', async ({ page }) => {
+  await open(page); await reveal(page, 14); fixture.rejectStreams(403, Infinity); fixture.disconnect();
+  await expect(page.locator('#live-status')).toContainText('Live results paused.');
+  fixture.setJobs(fixture.jobs.filter(item => !['job-2', 'job-14'].includes(item.id)));
+  await page.locator('#refresh-results').click();
+  // The refused stream makes the page check its session, which can cancel the first question.
+  await expect(page.locator('[data-job="job-2"], [data-job="job-14"]')).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.locator('[data-job="job-13"]')).toHaveCount(1);
+});
+test('a failed question is repeated once after a few seconds', async ({ page }) => {
+  await open(page); await reveal(page, 8);
+  let refusals = 0; fixture.answerShown(() => ++refusals === 1 ? 503 : null);
+  fixture.setJobs(fixture.jobs.filter(item => item.id !== 'job-6')); fixture.snapshot({ items: fixture.jobs.slice(0, 2) });
+  await expect.poll(() => fixture.questions().length).toBe(1); await expect(page.locator('[data-job="job-6"]')).toHaveCount(1);
+  await expect(page.locator('[data-job="job-6"]')).toHaveCount(0, { timeout: 10_000 });
+  expect(fixture.questions()).toHaveLength(2); expect(fixture.questions()[1]).toEqual(fixture.questions()[0]);
+});
+test('paging again from the first result passes rows already held in larger pages', async ({ page }) => {
+  test.setTimeout(90_000);
+  const many = Array.from({ length: 130 }, (_, index) => ({ ...job(index + 1), firstObserved: new Date(Date.UTC(2026, 10, 1, 12, 0, -index)).toISOString() }));
+  // The first 60 rows are the whole result; after the next import older ones match too.
+  fixture.setJobs(many.slice(0, 60)); await open(page); await reveal(page, 14);
+  const before = fixture.calls.filter(call => call.path.endsWith('/results')).length;
+  fixture.setJobs(many); fixture.snapshot({ items: many.slice(0, 40) });
+  await reveal(page, 62);
+  const reads = fixture.calls.filter(call => call.path.endsWith('/results')).slice(before).map(call => [call.query.cursor ?? null, call.query.limit]);
+  expect(reads.slice(0, 2)).toEqual([[null, '50'], ['50', '50']]);
 });
