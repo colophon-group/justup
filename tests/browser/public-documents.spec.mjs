@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { stripeReturnUrl } from '../../server/stripe-billing-protocol.mjs';
 import { mockApi, search, completed, job, session } from './api-fixture.mjs';
 const origin = `http://127.0.0.1:${process.env.JUSTUP_PUBLIC_TEST_PORT || 4207}`;
 test.use({ baseURL: origin, timezoneId: 'Pacific/Kiritimati' });
@@ -22,6 +23,19 @@ test('public company reports and catalogue work without JavaScript', async ({ br
   await expect(page.locator('#company-page a[href="https://employer.test/careers"]')).toHaveCount(0);
   await page.goto(`${origin}/companies/missing`); await expect(page.getByRole('heading', { name: 'Page not found.' })).toBeVisible();
   await context.close();
+});
+test('the return from Stripe keeps its marker in every language, and no other query survives', async ({ request }) => {
+  for (const locale of ['en', 'de', 'fr', 'it', 'es']) {
+    const target = new URL(stripeReturnUrl('https://public.justup.test', locale));
+    const response = await request.get(origin + target.pathname + target.search, { maxRedirects: 0 });
+    expect(response.status()).toBe(200);
+    expect(await response.text()).toContain(`<link rel="canonical" href="https://public.justup.test${target.pathname}">`);
+    for (const query of ['?billing=other', '?billing=return&source=mail']) {
+      const other = await request.get(origin + target.pathname + query, { maxRedirects: 0 });
+      expect(other.status()).toBe(308); expect(other.headers().location).toBe(origin + target.pathname);
+    }
+  }
+  expect((await request.get(`${origin}/companies?billing=return`, { maxRedirects: 0 })).status()).toBe(308);
 });
 test('built public HTML hydrates without errors and buffers unseen catalogue rows until scrolling', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-11-01T12:00:00Z') });
