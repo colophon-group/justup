@@ -101,8 +101,8 @@ DATABASE_REFUSALS = {
 JOURNAL_LEFT = "If this site ever ran, do not create a database and do not remove the journal: restore a backup"
 # What another backup does not change, because it is about the journal on this host.
 JOURNAL_ADVICE = {
-    "live_journal_damaged": "The deletion journal on this host is damaged, so every backup is refused. Put its latest copy back, or follow \"When the journal is lost everywhere\" in the host guide",
-    "live_journal_does_not_cover_set": "The deletion journal on this host is older than the backup. Put its latest copy back, or restore an earlier backup",
+    "live_journal_damaged": "The deletion journal on this host is damaged, so every backup is refused. Move it out and bring its latest signed copy as under \"Restore\" in the host guide, or follow \"When the journal is lost everywhere\" in the host guide",
+    "live_journal_does_not_cover_set": "The deletion journal on this host is older than the backup. Move it out and bring its latest signed copy as under \"Restore\" in the host guide, or restore an earlier backup",
     "live_journal_of_another_database": "The deletion journal on this host belongs to another database than the backup, and nothing replaces it, because it repeats what people deleted here. "
                                         "Restore a backup that was taken after this journal began{since}. Without one, the owner decides what to give up",
 }
