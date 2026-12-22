@@ -6,11 +6,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LOCAL_ACCOUNTS, LOCAL_PASSWORD, apiClient, seedLocalStore, syntheticCoverage, syntheticSnapshot } from './local-seed.mjs';
 import { compileWireSnapshot } from './hiring-wire-facts.mjs';
-import { localConfig, openLocalApplication, openLocalRunner } from './local-runtime.mjs';
+import { localConfig, localPorts, openLocalApplication, openLocalRunner } from './local-runtime.mjs';
 import { FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { localInterpretation } from './local-providers.mjs';
 
 const DAY = 86_400_000;
+
+test('the local run uses the documented ports unless both variables name other valid ones', () => {
+  assert.deepEqual(localPorts({}), { web: 5173, api: 8787 });
+  assert.deepEqual(localPorts({ JUSTUP_LOCAL_PORT: '5273', JUSTUP_LOCAL_API_PORT: '8887' }), { web: 5273, api: 8887 });
+  for (const value of ['', '80', '70000', '5173x', '-5173']) assert.throws(() => localPorts({ JUSTUP_LOCAL_PORT: value }), /JUSTUP_LOCAL_PORT must be a port/);
+  assert.throws(() => localPorts({ JUSTUP_LOCAL_PORT: '8787' }), /must differ/);
+});
 
 test('the local seed fills postings, catalogue, history and accounts in every access state', async t => {
   // The operator setup command requires a canonical (symlink-free) store path.

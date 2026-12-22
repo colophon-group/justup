@@ -1,6 +1,7 @@
 // The SSR locale seeds hydration; only a deliberate language prefix remains authoritative.
 import { useEffect, useState, type ReactNode } from 'react';
 import { InterfaceLocaleProvider } from '../i18n/LocaleProvider.tsx';
+import { ConfirmationProvider } from '../shared/Confirmation.tsx';
 import { explicitRouteLocale, navigate, pageHref, readRoute } from '../app/useRoute.ts';
 import type { InterfaceLocale } from '../i18n/locales.ts';
 import type { PublicBootstrap } from './bootstrap.ts';
@@ -38,5 +39,5 @@ export function InterfacePresentation({ initialPublicPage, children }: {
     {...(explicitLocale ? { initialLocale: explicitLocale } : {})}
     {...(initialPublicPage ? { hydrationLocale: initialPublicPage.route.locale } : {})}
     onLocaleChange={changeLocale}
-  >{children}</InterfaceLocaleProvider>;
+  ><ConfirmationProvider>{children}</ConfirmationProvider></InterfaceLocaleProvider>;
 }

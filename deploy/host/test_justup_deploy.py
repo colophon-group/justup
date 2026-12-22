@@ -29,7 +29,8 @@ spec = importlib.util.spec_from_loader("justup_deploy", loader)
 tool = importlib.util.module_from_spec(spec)
 loader.exec_module(tool)
 
-CONFIG = {"api.env": b"JUSTUP_TRUSTED_INGRESS_SECRET=synthetic\n", "runner.env": b"# none\n", "runner.json": b"{}", "tunnel.env": b"TUNNEL_TOKEN=synthetic\n"}
+CONFIG = {"api.env": b"JUSTUP_TRUSTED_INGRESS_SECRET=synthetic\n", "runner.env": b"# none\n", "runner.json": b"{}", "tunnel.env": b"TUNNEL_TOKEN=synthetic\n",
+          "ingest.env": b"# defaults\n"}
 
 
 def request(archive, config=None, extra=()):

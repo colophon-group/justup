@@ -34,6 +34,19 @@ export function keepsOwnedVisitorEditor(session: Session | null, expectedReclama
   return Boolean(expectedReclamation && session && !session.user && session.capabilities.visitorSearch && !ownershipUncertain);
 }
 
+/**
+ * What the page does with the previous session's content until a session read succeeds.
+ * `open`: usable. `inert`: visible, but nothing on it can act. `hidden`: not shown either, because the content
+ * may belong to someone else or its session or access has ended.
+ */
+export type SessionBarrier = 'open' | 'inert' | 'hidden';
+export function sessionBarrier(previous: Session | null, { keepEditor, ownerInDoubt, requestStarted, now }: {
+  keepEditor: boolean; ownerInDoubt: boolean; requestStarted: number; now: number;
+}): SessionBarrier {
+  if (!previous || keepEditor) return 'open';
+  return ownerInDoubt || (sessionDeadlineRemaining(previous, requestStarted, now) ?? Infinity) <= 0 ? 'hidden' : 'inert';
+}
+
 export function openSessionSignals(invalidate: () => void): { notify: () => void; close: () => void } {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
