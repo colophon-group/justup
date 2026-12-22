@@ -38,6 +38,8 @@ export interface Session {
     legacy: boolean;
     billingEnabled: boolean;
     until?: string | null;
+    /** The plan of a running subscription. */
+    plan?: BillingPlan | null;
     /** On an `expired` account: the grant that ended last. */
     ended?: 'free_period' | 'paid';
     /** True when this account can start its free week now (`POST /access/activate`). */
@@ -360,10 +362,12 @@ export type HiringWire =
   | { state: "published"; edition: HiringWireEdition };
 
 export type BillingPlan = "weekly" | "monthly";
-/** A hosted billing operation (`docs/account-billing.md`). A ready checkout carries its hosted Checkout URL. */
+/** What a subscriber can do with the renewal. */
+export type RenewalChange = "cancel" | "resume";
+/** A billing operation (`docs/account-billing.md`). A ready checkout carries its hosted Checkout URL. */
 export interface BillingOperation {
   id: string;
-  kind: "checkout" | "portal" | "reconcile" | "terminate";
+  kind: "checkout" | "portal" | "reconcile" | "cancel_renewal" | "resume_renewal" | "terminate";
   status: "pending" | "ready" | "failed";
   url: string | null;
   retryAfterMs: number | null;

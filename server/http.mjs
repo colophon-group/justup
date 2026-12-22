@@ -31,6 +31,7 @@ const SAFE_ERRORS = new Map([
   ['billing_conflict','Your plan has changed. Reload the page and try again.'],
   ['billing_account_lifetime','This account cannot start a subscription.'],
   ['billing_payment_due','Your last payment failed. Update your payment method to get full access back.'],
+  ['billing_subscription_ended','Your subscription has ended. Choose a plan to continue.'],
   ['billing_termination_pending','We are making sure you will not be charged again. Try deleting your account again in a moment.'],
   ['billing_checkout_unconfirmed','A payment you started has not been confirmed yet. Try deleting your account again in ten minutes.'],
   ['billing_termination_unavailable','Your subscription could not be stopped yet. Your account has not been deleted.'],

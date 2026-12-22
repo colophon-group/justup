@@ -1,6 +1,6 @@
 // What the membership page offers for a session: the free-week box or the current access, the plan choice
 // and what its button does. Dates appear only when the session carries them.
-import type { BillingPlan, Session } from '../../api/types.ts';
+import type { BillingPlan, RenewalChange, Session } from '../../api/types.ts';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
 import type { MessageKey } from '../../i18n/messages.ts';
 import { accessState, accessText } from './accessState.ts';
@@ -31,6 +31,8 @@ export interface MembershipView {
   box: MembershipBox | null;
   /** The plan radios with their prices, for everyone without Plus. */
   plans: boolean;
+  /** With Plus: the plan the reader has. */
+  current: BillingPlan | null;
   /**
    * The page's button, only while the server can bill: "Continue with Plus ↗" (sign-in for visitors, Stripe
    * Checkout for accounts without Plus) or, with Plus or a payment due, "Manage plan ↗" (the Stripe billing portal). Accounts
@@ -38,8 +40,20 @@ export interface MembershipView {
    * no button.
    */
   action: 'sign-in' | 'checkout' | 'manage' | null;
+  /**
+   * With Plus or a payment due, while the server can bill: "Cancel renewal" or "Resume renewal". `endsNow` means that
+   * no paid period is left, so cancelling ends the subscription at once.
+   */
+  renewal: { change: RenewalChange; endsNow: boolean } | null;
   hint: MessageKey | null;
 }
+
+/** Why the server did not change the renewal, by the code of the operation. */
+export const renewalRefusals: Partial<Record<string, MessageKey>> = {
+  billing_subscription_ended: 'Your subscription has ended. Choose a plan to continue.',
+  billing_renewal_refused: 'This subscription cannot be renewed because a payment was refunded or disputed. You can choose a plan again when it ends.',
+  billing_payment_due: 'Your last payment failed. Update your payment method to get full access back.',
+};
 
 /** Accounts whose checkout the server refuses: not yet verified, or payment or deletion being settled. */
 const cannotBuy = new Set(['limited', 'pending']);
@@ -49,28 +63,30 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
   const freeHint: MessageKey = 'No automatic charge at the end of your free period.';
   switch (state.kind) {
     case 'guest':
-      return { heading: 'Keep your edition coming.', box: { kind: 'free-week', action: 'sign-in' }, plans: true, action: billing ? 'sign-in' : null, hint: freeHint };
+      return { heading: 'Keep your edition coming.', box: { kind: 'free-week', action: 'sign-in' }, plans: true, current: null, action: billing ? 'sign-in' : null, renewal: null, hint: freeHint };
     case 'plus':
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line: accessText(state, locale).body },
-        plans: false, action: billing ? 'manage' : null, hint: 'Cancelling renewal keeps access open through your paid period.',
+        plans: false, current: session?.access.plan ?? null, action: billing ? 'manage' : null,
+        renewal: billing ? { change: session?.access.kind === 'cancelled' ? 'resume' : 'cancel', endsNow: false } : null,
+        hint: 'Cancelling renewal keeps access open through your paid period.',
       };
     case 'payment-due':
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: accessText(state, locale).body },
-        plans: false, action: billing ? 'manage' : null, hint: null,
+        plans: false, current: null, action: billing ? 'manage' : null, renewal: billing ? { change: 'cancel', endsNow: true } : null, hint: null,
       };
     case 'free-period':
       return {
         heading: 'Keep your edition coming.',
         box: { kind: 'status', eyebrow: state.legacy ? 'Welcome month' : 'Free week active', line: accessText(state, locale).body },
-        plans: true, action: billing ? 'checkout' : null, hint: freeHint,
+        plans: true, current: null, action: billing ? 'checkout' : null, renewal: null, hint: freeHint,
       };
     default:
       return {
         heading: 'Keep your edition coming.',
         box: session?.access.canActivateFreePeriod === true ? { kind: 'free-week', action: 'activate' } : null,
-        plans: true, action: billing && !cannotBuy.has(session?.access.kind ?? '') ? 'checkout' : null, hint: freeHint,
+        plans: true, current: null, action: billing && !cannotBuy.has(session?.access.kind ?? '') ? 'checkout' : null, renewal: null, hint: freeHint,
       };
   }
 }

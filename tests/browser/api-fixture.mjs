@@ -21,7 +21,7 @@ export const access = {
   paidEnded: { kind: 'expired', ended: 'paid', fullAccess: false, legacy: false, billingEnabled: false, description: 'Paid access has ended.' },
   freeWeek: { kind: 'free', fullAccess: true, legacy: false, billingEnabled: false, until: '2026-12-17T12:00:00.000Z' },
   welcomeMonth: { kind: 'free', fullAccess: true, legacy: true, billingEnabled: false, until: '2027-01-05T12:00:00.000Z' },
-  plus: { kind: 'paid', fullAccess: true, legacy: false, billingEnabled: false, until: '2027-01-10T12:00:00.000Z' },
+  plus: { kind: 'paid', fullAccess: true, legacy: false, billingEnabled: false, plan: 'monthly', until: '2027-01-10T12:00:00.000Z' },
 };
 export const capture = async (page, name) => {
   const directory = process.env.JUSTUP_CAPTURE_DIR;

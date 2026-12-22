@@ -58,6 +58,8 @@ test("an expired account's ending decodes as free_period or paid, and anything e
   assert.equal(decodeSession(session({ ended: "paid" })).access.ended, "paid");
   assert.equal("ended" in decodeSession(session({})).access, false);
   for (const value of [null, "trial", 1]) assert.throws(() => decodeSession(session({ ended: value })), /access ending/);
+  for (const plan of ["weekly", "monthly", null]) assert.equal(decodeSession(session({ plan })).access.plan, plan);
+  assert.throws(() => decodeSession(session({ plan: "yearly" })), /plan/);
 });
 test("whether the free week can be started decodes as a boolean and is absent when the server omits it", () => {
   const session = (access: Record<string, unknown>) => ({

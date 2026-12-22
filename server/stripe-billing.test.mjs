@@ -45,8 +45,9 @@ async function fixture(t,{storage={},hooks={}}={}) {
     async listOpenCheckouts(){called('checkout-list');await hooks.checkoutList?.();return list(structuredClone(state.checkouts.filter(value=>value.status==='open')));},
     async listLiveSubscriptions(){called('subscription-list');await hooks.subscriptionList?.();return list(state.subscription&&state.subscription.status!=='canceled'?[structuredClone(state.subscription)]:[]);},
     async expireCheckout(identifier,options){called('checkout-expire');state.terminationKeys.push(options.idempotencyKey);await hooks.expire?.();const value=state.checkouts.find(value=>value.id===identifier);if(value.status!=='open')throw Object.assign(new Error('synthetic refusal'),{code:'provider_unavailable'});value.status='expired';return structuredClone(value);},
-    async setRenewal(identifier,renews){called('subscription-renewal');assert.equal(identifier,state.subscription.id);state.subscription.cancel_at_period_end=!renews;return structuredClone(state.subscription);},
-    async cancelSubscription(){called('subscription-cancel');state.subscription.status='canceled';return structuredClone(state.subscription);},
+    async setRenewal(identifier,renews){called('subscription-renewal');assert.equal(identifier,state.subscription.id);await hooks.renewal?.(renews);state.subscription.cancel_at_period_end=!renews;await hooks.renewed?.();return structuredClone(state.subscription);},
+    async clearCancellationDate(identifier){called('subscription-renewal');assert.equal(identifier,state.subscription.id);state.subscription.cancel_at=null;return structuredClone(state.subscription);},
+    async cancelSubscription(){called('subscription-cancel');state.subscription.status='canceled';await hooks.cancelled?.();return structuredClone(state.subscription);},
   };
   const queueConfig={...config,stripeBilling:{...base,apiKey:'rk_test_Synthetic'}};
   let queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client});
@@ -869,4 +870,107 @@ test('an unexpected canonical task kind cannot erase its unknown output through 
   assert.deepEqual(f.app.tasks.get(f.owner.account.id,op.task_id).output,{unknownMutation:'canonical-task-only'});assert.ok(f.app.auth.session(f.owner.token));
   f.advance(5001);await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
   const unchanged=f.app.store.db.prepare('SELECT task_id,attempt FROM justup_billing_operations WHERE id=?').get(op.id);assert.equal(unchanged.task_id,op.task_id);assert.equal(unchanged.attempt,op.attempt);
+});
+
+// An account with a paid weekly subscription, and the two requests a reader has for its renewal.
+async function subscriber(t,options={}) {
+  const f=await fixture(t,{storage:{sessionTtlMs:40*86_400_000},...options});f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();let presses=0;
+  const press=change=>{f.api.refreshAvailability();return f.api.handleBilling(f.ctx({requestKey:`press-${++presses}`},`/account/billing/${change}-renewal`)).body.operation;};
+  const read=operation=>f.api.handleBilling(f.ctx(undefined,`/account/billing/operations/${operation.id}`,'GET')).body.operation;
+  const renewals=()=>f.state.calls.filter(name=>name==='subscription-renewal').length;
+  return Object.assign(f,{press,read,renewals,async change(kind){const operation=press(kind);await f.settle();return read(operation);}});
+}
+
+test('cancelling keeps access to the end of the paid period and resuming takes it back',async t=>{
+  const f=await subscriber(t),until=f.access().until;assert.equal(f.access().plan,'weekly');
+  assert.throws(()=>f.api.handleBilling(f.ctx({requestKey:'x',subscription:'sub_Other'},'/account/billing/cancel-renewal')),{code:'invalid_input'});
+  assert.equal((await f.change('cancel')).status,'ready');
+  assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.access().kind,'cancelled');assert.equal(f.access().until,until);
+  // Again, for example on another device: nothing is left to change at Stripe.
+  assert.equal((await f.change('cancel')).status,'ready');assert.equal(f.renewals(),1);
+  assert.equal((await f.change('resume')).status,'ready');
+  assert.equal(f.state.subscription.cancel_at_period_end,false);assert.equal(f.access().kind,'paid');assert.equal(f.access().until,until);
+  // An end set as a date in the Dashboard is taken back too.
+  f.state.subscription.cancel_at=Date.parse(until)/1000;assert.equal((await f.change('resume')).status,'ready');
+  assert.equal(f.state.subscription.cancel_at,null);assert.equal(f.access().kind,'paid');
+});
+
+test('two devices share one change, and the opposite one waits for it',async t=>{
+  const f=await subscriber(t),first=f.press('cancel');assert.equal(f.press('cancel').id,first.id);
+  assert.throws(()=>f.press('resume'),{code:'billing_pending',status:409});await f.settle();assert.equal(f.access().kind,'cancelled');
+  assert.equal((await f.change('resume')).status,'ready');assert.equal(f.access().kind,'paid');
+});
+
+test('signing out after the press does not lose the cancellation',async t=>{
+  const f=await subscriber(t);f.press('cancel');f.app.store.db.prepare('DELETE FROM auth_sessions').run();await f.settle();
+  assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.access().kind,'cancelled');
+});
+
+test('a lost answer from Stripe is settled by reading the subscription, and a failed change by the next check',async t=>{
+  const hooks={},f=await subscriber(t,{hooks}),lost=()=>{throw Object.assign(new Error('synthetic lost answer'),{code:'provider_unavailable'});};
+  hooks.renewed=lost;assert.equal((await f.change('cancel')).status,'ready');assert.equal(f.access().kind,'cancelled');
+  // Nothing reached Stripe: the change failed and nothing else did.
+  delete hooks.renewed;hooks.renewal=lost;const failed=await f.change('resume');assert.equal(failed.status,'failed');assert.equal(failed.error.retryable,true);
+  assert.equal(f.access().kind,'cancelled');f.advance(60_000);assert.equal(await f.settle(),1);
+  delete hooks.renewal;assert.equal((await f.change('resume')).status,'ready');assert.equal(f.access().kind,'paid');
+  // The change reached Stripe and nothing could be read afterwards: the check records it.
+  hooks.renewed=()=>{f.state.unavailable=true;lost();};assert.equal((await f.change('cancel')).status,'failed');assert.equal(f.access().kind,'paid');
+  delete hooks.renewed;f.state.unavailable=false;f.advance(60_000);await f.settle();assert.equal(f.access().kind,'cancelled');
+});
+
+test('cancelling while a renewal is being billed keeps the allowance, and the paid renewal its period',async t=>{
+  for(const outcome of ['paid','stuck']){
+    const f=await subscriber(t),end=f.state.subscription.items.data[0].current_period_end*1000,allowance=end+3*3_600_000;
+    f.advance(end-f.now()+60_000);f.renew('draft');await f.settle();assert.equal((await f.change('cancel')).status,'ready');
+    assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.state.subscription.status,'active');
+    assert.equal(f.access().kind,'cancelled');assert.equal(f.access().fullAccess,true);assert.equal(f.access().until,new Date(allowance).toISOString());
+    if(outcome==='paid'){f.state.invoice.status='paid';f.api.handleWebhook(f.notification('evt_Renewed'));await f.settle();
+      assert.equal(f.access().kind,'cancelled');assert.equal(f.access().until,new Date(end+7*86_400_000).toISOString());}
+    else{f.advance(allowance-f.now());await f.settle();assert.equal(f.access().fullAccess,false);}
+  }
+});
+
+test('cancelling after a failed renewal ends the subscription at once',async t=>{
+  const f=await subscriber(t),end=f.state.subscription.items.data[0].current_period_end*1000;
+  f.advance(end-f.now()+60_000);f.renew('open');f.state.subscription.status='past_due';await f.settle();
+  assert.equal(f.access().kind,'past_due');assert.equal(f.access().fullAccess,false);
+  assert.equal((await f.change('cancel')).status,'ready');assert.equal(f.state.subscription.status,'canceled');assert.equal(f.renewals(),0);assert.equal(f.access().kind,'expired');
+  const resumed=await f.change('resume');assert.equal(resumed.status,'failed');assert.equal(resumed.error.code,'billing_subscription_ended');
+  assert.equal((await f.change('cancel')).status,'ready');
+  f.start('again');assert.equal((await f.work()).result.status,'succeeded');
+});
+
+test('resuming is refused, with the reason, after the period, a refund, a dispute or a failed payment',async t=>{
+  for(const [change,code] of [
+    [f=>{f.advance(604_800_000);f.state.subscription.status='canceled';},'billing_subscription_ended'],
+    [f=>Object.assign(f.state.charge,{amount_refunded:100,refunded:true}),'billing_subscription_ended'],
+    [f=>{f.state.charge.disputed=true;},'billing_renewal_refused'],
+    [f=>{f.state.subscription.status='past_due';f.state.subscription.latest_invoice='in_Unpaid';},'billing_payment_due'],
+  ]){
+    const f=await subscriber(t);await f.change('cancel');change(f);const changed=f.renewals(),refused=await f.change('resume');
+    assert.equal(refused.status,'failed');assert.equal(refused.error.code,code);assert.equal(f.renewals(),changed);assert.notEqual(f.access()?.kind,'paid');
+  }
+  // The period ends while the request is on its way to Stripe.
+  const hooks={},f=await subscriber(t,{hooks});await f.change('cancel');
+  hooks.renewal=()=>{f.state.subscription.status='canceled';throw Object.assign(new Error('synthetic refusal'),{code:'provider_unavailable'});};
+  assert.equal((await f.change('resume')).error.code,'billing_subscription_ended');
+});
+
+test('a deletion wins over a change of the renewal',async t=>{
+  // Asked for before the deletion, claimed after it.
+  const f=await subscriber(t);await f.change('cancel');f.press('resume');
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
+  await f.settle();assert.equal(f.state.subscription.status,'canceled');assert.equal(f.renewals(),1);
+  assert.throws(()=>f.press('resume'),{code:'billing_termination_pending'});
+});
+
+test('an account without a subscription has no renewal to change',async t=>{
+  const f=await fixture(t),ask=()=>f.api.handleBilling(f.ctx({requestKey:'press'},'/account/billing/cancel-renewal'));
+  assert.throws(ask,{code:'billing_unavailable'});f.start();await f.settle();assert.throws(ask,{code:'billing_subscription_ended',status:409});
+});
+
+test('an account can change its renewal ten times in an hour, apart from its checks',async t=>{
+  const f=await subscriber(t);for(let index=0;index<10;index++)await f.change(index%2?'resume':'cancel');
+  assert.throws(()=>f.press('cancel'),{code:'rate_limit'});f.api.handleBilling(f.ctx({requestKey:'check'},'/account/billing/reconcile'));await f.settle();
+  f.advance(3_600_000);assert.equal((await f.change('cancel')).status,'ready');
 });

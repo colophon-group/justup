@@ -11,13 +11,13 @@ const freeHint = 'No automatic charge at the end of your free period.';
 
 test('a visitor is offered the free week and signs in to buy', () => {
   assert.deepEqual(membershipView(session({ kind: 'guest' }, null), 'en'), {
-    heading: 'Keep your edition coming.', box: { kind: 'free-week', action: 'sign-in' }, plans: true, action: 'sign-in', hint: freeHint,
+    heading: 'Keep your edition coming.', box: { kind: 'free-week', action: 'sign-in' }, plans: true, current: null, action: 'sign-in', renewal: null, hint: freeHint,
   });
 });
 
 test('an account whose session says it can start the free week starts it here; others are not offered it', () => {
   assert.deepEqual(membershipView(session({ kind: 'ready', canActivateFreePeriod: true }), 'en'), {
-    heading: 'Keep your edition coming.', box: { kind: 'free-week', action: 'activate' }, plans: true, action: 'checkout', hint: freeHint,
+    heading: 'Keep your edition coming.', box: { kind: 'free-week', action: 'activate' }, plans: true, current: null, action: 'checkout', renewal: null, hint: freeHint,
   });
   // `limited` (not yet verified) and `pending` cannot start a free week.
   for (const kind of ['limited', 'pending'])
@@ -28,7 +28,7 @@ test('an account whose session says it can start the free week starts it here; o
 test('a free week or welcome month shows its end, only when the session carries it', () => {
   assert.deepEqual(membershipView(session({ kind: 'free', fullAccess: true, until: '2026-12-17T12:00:00.000Z' }), 'en'), {
     heading: 'Keep your edition coming.', box: { kind: 'status', eyebrow: 'Free week active', line: 'Full access until 17 December 2026.' },
-    plans: true, action: 'checkout', hint: freeHint,
+    plans: true, current: null, action: 'checkout', renewal: null, hint: freeHint,
   });
   assert.deepEqual(membershipView(session({ kind: 'free', fullAccess: true, legacy: true, until: '2027-01-05T12:00:00.000Z' }), 'de').box,
     { kind: 'status', eyebrow: 'Welcome month', line: 'Voller Zugang bis 5. Januar 2027.' });
@@ -37,31 +37,32 @@ test('a free week or welcome month shows its end, only when the session carries 
 });
 
 test('Plus shows its renewal or access-until date and manages the plan in the billing portal', () => {
-  const plus = (kind: string, until: string | null) => membershipView(session({ kind, fullAccess: true, until }), 'en');
+  const plus = (kind: string, until: string | null) => membershipView(session({ kind, fullAccess: true, until, plan: 'weekly' }), 'en');
   assert.deepEqual(plus('paid', '2027-01-10T12:00:00.000Z'), {
     heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line: 'Renews on 10 January 2027.' },
-    plans: false, action: 'manage', hint: 'Cancelling renewal keeps access open through your paid period.',
+    plans: false, current: 'weekly', action: 'manage', renewal: { change: 'cancel', endsNow: false }, hint: 'Cancelling renewal keeps access open through your paid period.',
   });
   for (const kind of ['cancelled', 'past_due'])
     assert.deepEqual(plus(kind, '2027-01-10T12:00:00.000Z').box, { kind: 'status', eyebrow: 'Plus active', line: 'Access continues until 10 January 2027.' });
+  assert.equal(plus('cancelled', null).renewal?.change, 'resume'); assert.equal(plus('past_due', null).renewal?.change, 'cancel');
   assert.deepEqual(plus('paid', null).box, { kind: 'status', eyebrow: 'Plus active', line: null });
 });
 
 test('a failed renewal whose paid period is over leads to the billing portal, not to another purchase', () => {
   assert.deepEqual(membershipView(session({ kind: 'past_due' }), 'en'), {
-    heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: 'Your last payment failed. Update your payment method to get full access back.' }, plans: false, action: 'manage', hint: null,
+    heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: 'Your last payment failed. Update your payment method to get full access back.' }, plans: false, current: null, action: 'manage', renewal: { change: 'cancel', endsNow: true }, hint: null,
   });
 });
 
 test('an account without full access buys Plus through Checkout, whatever ended', () => {
   for (const access of [{ kind: 'expired', ended: 'free_period' as const }, { kind: 'expired', ended: 'paid' as const }])
-    assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, action: 'checkout', hint: freeHint });
+    assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, current: null, action: 'checkout', renewal: null, hint: freeHint });
 });
 
 test('an unverified account or one whose payment or deletion is being settled sees the plans and no button', () => {
   // The server refuses their checkout (identity_unverified, billing_conflict, billing_termination_pending).
   for (const access of [{ kind: 'limited', canActivateFreePeriod: false }, { kind: 'pending' }])
-    assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, action: null, hint: freeHint });
+    assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, current: null, action: null, renewal: null, hint: freeHint });
 });
 
 test('while billing is off there is no button to buy or manage; the plans and the rest stay', () => {
@@ -74,7 +75,7 @@ test('while billing is off there is no button to buy or manage; the plans and th
     assert.equal(view.action, null); assert.equal(view.plans, true);
   }
   const plus = membershipView(session({ kind: 'paid', fullAccess: true, until: '2027-01-10T12:00:00.000Z' }, reader, false), 'en');
-  assert.equal(plus.action, null); assert.equal(plus.hint, 'Cancelling renewal keeps access open through your paid period.');
+  assert.equal(plus.action, null); assert.equal(plus.renewal, null); assert.equal(plus.hint, 'Cancelling renewal keeps access open through your paid period.');
 });
 
 test('the plans are USD 3 a week and USD 10 a month in every language, monthly first chosen', () => {

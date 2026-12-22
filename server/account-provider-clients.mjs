@@ -138,6 +138,9 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     /** Lets the paid period run out without another charge, or (`renews`) takes that back. */
     async setRenewal(id,renews,options){requireId(id,'sub');const result=owned(await request(`subscriptions/${id}`,{...optionsFor(options,{cancel_at_period_end:String(!renews)}),method:'POST'}),'subscription',id);
       if(result.cancel_at_period_end!==!renews)throw failure();return result;},
+    /** Takes back an end that was set as a date, as the Dashboard can, instead of the end of the period. */
+    async clearCancellationDate(id,options){requireId(id,'sub');const result=owned(await request(`subscriptions/${id}`,{...optionsFor(options,{cancel_at:''}),method:'POST'}),'subscription',id);
+      if(result.cancel_at!=null)throw failure();return result;},
     /** Subscriptions that can still charge. Stripe leaves cancelled ones out of this list, but not expired ones. */
     async listLiveSubscriptions(customerId,options){requireId(customerId,'cus');const value=await listAll(`subscriptions?customer=${customerId}`,options);return {...value,data:value.data.filter(item=>!['canceled','incomplete_expired'].includes(item.status))};},
     /** Checkout sessions that can still be paid. */

@@ -1,5 +1,7 @@
 // Pure Stripe test-mode billing projections. These functions grant no access,
 // read no credentials and perform no network or persistence operations.
+import {RENEWAL_ALLOWANCE_MS} from './entitlements.mjs';
+
 const DAY = 86_400_000;
 const fail = (code = 'billing_evidence_invalid', status = 400) => {
   throw Object.assign(new Error('Billing evidence could not be verified.'), {code, status});
@@ -224,7 +226,7 @@ export function stripeRequiredStop({subscription,settledPeriods=[],earlierDisput
 }
 
 export function stripeEntitlementSnapshot({subscription,settledPeriods=[],binding,prices,observedAt} = {}) {
-  const {plan} = subscriptionEvidence(subscription,binding,prices);
+  const {item,plan} = subscriptionEvidence(subscription,binding,prices);
   if (!Number.isSafeInteger(observedAt) || observedAt <= 0 || !Array.isArray(settledPeriods)
       || settledPeriods.length > 2) fail();
   const allowed = new Set([objectId(subscription.latest_invoice),binding.settledInvoiceId].filter(Boolean));
@@ -237,8 +239,11 @@ export function stripeEntitlementSnapshot({subscription,settledPeriods=[],bindin
   const canKeepPaidPeriod = ['active','past_due','unpaid','canceled'].includes(subscription.status) && !newest?.refunded;
   const status = !canKeepPaidPeriod ? 'ended' : ['past_due','unpaid'].includes(subscription.status) ? 'past_due'
     : stripeRenewalStopped(subscription) ? 'cancelled' : 'active';
+  // A renewal cancelled while the next period is already being billed: access goes on as it would without the
+  // cancellation, until that payment settles.
+  const billing = status === 'cancelled' && subscription.status === 'active' && newest && paidThroughAt <= item.current_period_start * 1000;
   return {accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt,status,plan,
-    paidThroughAt:status === 'ended' ? null : paidThroughAt};
+    paidThroughAt:status === 'ended' ? null : billing ? paidThroughAt + RENEWAL_ALLOWANCE_MS : paidThroughAt};
 }
 
 // Nothing can charge the customer any more: no checkout can be paid and no subscription is live.

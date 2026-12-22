@@ -75,11 +75,12 @@ searches, drafts and viewed postings into the account.
   (amounts in `web/src/features/account/membership.ts`). Signed out, it offers the free week, which asks to
   sign in. An account whose session says it can start its free week (`access.canActivateFreePeriod`) starts
   it there. During a free week, welcome month or Plus it shows that access with its end or renewal date when
-  the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
+  the session carries one. While the server can bill (`capabilities.billing`) the page has one main button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
-  plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
-  of the paid period. When a renewal payment failed and the paid period is over (`past_due`), it says so and
-  offers "Manage plan ↗", where the card is updated. An account that is not yet verified (`limited`) or whose payment or deletion is being
+  plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal for the card and invoices. With Plus the
+  page also shows the reader's plan and price, and "Cancel renewal", which a dialog confirms, or "Resume renewal"
+  after a cancellation. The plan itself cannot be changed. When a renewal payment failed and the paid period is over (`past_due`), it says so and
+  offers "Manage plan ↗", where the card is updated, and "Cancel renewal", which ends the subscription at once. An account that is not yet verified (`limited`) or whose payment or deletion is being
   settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
   back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
   when the server records the payment. While billing is off there is no button and no message

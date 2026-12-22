@@ -18,6 +18,8 @@ email, return URL, account override or arbitrary Stripe fields.
 | `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from approved test configuration, in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. |
 | `POST /api/v1/account/billing/checkout` | Exactly `{plan:"weekly"|"monthly",requestKey}`; returns `202 {operation}`. The queue checks the actual approved test price before creating one hosted subscription checkout. |
 | `POST /api/v1/account/billing/manage` | Exactly `{requestKey}`; returns `202 {operation}` for the approved isolated hosted portal. The portal configuration must forbid subscription/price changes and allow cancellation at period end. |
+| `POST /api/v1/account/billing/cancel-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Stops the renewal; see [Cancel and resume](#cancel-and-resume). |
+| `POST /api/v1/account/billing/resume-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Takes a cancellation back while the subscription runs. |
 | `POST /api/v1/account/billing/reconcile` | Exactly `{requestKey}`; returns `202 {operation}`. Use after returning from hosted payment/management or when payment status needs a fresh check. Then reread `/session`. A redirect alone grants no access. |
 | `GET /api/v1/account/billing/operations/:id` | Only the current owner's operation. Unknown/other-owner IDs return 404. |
 
@@ -46,7 +48,7 @@ paid, the operation fails with `billing_reconcile_required`. From the moment the
 old URL is not given out again.
 
 An operation is `{id,kind,status,url,expiresAt,retryAfterMs,error}`. Kinds are
-`checkout`, `portal`, `reconcile` and `terminate`; status is `pending`, `ready` or
+`checkout`, `portal`, `reconcile`, `cancel_renewal`, `resume_renewal` and `terminate`; status is `pending`, `ready` or
 `failed`. Only a ready checkout/portal can disclose its approved HTTPS hosted URL.
 The URL is credential-like private state, never a generic task result or log
 field. Exact creation retries reuse the same operation. Use a new request key for
@@ -65,6 +67,27 @@ back `failed`, and the next request can start.
 configuration, current locale policy and a fresh exact-build queue heartbeat.
 Unavailable model capabilities do not disable a correctly configured billing
 queue. Authoritative access remains the existing entitlement ledger.
+
+## Cancel and resume
+
+`server/stripe-renewal.mjs` changes the renewal at Stripe inside an ordinary check of the subscription, so the operation
+becomes `ready` only once the access is recorded; the page then rereads `/session`. `access.plan` is the plan of the
+running subscription. A plan cannot be changed: neither this API nor the portal offers it.
+
+| Request | State at Stripe | Result |
+| --- | --- | --- |
+| Cancel | Active | `cancel_at_period_end`: access to the end of the paid period |
+| Cancel | Active, with the next period already being billed | The same. That payment is still taken and access runs to the end of the period it pays for; until it settles, access goes on for at most 3 hours |
+| Cancel | The payment failed | The subscription ends at once, because no paid period is left |
+| Resume | Cancelled and still running | The renewal is back, also when the end was set as a date |
+| Resume | Ended | Refused: `billing_subscription_ended` |
+| Resume | A charge was refunded or disputed so that the renewal has to stop | Refused: `billing_renewal_refused` |
+| Resume | The payment failed | Refused: `billing_payment_due` |
+
+A request for a state the subscription already has changes nothing and succeeds. While one change is under way, the same
+request from any device gets its operation, and the opposite one is answered `billing_pending`. When Stripe's answer to a change is
+lost, the queue reads the subscription to see whether it arrived. A change that fails is followed by a scheduled check. Signing
+out does not stop a change that was accepted; account deletion does. An account can start 10 changes in an hour.
 
 ## Deliver only role-specific configuration
 
@@ -141,7 +164,7 @@ checked again at commit.
 | --- | --- |
 | The renewal is being billed | Full access until 3 hours after the paid period, unless the first attempt fails sooner |
 | A renewal attempt failed | To the end of the paid period. After it `past_due` without full access: the reader updates the card in the portal and cannot buy a second subscription |
-| Renewal cancelled (`cancel_at_period_end` or `cancel_at`) | To the end of the paid period |
+| Renewal cancelled (`cancel_at_period_end` or `cancel_at`) | To the end of the paid period, or 3 hours longer while the next one is already being billed |
 | The charge of the newest paid period was refunded in full | Ends at once; the queue also cancels the subscription |
 | A partial refund, or a refund of an earlier period | Unchanged |
 | A dispute on any charge of the subscription | To the end of the paid period; the queue also stops the renewal |

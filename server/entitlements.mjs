@@ -6,7 +6,7 @@ const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
 const MAX_TIMESTAMP = 8_640_000_000_000_000;
 // A renewal is billed about an hour after the period ends. Access goes on meanwhile, at most this long.
-const RENEWAL_ALLOWANCE_MS = 3 * 3_600_000;
+export const RENEWAL_ALLOWANCE_MS = 3 * 3_600_000;
 const BILLING_WINDOW_MS = 62 * DAY_MS;
 
 function failure(code, status, message) {
@@ -67,7 +67,7 @@ export function createAccessReader({ db, now = Date.now } = {}) {
   const identity = tableExists(db, 'access_identities') ? db.prepare('SELECT legacy_hash FROM access_identities WHERE account_id=?') : null;
   const freePeriod = tableExists(db, 'access_free_periods') ? db.prepare('SELECT kind, ends_at FROM access_free_periods WHERE account_id=?') : null;
   const subscriptions = tableExists(db, 'access_subscriptions')
-    ? db.prepare('SELECT status, paid_through_at FROM access_subscriptions WHERE account_id=? ORDER BY paid_through_at DESC') : null;
+    ? db.prepare('SELECT status, plan, paid_through_at FROM access_subscriptions WHERE account_id=? ORDER BY paid_through_at DESC') : null;
   const billingClosure=tableExists(db,'justup_billing_accounts')?db.prepare('SELECT closing_revision FROM justup_billing_accounts WHERE account_id=?'):null;
 
   return function accessForAccount(accountId) {
@@ -84,7 +84,7 @@ export function createAccessReader({ db, now = Date.now } = {}) {
       const until = new Date(Math.min(paid.paid_through_at > at ? paid.paid_through_at : grantEnd(paid), ceiling)).toISOString();
       const cancelled = paid.status === 'cancelled', pastDue = paid.status === 'past_due';
       return { kind: cancelled ? 'cancelled' : pastDue ? 'past_due' : 'paid', fullAccess: true,
-        legacy: false, premium: true, billingEnabled: false, until, canActivateFreePeriod: false,
+        legacy: false, premium: true, billingEnabled: false, plan: paid.plan, until, canActivateFreePeriod: false,
         description: cancelled ? 'Paid access remains active until the paid period ends.'
           : pastDue ? 'Payment needs attention; access remains active until the paid period ends.' : 'Paid access is active.' };
     }
