@@ -23,6 +23,7 @@ import { skipRestoredBilling } from './restored-billing.mjs';
 import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions } from './reading-preferences.mjs';
 import { MAX_POSTING_LANGUAGES } from './language-tags.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),iso=n=>new Date(n).toISOString();
 const FIELDS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
@@ -37,7 +38,7 @@ function snapshot(rows) {
   })};
 }
 function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]],model,provider,path=':memory:'}={}) {
-  const store=openStore(path);t.after(()=>store.close());store.importSnapshot(snapshot(rows));
+  const store=openStore(databaseFile(path,{now:()=>AT}));t.after(()=>store.close());store.importSnapshot(snapshot(rows));
   const db=store.db,feed=createFeed({db,now:()=>AT}),tasks=createTasks({db,now:()=>AT}),owners=new Set(['alice','bob']);
   const ownerAuthority=id=>owners.has(id)?{account:{id},access:{fullAccess:true,kind:'account'}}:null;
   const reading=createReadingPreferencesService({db,feed,ownerAuthority,now:()=>AT});
@@ -276,7 +277,7 @@ test('followed-only and live results take nothing from a company that is still b
 
 test('real account deletion, rollback, reopen and restored-session invalidation include reading state without affecting another owner',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'justup-reading-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const path=join(dir,'state.sqlite');let reading,intent;
-  const config={dbPath:path,allowedOrigin:'https://preview.example'};
+  const config={dbPath:databaseFile(path,{now:()=>AT}),allowedOrigin:'https://preview.example'};
   const factory=deps=>{const ownerAuthority=id=>{const access=deps.accessForAccount(id);return access?{account:{id},access}:null;};reading=createReadingPreferencesService({...deps,ownerAuthority});intent=createIntentService({...deps,ownerAuthority,readingPreferences:reading,client:createFakeModelClient({db:deps.db,answers:{search_intent:()=>modelOutput()}})});return [intent,reading];};
   let app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});
   const alice=app.auth.signIn({email:'alice@example.test'}),bob=app.auth.signIn({email:'bob@example.test'});

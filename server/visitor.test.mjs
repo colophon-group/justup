@@ -23,6 +23,7 @@ import { createProductRecords } from './product-records.mjs';
 import { createAccessReader } from './entitlements.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { request as httpRequest } from 'node:http';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const START=Date.parse('2026-10-31T12:00:00Z'),DAY=86_400_000,ORIGIN='https://preview.example.org';
 const EMPTY_WORKSPACE={revision:0,state:{activeSearchId:null,drafts:{}},viewed:[],recoveredDrafts:[]};
@@ -40,6 +41,7 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
   const accounts=new Map(['one','two'].map(id=>[id,{id,email:`${id}@example.test`,access:{kind:'paid',fullAccess:true,legacy:false,premium:false,billingEnabled:false,until:null}}]));
   const sessions=new Map();let identity,intent,matching,visitor,companies,records;
   const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:ORIGIN,policiesReviewed,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policyVersion:'test-reviewed',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-reviewed'}),visitor:visitorConfig,...SIGN_IN_CONFIG,...runtime,rateLimits:{auth:100,...runtime.rateLimits}};
+  databaseFile(config.dbPath,{now:()=>time});
   const app=await createApplication({now:()=>time,config,
     authFactory:realAuth?undefined:({db,deleteAccountData})=>({cleanup:()=>{},acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
       session:token=>{const id=sessions.get(token),a=accounts.get(id);return a?{account:{id:a.id,email:a.email},expiresAt:time+DAY,access:a.access}:null;},

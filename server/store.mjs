@@ -8,7 +8,8 @@ import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIden
 import { compactTitles, dropSearchStages, initializeJobSearch, stageSearchChanges } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
-import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
+import { SCHEMA_VERSION } from './schema.mjs';
+import { checkDatabase, connectDatabase, truncateLog } from './database.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
 export const SOURCE_WINDOW_MS = 14 * DAY_MS;
@@ -140,22 +141,26 @@ export const largeShare = (part, total) => part >= 25 && part > total * 0.2;
 const DROP_STAGES = ['swept_jobs', 'swept_descriptions', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_withdrawn']
   .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join('');
 
-export function openStore(path = ':memory:', { sharedState = false } = {}) {
+// Opens the live database, or one in memory. `state` names the two exceptions: 'copy' takes a file
+// that is not live, for the commands that prepare a backup, and 'new' is createDatabase's empty file.
+export function openStore(path = ':memory:', { sharedState = false, state = 'live' } = {}) {
   const mode = sharedState ? 0o660 : 0o600;
   const sidecars = [`${path}-wal`, `${path}-shm`];
-  if (path !== ':memory:') {
+  const file = path !== ':memory:', existing = file && state !== 'new', live = state === 'live';
+  if (file) {
+    // First, so that a refused file keeps its mode and its folder.
+    if (existing) checkDatabase(path, { live });
     const directory = lstatSync(dirname(resolve(path)));
     if (!directory.isDirectory() || directory.isSymbolicLink()
         || (sharedState && ((directory.mode & 0o7777) !== 0o2770 || process.umask() !== 0o007))) throw new Error('Shared application storage requires a setgid 02770 directory and umask 0007.');
-    for (const file of [path, ...sidecars]) applyStorageMode(file, mode, true);
+    for (const name of [path, ...sidecars]) applyStorageMode(name, mode, true);
   }
-  const db = new DatabaseSync(path);
+  const db = existing ? connectDatabase(path, { live }) : new DatabaseSync(path, { timeout: 5000 });
   try {
-    if (path !== ':memory:') applyStorageMode(path, mode);
+    if (file) applyStorageMode(path, mode);
     // secure_delete overwrites deleted rows with zeros; truncateLog removes their older copies from the log.
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
-    if (path !== ':memory:') for (const file of sidecars) applyStorageMode(file, mode, true);
-    assertCurrentSchema(db, { allowEmpty: true });
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
+    if (file) for (const name of sidecars) applyStorageMode(name, mode, true);
   } catch (error) {
     db.close();
     throw error;
@@ -358,14 +363,5 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,found,error)
       VALUES ('failed',?,?,?,?)`).run(startedAt, finishedAt, found, error));
   }
-  // Writes the write-ahead log into the database file and empties it, so that no older copy of a deleted row stays
-  // there. It waits for no other process: false means that a reader or writer was in the way, or the log could not be cut.
-  function truncateLog() {
-    const { timeout } = db.prepare('PRAGMA busy_timeout').get();
-    try {
-      db.exec('PRAGMA busy_timeout = 0');
-      return db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy === 0;
-    } catch { return false; } finally { db.exec(`PRAGMA busy_timeout = ${timeout}`); }
-  }
-  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, truncateLog, close: () => db.close() };
+  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, truncateLog: () => truncateLog(db), close: () => db.close() };
 }

@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore, DAY_MS } from './store.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const AT = Date.parse('2026-10-31T12:00:00Z');
 const iso = (v) => new Date(v).toISOString();
@@ -28,7 +29,7 @@ test('a shared database reopens without changing modes on files owned by the oth
   let api, runner;
   try {
     chmodSync(directory, 0o2770);
-    api = openStore(path, { sharedState: true });
+    api = openStore(databaseFile(path, { sharedState: true }), { sharedState: true });
     api.db.exec('CREATE TABLE shared_probe (value TEXT);');
     for (const file of files) assert.equal(lstatSync(file).mode & 0o7777, 0o660);
 
@@ -193,7 +194,7 @@ test('the commit refuses to withdraw a large share of listed postings unless the
 });
 test('staging a sweep takes no lock: another process writes and reads the previous window until the commit', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-sweep-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, 'store.sqlite'), s = openStore(path), api = openStore(path); t.after(() => { s.close(); api.close(); });
+  const path = databaseFile(join(dir, 'store.sqlite')), s = openStore(path), api = openStore(path); t.after(() => { s.close(); api.close(); });
   api.db.exec('PRAGMA busy_timeout = 0; CREATE TABLE probe(value TEXT)');
   const sweep = s.beginSweep(AT), jobs = () => api.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE listed=1').get().n;
   assert.deepEqual(sweep.stage([fixture('a'), fixture('a'), { ...fixture('b'), title: '' }, fixture('c')]), { added: 2, rejected: 1 });

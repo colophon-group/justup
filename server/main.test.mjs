@@ -13,6 +13,7 @@ const INGRESS = { JUSTUP_TRUSTED_INGRESS_SECRET: Buffer.alloc(32, 7).toString('b
 import { createSpendLedger } from './spend-ledger.mjs';
 import { readJevLimits } from './jev.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 test('feature deletion and tasks compose synchronously inside the auth transaction', async (t) => {
   let cleanup;
@@ -33,7 +34,7 @@ test('feature deletion and tasks compose synchronously inside the auth transacti
 });
 test('persistent application files are private and env flags are explicit', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-application-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, 'private', 'application.sqlite');
+  const path = databaseFile(join(dir, 'private', 'application.sqlite'));
   const application = await createApplication({ config: { dbPath: path, allowedOrigin: 'https://preview.example' }, authFactory: () => ({}) });
   assert.equal(statSync(path).mode & 0o777, 0o600); await application.close();
   assert.throws(() => configFromEnv({ ...INGRESS, JUSTUP_POLICIES_REVIEWED: 'yes' }), /Invalid runtime configuration/);
@@ -56,7 +57,7 @@ test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects u
   const path = join(dir, 'application.sqlite'), oldMask = process.umask(0o007);
   try {
     chmodSync(dir, 0o2770);
-    const application = await createApplication({ config: { dbPath: path, sharedState: true, allowedOrigin: 'https://preview.example' }, authFactory: () => ({}) });
+    const application = await createApplication({ config: { dbPath: databaseFile(path, { sharedState: true }), sharedState: true, allowedOrigin: 'https://preview.example' }, authFactory: () => ({}) });
     try {
       application.store.db.exec('CREATE TABLE shared_probe(id INTEGER); INSERT INTO shared_probe VALUES(1);');
       for (const file of [path, path + '-wal', path + '-shm']) assert.equal(statSync(file).mode & 0o777, 0o660);
@@ -77,6 +78,7 @@ test('runtime configuration reads the session lifetime and the sign-in code key'
 test('disk restore preparation invalidates sessions while preserving durable identities and private work', async (t) => {
   const dir=mkdtempSync(join(tmpdir(),'justup-durable-restore-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path=join(dir,'live.sqlite'),restored=join(dir,'restored.sqlite');let clock=Date.UTC(2026,9,31);
+  databaseFile(path,{now:()=>clock});
   const application=await createApplication({config:{dbPath:path,allowedOrigin:'https://preview.example'},now:()=>clock});
   const signedUp=application.auth.signIn({email:'durable@example.test'});
   const task=application.tasks.enqueue({ownerId:signedUp.account.id,kind:'search_intent',requestKey:'durable-task',payload:{query:'A synthetic query'}});

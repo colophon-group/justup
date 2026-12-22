@@ -1,11 +1,13 @@
 // Compose the Justup API. Direct execution requires explicit isolated storage
 // and build configuration; import createApplication to add reviewed feature services.
 import { createServer } from 'node:http';
-import { mkdirSync, lstatSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openStore } from './store.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
+import { connectDatabase, reportRefusal, setLiveMark } from './database.mjs';
+import { createDatabase } from './create-database.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createHandler } from './http.mjs';
@@ -56,7 +58,6 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   validateTrustedIngressConfig(config);
   validatePolicyConfig(config);
   const path = config.dbPath ?? ':memory:';
-  if (path !== ':memory:' && !config.sharedState) mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
   const store = openStore(path, { sharedState: config.sharedState === true });
   try {
     assertRestoredBillingSettled(store.db);
@@ -112,10 +113,13 @@ export async function createConfiguredApplication({ config = {}, ...options } = 
 }
 // Makes a restored backup safe to serve: repeats the deletions made since it was
 // taken, revokes sessions and visitors, pauses paid access until the provider
-// confirms it, and clears short-lived private rows.
+// confirms it, and clears short-lived private rows. The copy is not live from the
+// first write to the last, so one that was cut off cannot start.
 export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.now } = {}) {
-  if (typeof dbPath !== 'string' || dbPath === ':memory:' || !lstatSync(dbPath).isFile() || lstatSync(dbPath).isSymbolicLink()) throw new Error('Use an existing restored application database file.');
-  const store = openStore(dbPath);
+  if (typeof dbPath !== 'string' || dbPath === ':memory:') throw new Error('Use an existing restored application database file.');
+  const copy = connectDatabase(dbPath, { live: false });
+  try { setLiveMark(copy, false); } finally { copy.close(); }
+  const store = openStore(dbPath, { state: 'copy' });
   try {
     const { deletions, lastEntryAt } = deletionsToReplay({ db: store.db, path: journalPath });
     const { createApiServices } = await import('./composition.mjs');
@@ -133,6 +137,7 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     // operator has compared each provider's console with the ledger and cleared the halt.
     const ledger = createSpendLedger({ db: store.db });
     for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database');
+    setLiveMark(store.db, true);
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
       spendHalted: [...PAID_PROVIDERS] };
   } finally { store.close(); }
@@ -156,23 +161,29 @@ export function configFromEnv(env = process.env) {
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),
   }, { secretRequired: true }));
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const args = process.argv.slice(2);
-  if (args[0] === '--prepare-restored-db' && args.length === 2) {
+async function command(args) {
+  if (args[0] === '--create-database' && args.length === 1) {
+    const dbPath = runtimeEnv(process.env, 'DB_PATH'), sharedState = booleanEnv(process.env, 'SHARED_STATE') === true;
+    process.umask(sharedState ? 0o007 : 0o077);
+    if (!dbPath) throw new Error('Set explicit JUSTUP_DB_PATH.');
+    createDatabase(dbPath, { sharedState });
+    console.log(JSON.stringify({ database: 'created', schemaVersion: SCHEMA_VERSION }));
+  } else if (args[0] === '--prepare-restored-db' && args.length === 2) {
     // Preparation reads only the live path (to refuse it and to find the deletion journal
     // beside it) and the state mode, never the serving configuration or its secrets.
     const livePath = runtimeEnv(process.env, 'DB_PATH');
     process.umask(booleanEnv(process.env, 'SHARED_STATE') ? 0o007 : 0o077);
     if (!livePath) throw new Error('Set explicit JUSTUP_DB_PATH.');
     const restored = resolve(args[1]);
-    if (restored === resolve(livePath) || !lstatSync(restored).isFile() || lstatSync(restored).isSymbolicLink()) throw new Error('Use a separate restored application database file.');
+    if (restored === resolve(livePath)) throw new Error('Use a separate restored application database file.');
     console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(livePath) })));
   } else if (args[0] === '--new-deletion-journal' && args.length === 1) {
-    const livePath = runtimeEnv(process.env, 'DB_PATH'), sharedState = booleanEnv(process.env, 'SHARED_STATE') === true;
+    const dbPath = runtimeEnv(process.env, 'DB_PATH'), sharedState = booleanEnv(process.env, 'SHARED_STATE') === true;
     process.umask(sharedState ? 0o007 : 0o077);
-    if (!livePath || !lstatSync(livePath).isFile()) throw new Error('Set explicit JUSTUP_DB_PATH to the live application database file.');
-    const store = openStore(livePath, { sharedState });
-    try { startNewDeletionJournal({ db: store.db, path: deletionJournalPath(livePath) }); } finally { store.close(); }
+    if (!dbPath) throw new Error('Set explicit JUSTUP_DB_PATH.');
+    // It also runs on a backup before its preparation, and leaves the live mark as it is.
+    const store = openStore(dbPath, { sharedState, state: 'copy' });
+    try { startNewDeletionJournal({ db: store.db, path: deletionJournalPath(dbPath) }); } finally { store.close(); }
     console.log(JSON.stringify({ deletionJournal: 'new', earlierBackupsCovered: false }));
   } else if (args.length === 0) {
     const config = configFromEnv();
@@ -184,5 +195,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid application port.');
     application.server.listen(port, '127.0.0.1');
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { application.close().then(() => process.exit(0)); });
-  } else throw new Error('Usage: node server/main.mjs [--prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
+  } else throw new Error('Usage: node server/main.mjs [--create-database | --prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  try { await command(process.argv.slice(2)); }
+  catch (error) { if (!reportRefusal(error)) throw error; }
 }

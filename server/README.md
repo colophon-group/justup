@@ -11,7 +11,7 @@ Run focused tests with `node --test server/*.test.mjs`. The core suite owns acce
 
 ## Start and ingest
 
-The application database epoch is 8. Empty storage initializes it atomically; a populated database with another epoch is refused. Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database. `schema.mjs` owns the epoch; feature modules own additive table initialization.
+The application database epoch is 8. Create a new database once with `node server/main.mjs --create-database`; every program refuses a file that is [not a live database](../docs/schema.md#live-database). Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database. `schema.mjs` owns the epoch; feature modules own additive table initialization.
 
 The [host settings](../deploy/host/settings.md) list every setting of a deployed server, whether it is required and whether it is secret; [host configuration](../deploy/host/README.md#configuration) explains the command that writes and checks them. The paragraphs below describe what the server does with them.
 
@@ -125,17 +125,21 @@ Where Stripe was never used, or to open the API without the comparison, record t
 
 A backup can be prepared only by a release with the same [schema epoch](../docs/schema.md). Restore an older one with the release that wrote it.
 
-Never start the API on a file that was not prepared. Startup does not refuse a backup when no deletion followed it, which is the common case: the API then runs with the old sessions and the old paid access. A backup taken within three minutes before a single later deletion is not refused either, because it looks like a crash before the commit, and the deleted record stays.
+The API refuses a backup that was not prepared with `database_not_live`, as long as the backup was taken without the live mark. A plain copy of the live file keeps the mark: prepare it too before using it. Startup notices such a copy only when a deletion was recorded more than three minutes after the database last saw the journal; otherwise the API runs with the old sessions and the old paid access.
 
 ### Recover the journal
 
+`--create-database` makes the journal together with the database and notes its ID there. The API never makes or adopts one: a database without that note does not start.
+
 When the journal of the live database is missing or damaged, stop the API and put the latest off-host copy back. The API starts if the copy holds the newest deletion the database knows. Deletions made after the database last noted one cannot be missed this way, because the note commits with each deletion.
 
-Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUSTUP_DB_PATH` set to the live database. It starts a new journal, keeps a damaged file beside it as `deletion-journal.jsonl.<id>.old`, and refuses when the journal is intact. No earlier backup can be prepared any more: take a new backup at once and delete the earlier ones. Never use this command on a backup; its sessions, visitors and deleted data would become live.
+Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUSTUP_DB_PATH` set to the live database. It starts a new journal, keeps a damaged file beside it as `deletion-journal.jsonl.<id>.old`, and refuses when the journal is intact. No earlier backup can be prepared any more: take a new backup at once and delete the earlier ones.
+
+The command also takes a backup that is not live, for the case that the journal is lost everywhere, and leaves it not live: prepare it next. Deletions made after that backup are not repeated.
 
 ### Prepare a restored database
 
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. Its first write removes the live mark of the copy and its last one sets it, so a copy whose preparation was cut off is refused by every program. Run the command on it again. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
 
 ## Storage compatibility
 
