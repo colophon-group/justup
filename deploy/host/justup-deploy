@@ -1200,7 +1200,7 @@ class Host:
                 "wasOpen": (self.volume / WAS_OPEN).exists() if self.mounted(self.volume) else None,
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
-                # True from before a restore stops anything until everything runs again, also after one that was cut off.
+                # True from before a restore copies anything until everything runs again, also after one that was cut off.
                 "restoreUnfinished": self.restore_unfinished(), "lastRestore": self.last_restore(),
                 # `live`, or why no program of the current release opens the database.
                 "database": (self.database_refusal(self.link("current")) or "live") if self.link("current") else None,

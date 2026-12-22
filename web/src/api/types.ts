@@ -174,7 +174,7 @@ export type CompanySalarySample = { state: "unavailable" } | {
 };
 export interface CompanyHiringFootprint {
   state: "observed" | "unknown";
-  source: "jobseek_direct_country_locations_v1";
+  source: "geonames_place_countries_v1";
   sampleSize: number;
   knownSampleSize: number;
   unknownSampleSize: number;
@@ -303,7 +303,7 @@ export interface ResultPage {
   hiddenMatches: HiddenMatches;
   coverage?: Coverage;
 }
-export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable" | "official_website_needed" | "websites_conflict";
+export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable" | "research_interrupted" | "official_website_needed" | "websites_conflict";
 export interface CompanyRequest {
   id: string;
   input: string;

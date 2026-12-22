@@ -2247,6 +2247,36 @@ class DeployTest(unittest.TestCase):
                 self.ask("check-billing")
                 self.assertEqual((self.started()[-1], self.ask("status")["restoreUnfinished"]), (tool.SERVICES, False))
 
+    def test_a_restore_that_was_cut_off_while_it_copied_has_stopped_nothing(self):
+        def cut():
+            self.setUp()
+            self.with_backup()
+            self.cut_off(f"restore {SET} {SET}", self.cut_while_copying)
+            self.assertTrue((self.volume / "restore/work/set").is_dir())
+            self.assertTrue(self.ask("status")["restoreUnfinished"])
+            self.commands.clear()
+
+        cut()
+        with self.assertRaisesRegex(tool.Refused, "No restored database waits"):
+            self.ask("skip-billing")
+        self.assertEqual(self.ask("check-billing"), {"restoredBilling": "not_restored"})
+        # Nothing was compared, and no service was started again under its readers.
+        self.assertEqual(self.commands, [command for command in self.commands if command[1] == "is-active"])
+        self.assertEqual((self.ask("status")["restoreUnfinished"], list((self.volume / "restore").iterdir())), (False, []))
+        # A deployment activates its release as always, and another restore begins as the first one.
+        cut()
+        self.deploy(1)
+        self.assertTrue(self.started())
+        cut()
+        self.ask(f"restore {SET} {SET}")
+        status = self.ask("status")
+        self.assertEqual((status["restoreUnfinished"], status["lastRestore"]["set"], list((self.volume / "restore").iterdir())), (False, SET, []))
+        cut()
+        self.free = 0
+        with self.assertRaisesRegex(tool.Refused, "nothing was stopped"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.ask("status")["restoreUnfinished"], self.started(), list((self.volume / "restore").iterdir())), (False, [], []))
+
     def test_a_swap_that_was_cut_off_before_the_new_database_gives_the_old_one_its_log_back(self):
         # Also after a second restore that was cut off at another place, whose own directory has no log.
         for log, again in (("-wal", False), ("-journal", False), ("-wal", True)):

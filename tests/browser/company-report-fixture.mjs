@@ -25,7 +25,7 @@ export function sourceOnlyCompanyReport(companyId) {
 }
 
 export const hiringFootprintSample = {
-  state: 'observed', source: 'jobseek_direct_country_locations_v1', sampleSize: 6,
+  state: 'observed', source: 'geonames_place_countries_v1', sampleSize: 6,
   knownSampleSize: 3, unknownSampleSize: 3,
   countries: [{ code: 'CH', count: 3 }, { code: 'JP', count: 1 }, { code: 'TV', count: 1 }],
 };
@@ -102,7 +102,7 @@ export function emptySampleCompanyReport(companyId) {
     hiringRoles: { state: 'available', ...none },
     reportedSalaries: { state: 'available', sampleSize: 0, reportedSampleSize: 0, groupedSampleSize: 0, incompleteSampleSize: 0, unknownSampleSize: 0, groups: [] },
     experienceMix: { state: 'available', ...none }, workplaceMix: { state: 'available', ...none },
-    hiringFootprint: { state: 'unknown', source: 'jobseek_direct_country_locations_v1', sampleSize: 0, knownSampleSize: 0, unknownSampleSize: 0, countries: [] },
+    hiringFootprint: { state: 'unknown', source: 'geonames_place_countries_v1', sampleSize: 0, knownSampleSize: 0, unknownSampleSize: 0, countries: [] },
     roleSalaries: { state: 'available', period: 'year', currencies: [] },
     skills: { state: 'available', sampleSize: 0, items: [] } };
 }
@@ -112,7 +112,7 @@ export function unavailableSampleCompanyReport(companyId) {
   const unavailable = { state: 'unavailable' };
   return { ...report, freshness: { listings: 'unavailable' },
     hiringRoles: unavailable, reportedSalaries: unavailable, experienceMix: unavailable, workplaceMix: unavailable,
-    hiringFootprint: { state: 'unknown', source: 'jobseek_direct_country_locations_v1', sampleSize: 0, knownSampleSize: 0, unknownSampleSize: 0, countries: [] },
+    hiringFootprint: { state: 'unknown', source: 'geonames_place_countries_v1', sampleSize: 0, knownSampleSize: 0, unknownSampleSize: 0, countries: [] },
     roleSalaries: unavailable, skills: unavailable };
 }
 // Pay is reported only by the hour and the month, so no annual range exists per role.
@@ -146,7 +146,7 @@ export function manyRolesCompanyReport(companyId) {
     workplaceMix: { state: 'available', sampleSize: 20, labelledSampleSize: 18, unknownSampleSize: 2, items: [
       { mode: 'remote', count: 7 }, { mode: 'hybrid', count: 9 }, { mode: 'onsite', count: 4 },
     ] },
-    hiringFootprint: { state: 'observed', source: 'jobseek_direct_country_locations_v1', sampleSize: 20, knownSampleSize: 14, unknownSampleSize: 6,
+    hiringFootprint: { state: 'observed', source: 'geonames_place_countries_v1', sampleSize: 20, knownSampleSize: 14, unknownSampleSize: 6,
       countries: [['US', 8], ['CA', 4], ['GB', 2], ['DE', 1], ['FR', 1], ['JP', 1], ['AU', 1]].map(([code, count]) => ({ code, count })) },
     roleSalaries: { state: 'available', period: 'year', currencies: [
       { currency: 'USD', sampleSize: 11, roles: roles.map(([id], index) => ({ id, sampleSize: pay[index][0], min: pay[index][1], max: pay[index][2] })) },

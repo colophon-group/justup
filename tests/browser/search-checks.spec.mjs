@@ -93,6 +93,26 @@ test('leaving the tab before the submission is answered does not lose its check'
   expect(calls.filter(call => call.key === 'PATCH /searches/search-1')).toHaveLength(1);
 });
 
+for (const place of ['a saved search', 'a new search']) test(`a submission from ${place} that fails after its tab was left says so on return`, async ({ page }) => {
+  let answer, sent = 0; const held = new Promise(resolve => { answer = resolve; }), created = place === 'a new search', key = created ? 'POST /searches' : 'PATCH /searches/search-1';
+  await twoSearches(page, task('check'), { [key]: async () => { if (++sent === 1) await held; return { status: 429, body: { error: { code: 'task_limit', message: 'The task limit has been reached.' } } }; } });
+  await page.goto('/'); await expect(tab(page, 'Library desk')).toBeVisible();
+  if (created) await page.getByRole('button', { name: '+ New search' }).click();
+  await page.locator('#query').fill(EDITED); await submitButton(page).click(); await expect.poll(() => sent).toBe(1);
+  const open = () => created ? page.getByRole('tab').last().click() : tab(page, 'Library desk').click();
+  await tab(page, 'Garden desk').click(); const answered = page.waitForResponse(response => response.status() === 429); answer(); await answered;
+  await expect(status(page)).toHaveText(''); await open();
+  await expect(page.locator('#query')).toHaveValue(EDITED); await expect(status(page)).toContainText('The task limit has been reached.');
+  await page.locator('#query').fill(`${EDITED} in Bern`); await tab(page, 'Garden desk').click(); await open();
+  await expect(page.locator('#query')).toHaveValue(`${EDITED} in Bern`); await expect(status(page)).toHaveText('');
+});
+
+test('a check that an update ended says that the text can be sent again', async ({ page }) => {
+  await twoSearches(page, { ...task('check', 'failed'), error: { code: 'task_interrupted', message: 'This task could not finish.', retryable: false } });
+  await page.goto('/'); await submit(page);
+  await expect(status(page)).toContainText('Submit this text when you want to try again.'); await expect(submitButton(page)).toBeEnabled();
+});
+
 test('a check that was given up is read again when its tab is opened again', async ({ page }) => {
   await page.clock.install(); let down = true;
   const calls = await twoSearches(page, () => down ? { status: 503, body: { error: { code: 'unavailable', message: 'The service could not complete this request.' } } }
