@@ -9,9 +9,9 @@ export const SIGN_IN_CONFIG = Object.freeze({ signInCodeKey: CODE_KEY,
 // Waiting moves the clock, so pauses are measurable and take no time.
 export function instantClock() { let at = 0; return { clock: () => at, wait: async ms => { at += ms; } }; }
 
-export function createCodeMailbox({ db, now = Date.now, client, logger, maxDaily = 1000, maxMonthly = 20_000 }) {
+export function createCodeMailbox({ db, now = Date.now, client, logger, maxDaily = 1010, maxMonthly = 31_310, alertsDaily = 10, alertsMonthly = 310 }) {
   const mails = [];
-  const mailer = createSignInMailer({ db, now, logger, ...instantClock(), config: { codeKey: CODE_KEY, maxDaily, maxMonthly },
+  const mailer = createSignInMailer({ db, now, logger, ...instantClock(), config: { codeKey: CODE_KEY, maxDaily, maxMonthly, alertsDaily, alertsMonthly },
     client: client ?? { async sendCode(mail) { mails.push(mail); return { sent: true }; } } });
   return { mails, mailer,
     // The newest code sent to an address, or to anyone.

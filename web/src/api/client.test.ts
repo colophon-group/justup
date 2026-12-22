@@ -14,7 +14,7 @@ const session = () =>
       loginEnabled: false,
       codesEnabled: false,
       reason: "policy_unavailable",
-      pendingCode: null,
+      pendingCode: null, codesResumeAt: null,
     },
     policies: {
       locale: "en", reviewedLocale: null, fallback: false,

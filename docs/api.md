@@ -58,7 +58,7 @@ Session example:
   "user":{"id":"account-id","email":"tester@example.test"},
   "expiresAt":"2026-11-07T16:00:00Z",
   "access":{"kind":"account","fullAccess":true,"legacy":false,"billingEnabled":false,"until":null},
-  "authentication":{"method":"email_code","loginEnabled":true,"codesEnabled":true,"reason":null,"pendingCode":null},
+  "authentication":{"method":"email_code","loginEnabled":true,"codesEnabled":true,"codesResumeAt":null,"reason":null,"pendingCode":null},
   "csrfToken":"opaque-token",
   "capabilities":{"search":true,"aiMatching":true,"companyRequests":true,"sse":false,"follows":true,"viewed":true,"preferences":true,"hiddenMatchCounts":true},
   "policies":{"privacyUrl":"https://justup.work/privacy.html","usageUrl":"https://justup.work/usage.html","version":"reviewed-version","reviewed":true,"locale":"en","reviewedLocale":"en","fallback":false},

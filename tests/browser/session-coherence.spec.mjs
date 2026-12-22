@@ -45,7 +45,7 @@ async function sharedAccounts(context, baseURL, options = {}) {
       billingEnabled: false, until: state.deadlineKind === 'access' && state.now < state.deadline ? new Date(state.deadline).toISOString() : null,
       description: state.deadlineKind === 'access' && state.now >= state.deadline ? 'Your paid period has ended.' : 'Current access.' },
     capabilities: { search: true, visitorSearch: owner === 'visitor', companyRequests: false, follows: false, viewed: false, preferences: false, sse: false },
-    authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null },
+    authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
   });
   const setOwner = async owner => {
     if (owner) await context.addCookies([{ url: baseURL, name: 'fixture_owner', value: owner }]);

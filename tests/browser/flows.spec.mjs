@@ -99,6 +99,13 @@ test('a refused sixth request says how long to wait and keeps the code step', as
   await page.locator('#sign-in-change-email').click(); await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
 });
 
+test('used-up sign-in mail says when codes are sent again', async ({ page }) => {
+  const at = '2026-12-23T00:00:00.000Z', time = await page.evaluate(value => new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short' }).format(new Date(value)), at);
+  await mockApi(page, { 'GET /session': session({ user: null, authentication: { ...session().authentication, codesEnabled: false, codesResumeAt: at } }) });
+  await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden();
+  await expect(page.locator('#sign-in-unavailable')).toHaveText(`We can’t send more codes right now. Codes are sent again from ${time}.`);
+});
+
 test('a refused email address is named and keeps focus in its field', async ({ page }) => {
   await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/code': { status: 400, body: { error: { code: 'email_invalid', message: 'Check the email address.', requestId: 'synthetic' } } } });
   await page.goto('/'); await page.locator('#header-sign-in').click(); await page.locator('#sign-in-email').fill('anna@gmail'); await page.locator('#auth-submit').click();
@@ -222,7 +229,7 @@ test('an older save finishing cannot release the busy state of a newer tab submi
 });
 
 test('configured authentication availability is enforced independently of reviewed policies', async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'deletion_unavailable', pendingCode: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
+  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'deletion_unavailable', pendingCode: null, codesResumeAt: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
 });
 
 test('guest company submission prompts sign-in without a model POST or clearing either draft', async ({ page }) => {

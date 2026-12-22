@@ -6,7 +6,8 @@ import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { CodeField } from './CodeField.tsx';
-import { codeStatus, NO_STATUS, progress, useLatestAction } from './useLatestAction.ts';
+import { codeStatus, NO_STATUS, progress } from './codeStatus.ts';
+import { useLatestAction } from './useLatestAction.ts';
 
 export interface DeleteAccountDialogProps {
   client: ApiClient;

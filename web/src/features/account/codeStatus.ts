@@ -1,0 +1,18 @@
+// What the sign-in and deletion dialogs say about their last request.
+import { ApiError, errorText } from '../../api/client.ts';
+
+/** What a dialog says about its last request. `refused` marks the entered address or code as the problem. */
+export interface ActionStatus { text: string; refused: boolean }
+export const NO_STATUS: ActionStatus = { text: '', refused: false };
+export const progress = (text: string): ActionStatus => ({ text, refused: false });
+
+/** Used-up sign-in mail: the time is formatted in the reader's language and time zone when shown. */
+export const codesPausedText = (resumeAt: string) => `We can’t send more codes right now. Codes are sent again from ${resumeAt}.`;
+
+/** A refusal is ordinary use, so its message carries no request reference. */
+export function codeStatus(error: unknown): ActionStatus {
+  if (error instanceof ApiError && ['code_invalid', 'code_expired', 'email_invalid'].includes(error.code)) return { text: error.message, refused: true };
+  if (error instanceof ApiError && error.code === 'codes_paused' && error.retryAfter) return progress(codesPausedText(new Date(Date.now() + error.retryAfter * 1000).toISOString()));
+  if (error instanceof ApiError && error.code === 'rate_limit' && error.retryAfter && error.retryAfter <= 3600) return progress(`Too many tries. Try again in ${Math.ceil(error.retryAfter / 60)} min.`);
+  return progress(errorText(error));
+}

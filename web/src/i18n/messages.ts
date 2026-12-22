@@ -2045,6 +2045,8 @@ export const messages = {
   "Check your email.": ["Sieh in dein Postfach.", "Consultez vos e-mails.", "Controlla la tua email.", "Revisa tu correo."],
   "The email comes from Justup. The code expires in 10 minutes.": ["Die E-Mail kommt von Justup. Der Code läuft in 10 Minuten ab.", "L’e-mail vient de Justup. Le code expire dans 10 minutes.", "L’email arriva da Justup. Il codice scade tra 10 minuti.", "El correo viene de Justup. El código caduca en 10 minutos."],
   "Check the email address.": ["Prüfe die E-Mail-Adresse.", "Vérifiez l’adresse e-mail.", "Controlla l’indirizzo email.", "Revisa el correo electrónico."],
+  "We can’t send more codes right now.": ["Wir können gerade keine weiteren Codes senden.", "Nous ne pouvons plus envoyer de codes pour le moment.", "Al momento non possiamo inviare altri codici.", "Ahora mismo no podemos enviar más códigos."],
+  "We can’t send more codes right now. Codes are sent again from {time}.": ["Wir können gerade keine weiteren Codes senden. Ab {time} senden wir wieder Codes.", "Nous ne pouvons plus envoyer de codes pour le moment. L’envoi reprend le {time}.", "Al momento non possiamo inviare altri codici. L’invio riprende il {time}.", "Ahora mismo no podemos enviar más códigos. Volveremos a enviarlos a partir del {time}."],
   "Too many tries. Try again in {minutes} min.": ["Zu viele Versuche. Versuche es in {minutes} Min. erneut.", "Trop de tentatives. Réessayez dans {minutes} min.", "Troppi tentativi. Riprova tra {minutes} min.", "Demasiados intentos. Vuelve a intentarlo en {minutes} min."],
   "We sent a sign-in code to {email}.": ["Wir haben einen Anmeldecode an {email} geschickt.", "Nous avons envoyé un code de connexion à {email}.", "Abbiamo inviato un codice di accesso a {email}.", "Hemos enviado un código de acceso a {email}."],
   "Sign-in code": ["Anmeldecode", "Code de connexion", "Codice di accesso", "Código de acceso"],
@@ -2119,6 +2121,8 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
     return `${translateNotice(locale, text.slice(0, -suffix.length - 1))} ${translate(locale, suffix)}`;
   const reference = text.match(/^(.*) Reference: ([^\n]+)\.$/u);
   if (reference) return `${translateNotice(locale, reference[1] ?? '')} ${translate(locale, 'Reference: {reference}.', { reference: reference[2] ?? '' })}`;
+  const paused = text.match(/^We can’t send more codes right now\. Codes are sent again from (\S+Z)\.$/u);
+  if (paused) return translate(locale, 'We can’t send more codes right now. Codes are sent again from {time}.', { time: new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeStyle: 'short' }).format(new Date(paused[1] ?? '')) });
   const wait = text.match(/^Too many tries\. Try again in (\d+) min\.$/u);
   if (wait) return translate(locale, 'Too many tries. Try again in {minutes} min.', { minutes: Number(wait[1]).toLocaleString(locale) });
   const retry = text.match(/^(.*) Try again after (\d+) (seconds|hours)\.$/u);

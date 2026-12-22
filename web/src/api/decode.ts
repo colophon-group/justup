@@ -725,6 +725,7 @@ export function decodeSession(value: unknown): Session {
       method: text(auth.method, "authentication method"),
       loginEnabled: flag(auth.loginEnabled, "login availability"),
       codesEnabled: flag(auth.codesEnabled, "sign-in code availability"),
+      codesResumeAt: auth.codesResumeAt === null ? null : date(auth.codesResumeAt),
       reason: nullableText(auth.reason, "authentication reason"),
       pendingCode: auth.pendingCode === null ? null : decodePendingCode(record(auth.pendingCode, "pending code")),
     },

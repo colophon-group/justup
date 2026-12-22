@@ -19,6 +19,7 @@ const SAFE_ERRORS = new Map([
   ['access_denied','Active free or paid access is required for company priority.'],
   ['free_period_unavailable','The free period is unavailable.'],
   ['email_invalid','Check the email address.'],
+  ['codes_paused','We can’t send more codes right now.'],
   ['code_invalid','That code didn’t work. Check it and try again.'],
   ['code_expired','That code has expired. Send a new one to continue.'],
   ['billing_unavailable','Test billing is temporarily unavailable.'],
@@ -96,7 +97,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     const reason = !policies(locale).reviewed ? 'policy_unavailable'
       : config.deletionReady?.() === false ? 'deletion_unavailable'
       : typeof auth.cleanup !== 'function' || config.authMaintenanceReady?.() === false ? 'dependency_unavailable' : null;
-    return { loginEnabled: reason == null, codesEnabled: reason == null && signInCodes?.available() === true, method: 'email_code', reason, pendingCode };
+    const resumesAt = reason == null ? signInCodes?.resumesAt() ?? null : null;
+    return { loginEnabled: reason == null, codesEnabled: reason == null && signInCodes?.available() === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
+      method: 'email_code', reason, pendingCode };
   }
   const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
   const digest = (value) => createHmac('sha256', secret).update(value).digest('base64url');
@@ -199,7 +202,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale,parsedCookies[codeCookie]));
       }
       const requestCode = options => {
-        if (signInCodes?.available() !== true) throw problem('dependency_unavailable', 503);
+        if (!signInCodes) throw problem('dependency_unavailable', 503);
         const { token: codeToken, expiresAt } = signInCodes.request({ ...options, locale: interfaceLocale, previousToken: parsedCookies[codeCookie], network, limit });
         res.setHeader('Set-Cookie', cookie(codeCookie, codeToken, expiresAt));
         return finish(202, { requested: true });
@@ -382,7 +385,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const known = SAFE_ERRORS.has(error.code), status = known && Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
       if (!res.headersSent) {
         // retryAfter: seconds to wait, null when no wait helps, absent for an outage of unknown length.
-        if ((status === 429 || status === 503) && error.retryAfter !== null) res.setHeader('Retry-After', String(Number.isInteger(error.retryAfter) ? Math.min(86_400, Math.max(1, error.retryAfter)) : 60));
+        if ((status === 429 || status === 503) && error.retryAfter !== null) res.setHeader('Retry-After', String(Number.isInteger(error.retryAfter) ? Math.min(31 * 86_400, Math.max(1, error.retryAfter)) : 60));
         send(status, { error: { code: known ? error.code : 'internal_error', message: known ? SAFE_ERRORS.get(error.code) : 'The request could not be completed.', requestId } });
       } else res.destroy();
     } finally {

@@ -10,7 +10,7 @@ const result = () => ({ searchId: "s", revision: 1, items: [], continuation: { s
 const session = () => decodeSession({
   user: null, visitor: { expiresAt: "2026-11-02T12:00:00.000Z" }, csrfToken: "test-only-csrf",
   access: { kind: "guest", fullAccess: false, billingEnabled: false }, capabilities: { search: true, visitorSearch: true },
-  authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null },
+  authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
   policies: { locale: "en", reviewedLocale: "en", fallback: false, reviewed: true, version: "test-only", privacyUrl: "/privacy.html", usageUrl: "/usage.html" },
 });
 

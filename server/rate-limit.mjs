@@ -3,9 +3,6 @@
 import { problem } from './store.mjs';
 
 const MINUTE = 60_000, DAY = 1440 * MINUTE;
-// Codes one network can request in a day. The runner refuses a total mail limit
-// that a few networks could reach (sign-in-codes.mjs).
-export const NETWORK_DAILY_CODES = 100;
 const CATEGORIES = Object.freeze({
   read: { ceiling: 120, windowMs: MINUTE },
   mutation: { ceiling: 30, windowMs: MINUTE },
@@ -13,7 +10,8 @@ const CATEGORIES = Object.freeze({
   // Sign-in codes: requests per network, per address and network, networks with
   // the full allowance per address, and codes entered per address and network.
   code: { ceiling: 30, windowMs: 60 * MINUTE },
-  codeDaily: { ceiling: NETWORK_DAILY_CODES, windowMs: DAY },
+  // The mail limits can lower the daily ceiling (sign-in-codes.mjs).
+  codeDaily: { ceiling: 100, windowMs: DAY },
   codeAddress: { ceiling: 5, windowMs: 60 * MINUTE },
   codeAddressNetworks: { ceiling: 20, windowMs: 60 * MINUTE },
   codeAttempt: { ceiling: 15, windowMs: 60 * MINUTE },
@@ -39,10 +37,10 @@ export function createRateLimiter({ ceilings = {}, maxNetworks = 10_000, keyOf =
     }
     return bucket;
   }
-  // Throws 429 when nothing is left, without counting a use.
-  function check(network, category) {
+  // Throws 429 when nothing is left, without counting a use. `atMost` lowers the ceiling.
+  function check(network, category, { atMost = Infinity } = {}) {
     const bucket = bucketFor(network, category);
-    if (bucket.count >= (ceilings[category] ?? CATEGORIES[category].ceiling)) {
+    if (bucket.count >= Math.min(atMost, ceilings[category] ?? CATEGORIES[category].ceiling)) {
       throw Object.assign(problem('rate_limit', 429), { retryAfter: Math.max(1, Math.ceil((bucket.until - now()) / 1000)) });
     }
     return bucket;

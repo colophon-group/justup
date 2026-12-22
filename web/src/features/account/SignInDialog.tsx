@@ -8,7 +8,8 @@ import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { CodeField } from './CodeField.tsx';
-import { codeStatus, NO_STATUS, progress, useLatestAction } from './useLatestAction.ts';
+import { codesPausedText, codeStatus, NO_STATUS, progress } from './codeStatus.ts';
+import { useLatestAction } from './useLatestAction.ts';
 
 /** The sign-in dialog's line when no action asked for sign-in. */
 export const DEFAULT_SIGN_IN_REASON = 'Sign in for your first free week, saved searches and followed companies.';
@@ -128,7 +129,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
         <p id="registration-age-notice" className="small-print">{t("By creating an account, you confirm you are at least 18 and legally able to agree to the Terms.")}</p>
         <button id="auth-submit" className="button dark" disabled={busy}>{t("Continue ↗")}</button>
       </form>
-      <p id="sign-in-unavailable" role="status" hidden={canRequest}>{t("Sign-in is unavailable right now. Try again later.")}</p>
+      <p id="sign-in-unavailable" role="status" hidden={canRequest}>{notice(session?.authentication.codesResumeAt ? codesPausedText(session.authentication.codesResumeAt) : "Sign-in is unavailable right now. Try again later.")}</p>
       {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("For account access, the reviewed notices are in {language}.", { language: localeName[policyLinks.fallbackLocale] })}</p> : null}
       <p className="small-print">{t("Before signing in, read our")}{" "}<a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")} target="_blank" rel="noopener">{t("Privacy notice")}</a>{" "}{t("and")}{" "}<a href={policyLinks?.usage ?? policyDocument(locale, "usage")} target="_blank" rel="noopener">{t("Terms")}</a>.</p>
     </>}

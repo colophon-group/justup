@@ -9,7 +9,7 @@ const AT = Date.parse('2026-11-01T12:00:00Z');
 const iso = (offset: number) => new Date(AT + offset).toISOString();
 const wire = () => ({ user: { id: 'one', email: 'reader@example.test' }, csrfToken: 'test-csrf', serverTime: iso(0), expiresAt: iso(60_000),
   access: { kind: 'paid', fullAccess: true, billingEnabled: false, until: iso(30_000) }, capabilities: {},
-  authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: null, pendingCode: null },
+  authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: null, pendingCode: null, codesResumeAt: null },
   policies: { locale: 'en', reviewedLocale: null, fallback: false, reviewed: false, version: null, privacyUrl: null, usageUrl: null } });
 
 test('nearest deadline follows server time and includes the complete request elapsed time', () => {
