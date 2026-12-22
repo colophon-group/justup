@@ -17,7 +17,7 @@ swap) and its files stay on a fixed-size volume at `/srv/justup_preview`.
 | `justup-alert.service`, `.timer` | The [operator mail](#operator-mail) | Public addresses and the local DNS stub |
 | `justup-backup.service`, `.timer` | The [backup](#backups) | Public addresses and the local DNS stub |
 | `justup-preview.slice` | The shared limits, inside `justup.slice`, which holds the CPU and IO weights | |
-| `justup-preview-background.slice` | One CPU limit for the ingest and the backup together, inside `justup-preview.slice` and below its half core | |
+| `justup-preview-background.slice` | One CPU limit for the ingest and the backup, inside `justup-preview.slice` and below its half core | |
 | `srv-justup_preview.mount` | The volume image `/var/lib/justup-preview.disk` | |
 
 The services start only when a release is active. A service that keeps failing is retried after growing delays, up
@@ -77,6 +77,15 @@ The first run of a UTC day then copies the database into a new set, copies the j
 database knows, and the restore refuses such a set. A set counts only when its database opens, passes SQLite's
 integrity check and can be restored with its journal.
 
+A backup and an ingest never run at the same time, because beside company research both could need more memory than Justup
+has. The backup is due at minute 20 and the ingest at minute 30. Whoever comes second waits for a lock on `state/` and is
+the next to get it. A backup waits up to two hours and an ingest 45 minutes, each longer than the other should run; after
+that the unit fails and the operator gets a mail. A backup started by hand can wait for an hour.
+
+Backups usually end an hour apart. When every ingest takes its full hour, a backup starts up to 75 minutes after the one
+before ended. That can become two hours once, after a copy of the database that ended past minute 20. After three hours
+without a new backup the operator gets a mail.
+
 - On the volume, `/srv/justup_preview/backups/<UTC time>/` holds a set, whose database is compressed, and
   `backups/journal/` the latest journal. At most seven sets stay. Each run first deletes what would reach seven days before the next one, and what a killed run left.
 - In the R2 bucket `justup-backups`, objects are named `<journal>/sets/<UTC time>.tar.age` and
@@ -88,7 +97,7 @@ integrity check and can be restored with its journal.
   copy in `backups/journal-unsigned/`, which never leaves the host. It reports all failures at its end.
 
 A new set needs free space for twice the database, which covers the copy and its compressed file, and 1.25 GiB more:
-1 GiB for a sweep that runs at the same time and the rest for the other services. When that is missing, the oldest sets are deleted first,
+1 GiB for the next sweep and the rest for the other services. When that is missing, the oldest sets are deleted first,
 but never the newest one that can be restored. If the new set would not fit even then, nothing is deleted and the run
 fails with `backup_no_room`. Every run reports `sets`, the number kept, and `roomBeside`, how many earlier sets can stay
 when the next one is taken. When that falls below three, a mail asks for a decision: a larger volume or fewer sets.

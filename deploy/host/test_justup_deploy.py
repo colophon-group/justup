@@ -527,6 +527,11 @@ class DeployTest(unittest.TestCase):
                 tool.check_unit("justup-preview-api.service", api.replace("[Service]", f"[Service]\n{change}"))
         with self.assertRaisesRegex(tool.Refused, "own Justup user"):
             tool.check_unit("justup-preview-api.service", api.replace("User=justup-preview-api", "User=root"))
+        backup = (HERE / "justup-backup.service").read_text()
+        tool.check_unit("justup-backup.service", backup)
+        for change in (("/srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node", "/srv/justup_preview/state /bin/sh"), ("/srv/justup_preview/state /srv", "/run/lock /srv")):
+            with self.subTest(change), self.assertRaisesRegex(tool.Refused, "outside the release"):
+                tool.check_unit("justup-backup.service", backup.replace(*change))
         with self.assertRaisesRegex(tool.Refused, "Not a Justup unit"):
             tool.check_unit("cloudflared.service", api)
 

@@ -51,6 +51,8 @@ BACKUP = ("justup-backup.timer", "justup-backup.service")
 STARTED = {INGEST[0]: ".ingest-started", BACKUP[0]: ".backups-started"}
 MOUNT = "srv-justup_preview.mount"
 SLICES = ("justup-preview.slice", "justup-preview-background.slice")
+# The ingest and the backup take turns: each starts its program through this lock.
+TURN = re.compile(rf"^/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=[0-9]+ {VOLUME}/state (?=/)")
 UNITS = frozenset((*SERVICES, *INGEST, *ALERT, *BACKUP, "justup.slice", *SLICES, MOUNT))
 # The logging service of the Justup log namespace; the host's own logging is systemd-journald.service.
 LOGGING = "systemd-journald@justup.service"
@@ -162,7 +164,7 @@ def check_unit(name: str, text: str) -> None:
     lines = [line for line in text.splitlines() if line and not line.startswith("#")]
     for line in lines:
         key, _, value = line.partition("=")
-        if key.startswith("Exec") and not (key == "ExecStart" and value.startswith(f"{VOLUME}/current/")):
+        if key.startswith("Exec") and not (key == "ExecStart" and TURN.sub("", value).startswith(f"{VOLUME}/current/")):
             raise Refused(f"{name} runs something outside the release: {key}")
         for word in re.findall(r"[\w@.:-]+\.(?:service|socket|target|slice|timer|mount|path|scope)\b", line):
             if word not in UNITS | TARGETS:

@@ -1,4 +1,4 @@
-# Starts the backup every hour; the first run of a UTC day also copies the database.
+# Starts the backup every hour, before the ingest of minute 30; the first run of a UTC day also copies the database.
 [Unit]
 Description=Back up Justup
 

@@ -7,8 +7,8 @@ read_when: Installing or changing the ingest schedule, its limits or its network
 
 | File | Role |
 | --- | --- |
-| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 45 minutes (the run ends itself at its 40-minute deadline), 512 MiB. It gets CPU time after the API and the runner, and with the backup at most 40% of a core. |
-| `justup-ingest.timer` | Starts the service at minute 30 of every hour. The time limit ends a run before the next one is due, and a deployment, which stops a run, starts none. |
+| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, 512 MiB. It waits up to 45 minutes for a [backup](../host/README.md#backups) that is running, and the run ends itself at its 40-minute deadline. It gets CPU time after the API and the runner, and at most 40% of a core. |
+| `justup-ingest.timer` | Starts the service at minute 30 of every hour. A run that is still going is not started twice, and a deployment, which stops a run, starts none. |
 
 The service reads the application from `/srv/justup_preview/current/app`, runs its bundled Node and writes
 `/srv/justup_preview/state/preview.sqlite` in shared-state mode. Its `JUSTUP_INGEST_*` settings
@@ -51,7 +51,7 @@ sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=j
   -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=512M -p BindPaths=/srv/justup_preview/tmp/ingest:/var/tmp \
   -p WorkingDirectory=/srv/justup_preview/current/app -p EnvironmentFile=/srv/justup_preview/current/config/ingest.env \
   -E JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite -E JUSTUP_SHARED_STATE=true \
-  /srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop
+  /usr/bin/flock --no-fork /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop
 ```
 
 If the log line of the refused run shows mostly `redated` postings, do not use the flag: the source changed their first
