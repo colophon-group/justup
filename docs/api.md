@@ -146,7 +146,7 @@ For residual matching, an exhausted visible scan reports `ai.status:"complete"`
 or `ai.status:"insufficient_evidence"`. The latter indicates that some positions
 within the user's current results scope lacked enough evidence to confirm a
 match. It can accompany confirmed results and supplies no count or identity of
-uncertain positions. A scan checks every primary match in result order, adding candidates 1,000 at a time ahead of the first unchecked one. Hidden match evidence uses the separate `hiddenMatches`
+uncertain positions. A scan checks every primary match in result order, adding at most 1,000 candidates per read ahead of the first unchecked one; it stays `pending` until every match is in it. Hidden match evidence uses the separate `hiddenMatches`
 contract; its scan checks one batch per task and advances only while its count was read within the last 10
 seconds (live snapshots are not reads). This distinction also applies to live snapshots.
 

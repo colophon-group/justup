@@ -121,14 +121,36 @@ test('stored verdicts for a whole window never make a partial scan look complete
   }
   // Another search with the same condition finds every verdict stored.
   const second = { ownerId: owner, searchId: 'search-2', revision: 1, configuration, jobs: s.feed.eligibleJobs(), viewer, coverage: s.feed.coverage(), generation: 'import-1' };
-  const snapshot = s.service.snapshot(second);
-  assert.equal(snapshot.continuation.state, 'exhausted');
-  assert.deepEqual(snapshot.items.map((j) => j.id), ['synthetic-0005', 'synthetic-1100', 'synthetic-2299']);
+  const candidates = (searchId) => s.db.prepare('SELECT count(*) AS n FROM justup_match_jobs j JOIN justup_match_scans s ON s.id=j.scan_id WHERE s.search_id=?').get(searchId).n;
+  // Each read adds one window, says that more is to come and changes what a live stream watches.
+  const reads = [1000, 2000, 2300].map((stored) => {
+    const before = JSON.stringify(s.service.progress(owner, 'search-2')), snapshot = s.service.snapshot(second);
+    assert.equal(candidates('search-2'), stored); assert.notEqual(JSON.stringify(s.service.progress(owner, 'search-2')), before);
+    return snapshot;
+  });
+  assert.deepEqual(reads.map((read) => [read.continuation.state, read.ai.status]), [['pending', 'matching'], ['pending', 'matching'], ['exhausted', 'complete']]);
+  assert.deepEqual(reads.map((read) => read.items.map((j) => j.id)), [['synthetic-0005'], ['synthetic-0005', 'synthetic-1100'], ['synthetic-0005', 'synthetic-1100', 'synthetic-2299']]);
+  // A reader pages through the windows too, and nothing is checked again.
+  const calls = s.calls(), third = { ...second, searchId: 'search-3', limit: 50 }, items = [];
+  let page = s.service.page(third), pages = 1;
+  for (items.push(...page.items); page.continuation.state !== 'exhausted' && pages < 10; pages++) items.push(...(page = s.service.page({ ...third, cursor: page.continuation.cursor })).items);
+  assert.deepEqual([pages, items.length, s.calls()], [3, 3, calls]);
   // One posting without a verdict keeps the end open.
   s.db.prepare("DELETE FROM justup_match_verdicts WHERE cache_key=(SELECT cache_key FROM justup_match_jobs WHERE job_id='synthetic-1500' LIMIT 1)").run();
-  const third = s.service.snapshot({ ...second, searchId: 'search-3' });
-  assert.equal(third.continuation.state, 'pending');
-  assert.deepEqual(third.items.map((j) => j.id), ['synthetic-0005', 'synthetic-1100']);
+  let last; for (let i = 0; i < 5; i++) last = s.service.snapshot({ ...second, searchId: 'search-4' });
+  assert.equal(last.continuation.state, 'pending');
+  assert.deepEqual(last.items.map((j) => j.id), ['synthetic-0005', 'synthetic-1100']);
+});
+
+test('a hidden count waits for every candidate even when all verdicts are stored', async (t) => {
+  const s = setup(t, { count: 1500, matching: { batchSize: 24 } });
+  let result = s.page({ limit: 50 });
+  for (let guard = 0; result.continuation.state !== 'exhausted' && guard < 400; guard++) {
+    if ([...s.tasksMap.values()].some((x) => x.status === 'pending')) await s.run();
+    result = s.page({ limit: 50, cursor: result.continuation.cursor });
+  }
+  s.setAccess({ kind: 'guest', fullAccess: false });
+  assert.deepEqual([s.hidden(), s.hidden()], [{ status: 'lower_bound', count: 1000 }, { status: 'exact', count: 1500 }]);
 });
 
 test('a hidden count over more than 1,000 candidates advances only while it is read, and reaches the exact count', async (t) => {
