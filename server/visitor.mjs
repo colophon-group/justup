@@ -1,6 +1,6 @@
 // Cookie-bound temporary search ownership and verified-account handoff. Read when
 // changing anonymous retention, admission, workspace state or shared-browser isolation.
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { POLICY_LOCALES } from './policies.mjs';
 import { problem,transaction } from './store.mjs';
 import { createProcessingAdmission,privateGeneration as visitorPrivateGeneration } from './processing-admission.mjs';
@@ -14,14 +14,16 @@ const keys = (body, allowed) => { if(!body || typeof body!=='object' || Array.is
 const savepoint = (db, work) => { db.exec('SAVEPOINT visitor_write'); try { const value=work(); db.exec('RELEASE visitor_write'); return value; } catch(error) { db.exec('ROLLBACK TO visitor_write; RELEASE visitor_write'); throw error; } };
 
 export function createVisitorIdentity({db,now=Date.now,config={},accessForAccount,visitorAvailability}={}) {
-  const ttl=config.visitor?.ttlMs??DAY, maxVisitors=config.visitor?.maxVisitors??200;
+  const ttl=config.visitor?.ttlMs??DAY, maxVisitors=config.visitor?.maxVisitors??5000;
   const maxSubmissions=config.visitor?.maxSubmissions??8, maxSearches=config.visitor?.maxSearches??3;
-  if(!db || !Number.isSafeInteger(ttl)||ttl<60_000||ttl>7*DAY || !Number.isSafeInteger(maxVisitors)||maxVisitors<1||maxVisitors>1000
+  if(!db || !Number.isSafeInteger(ttl)||ttl<60_000||ttl>7*DAY || !Number.isSafeInteger(maxVisitors)||maxVisitors<1||maxVisitors>20_000
       || !Number.isSafeInteger(maxSubmissions)||maxSubmissions<1||maxSubmissions>16 || !Number.isSafeInteger(maxSearches)||maxSearches<1||maxSearches>5
       || accessForAccount!=null&&typeof accessForAccount!=='function'||visitorAvailability!=null&&typeof visitorAvailability!=='function') throw new TypeError('Invalid visitor configuration.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_visitors (
     id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
     submissions INTEGER NOT NULL DEFAULT 0, handed_to TEXT, handed_at INTEGER) STRICT;
+    CREATE INDEX IF NOT EXISTS justup_visitors_expiry ON justup_visitors(expires_at);
+    CREATE TABLE IF NOT EXISTS justup_retired_visitor_tokens(token_hash TEXT PRIMARY KEY,expires_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_workspaces (owner_id TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_recovered_drafts(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,text TEXT NOT NULL,created_at INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_recovered_drafts_owner ON justup_recovered_drafts(owner_id);
@@ -29,12 +31,10 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
   if(!db.prepare('PRAGMA table_info(justup_workspaces)').all().some(c=>c.name==='revision'))db.exec('ALTER TABLE justup_workspaces ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
   if(!db.prepare('PRAGMA table_info(justup_visitors)').all().some(c=>c.name==='interface_locale'))db.exec("ALTER TABLE justup_visitors ADD COLUMN interface_locale TEXT NOT NULL DEFAULT 'en'");
   const visitorRow=id=>db.prepare('SELECT * FROM justup_visitors WHERE id=? AND handed_to IS NULL AND expires_at>?').get(id,now());
-  // A not-yet-allocated cookie is valid only in the current deletion epoch.
-  // Isolated databases have no recovery file, so keep a per-instance nonce.
+  // No new visitor is admitted while private storage has a pending deletion or
+  // no readable generation. Isolated databases have no generation file.
   const isolated=config.dbPath==null||config.dbPath===':memory:';
-  let isolatedIssuanceEpoch=isolated?randomBytes(32).toString('base64url'):null;
-  const issuanceEpoch=()=>isolated?isolatedIssuanceEpoch:visitorPrivateGeneration(config);
-  const rotateIssuanceEpoch=()=>{if(isolated)isolatedIssuanceEpoch=randomBytes(32).toString('base64url');};
+  const issuing=()=>isolated||visitorPrivateGeneration(config)!==null;
   const {processingAvailable,refreshAvailability,processingPolicy}=createProcessingAdmission({db,now,config,availability:visitorAvailability});
   function principal(id,{allowUnavailable=false,locale}={}) {
     if(typeof id!=='string')return null;
@@ -56,20 +56,30 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
     const row=db.prepare('SELECT id FROM justup_visitors WHERE token_hash=? AND handed_to IS NULL AND expires_at>?').get(hash(token),now());
     return row?principal(row.id,options):null;
   }
-  const tokenRetired=token=>TOKEN.test(token??'')&&Boolean(db.prepare('SELECT 1 FROM justup_visitors WHERE token_hash=? AND handed_to IS NOT NULL').get(hash(token)));
-  function open(token,{locale='en',issuanceEpoch:expectedEpoch}={}) {
+  // A cookie whose visitor signed in or was deleted never becomes a visitor
+  // again. Its hash outlives every cookie issued before the deletion.
+  const tokenRetired=token=>TOKEN.test(token??'')&&Boolean(db.prepare('SELECT 1 FROM justup_visitors WHERE token_hash=? AND handed_to IS NOT NULL').get(hash(token))
+    ??db.prepare('SELECT 1 FROM justup_retired_visitor_tokens WHERE token_hash=?').get(hash(token)));
+  function remove(id) {
+    const row=db.prepare('DELETE FROM justup_visitors WHERE id=? RETURNING token_hash').get(id);if(!row)return false;
+    db.prepare('DELETE FROM justup_retired_visitor_tokens WHERE expires_at<=?').run(now());
+    db.prepare('INSERT OR REPLACE INTO justup_retired_visitor_tokens VALUES(?,?)').run(row.token_hash,now()+Math.max(ttl,DAY));
+    return true;
+  }
+  // beforeAllocate runs inside the allocating transaction, only for a new visitor.
+  function open(token,{locale='en',beforeAllocate}={}) {
     if(!POLICY_LOCALES.includes(locale)||!processingAvailable(locale))throw problem('dependency_unavailable',503);
     function allocate() {
       const current=fromToken(token,{locale});if(current)return {principal:current,token};
-      if(!TOKEN.test(token??'')||expectedEpoch==null||expectedEpoch!==issuanceEpoch()||tokenRetired(token))throw problem('unauthenticated',401);
-      if(db.prepare('SELECT count(*) AS n FROM justup_visitors').get().n>=maxVisitors)throw problem('rate_limit',429);
+      if(!TOKEN.test(token??'')||!issuing()||tokenRetired(token))throw problem('unauthenticated',401);
+      beforeAllocate?.();
       const id=`visitor:${randomUUID()}`,at=now();
       db.prepare('INSERT INTO justup_visitors(id,token_hash,created_at,expires_at,interface_locale) VALUES(?,?,?,?,?)').run(id,hash(token),at,at+ttl,locale);
       const owner=principal(id,{locale});if(!owner)throw problem('dependency_unavailable',503);
       return {principal:owner,token};
     }
-    // A deletion writer must obtain this same SQLite write reservation before
-    // rotating its generation. Validate the hint after taking that reservation.
+    // Deletions take this same SQLite write reservation, so the hint is checked
+    // against every committed deletion.
     if(db.isTransaction)return allocate();
     db.exec('BEGIN IMMEDIATE');try{const result=allocate();db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}
   }
@@ -82,7 +92,13 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
   function admitMatching(owner,locale) {
     if(!principal(owner,{locale}))throw problem('policy_unavailable',503);
   }
-  return {principal,fromToken,tokenRetired,open,admit,recordSubmission,admitMatching,processingAvailable,processingPolicy,refreshAvailability,issuanceEpoch,rotateIssuanceEpoch};
+  return {principal,fromToken,tokenRetired,open,admit,recordSubmission,admitMatching,processingAvailable,processingPolicy,refreshAvailability,issuing,remove,maxVisitors};
+}
+
+// Backups may hold visitors who deleted their data since. In a restored database
+// every visitor is expired: no cookie reaches it, and the first cleanup erases it.
+export function expireRestoredVisitors(db) {
+  if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_visitors'").get())db.prepare('UPDATE justup_visitors SET expires_at=0').run();
 }
 
 export function createVisitorService({db,feed,tasks,intent,matching,identity,config={},now=Date.now,beforePrivateDelete,withPrivateTransaction,records}={}) {
@@ -90,17 +106,29 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
   const ownerOf=viewer=>viewer?.visitor?.id??viewer?.account?.id??null;
   const publicVisitor=viewer=>viewer?.visitor?{expiresAt:new Date(viewer.expiresAt).toISOString()}:null;
   const emptyWorkspace=()=>({revision:0,state:{activeSearchId:null,drafts:{}},viewed:[],recoveredDrafts:[]});
-  function deletion(work) {
+  // Account data leaves through the private-deletion barrier, which invalidates
+  // backups. Visitor data is temporary and never enters it: preparing a restored
+  // database expires every visitor (expireRestoredVisitors).
+  function accountDeletion(work) {
     if(typeof beforePrivateDelete!=='function'||typeof withPrivateTransaction!=='function')throw problem('deletion_unavailable',503);
-    if(db.isTransaction){beforePrivateDelete();return work();}
     return withPrivateTransaction(()=>{beforePrivateDelete();return work();});
+  }
+  const visitorDeletion=work=>db.isTransaction?work():transaction(db,work);
+  function deleteVisitor(id) {
+    intent.deleteAccountData(id);matching?.deleteAccountData?.(id);tasks.deleteOwner(id);deleteAccountData(id);
+    return identity.remove(id);
   }
   function cleanup() {
     const expired=db.prepare('SELECT id FROM justup_visitors WHERE expires_at<=?').all(now());
-    if(!expired.length)return;
-    deletion(()=>{for(const row of expired){intent.deleteAccountData(row.id);matching?.deleteAccountData?.(row.id);tasks.deleteOwner(row.id);deleteAccountData(row.id);db.prepare('DELETE FROM justup_visitors WHERE id=?').run(row.id);}});
-    identity.rotateIssuanceEpoch();
+    if(expired.length)visitorDeletion(()=>{for(const row of expired)deleteVisitor(row.id);});
   }
+  // A full table gives up its spent sign-in receipts first, then the visitor idle longest.
+  function makeRoom() {
+    while(db.prepare('SELECT count(*) AS n FROM justup_visitors').get().n>=identity.maxVisitors)
+      deleteVisitor(db.prepare(`SELECT v.id FROM justup_visitors v LEFT JOIN justup_workspaces w ON w.owner_id=v.id
+        ORDER BY v.handed_to IS NULL,max(v.created_at,coalesce(w.updated_at,0)),v.id LIMIT 1`).get().id);
+  }
+  const allocating=options=>({...options,beforeAllocate(){options.beforeAllocate?.();makeRoom();}});
   function semanticallyEmpty(owner) {
     if(!db.prepare('SELECT 1 FROM justup_visitors WHERE id=? AND handed_to IS NULL').get(owner))return false;
     const saved=db.prepare('SELECT state_json FROM justup_workspaces WHERE owner_id=?').get(owner);
@@ -119,16 +147,14 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
   }
   function reclaimEmptyVisitor(owner) {
     if(!semanticallyEmpty(owner))return false;
-    const reclaimed=deletion(()=>{
+    return visitorDeletion(()=>{
       // The write transaction serializes this final check with a concurrent
       // draft, viewed action, search submission or another feature's work.
       if(!semanticallyEmpty(owner))return false;
       records?.deleteAccountData(owner);
       db.prepare('DELETE FROM justup_workspaces WHERE owner_id=?').run(owner);
-      return db.prepare('DELETE FROM justup_visitors WHERE id=? AND handed_to IS NULL').run(owner).changes===1;
+      return identity.remove(owner);
     });
-    if(reclaimed)identity.rotateIssuanceEpoch();
-    return reclaimed;
   }
   function workspace(owner) {
     const visible=new Set(feed.eligibleJobs({viewer:identity.principal(owner,{allowUnavailable:true})}).map(job=>job.id));
@@ -163,7 +189,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     // No owner can survive without its first saved private draft, including a
     // failed validation/write. A lost response retains the pre-issued cookie.
     return transaction(db,()=>{
-      const opened=identity.open(token,options);
+      const opened=identity.open(token,allocating(options));
       return {...opened,workspace:writeWorkspace(opened.principal.visitor.id,body)};
     });
   }
@@ -198,7 +224,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     db.prepare('DELETE FROM justup_recovered_drafts WHERE owner_id=?').run(owner);
     // An account deletion removes only its non-secret handoff receipts. A replay
     // of the spent cookie cannot recreate or attach the deleted account's data.
-    if(db.prepare('DELETE FROM justup_visitors WHERE handed_to=?').run(owner).changes)identity.rotateIssuanceEpoch();
+    for(const row of db.prepare('SELECT id FROM justup_visitors WHERE handed_to=?').all(owner))identity.remove(row.id);
   }
   function handoff(token,{db:authenticatedDb,accountId}={}) {
     if(authenticatedDb!==db||!db.isTransaction||typeof accountId!=='string'||!accountId)throw problem('unauthenticated',401);
@@ -207,7 +233,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     if(!row)return {status:'none'};
     if(row.handed_to)return row.handed_to===accountId?{status:'complete'}:{status:'none'};
     if(row.expires_at<=now())return {status:'none'};
-    return deletion(()=>savepoint(db,()=>{
+    return savepoint(db,()=>{
       const current=db.prepare('SELECT * FROM justup_visitors WHERE id=?').get(row.id);
       if(current.handed_to)return current.handed_to===accountId?{status:'complete'}:{status:'none'};
       // Existing account searches are appended to, never overwritten. Cancel and
@@ -237,7 +263,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
       deleteAccountData(row.id);
       db.prepare('UPDATE justup_visitors SET handed_to=?,handed_at=? WHERE id=? AND handed_to IS NULL').run(accountId,now(),row.id);
       return {status:'complete',...(recoveredDraftId?{recoveredDraftId}:{})};
-    }));
+    });
   }
   async function visitorRoute(ctx) {
     if(!ctx.path.startsWith('/visitor/'))return null;
@@ -259,7 +285,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
       return {status:200,body:tasks.publicView(task,intent.taskResult(task,privateCtx)??null)};
     }
     if(path==='/workspace'||/^\/workspace\/recovered-drafts\/[^/]+$/.test(path)||path==='/viewed')return stateRoute(privateCtx);
-    if(ctx.method==='DELETE'&&path==='/session') {deletion(()=>{intent.deleteAccountData(ownerId);matching?.deleteAccountData?.(ownerId);tasks.deleteOwner(ownerId);deleteAccountData(ownerId);db.prepare('DELETE FROM justup_visitors WHERE id=?').run(ownerId);});identity.rotateIssuanceEpoch();return {status:200,body:{deleted:true}};}
+    if(ctx.method==='DELETE'&&path==='/session') {visitorDeletion(()=>deleteVisitor(ownerId));return {status:200,body:{deleted:true}};}
     return null;
   }
   function stateRoute(ctx) {
@@ -267,7 +293,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     if(ctx.method==='POST'&&/^\/workspace\/recovered-drafts\/[^/]+$/.test(ctx.path)){
       keys(ctx.body,['expectedRevision','action']);
       if(!Number.isSafeInteger(ctx.body.expectedRevision)||ctx.body.expectedRevision<0||!['use','discard'].includes(ctx.body.action))throw problem('invalid_input');
-      return {status:200,body:deletion(()=>{
+      return {status:200,body:(ctx.viewer.visitor?visitorDeletion:accountDeletion)(()=>{
         const current=workspace(owner);if(current.revision!==ctx.body.expectedRevision)throw problem('revision_conflict',409);
         const id=ctx.path.split('/')[3],draft=db.prepare('SELECT text FROM justup_recovered_drafts WHERE owner_id=? AND id=?').get(owner,id);if(!draft)throw problem('not_found',404);
         const state=current.state;
@@ -286,7 +312,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     if(ctx.method==='PATCH'&&ctx.path==='/workspace'){
       const {state}=validateWorkspace(owner,ctx.body);
       if(ctx.viewer.visitor&&state.activeSearchId===null&&!Object.values(state.drafts).some(text=>text.length>0)){
-        return {status:200,body:deletion(()=>{const result=writeWorkspace(owner,ctx.body);return reclaimEmptyVisitor(owner)?emptyWorkspace():result;})};
+        return {status:200,body:visitorDeletion(()=>{const result=writeWorkspace(owner,ctx.body);return reclaimEmptyVisitor(owner)?emptyWorkspace():result;})};
       }
       return {status:200,body:writeWorkspace(owner,ctx.body)};
     }
@@ -306,8 +332,8 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
   }
   return {identity,publicVisitor,cleanup,handoff,visitorRoute,route:stateRoute,deleteAccountData,emptyWorkspace,bootstrapWorkspace,searchCreated,searchDeleted,
     currentSession(token,options){cleanup();return identity.fromToken(token,options);},sessionExists:token=>identity.fromToken(token,{allowUnavailable:true})!==null,
-    tokenRetired:token=>identity.tokenRetired(token),issuanceEpoch:()=>identity.issuanceEpoch(),admitCreation:body=>intent.admitVisitorCreation(body),refreshAvailability:()=>identity.refreshAvailability(),
+    tokenRetired:token=>identity.tokenRetired(token),issuing:()=>identity.issuing(),admitCreation:body=>intent.admitVisitorCreation(body),refreshAvailability:()=>identity.refreshAvailability(),
     discardEmptySession(token){const current=identity.fromToken(token,{allowUnavailable:true});if(current)reclaimEmptyVisitor(current.visitor.id);},
-    openSession(token,options){cleanup();return identity.open(token,options);},
+    openSession(token,options){cleanup();return identity.open(token,allocating(options));},
     capabilities:()=>({visitorSearch:POLICY_LOCALES.some(locale=>identity.processingAvailable(locale)),viewed:true,hiddenMatchCounts:typeof feed.restrictedLatestJobs==='function'})};
 }
