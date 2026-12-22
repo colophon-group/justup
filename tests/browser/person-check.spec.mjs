@@ -61,13 +61,13 @@ test('a new check outlives the code sent before', async ({ page }) => {
 });
 
 test('a check that says nothing after the box was ticked ends with a message', async ({ page }) => {
-  await page.clock.install();
+  await page.clock.install(); const errors = []; page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   const { calls } = await open(page, { outcome: 'silent' });
   await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click(); await expect(page.locator('#person-box')).toBeVisible();
   // The reader may take as long as they like.
   await page.clock.runFor(120_000); await expect(page.locator('#auth-status')).toHaveText('Tick the box to get your code.');
   await page.locator('#person-box').check(); await page.clock.runFor(60_000);
-  await expect(page.locator('#auth-status')).toContainText('isn’t working right now'); await expect(page.locator('#auth-submit')).toBeEnabled(); expect(requests(calls)).toEqual([]);
+  await expect(page.locator('#auth-status')).toContainText('isn’t working right now'); expect(errors).toContain('Person check failed no answer'); await expect(page.locator('#auth-submit')).toBeEnabled(); expect(requests(calls)).toEqual([]);
 });
 
 // The reader looks at another tab and comes back, and the page reads the session again.

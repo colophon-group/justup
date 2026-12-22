@@ -7,6 +7,8 @@ import { problem } from './store.mjs';
 
 export const PERSON_CHECK_HEADER = 'x-justup-person-check';
 const ACTION = 'sign_in_code', HOUR_MS = 3_600_000;
+// Cloudflare's codes for a secret key that is wrong or missing.
+const KEY_FAULTS = ['invalid-input-secret', 'missing-input-secret'];
 const TOKEN = /^[\x21-\x7e]{1,2048}$/, TOKEN_TTL_MS = 300_000;
 const digest = token => createHash('sha256').update(token).digest('base64url');
 
@@ -26,7 +28,8 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
   let fault = null;
   function tell(reason) {
     const last = fault && now() - fault.at < HOUR_MS ? fault : null;
-    fault = { reason: last?.reason === 'other_host' ? last.reason : reason, at: now(), count: (last?.count ?? 0) + 1 };
+    // A passing fault does not hide a wrong host name. A wrong key does: no token can be checked until it is right.
+    fault = { reason: last?.reason === 'other_host' && !KEY_FAULTS.includes(reason) ? last.reason : reason, at: now(), count: (last?.count ?? 0) + 1 };
     if (now() - (reported.get(reason) ?? -Infinity) < HOUR_MS) return;
     reported.set(reason, now());
     try { report({ event: 'person_check_unavailable', reason }); } catch { /* Reporting cannot stop a request. */ }

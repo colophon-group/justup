@@ -10,6 +10,8 @@ interface Turnstile {
 const SCRIPT = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 const LOAD_LIMIT_MS = 15_000, ANSWER_LIMIT_MS = 60_000;
 const unavailable = () => new ApiError(0, 'person_check_unavailable', 'The check that you’re a person isn’t working right now. Try again in a few minutes or use another browser.');
+// Only this browser knows the reason, such as a wrong site key: the server is never asked.
+const log = (reason: unknown) => { console.error('Person check failed', reason); };
 
 let loading: Promise<Turnstile> | null = null;
 /** Loads the script once. A failed load is tried again by the next call. */
@@ -17,7 +19,7 @@ export function loadTurnstile(): Promise<Turnstile> {
   loading ??= new Promise<Turnstile>((resolve, reject) => {
     const script = document.createElement('script');
     const fail = () => { clearTimeout(limit); script.remove(); loading = null; reject(unavailable()); };
-    const limit = setTimeout(fail, LOAD_LIMIT_MS);
+    const limit = setTimeout(() => { log('no answer'); fail(); }, LOAD_LIMIT_MS);
     script.src = SCRIPT; script.async = true; script.onerror = fail;
     script.onload = () => {
       const { turnstile } = window as { turnstile?: Turnstile };
@@ -51,10 +53,9 @@ export async function checkPerson({ siteKey, action, locale, container, signal, 
       settle();
     };
     const cancel = () => end(() => reject(signal.reason));
-    const fail = () => { end(() => reject(unavailable())); };
-    // Only this browser knows the reason, such as a wrong site key: the server is never asked.
-    const failWith = (reason: unknown) => { console.error('Person check failed', reason); fail(); };
-    let limit = setTimeout(fail, ANSWER_LIMIT_MS);
+    const failWith = (reason: unknown) => { log(reason); end(() => reject(unavailable())); };
+    const giveUp = () => failWith('no answer');
+    let limit = setTimeout(giveUp, ANSWER_LIMIT_MS);
     signal.addEventListener('abort', cancel);
     try {
       widget = turnstile.render(container, {
@@ -67,10 +68,10 @@ export async function checkPerson({ siteKey, action, locale, container, signal, 
         'error-callback': (code: unknown) => { failWith(code); return true; }, 'unsupported-callback': () => failWith('unsupported browser'),
         // From here on the reader decides how long it takes; closing the dialog ends it.
         'before-interactive-callback': () => { clearTimeout(limit); onQuestion(); },
-        'after-interactive-callback': () => { clearTimeout(limit); if (!ended) limit = setTimeout(fail, ANSWER_LIMIT_MS); },
+        'after-interactive-callback': () => { clearTimeout(limit); if (!ended) limit = setTimeout(giveUp, ANSWER_LIMIT_MS); },
       });
     } catch (error) { failWith(error); return; }
-    if (widget === undefined) fail();
-    else if (ended) turnstile.remove(widget);
+    if (widget === undefined && !ended) failWith('no widget');
+    else if (widget !== undefined && ended) turnstile.remove(widget);
   });
 }

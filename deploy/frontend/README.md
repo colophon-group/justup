@@ -81,7 +81,10 @@ in a private browser window. Nothing else proves that Cloudflare's widget works 
 | What fails | Where it shows |
 | --- | --- |
 | Secret key wrong, widget or `JUSTUP_ORIGIN` for another host name, Cloudflare gives the Worker no answer | `personCheck.reason` in `/api/v1/health`, from the second failure in a row, and `health` |
-| Site key wrong, host name missing from the widget, script or frame blocked by the content security policy | Only in the browser. `personCheck.reason` stays null, because no token reaches the server. The console has `Person check failed` with [Cloudflare's code](https://developers.cloudflare.com/turnstile/troubleshooting/client-side-errors/error-codes/), or the browser's own line about a blocked address |
+| Site key wrong, host name missing from the widget, script or frame blocked by the content security policy | Only in the browser. `personCheck.reason` stays null, because no token reaches the server. The console has `Person check failed` with `no answer`, with [Cloudflare's code](https://developers.cloudflare.com/turnstile/troubleshooting/client-side-errors/error-codes/), or the browser's own line about a blocked address |
+
+The reason `other_host` asks for a look and does not prove an outage. A host name in the widget also admits its
+subdomains, so a token made on one of them passes at Cloudflare and is refused here, while sign-in works on the site.
 
 ## Smoke test
 

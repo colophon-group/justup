@@ -52,12 +52,16 @@ test('a fault is told apart from a refusal, reported once an hour and shown by h
     assert.deepEqual(s.events.splice(0), [{ event: 'person_check_unavailable', reason }]); assert.deepEqual(s.check.health(header, true), { ok: false, reason });
   }
   s.admit('works'); s.events.splice(0);
-  // A wrong host name is our own fault. A made-up token ends another fault, but not this one, and neither does another fault.
+  // A wrong host name is our own fault. A made-up token ends another fault, but not this one. Only a fault of our keys takes its place.
   const junk = () => assert.throws(() => s.admit('junk', { token: digest('junk'), success: false, fault: null }), refused);
   assert.throws(() => fault('no_answer'), unavailable); junk(); assert.throws(() => fault('no_answer'), unavailable); assert.equal(s.check.health(header, true).ok, true); junk();
   for (const hostname of ['www.justup.example', null]) { assert.throws(() => s.admit('foreign', { token: digest('foreign'), ...good, hostname }), unavailable); junk(); }
   assert.deepEqual(s.check.health(header, true), { ok: false, reason: 'other_host' }); assert.equal(s.events.filter(({ reason }) => reason === 'other_host').length, 1);
   assert.throws(() => fault('no_answer'), unavailable); junk(); assert.equal(s.check.health(header, true).reason, 'other_host');
+  for (const reason of ['invalid-input-secret', 'missing-input-secret']) {
+    assert.throws(() => fault(reason), unavailable); assert.equal(s.check.health(header, true).reason, reason);
+    assert.throws(() => s.admit('foreign', { token: digest('foreign'), ...good, hostname: null }), unavailable); assert.equal(s.check.health(header, true).reason, 'other_host');
+  }
   s.admit('again'); assert.deepEqual(s.check.health(header, true), { ok: true, reason: null });
   s.advance(HOUR_MS); assert.throws(() => fault('no_answer'), unavailable); assert.equal(s.events.at(-1).reason, 'no_answer');
   s.advance(HOUR_MS); assert.equal(s.check.health(header, true).ok, true);
