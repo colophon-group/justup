@@ -135,6 +135,35 @@ test('an opened backup of this very host still needs its live journal', async t 
   assert.deepEqual([done.journal, done.journalLastEntryAt], ['live', new Date(start + HOUR).toISOString()]);
 });
 
+test('an opened backup never passes over a live journal that may be its own, whatever happened to the database', async t => {
+  for (const loss of [path => writeFileSync(path, 'damaged'), path => rmSync(path)]) {
+    const site = host(t), database = join(site.state, DATABASE);
+    site.running(start, () => {});
+    await site.backUp(start);
+    site.running(start + HOUR, ({ remove }) => remove('account-gone'));
+    for (const suffix of ['-wal', '-shm']) rmSync(database + suffix, { force: true });
+    loss(database);
+    const journal = readFileSync(site.journalPath, 'utf8');
+    // Unreadable, and no database to say whose it is.
+    writeFileSync(site.journalPath, 'damaged\n');
+    await assert.rejects(site.restore(start + 2 * HOUR, { name: 'opened' }), { code: 'live_journal_unreadable' });
+    // Its own, but damaged further down.
+    writeFileSync(site.journalPath, `${journal}damaged\n`);
+    await assert.rejects(site.restore(start + 2 * HOUR, { name: 'opened' }), { code: 'journal_does_not_cover_set' });
+    writeFileSync(site.journalPath, journal);
+    const done = await site.restore(start + 2 * HOUR, { name: 'opened' });
+    assert.deepEqual([done.journal, done.journalLastEntryAt], ['live', new Date(start + HOUR).toISOString()]);
+  }
+});
+
+test('a halt inside the backup does not hide that the database was restored', async t => {
+  const site = host(t);
+  site.running(start, ({ db }) => createSpendLedger({ db }).halt('anthropic', 'provider_auth'));
+  await site.backUp(start);
+  await site.restore(start + HOUR);
+  assert.deepEqual(site.halts(), ['restored_database', 'restored_database']);
+});
+
 test('the replaced database leaves with the backups', async t => {
   const site = host(t), replaced = join(site.backups, 'replaced-20260110T022000Z');
   site.running(start, () => {});

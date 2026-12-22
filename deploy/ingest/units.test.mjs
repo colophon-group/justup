@@ -45,15 +45,6 @@ test('the run deadline ends a run before systemd stops it, and the service is co
   }
 });
 
-test('the run that accepts a drop differs from the ingest in its flag only, waits for it, and has no timer', () => {
-  const lines = name => readFileSync(new URL(name, import.meta.url), 'utf8').split('\n').filter(line => !line.startsWith('#') && !line.startsWith('Description='));
-  const usual = lines('justup-ingest.service'), accepting = lines('justup-ingest-accept-drop.service');
-  assert.deepEqual(accepting.filter((line, index) => line !== usual[index]),
-    ['After=network-online.target justup-ingest.service', 'ExecStart=/srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop']);
-  assert.equal(accepting.length, usual.length);
-  assert.ok(!existsSync(new URL('justup-ingest-accept-drop.timer', import.meta.url)));
-});
-
 test('unit and guide name one configuration file, and the ingest does not start without it', () => {
   const path = '/srv/justup_preview/current/config/ingest.env', guide = readFileSync(new URL('README.md', import.meta.url), 'utf8');
   // A dash before the path would let systemd ignore a missing file.
@@ -63,10 +54,11 @@ test('unit and guide name one configuration file, and the ingest does not start 
   assert.deepEqual([...new Set(named)], [path]);
 });
 
-test('the run that accepts a drop equals the ingest but for its names, its order and the flag', () => {
+test('the run that accepts a drop equals the ingest but for its names, its order and the flag, and has no timer', () => {
   const lines = name => readFileSync(new URL(name, import.meta.url), 'utf8').split('\n').filter(line => !line.startsWith('#'));
   const ingest = lines('justup-ingest.service'), accepting = lines('justup-ingest-accept-drop.service');
   assert.equal(accepting.length, ingest.length);
   assert.deepEqual(accepting.filter((line, index) => line !== ingest[index]), ['Description=Justup job ingest that accepts a drop', 'After=network-online.target justup-ingest.service',
-    'ExecStart=/srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop']);
+    `${ingest.find(line => line.startsWith('ExecStart='))} --accept-drop`]);
+  assert.ok(!existsSync(new URL('justup-ingest-accept-drop.timer', import.meta.url)));
 });

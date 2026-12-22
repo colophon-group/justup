@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createResendClient } from '../../server/account-provider-clients.mjs';
 import { check, codeMailEvents, patientHealth, patientSignIn, safeLogLine } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
@@ -32,7 +31,7 @@ async function host(t) {
         self.commands.push([program, ...args]);
         if (self.silent) throw new Error('no answer');
         if (program.endsWith('journalctl')) return args.some(arg => arg.startsWith('--since=')) ? self.runnerLog : self.log;
-        return Object.entries(self.units).map(([id, unit]) => `Id=${id}\nActiveState=${unit.active}\nSubState=${unit.sub}\nNRestarts=${unit.restarts}\nResult=${unit.result ?? (unit.active === 'failed' ? 'exit-code' : 'success')}\nExecMainExitTimestampMonotonic=${unit.ended ?? 0}`).join('\n\n');
+        return Object.entries(self.units).map(([id, unit]) => `Id=${id}\nActiveState=${unit.active}\nSubState=${unit.sub}\nNRestarts=${unit.restarts}\nResult=${unit.result ?? (unit.active === 'failed' ? 'exit-code' : 'success')}\nExecMainStatus=${unit.status ?? 0}\nExecMainExitTimestampMonotonic=${unit.ended ?? 0}`).join('\n\n');
       }, send: async mail => { self.attempts.push(mail); if (self.broken) throw Object.assign(new Error('down'), { code: 'provider_unavailable' }); self.mails.push(mail); } });
       return self.mails.slice(before);
     },
@@ -113,6 +112,25 @@ test('a failed backup gives one mail until a run succeeds, across attempts and a
   assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: a problem ended']);
   site.units['justup-backup.timer'].active = 'inactive';
   assert.match((await site.look())[0].text, /^justup-backup\.timer is not running/u);
+});
+
+test('a backup that is three hours old is a problem, also while the next run waits, and a new one ends it', async t => {
+  const site = await host(t), backup = site.units['justup-backup.service'];
+  const done = () => JSON.stringify({ event: 'backup', status: 'succeeded', roomBeside: 6, lastSetExpiresAt: '2026-01-06T22:20:00.000Z', finishedAt: new Date(site.now).toISOString() });
+  site.fresh = true; site.log = done();
+  Object.assign(backup, { active: 'activating', sub: 'start' });
+  assert.deepEqual(await site.look(179), []);
+  assert.match((await site.look())[0].text, /^justup-backup\.service has made no backup for three hours\. The last set that can be restored is deleted from the host at 2026-01-06 22:20 UTC\./u);
+  assert.deepEqual(await site.look(), []);
+  site.log = done(); Object.assign(backup, { active: 'inactive', sub: 'dead', ended: 5 });
+  assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: a problem ended']);
+});
+
+test('a run that never got its turn says so', async t => {
+  const site = await host(t);
+  site.log = JSON.stringify({ event: 'backup', status: 'succeeded', roomBeside: 6, finishedAt: new Date(start).toISOString() });
+  Object.assign(site.units['justup-backup.service'], { active: 'failed', sub: 'failed', status: 75 });
+  assert.match((await site.look())[0].text, /\(the ingest and the backup take turns, and the other one did not end in time\)/u);
 });
 
 test('room for backups that runs out is told once while they still work', async t => {
@@ -334,13 +352,4 @@ test('a log line keeps codes and counts only', () => {
   assert.equal(safeLogLine('plain text\n{"message":"reader@example.org"}\n'), null);
   assert.equal(safeLogLine(''), null);
   assert.equal(safeLogLine('{"error":"timeout","found":"reader@example.org","refused":{"stored":1,"token":"secret"}}'), '{"error":"timeout","refused":{"stored":1}}');
-});
-
-test('the mail goes to the configured address with a stable key', async () => {
-  let sent;
-  const client = createResendClient({ apiKey: 'synthetic-key', fetchImpl: async (url, options) => { sent = { url, ...options }; return Response.json({ id: 'synthetic' }); } });
-  await client.sendAlert({ email: 'operator@example.org', subject: 'Justup: a problem started', text: 'Text\n', id: 'a'.repeat(64) });
-  assert.equal(sent.url, 'https://api.resend.com/emails');
-  assert.equal(sent.headers['Idempotency-Key'], `justup-alert/${'a'.repeat(64)}`);
-  assert.deepEqual(JSON.parse(sent.body), { from: 'Justup <accounts@notify.justup.work>', to: ['operator@example.org'], subject: 'Justup: a problem started', text: 'Text\n' });
 });

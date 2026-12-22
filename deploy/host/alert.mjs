@@ -7,7 +7,7 @@ import { closeSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync,
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { createResendClient } from '../../server/account-provider-clients.mjs';
+import { sendAlert } from '../../server/alert-mail.mjs';
 import { readHealth, readSignInCodes } from '../frontend/health.mjs';
 
 const VOLUME = '/srv/justup_preview';
@@ -23,6 +23,8 @@ export const ACTIVATION_MS = 15 * 60_000;
 // A problem has ended when it has been away for this long; one that comes back sooner is still the same. An ingest that
 // fails every other hour is away for an hour each time.
 export const WELL_MS = 90 * 60_000;
+// Backups are due every hour and wait for an ingest, so on a slow day two of them can end more than two hours apart.
+export const BACKUP_AGE_MS = 3 * HOUR_MS;
 // Below this a sweep or a deployment soon fails. justup-deploy refuses one below 5 GB on the root disk.
 const DISKS = { 'the volume': { least: 512 * 1024 ** 2, of: volume => volume }, 'the root disk': { least: 6e9, of: () => '/' } };
 const EMPTY = { problems: {}, restarts: {}, codeMail: { limits: {}, failedAt: null }, lookedAt: null, sent: { day: null, count: 0, names: [], held: null } };
@@ -76,6 +78,8 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   // Only a run that succeeded ends this problem: neither the next attempt nor a restarted host does.
   // Between two attempts it stays as it was, and another failure is a changed problem.
   if (backup?.failed) found[BACKUP] = `could not make, check or send a backup (${backup.codes.join(', ')})`;
+  // This also finds a run that waits or hangs. Without the timer there is a problem already.
+  else if (units?.[BACKUP_TIMER]?.active === 'active' && now - backup?.finishedAt >= BACKUP_AGE_MS) found[BACKUP] = 'has made no backup for three hours';
   else if (!units?.[BACKUP]?.succeeded) leave(BACKUP);
   if (activatingSince !== null) found.activation = 'was cut off, and the running release is not proven';
   for (const [name, free] of Object.entries(disks)) if (free === null || free < DISKS[name].least) found[name] = free === null ? 'does not say how much space is free' : 'is almost full';
@@ -127,7 +131,7 @@ function note(previous, seen, now, logLine) {
     ingest.reminded = true;
     if (ingest.told.length) ingest.reminder = `${INGEST} still has no accepted sweep, or the source stands still, after 12 hours.`;
   }
-  if (problems[BACKUP] && seen.backup?.failed) problems[BACKUP].note = lastSet(seen.backup.lastSetExpiresAt);
+  if (problems[BACKUP] && seen.backup) problems[BACKUP].note = lastSet(seen.backup.lastSetExpiresAt);
   for (const name of [BACKUP, BACKUP_TIMER]) {
     const problem = problems[name];
     if (problem?.told.length && problem.wellSince === undefined && now - problem.toldAt >= DAY_MS) problem.reminder = `${name} still ${problem.summary}.${problem.note ?? ''}`;
@@ -179,7 +183,7 @@ export function readBackup(output, { failed, stopped }) {
   if (!line && !failed) return null;
   let value = {}; try { value = JSON.parse(line); } catch { /* Told as unknown. */ }
   const codes = (Array.isArray(value.errors) ? value.errors : [value.error]).filter(code => typeof code === 'string' && /^[a-z_]{1,64}$/u.test(code)).slice(0, 8);
-  return { failed, roomBeside: Number.isSafeInteger(value.roomBeside) && value.roomBeside >= 0 ? value.roomBeside : null, codes: stopped ? [stopped] : codes.length ? codes : ['unknown'],
+  return { failed, finishedAt: value.status === 'succeeded' ? Date.parse(value.finishedAt) : NaN, roomBeside: Number.isSafeInteger(value.roomBeside) && value.roomBeside >= 0 ? value.roomBeside : null, codes: stopped ? [stopped] : codes.length ? codes : ['unknown'],
     lastSetExpiresAt: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(value.lastSetExpiresAt) ? value.lastSetExpiresAt : value.lastSetExpiresAt === null ? null : undefined };
 }
 
@@ -203,8 +207,8 @@ export function parseUnits(output) {
     const values = Object.fromEntries(block.split('\n').map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
     return [values.Id, { active: values.ActiveState, sub: values.SubState, restarts: Number(values.NRestarts ?? 0),
       succeeded: values.ActiveState === 'inactive' && values.Result === 'success' && Number(values.ExecMainExitTimestampMonotonic) > 0,
-      // How a run ended that did not end itself, for example `timeout` or `oom-kill`.
-      stopped: values.ActiveState === 'failed' && values.Result !== 'exit-code' && /^[a-z-]{1,32}$/u.test(values.Result) ? `the run was stopped: ${values.Result}` : null }];
+      // How a run ended that did not end itself, for example `timeout` or `oom-kill`. The units give 75 to a wait that was too long.
+      stopped: values.ActiveState === 'failed' && values.Result === 'exit-code' && values.ExecMainStatus === '75' ? 'the ingest and the backup take turns, and the other one did not end in time' : values.ActiveState === 'failed' && values.Result !== 'exit-code' && /^[a-z-]{1,32}$/u.test(values.Result) ? `the run was stopped: ${values.Result}` : null }];
   }));
 }
 
@@ -230,7 +234,7 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
   try { state = readState(path); } catch (error) { broken = error; }
   if (activatingSince === null || now - activatingSince >= ACTIVATION_MS) {
     const journal = (...args) => command('/usr/bin/journalctl', '--namespace=justup', ...args, '--output=cat', '--no-pager');
-    const units = quietly(() => parseUnits(command('/usr/bin/systemctl', 'show', '--property=Id,ActiveState,SubState,NRestarts,Result,ExecMainExitTimestampMonotonic', ...SERVICES, INGEST, INGEST_TIMER, BACKUP, BACKUP_TIMER)), null);
+    const units = quietly(() => parseUnits(command('/usr/bin/systemctl', 'show', '--property=Id,ActiveState,SubState,NRestarts,Result,ExecMainStatus,ExecMainExitTimestampMonotonic', ...SERVICES, INGEST, INGEST_TIMER, BACKUP, BACKUP_TIMER)), null);
     // A minute more than since the last look: an event read twice changes nothing.
     const since = Math.floor(Math.max(state.lookedAt ?? 0, now - DAY_MS) / 1000) - 60;
     const events = quietly(() => codeMailEvents(journal(`--unit=${RUNNER}`, `--since=@${since}`, '--lines=2000')), []);
@@ -272,8 +276,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   try {
     const { JUSTUP_ALERT_EMAIL: email, JUSTUP_ALERT_RESEND_API_KEY: apiKey } = process.env, maxDaily = Number(process.env.JUSTUP_ALERT_MAX_DAILY ?? DEFAULT_MAX_DAILY);
     if (!email || !apiKey || !Number.isSafeInteger(maxDaily) || maxDaily < 2) throw new Error('Set JUSTUP_ALERT_EMAIL, JUSTUP_ALERT_RESEND_API_KEY and, if at all, JUSTUP_ALERT_MAX_DAILY to at least 2');
-    const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8')), client = createResendClient({ apiKey });
-    await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send: mail => client.sendAlert({ email, ...mail }) });
+    const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8'));
+    await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send: mail => sendAlert({ apiKey, email, ...mail }) });
   } catch (error) {
     console.error(JSON.stringify({ event: 'alert', status: 'failed', error: error.code ?? 'internal_error' }));
     process.exitCode = 1;

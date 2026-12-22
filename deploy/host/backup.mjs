@@ -15,7 +15,7 @@ const VOLUME = '/srv/justup_preview', BUCKET = 'justup-backups';
 export const KEPT_SETS = 7;
 // A copy leaves before it is seven days old; the next run may be an hour away.
 const HOUR_MS = 3_600_000, KEPT_MS = DELETION_RETENTION_MS - 2 * HOUR_MS, SENT = 'sent', JOURNAL_DIRECTORY = 'journal';
-// A run can meet a job sweep, whose temporary tables are on the same volume: about 1 GB for 600,000 postings.
+// The next job sweep needs room beside the new set for its temporary tables: about 1 GB for 600,000 postings.
 const RESERVE_BYTES = 256 * 1024 ** 2, SWEEP_BYTES = 1024 ** 3;
 // justup-deploy names them.
 const REPLACED = 'replaced-';
@@ -95,7 +95,7 @@ function addJournal({ backups, name, privateKey }) {
 const size = path => statSync(path, { throwIfNoEntry: false })?.size ?? 0;
 const setBytes = (backups, set) => size(join(backups, set, PACKED)) + size(join(backups, set, JOURNAL));
 const newestRestorable = backups => listSets(backups).findLast(set => existsSync(join(backups, set, JOURNAL)));
-// The copy and the compressed file, which can be as large, beside a sweep. What follows needs no more than that.
+// The copy and the compressed file, which can be as large, and the room for a sweep. What follows needs no more than that.
 const bytesForNewSet = state => 2 * (size(join(state, DATABASE)) + size(join(state, `${DATABASE}-wal`))) + SWEEP_BYTES + RESERVE_BYTES;
 const freeBytes = path => { const { bavail, bsize } = statfsSync(path); return bavail * bsize; };
 const noRoom = () => Object.assign(new Error('The volume has too little free space.'), { code: 'backup_no_room' });
@@ -233,7 +233,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   };
   const signer = () => readSigningKey(readFileSync(join(process.env.CREDENTIALS_DIRECTORY, 'signing-key')));
   try {
-    console.log(JSON.stringify({ ...await backUp({ connect, signer }), durationMs: Date.now() - started }));
+    console.log(JSON.stringify({ ...await backUp({ connect, signer }), finishedAt: new Date().toISOString(), durationMs: Date.now() - started }));
   } catch (error) {
     console.error(JSON.stringify({ event: 'backup', status: 'failed', error: error.code ?? 'internal_error', errors: error.codes, ...error.left, durationMs: Date.now() - started }));
     process.exitCode = 1;

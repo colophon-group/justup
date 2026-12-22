@@ -1,7 +1,7 @@
 // Prepares a backup to take the place of the live database. Read with "Restore" in deploy/host/README.md. justup-deploy starts
 // it as the API's user while everything that writes is stopped, gives it copies nobody else can change, and puts what it
 // leaves in `ready/` in place.
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, renameSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { deletionsToReplay } from '../../server/deletion-journal.mjs';
@@ -18,6 +18,14 @@ function liveIdentity(path) {
   try { const db = new DatabaseSync(path); try { db.prepare('SELECT count(*) FROM sqlite_schema').get(); } finally { db.close(); } return journalIdentity(path); } catch { return null; }
 }
 
+// The identity in the first line of a journal, or null when that line cannot be read.
+function identityOf(journal) {
+  try {
+    const id = JSON.parse(readFileSync(journal, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK }).split('\n', 1)[0]).journal;
+    return typeof id === 'string' ? id : null;
+  } catch { return null; }
+}
+
 // `name` is the set's name, or 'opened' for one that root brought from another host. `publicKey` is that of the host that
 // took it. `work` holds `set/` and, if there is one, the latest signed journal in `journal/`.
 export async function restore({ state, work, name, publicKey, now = Date.now() }) {
@@ -28,10 +36,13 @@ export async function restore({ state, work, name, publicKey, now = Date.now() }
   await unpackDatabase(set).catch(() => refuse('set_damaged'));
   const database = join(set, DATABASE), wanted = journalIdentity(database), live = join(state, JOURNAL), present = liveIdentity(join(state, DATABASE));
 
-  // The live journal knows every deletion. A copy counts only when there is none, or when root brings the backup to a host
-  // whose own database is another one, such as the empty one of a new host.
+  // The live journal knows every deletion, also when its database is damaged or gone. A copy counts only when there is no
+  // live journal, or when root brings the backup to a host whose own journal is that of another database, such as the
+  // empty one of a new host. A host that cannot say whose journal it has gets no copy.
+  const alive = Boolean(lstatSync(live, { throwIfNoEntry: false })), known = [alive ? identityOf(live) : null, present].filter(id => id !== null);
+  if (alive && opened && !known.length) refuse('live_journal_unreadable');
   let journal = live, copiedAt = null;
-  if (!lstatSync(live, { throwIfNoEntry: false }) || opened && present !== wanted) {
+  if (!alive || opened && !known.includes(wanted)) {
     const copies = [];
     if (existsSync(latest)) copies.push([join(latest, JOURNAL), readManifest(latest, { publicKey, now }).copied[JOURNAL]]);
     if (manifest.copied[JOURNAL]) copies.push([join(set, JOURNAL), manifest.copied[JOURNAL]]);

@@ -121,8 +121,9 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     for (const service of services) service.cleanup?.();
     // The spend ledger is now as old as the backup. Paid providers stay off until an
     // operator has compared each provider's console with the ledger and cleared the halt.
+    // A halt inside the backup must not hide that.
     const ledger = createSpendLedger({ db: store.db });
-    for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database');
+    for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database', { replace: true });
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
       spendHalted: [...PAID_PROVIDERS] };
   } finally { store.close(); }

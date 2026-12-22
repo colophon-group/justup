@@ -51,6 +51,6 @@ test('an API without any sweep or readiness names each problem', async () => {
 });
 
 test('an answer that is not from the API is an error', async () => {
-  await assert.rejects(check({ error: {} }, 503), /not from the Justup API/u);
+  for (const body of [{ error: {} }, null]) await assert.rejects(check(body, 503), { code: 'not_from_api', message: /not from the Justup API/u });
   await assert.rejects(check({}, 404), /answered with 404/u);
 });

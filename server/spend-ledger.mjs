@@ -153,9 +153,10 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     });
   }
   // Stops a provider until an operator clears it; the first reason is kept.
-  function halt(provider, reason) {
+  // The first reason stays, except when `replace` says that the new one asks for more.
+  function halt(provider, reason, { replace = false } = {}) {
     if (typeof provider !== 'string' || typeof reason !== 'string' || !/^[a-z_]{1,40}$/u.test(reason)) throw new SpendError('invalid_request');
-    db.prepare('INSERT OR IGNORE INTO justup_model_spend_halts VALUES(?,?,?)').run(provider, reason, now());
+    db.prepare(`INSERT OR ${replace ? 'REPLACE' : 'IGNORE'} INTO justup_model_spend_halts VALUES(?,?,?)`).run(provider, reason, now());
   }
   // Clears a halt whose reason the operator names. Without a match it only reports, with what the ledger holds.
   function clearHalt(provider, reason) {

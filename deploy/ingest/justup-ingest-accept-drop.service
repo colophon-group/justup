@@ -19,9 +19,10 @@ Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
 Environment=JUSTUP_SHARED_STATE=true
 # Required: a missing file must stop the run instead of leaving it with its defaults.
 EnvironmentFile=/srv/justup_preview/current/config/ingest.env
-ExecStart=/srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop
-# The run ends itself at JUSTUP_INGEST_DEADLINE_MS (default 40 min), before this stop.
-TimeoutStartSec=45min
+# Never beside a backup: justup-backup.service has the reason. A backup should end within 40 minutes, so a longer wait fails.
+ExecStart=/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=2700 /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop
+# 45 minutes to wait and 60 to run. The run ends itself at JUSTUP_INGEST_DEADLINE_MS, counted from the end of the wait.
+TimeoutStartSec=105min
 # The first to be stopped when the slice is full: the next run repeats the work.
 MemoryMax=512M
 OOMScoreAdjust=1000

@@ -1,4 +1,4 @@
-# The ingest and the backup together. The API, the runner and the tunnel share justup-preview.slice with it.
+# The ingest and the backup, which never run at the same time. The API, the runner and the tunnel share justup-preview.slice with it.
 [Unit]
 Description=Justup background work
 

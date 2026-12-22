@@ -55,17 +55,6 @@ export function createResendClient({apiKey,fetchImpl=fetch}={}) {
       if(typeof value.id!=='string'||!value.id||value.id.length>128)throw failure();
       return {sent:true}; // Provider message IDs are unnecessary local identity data.
     },
-    // Mail to the operator about the host (deploy/host/alert.mjs). The caller keeps personal data out of the text.
-    async sendAlert({email,subject,text,id}={}) {
-      email=normalizedEmail(email);
-      if(typeof subject!=='string'||!/^[\x20-\x7e]{1,100}$/.test(subject)||typeof text!=='string'||!text||text.length>8192||typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id))throw failure('invalid_input',400);
-      const value=await requestJson(fetchImpl,'https://api.resend.com/emails',{
-        method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`justup-alert/${id}`},
-        body:JSON.stringify({from:'Justup <accounts@notify.justup.work>',to:[email],subject,text}),
-      });
-      if(typeof value.id!=='string'||!value.id||value.id.length>128)throw failure();
-      return {sent:true};
-    },
   };
 }
 
