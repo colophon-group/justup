@@ -164,7 +164,6 @@ const departures: Partial<Record<MessageKey, Partial<Record<Translated, string>>
   'Sign in for your first free week, saved searches and followed companies.': { de: correction, es: correction },
   'Keep your edition coming.': { fr: correction, es: correction },
   'See the newest matches from company career pages, always in recency order.': { fr: correction },
-  'Every eligible match from the last 14 days': { fr: correction, es: correction },
   'Saved searches and followed companies': { de: correction },
   'Priority for your company requests': { fr: correction },
   'Try your edition free for a week. No card required.': { de: correction, es: correction },
