@@ -215,7 +215,7 @@ class DeployTest(unittest.TestCase):
         self.with_backup()
         self.billing = self.failure(code)
         with self.assertRaises(tool.Refused) as refused:
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         self.billing = {"restoredBilling": "checked"}
         self.commands.clear()
         return str(refused.exception)
@@ -890,25 +890,25 @@ class DeployTest(unittest.TestCase):
         self.assertIsNone(self.ask("status")["lastRestore"])
         self.answer = {"set": SET, "journal": "one"}
         with self.assertRaisesRegex(tool.Refused, "belongs only to a repeated restore"):
-            self.ask(f"restore {SET} {SET} {SET}")
-        self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never {SET}")
+        self.ask(f"restore {SET} {SET} never")
         last = self.ask("status")["lastRestore"]
         ended = last.pop("endedAt")
         self.assertEqual(last, {"set": SET, "journal": "one"})
         database = self.volume / "state/preview.sqlite"
         database.write_text("new accounts")
         self.commands.clear()
-        for words in (f"restore {SET} {SET}", f"restore {SET} {SET} 20200101T000000Z"):
-            with self.subTest(words), self.assertRaisesRegex(tool.Refused, f"already, at {ended}.*send restore {SET} {SET} {ended}"):
+        for words in (f"restore {SET} {SET} never", f"restore {SET} {SET} never 20200101T000000Z"):
+            with self.subTest(words), self.assertRaisesRegex(tool.Refused, f"already, at {ended}.*send restore {SET} {SET} never {ended}"):
                 self.ask(words)
         self.assertEqual((database.read_text(), self.commands), ("new accounts", []))
-        self.ask(f"restore {SET} {SET} {ended}")
+        self.ask(f"restore {SET} {SET} never {ended}")
         self.assertEqual(database.read_text(), "prepared")
 
     def test_a_restore_that_failed_or_is_still_open_can_be_sent_again(self):
         self.failed_comparison()
         self.assertIsNone(self.ask("status")["lastRestore"])
-        self.ask(f"restore {SET} {SET}")
+        self.ask(f"restore {SET} {SET} never")
         self.assertEqual(self.ask("status")["lastRestore"]["set"], SET)
 
     def test_the_queue_of_requested_companies_takes_exact_words(self):
@@ -943,7 +943,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(self.ask("status")["backups"], [SET])
         self.commands.clear()
         self.ready = ("preview.sqlite", "deletion-journal.jsonl")
-        result = self.ask(f"restore {SET} {SET}")
+        result = self.ask(f"restore {SET} {SET} never")
         self.assertEqual(result["billing"], self.billing)
         self.assertEqual(self.seen, sorted([*(f"set/{name}" for name in tool.SET_FILES), "journal/deletion-journal.jsonl", "journal/manifest.json", "journal/manifest.sig"]))
         self.assertEqual(self.state(), {"preview.sqlite": "prepared", "deletion-journal.jsonl": "prepared"})
@@ -957,13 +957,33 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(set(self.commands[verbs.index("stop")][2:]), {*tool.SERVICES, *tool.INGEST, tool.ACCEPTED_DROPS, *tool.BACKUP})
         self.assertIn(("systemctl", "start", tool.BACKUP[0]), self.commands)
         program, billing = (command for command in self.commands if command[0] == "systemd-run")
-        self.assertEqual(program[-4:-1], ("deploy/host/operator.mjs", "restore", SET))
-        self.assertRegex(program[-1], "^[a-f0-9]{64}$")
+        self.assertEqual((program[-5:-2], program[-1]), (("deploy/host/operator.mjs", "restore", SET), "never"))
+        self.assertRegex(program[-2], "^[a-f0-9]{64}$")
         for value in ("User=justup-preview-api", "PrivateNetwork=yes", "ProtectSystem=strict", "NoNewPrivileges=yes", "CapabilityBoundingSet=", f"BindPaths={tool.VOLUME}/restore/work:/var/tmp"):
             self.assertIn(f"--property={value}", program)
         self.assertIn("--property=User=justup-preview-runner", billing)
-        self.assertEqual([entry for entry in self.outcomes() if entry[0].endswith(f"{SET} {SET}")], [(f"restore {SET} {SET}", "started"), (f"restore {SET} {SET}", "done")])
+        self.assertEqual([entry for entry in self.outcomes() if entry[0].startswith("restore ") and entry[0].endswith("never")], [(f"restore {SET} {SET} never", "started"), (f"restore {SET} {SET} never", "done")])
         self.assertEqual((self.volume / "audit.log").stat().st_mode & 0o777, 0o600)
+
+    def test_a_restore_states_when_plus_opened_before_anything_stops(self):
+        self.with_backup()
+        shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
+        before, key, opened = self.state(), "a" * 64, "2027-01-15T08:00:00Z"
+        for word in ("", " 2027-01-15", " 2027-02-30T08:00:00Z", " 2027-01-15T08:00:60Z", " 2027-01-15T08:00:00+01:00", " Never", f" {SET}"):
+            with self.subTest(word):
+                with self.assertRaisesRegex(tool.Refused, "State when Plus opened.*nothing was done"):
+                    self.ask(f"restore {SET} {SET}{word}")
+                with self.assertRaisesRegex(tool.Refused, "State when Plus opened.*nothing was done"):
+                    tool.handle(self.host, ["restore-opened", key, *word.split()], "", None)
+        self.assertEqual((self.state(), self.commands), (before, []))
+        self.assertFalse(self.ask("status")["restoreUnfinished"])
+        self.answer = {"set": SET, "journal": "live", "plusOpening": {"backup": None, "stated": opened}}
+        self.assertEqual(self.ask(f"restore {SET} {SET} {opened}")["plusOpening"], self.answer["plusOpening"])
+        self.assertEqual(next(command for command in self.commands if command[0] == "systemd-run")[-1], opened)
+        self.assertIn(f"plusOpening {self.answer['plusOpening']}", next(outcome for request, outcome in self.outcomes() if outcome.startswith("database replaced")))
+        self.commands.clear()
+        tool.handle(self.host, ["restore-opened", key, opened], "", None)
+        self.assertEqual(next(command for command in self.commands if command[0] == "systemd-run")[-3:], ("opened", key, opened))
 
     def test_the_size_of_a_database_is_never_guessed(self):
         self.with_backup()
@@ -975,11 +995,11 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(size(), 4 * 1024**3 + 4096)
         self.free = 4 * 1024**3
         with self.assertRaisesRegex(tool.Refused, "free"):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         for content in (packed(2), gzip.compress(b"copied"), b"copied", b""):
             file.write_bytes(content)
             with self.subTest(content[:8]), self.assertRaisesRegex(tool.Refused, "cannot be told; nothing was stopped"):
-                self.ask(f"restore {SET} {SET}")
+                self.ask(f"restore {SET} {SET} never")
         self.assertNotIn("stop", [command[1] for command in self.commands])
 
     def test_a_refused_restore_starts_the_old_database_again(self):
@@ -987,7 +1007,7 @@ class DeployTest(unittest.TestCase):
         self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"event":"operator","status":"failed","error":"journal_missing"}\n')
         before = self.state()
         with self.assertRaisesRegex(tool.Refused, "journal_missing"):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         self.assertEqual(self.state(), before)
         self.assertEqual([command[2:] for command in self.commands if command[:2] == ("systemctl", "start")], [tool.SERVICES])
         self.assertEqual(self.outcomes()[-1][1], "refused: restore failed: journal_missing")
@@ -996,7 +1016,7 @@ class DeployTest(unittest.TestCase):
         self.with_backup()
         self.answer = tool.Interrupted(15)
         with self.assertRaises(tool.Interrupted):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         after = self.commands[[command[0] for command in self.commands].index("systemd-run") + 1:]
         self.assertEqual(after[0], ("systemctl", "stop", tool.OPERATOR))
         self.assertIn(("systemctl", "start", *tool.SERVICES), after)
@@ -1024,7 +1044,7 @@ class DeployTest(unittest.TestCase):
 
                 self.host.swap_database = swapping
                 try:
-                    self.ask(f"restore {SET} {SET}")
+                    self.ask(f"restore {SET} {SET} never")
                     break
                 except OSError:
                     self.assertEqual(self.state(), before)
@@ -1049,7 +1069,7 @@ class DeployTest(unittest.TestCase):
 
                 self.host.sync = signalled
                 with self.assertRaises(tool.Interrupted):
-                    self.ask(f"restore {SET} {SET}")
+                    self.ask(f"restore {SET} {SET} never")
                 self.host.sync = synced
                 self.assertEqual((self.state()["preview.sqlite"], self.started(), self.ask("status")["restoreUnfinished"]), ("prepared", [], True))
                 self.assertFalse([command for command in self.commands if command[1] == "enable"])
@@ -1071,7 +1091,7 @@ class DeployTest(unittest.TestCase):
                 if unfinished:
                     self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
                     with self.assertRaisesRegex(tool.Refused, "set_damaged. The old database is in place, but Justup did not become healthy.*Restore a backup"):
-                        self.ask(f"restore {SET} {SET}")
+                        self.ask(f"restore {SET} {SET} never")
                     self.answer = {"event": "restore", "status": "succeeded"}
                     self.deploy(index)
                     with self.assertRaisesRegex(tool.Refused, "Neither the release"):
@@ -1080,7 +1100,7 @@ class DeployTest(unittest.TestCase):
                     with self.assertRaisesRegex(tool.Refused, "Neither the release"):
                         self.deploy(index)
                 self.assertTrue(self.host.activating())
-                self.ask(f"restore {SET} {SET}")
+                self.ask(f"restore {SET} {SET} never")
                 status = self.ask("status")
                 self.assertEqual((self.state()["preview.sqlite"], status["current"]["slot"], status["activating"], status["restoreUnfinished"], self.started()[-1]),
                                  ("prepared", proven.name, False, False, tool.SERVICES))
@@ -1092,12 +1112,12 @@ class DeployTest(unittest.TestCase):
         deployed = self.host.link("current")
         # The host lost its power while the second release was starting.
         self.host.set_activating(True)
-        self.ask(f"restore {SET} {SET}")
+        self.ask(f"restore {SET} {SET} never")
         self.assertEqual((self.host.link("current"), self.host.link("previous"), self.host.activating()), (deployed, proven, False))
         self.host.set_activating(True)
         self.broken = {RELEASES[1][1]}
         with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
-            self.ask(f"restore {SET} {SET} {self.host.last_restore()['endedAt']}")
+            self.ask(f"restore {SET} {SET} never {self.host.last_restore()['endedAt']}")
         self.assertEqual((self.host.link("current"), self.ask("status")["restoreUnfinished"]), (proven, False))
 
     def test_no_release_that_a_restore_needs_makes_room_for_another(self):
@@ -1113,7 +1133,7 @@ class DeployTest(unittest.TestCase):
         self.with_backup()
         self.host.application = lambda *words, **options: (self.volume / "state/preview.sqlite").unlink()
         with self.assertRaisesRegex(tool.Refused, "needs an operator"):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         self.assertFalse([command for command in self.commands if command[:2] == ("systemctl", "start")])
 
     def test_a_restored_site_stays_stopped_until_stripe_was_compared(self):
@@ -1122,7 +1142,7 @@ class DeployTest(unittest.TestCase):
         self.assertIn("the key is wrong or lacks a right", said)
         self.assertNotIn("cus_secret", said)
         self.assertEqual(self.state()["preview.sqlite"], "prepared")
-        self.assertIn((f"restore {SET}", f"database replaced: set {SET}, journal copy, journalCopiedAt 2026-01-01T01:20:00.000Z, journalLastEntryAt None"), self.outcomes())
+        self.assertIn((f"restore {SET}", f"database replaced: set {SET}, journal copy, journalCopiedAt 2026-01-01T01:20:00.000Z, journalLastEntryAt None, plusOpening None"), self.outcomes())
         self.assertTrue(self.ask("status")["restoreUnfinished"])
         # Nothing else starts it: not a new installation of the units, an ingest, or another restore that is refused.
         self.install()
@@ -1134,7 +1154,7 @@ class DeployTest(unittest.TestCase):
                 tool.handle(self.host, words.split(), "", None)
         self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
         with self.assertRaisesRegex(tool.Refused, "^restore failed: set_damaged$"):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         self.assertEqual([names for names in self.started() if names != (tool.MOUNT,)], [])
         self.assertFalse([command for command in self.commands if command[1] == "enable" and tool.SERVICES[0] in command])
         self.assertEqual(self.ask("check-billing"), self.billing)
@@ -1177,7 +1197,7 @@ class DeployTest(unittest.TestCase):
     def test_a_host_without_sales_opens_by_itself_when_nobody_can_have_paid(self):
         self.with_backup(sells=False)
         self.billing = {"restoredBilling": "skipped"}
-        self.assertEqual(self.ask(f"restore {SET} {SET}")["billing"], self.billing)
+        self.assertEqual(self.ask(f"restore {SET} {SET} never")["billing"], self.billing)
         looked, restored, skipped = (command for command in self.commands if command[0] == "systemd-run")
         self.assertEqual((looked[-3:-1], skipped[-2:]), (("find-stripe", SET), ("server/restored-billing.mjs", "--skip")))
         self.assertEqual([command[1] for command in self.commands[:self.commands.index(looked)] if command[1] in ("disable", "stop")], [])
@@ -1191,14 +1211,14 @@ class DeployTest(unittest.TestCase):
         self.with_backup(sells=False)
         self.stripe = "found"
         with self.assertRaisesRegex(tool.Refused, "nothing was stopped"):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         self.assertEqual((self.state()["preview.sqlite"], self.ask("status")["restoreUnfinished"]), ("live", False))
         self.assertFalse([command for command in self.commands if command[1] in ("disable", "stop")])
 
     def test_an_operator_says_that_nobody_paid_when_nothing_shows_it(self):
         self.with_backup(sells=False)
         self.stripe = "unknown"
-        restore = lambda: self.ask(f"restore {SET} {SET}")
+        restore = lambda: self.ask(f"restore {SET} {SET} never")
         with self.assertRaisesRegex(tool.Refused, "If nobody ever paid, send skip-billing"):
             restore()
         # Now the present database is the restored one, and shows nothing about who paid since.
@@ -1226,7 +1246,7 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "had a Stripe key when it was restored"):
             self.ask("skip-billing")
         with self.assertRaisesRegex(tool.Refused, "people may have paid.*Deploy a configuration with the key"):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         with self.assertRaisesRegex(tool.Refused, "had a Stripe key when it was restored"):
             self.ask("skip-billing")
         self.billing = self.failure("stripe_key_missing")
@@ -1248,10 +1268,10 @@ class DeployTest(unittest.TestCase):
                 self.stripe, self.billing = stripe, self.failure("stripe_key_missing") if stripe == "unknown" else {"restoredBilling": "skipped"}
                 if stripe == "unknown":
                     with self.assertRaisesRegex(tool.Refused, "people may have paid while it had one, so Justup stays stopped"):
-                        self.ask(f"restore {SET} {SET}")
+                        self.ask(f"restore {SET} {SET} never")
                 else:
                     # The database can be read and has no customers, so nobody paid.
-                    self.ask(f"restore {SET} {SET}")
+                    self.ask(f"restore {SET} {SET} never")
                 with self.assertRaisesRegex(tool.Refused, message):
                     self.ask("skip-billing")
 
@@ -1259,7 +1279,7 @@ class DeployTest(unittest.TestCase):
         self.with_backup(sells=False)
         self.billing = subprocess.CalledProcessError(1, ("systemd-run",), output="")
         with self.assertRaisesRegex(tool.Refused, "could not be recorded"):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         self.billing = {"restoredBilling": "skipped"}
         self.assertEqual(self.ask("check-billing"), self.billing)
         self.assertEqual(self.commands[[command[0] for command in self.commands].index("systemd-run")][-3], "find-stripe")
@@ -1287,7 +1307,7 @@ class DeployTest(unittest.TestCase):
             return systemctl(verb, *units, **options)
         self.host.systemctl = failing
         with self.assertRaises(subprocess.TimeoutExpired):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         self.assertIn(("systemctl", "enable", *tool.SERVICES), self.commands)
         self.assertEqual((self.started(), self.ask("status")["restoreUnfinished"]), ([tool.SERVICES], False))
 
@@ -1324,7 +1344,7 @@ class DeployTest(unittest.TestCase):
                 self.setUp()
                 self.with_backup()
                 shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
-                self.cut_off(f"restore-opened {'a' * 64}", cut)
+                self.cut_off(f"restore-opened {'a' * 64} never", cut)
                 self.assertTrue((self.volume / "restore/work/set").is_dir())
                 self.assertTrue(self.ask("status")["restoreUnfinished"])
                 self.assertEqual(self.state()["preview.sqlite"], "live")
@@ -1346,7 +1366,7 @@ class DeployTest(unittest.TestCase):
                     for source, target in ((SET, "set"), ("journal", "journal")):
                         shutil.copytree(self.volume / "backups" / source, self.volume / "restore" / target)
                 self.answer = {"set": SET, "journal": "one"}
-                self.cut_off(f"restore-opened {'a' * 64}" if opened else f"restore {SET} {SET}", self.cut_after_swap)
+                self.cut_off(f"restore-opened {'a' * 64} never" if opened else f"restore {SET} {SET} never", self.cut_after_swap)
                 self.compared = False
                 self.assertEqual((self.state()["preview.sqlite"], self.ask("status")["lastRestore"]), ("prepared", None))
                 self.assertTrue((self.volume / "restore/work/set").is_dir())
@@ -1355,13 +1375,13 @@ class DeployTest(unittest.TestCase):
                 self.assertEqual((status["restoreUnfinished"], status["lastRestore"]["set"]), (False, SET))
                 self.assertEqual(list((self.volume / "restore").iterdir()), [])
                 with self.assertRaisesRegex(tool.Refused, "already, at"):
-                    self.ask(f"restore {SET} {SET}")
+                    self.ask(f"restore {SET} {SET} never")
 
     def test_a_second_restore_that_was_cut_off_does_not_count_as_the_first(self):
         self.answer = {"set": SET, "journal": "one"}
         self.failed_comparison()
         self.answer = {"set": "20260101T000000Z", "journal": "two"}
-        self.cut_off(f"restore {SET} {SET}", self.cut_at_replace("preview.sqlite"))
+        self.cut_off(f"restore {SET} {SET} never", self.cut_at_replace("preview.sqlite"))
         self.compared = False
         self.ask("check-billing")
         self.assertEqual(self.ask("status")["lastRestore"]["journal"], "one")
@@ -1369,7 +1389,7 @@ class DeployTest(unittest.TestCase):
     def test_a_swap_that_is_cut_off_has_put_the_journal_in_place_first(self):
         self.ready = ("preview.sqlite", "deletion-journal.jsonl")
         self.with_backup()
-        self.cut_off(f"restore {SET} {SET}", self.cut_at_replace("preview.sqlite"))
+        self.cut_off(f"restore {SET} {SET} never", self.cut_at_replace("preview.sqlite"))
         # The API refuses this pair. It would open the reverse, and deletions would come back.
         self.assertEqual({name: self.state()[name] for name in self.ready}, {"preview.sqlite": "live", "deletion-journal.jsonl": "prepared"})
 
@@ -1377,7 +1397,7 @@ class DeployTest(unittest.TestCase):
         self.with_backup()
         self.free = 0
         with self.assertRaisesRegex(tool.Refused, "nothing was stopped"):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         self.assertEqual((self.ask("status")["restoreUnfinished"], self.started()), (False, []))
         self.assertEqual(list((self.volume / "restore").iterdir()), [])
 
@@ -1412,9 +1432,9 @@ class DeployTest(unittest.TestCase):
             manifest.symlink_to("/etc/passwd")
 
         for words, message, change in (
-                (f"restore {SET} 20260102T002000Z", "names differ", None), ("restore 20260102T002000Z 20260102T002000Z", "no such backup", None),
+                (f"restore {SET} 20260102T002000Z", "names differ", None), ("restore 20260102T002000Z 20260102T002000Z never", "no such backup", None),
                 (f"restore {SET}", "Send one of", None), ("restore replaced replaced", "Send one of", None), ("restore upload upload", "Send one of", None),
-                (f"restore {SET} {SET}", "too little free space", lambda: setattr(self, "free", 1000)), (f"restore {SET} {SET}", "cannot be read", replace_with_link)):
+                (f"restore {SET} {SET} never", "too little free space", lambda: setattr(self, "free", 1000)), (f"restore {SET} {SET} never", "cannot be read", replace_with_link)):
             if change:
                 change()
             with self.subTest(words), self.assertRaisesRegex(tool.Refused, message):
@@ -1423,7 +1443,7 @@ class DeployTest(unittest.TestCase):
         unit = self.root / "etc/systemd/system/justup-preview-api.service"
         unit.write_text(unit.read_text() + "# newer\n")
         with self.assertRaisesRegex(tool.Refused, "deploy first"):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         self.assertFalse([command for command in self.commands if command[1] == "stop"])
 
     def test_a_restore_asks_for_the_unpacked_database_once(self):
@@ -1432,33 +1452,33 @@ class DeployTest(unittest.TestCase):
         (self.volume / "backups" / SET / "preview.sqlite.gz").write_bytes(packed(2**19)[:-4] + (2**31).to_bytes(4, "little"))
         self.free = 2**31 + 512 * 1024**2 - 1
         with self.assertRaisesRegex(tool.Refused, "too little free space.*nothing was stopped"):
-            self.ask(f"restore {SET} {SET}")
+            self.ask(f"restore {SET} {SET} never")
         self.free += 1
-        self.ask(f"restore {SET} {SET}")
+        self.ask(f"restore {SET} {SET} never")
         self.assertEqual(self.state()["preview.sqlite"], "prepared")
 
     def test_only_root_restores_a_backup_of_another_host(self):
         self.with_backup()
         with self.assertRaisesRegex(tool.Refused, "Send one of"):
-            self.ask(f"restore-opened {'a' * 64}")
+            self.ask(f"restore-opened {'a' * 64} never")
         with self.assertRaisesRegex(tool.Refused, "no such backup"):
-            tool.handle(self.host, ["restore-opened", "a" * 64], "", None)
+            tool.handle(self.host, ["restore-opened", "a" * 64, "never"], "", None)
         shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
-        tool.handle(self.host, ["restore-opened", "a" * 64], "", None)
+        tool.handle(self.host, ["restore-opened", "a" * 64, "never"], "", None)
         program = next(command for command in self.commands if command[0] == "systemd-run")
-        self.assertEqual(program[-3:], ("restore", "opened", "a" * 64))
+        self.assertEqual(program[-4:], ("restore", "opened", "a" * 64, "never"))
         # The opened files do not wait for the comparison.
         shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
         self.billing = subprocess.CalledProcessError(1, ("systemd-run",), output="cus_secret")
         with self.assertRaisesRegex(tool.Refused, "Stripe failed: internal error"):
-            tool.handle(self.host, ["restore-opened", "a" * 64], "", None)
+            tool.handle(self.host, ["restore-opened", "a" * 64, "never"], "", None)
         self.assertEqual(list((self.volume / "restore").iterdir()), [])
         self.billing = {"restoredBilling": "checked"}
         self.ask("check-billing")
         shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
-        tool.handle(self.host, ["restore-opened", "a" * 64], "", None)
+        tool.handle(self.host, ["restore-opened", "a" * 64, "never"], "", None)
         self.assertEqual(list((self.volume / "restore").iterdir()), [])
-        self.assertEqual(self.outcomes()[-1], (f"restore-opened {'a' * 64}", "done"))
+        self.assertEqual(self.outcomes()[-1], (f"restore-opened {'a' * 64} never", "done"))
 
     def test_a_drop_is_accepted_only_after_a_run_refused_for_it(self):
         self.with_backup()
@@ -1647,7 +1667,7 @@ class DeployTest(unittest.TestCase):
         self.with_backup()
         self.deploy(1)
         self.ready = ("preview.sqlite", "deletion-journal.jsonl")
-        self.ask(f"restore {SET} {SET}")
+        self.ask(f"restore {SET} {SET} never")
         self.answer = {"cleared": True}
         self.ask("clear-halt anthropic restored_database")
         sandboxes = {tuple(word for word in command if word.startswith("--")): command for command in self.commands if command[0] == "systemd-run"}

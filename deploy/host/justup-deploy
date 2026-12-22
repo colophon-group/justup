@@ -6,7 +6,7 @@ Over SSH it is a forced command without arguments and reads its request from SSH
   rollback <release>  activate the previous release, by the name that status prints for it
   status              print the current and previous release, unit states, backups and free disk
   logs <service> [<lines>]          print the last log lines of a service, or of audit
-  restore <set> <set>               replace the database with a backup of this host
+  restore <set> <set> <plus-opened-at>   replace the database with a backup of this host; the last word is a UTC time or never
   accept-drop <stored> <received>   run one ingest that may withdraw as many listings as the last one was refused for
   check-billing       finish a restore: compare the database with Stripe, then start what is stopped
   skip-billing        start it without a comparison, where nothing shows whether anybody paid and the operator knows nobody did
@@ -16,7 +16,7 @@ Only an operator who is root on the host can run:
   justup-deploy install-claude <downloaded-program>
   justup-deploy start-ingest
   justup-deploy start-backups new-installation|restored
-  justup-deploy restore-opened <backup-public-key>
+  justup-deploy restore-opened <backup-public-key> <plus-opened-at>
 """
 import base64
 import contextlib
@@ -799,14 +799,14 @@ class Host:
         path = self.volume / RESTORED
         return json.loads(path.read_text()) if path.exists() else None
 
-    def check_repeated(self, name: str, ended: str) -> None:
+    def check_repeated(self, name: str, opened: str, ended: str) -> None:
         """The same request can arrive again, after a lost answer or from a second operator, and would take away what was written since."""
         last = self.last_restore()
         live = (self.volume / "state" / DATABASE).is_file()
         same = last is not None and live and not self.restoring() and last["set"] == name
         if same and ended != last["endedAt"]:
             raise Refused(f"The live database was restored from {name} already, at {last['endedAt']}. To do it again and lose everything written since, "
-                          f"send restore {name} {name} {last['endedAt']}")
+                          f"send restore {name} {name} {opened} {last['endedAt']}")
         if ended and not same:
             raise Refused("The time belongs only to a repeated restore; status shows the last one. Nothing was done")
 
@@ -1258,17 +1258,17 @@ class Host:
             code = re.search(r"updated: ([a-z_]{1,64})\s*\Z", error.stderr or "")
             raise Refused(f"company {words[0]} failed: {code[1] if code else 'the command could not run'}") from None
 
-    def restore_backup(self, name: str, ended="") -> dict:
+    def restore_backup(self, name: str, opened: str, ended="") -> dict:
         """Replace the database with a set of this host, and its live journal or the latest signed copy of it."""
         self.check_mounted()
-        self.check_repeated(name, ended)
-        return self.replace_database(name, self.volume / "backups" / name, self.volume / "backups/journal", self.signing_key)
+        self.check_repeated(name, opened, ended)
+        return self.replace_database(name, opened, self.volume / "backups" / name, self.volume / "backups/journal", self.signing_key)
 
-    def restore_opened(self, public_key: str) -> dict:
+    def restore_opened(self, public_key: str, opened: str) -> dict:
         """The same with a backup of a lost host, which root has put into restore/set and restore/journal."""
-        return self.replace_database("opened", *(self.volume / "restore" / name for name in ("set", "journal")), lambda: public_key)
+        return self.replace_database("opened", opened, *(self.volume / "restore" / name for name in ("set", "journal")), lambda: public_key)
 
-    def replace_database(self, name: str, chosen: Path, journal: Path, public_key) -> dict:
+    def replace_database(self, name: str, opened: str, chosen: Path, journal: Path, public_key) -> dict:
         self.check_mounted()
         slot, mark = self.link("current"), self.restore_mark()
         # No release becomes healthy on a broken database, so a deployment or a rollback on one leaves an activation cut off.
@@ -1315,7 +1315,7 @@ class Host:
                 self.systemctl("disable", *SERVICES, *STARTED)
                 os.sync()
                 self.systemctl("stop", *STARTED, INGEST[1], ACCEPTED_DROPS, BACKUP[1], *reversed(SERVICES))
-                result = self.application("restore", name, key, **place)
+                result = self.application("restore", name, key, opened, **place)
                 # The set's own name: root chooses the directory of another host's backup.
                 self.swap_database(work / "ready", {"set": result.get("set") or name, "journal": result.get("journal"), "opened": name == "opened"})
             except BaseException as error:
@@ -1327,7 +1327,7 @@ class Host:
         finally:
             if self.replaced:
                 # Known now, and lost with the answer if anything fails from here: deletions after the journal's last entry come back.
-                self.audit(f"restore {name}", "database replaced: " + ", ".join(f"{key} {result.get(key)}" for key in ("set", "journal", "journalCopiedAt", "journalLastEntryAt")))
+                self.audit(f"restore {name}", "database replaced: " + ", ".join(f"{key} {result.get(key)}" for key in ("set", "journal", "journalCopiedAt", "journalLastEntryAt", "plusOpening")))
             for directory in (work, *((chosen, journal) if self.replaced and name == "opened" else ())):
                 shutil.rmtree(directory, ignore_errors=True)
             if not mark and not stopping:
@@ -1624,10 +1624,24 @@ def root_work(host: Host, arguments: list):
         return host.start_ingest
     if command == "start-backups" and values in (["new-installation"], ["restored"]):
         return lambda: host.start_backups(values[0])
-    if command == "restore-opened" and len(values) == 1 and re.fullmatch(r"[a-f0-9]{64}", values[0]):
-        return lambda: host.restore_opened(values[0])
+    if command == "restore-opened" and len(values) in (1, 2) and re.fullmatch(r"[a-f0-9]{64}", values[0]):
+        opened = opening_date(*values[1:])
+        return lambda: host.restore_opened(values[0], opened)
     raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program> | check-network | start-ingest | "
-                  "start-backups new-installation|restored | restore-opened <backup-public-key>")
+                  "start-backups new-installation|restored | restore-opened <backup-public-key> <plus-opened-at>")
+
+
+def opening_date(word=None) -> str:
+    """When Plus opened. A backup can be older than that and there is no default, so the operator states it."""
+    if word == "never":
+        return word
+    try:
+        if re.fullmatch(r"[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}Z", word or ""):
+            datetime.datetime.fromisoformat(word[:-1])
+            return word
+    except ValueError:
+        pass
+    raise Refused("State when Plus opened, as 2027-01-15T08:00:00Z, or never, after the backup; nothing was done")
 
 
 def remote_work(host: Host, request: str, stream):
@@ -1645,17 +1659,18 @@ def remote_work(host: Host, request: str, stream):
     if match := re.fullmatch(r"rollback ([0-9]{8}T[0-9]{6}Z-[a-f0-9]{12})", request):
         return lambda: host.rollback(match[1])
     # What can lose data names its target twice.
-    if match := re.fullmatch(r"restore ([0-9]{8}T[0-9]{6}Z) ([0-9]{8}T[0-9]{6}Z)(?: ([0-9]{8}T[0-9]{6}Z))?", request):
+    if match := re.fullmatch(r"restore ([0-9]{8}T[0-9]{6}Z) ([0-9]{8}T[0-9]{6}Z)(?: ([^ ]+))?(?: ([0-9]{8}T[0-9]{6}Z))?", request):
         if match[1] != match[2]:
             raise Refused("The two names differ; nothing was done")
-        return lambda: host.restore_backup(match[1], match[3] or "")
+        opened = opening_date(match[3])
+        return lambda: host.restore_backup(match[1], opened, match[4] or "")
     if match := re.fullmatch(r"accept-drop ([0-9]{1,9}) ([0-9]{1,9})", request):
         return lambda: host.accept_drop(int(match[1]), int(match[2]))
     if match := re.fullmatch(r"clear-halt ([a-z]{1,40}) ([a-z_]{1,40})", request):
         return lambda: host.clear_halt(match[1], match[2])
     if request.startswith("company "):
         return company_work(host, request[8:], stream)
-    raise Refused("Send one of: deploy <build-id>, rollback <release>, status, logs <service> [<lines>], restore <set> <set> [<time of the last restore>], "
+    raise Refused("Send one of: deploy <build-id>, rollback <release>, status, logs <service> [<lines>], restore <set> <set> <plus-opened-at> [<time of the last restore>], "
                   "check-billing, skip-billing, accept-drop <stored> <received>, clear-halt <provider> <reason>, company <command>")
 
 

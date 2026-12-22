@@ -308,8 +308,12 @@ delete `opened` and the downloaded objects at once.
 `status` lists the sets on the volume. A restore stops Justup for some minutes:
 
 ```sh
-ssh justup-deploy@<host> restore <set> <set>
+ssh justup-deploy@<host> restore <set> <set> <plus-opened-at>
 ```
+
+`<plus-opened-at>` says when Plus [opened](../../docs/account-billing.md), as `2027-01-15T08:00:00Z`, or is `never`. A backup can be older than the opening, so
+there is no default. A word that is neither is refused before anything stops. `never` is refused with `plus_has_opened`
+when the backup knows somebody who has begun to buy; the old database then runs again.
 
 `justup-deploy` copies the set and the latest journal to where only root and the restore can reach them and checks the
 room, all before it stops anything. The restore then checks signature, age and content, repeats the deletions from the
@@ -320,7 +324,7 @@ the present database knows, is refused, and so is a damaged live journal. When a
 database, also when there is one of that day.
 
 The same request sent again, after a lost answer for example, is refused: it would take away what was written since. To do
-it on purpose, add the time `endedAt` of `lastRestore` in `status`: `restore <set> <set> <time>`.
+it on purpose, add the time `endedAt` of `lastRestore` in `status`: `restore <set> <set> <plus-opened-at> <time>`.
 
 Before the services start, the database is compared with Stripe. Handle everything that `billing` lists in the answer as
 [Operate backups](../../server/README.md#operate-backups) says. Without sales the runner has no Stripe key. The restore then
@@ -361,7 +365,7 @@ After losing the host:
    ```sh
    ssh root@<host> install -d -m 700 /srv/justup_preview/restore
    scp -r opened/set opened/journal root@<host>:/srv/justup_preview/restore/
-   ssh root@<host> justup-deploy restore-opened <backupPublicKey>
+   ssh root@<host> justup-deploy restore-opened <backupPublicKey> <plus-opened-at>
    ```
 
 3. Run `justup-deploy start-ingest` and, when its run is accepted, `justup-deploy start-backups restored`. See
@@ -505,7 +509,7 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can l
 | `deploy <build-id>` | Reads `config/` and `justup-release.tar.gz` from standard input, checks every file, switches `current` and restarts Justup's services. |
 | `rollback <release>` | Activates the previous release with the configuration it was deployed with. The name is the `slot` that `status` prints for `previous`, because two releases can have one build ID and different configurations. Sent again, it changes nothing. |
 | `logs <service> [<lines>]` | Prints the last 200, or up to 999, log lines of `api`, `runner`, `tunnel`, `ingest`, `alert` or `backup`, or of `audit`. |
-| `restore <set> <set> [<time>]` | [Restores](#restore) a backup of this host. The time is needed only to repeat the last restore. |
+| `restore <set> <set> <plus-opened-at> [<time>]` | [Restores](#restore) a backup of this host. `<plus-opened-at>` is when Plus opened, or `never`. The time is needed only to repeat the last restore. |
 | `check-billing` | Finishes a restore that has left Justup stopped: compares the database with Stripe and starts the services. With no restore open it only compares again, and says so. |
 | `skip-billing` | The same without a comparison, when the restore could not find out whether anybody paid. Refused otherwise. |
 | `accept-drop <stored> <received>` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete` and these numbers. |

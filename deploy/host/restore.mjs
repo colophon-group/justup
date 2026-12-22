@@ -32,6 +32,10 @@ function identityOf(journal) {
 export const soldIn = path => reading(path, db => ['justup_billing_accounts WHERE customer_id IS NOT NULL OR subscription_id IS NOT NULL', 'justup_billing_operations', 'justup_billing_unknown_customers']
   .some(rows => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(rows.split(' ')[0]) && db.prepare(`SELECT 1 FROM ${rows} LIMIT 1`).get()));
 
+// Somebody has begun to buy, so Plus has opened.
+const openedIn = path => reading(path, db => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get()
+  && db.prepare('SELECT 1 FROM justup_billing_accounts LIMIT 1').get()));
+
 // Asked before anything stops, on a host without a Stripe key: 'found', 'none', or 'unknown' when the present database is
 // not the later state of the backup or cannot be read, so that nothing shows who paid after the backup.
 export async function findStripe({ state, work, name, publicKey, now = Date.now() }) {
@@ -47,13 +51,16 @@ export async function findStripe({ state, work, name, publicKey, now = Date.now(
 
 // `live` is the live journal. `name` is the set's name, or 'opened' for one that root brought from another host. `publicKey` is that of the host that
 // took it. `work` holds `set/` and, if there is one, the latest signed journal in `journal/`.
-export async function restore({ state, live, work, name, publicKey, now = Date.now() }) {
+// `plusOpenedAt` is when Plus opened, or null for never: the backup can be older than the opening.
+export async function restore({ state, live, work, name, publicKey, plusOpenedAt, now = Date.now() }) {
   const set = join(work, 'set'), latest = join(work, 'journal'), ready = join(work, 'ready'), opened = name === 'opened';
   const manifest = readManifest(set, { publicKey, now });
   if (!opened && manifest.set !== name) refuse('another_set');
   if (!manifest.copied[PACKED]) refuse('database_missing');
   await unpack(set);
   const database = join(set, DATABASE), wanted = journalIdentity(database), present = liveIdentity(join(state, DATABASE));
+
+  if (plusOpenedAt === null && openedIn(database)) refuse('plus_has_opened');
 
   // The live journal knows every deletion, also when its database is damaged or gone. A copy counts only when there is no
   // live journal, or when root brings the backup to a host whose own journal is that of another database, such as the
@@ -73,7 +80,7 @@ export async function restore({ state, live, work, name, publicKey, now = Date.n
     [journal, copiedAt] = usable;
   } else if (!covers(database, live)) refuse('journal_does_not_cover_set');
 
-  const result = await prepareRestoredDatabase({ dbPath: database, journalPath: journal, now: () => now });
+  const result = await prepareRestoredDatabase({ dbPath: database, journalPath: journal, plusOpenedAt, now: () => now });
   mkdirSync(ready, { mode: 0o700 });
   renameSync(database, join(ready, DATABASE));
   if (journal !== live) { copyFileSync(journal, join(ready, JOURNAL)); chmodSync(join(ready, JOURNAL), 0o640); }
