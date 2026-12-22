@@ -12,6 +12,7 @@ export function JobRow({
   reducedMotion,
   viewed,
   onViewed,
+  onCompanyPage = false,
 }: {
   job: Job;
   animated: boolean;
@@ -19,6 +20,8 @@ export function JobRow({
   reducedMotion: boolean;
   viewed: boolean;
   onViewed?: ((jobId: string) => void) | undefined;
+  /** On the company's own page the row leaves out the employer, and its title sits below the section heading. */
+  onCompanyPage?: boolean;
 }) {
   const { t, locale } = useInterfaceLocale();
   const row = useRef<HTMLElement>(null),
@@ -46,11 +49,12 @@ export function JobRow({
   const locations = job.locations.map((location) => location.name).join(", "),
     workplaces = [...new Map(job.locations.flatMap((location) => location.workplace
       ? [[metadataText(location.workplace, locale), workplaceKind(location.workplace)] as const] : []))];
+  const Title = onCompanyPage ? "h3" : "h2";
   return (
     <div className="job-slot">
       <article
         ref={row}
-        className={`job list-row clickable-row${viewed ? " viewed" : ""}${job.isNew && !viewed ? " is-new" : ""}`}
+        className={`job list-row clickable-row${onCompanyPage ? " on-company-page" : ""}${viewed ? " viewed" : ""}${job.isNew && !viewed ? " is-new" : ""}`}
         data-job={job.id}
         onFocusCapture={() => { for (const animation of row.current?.getAnimations() ?? []) animation.finish(); }}
         onClick={(event) => {
@@ -78,7 +82,7 @@ export function JobRow({
           </svg>
         </div>
         <div className="job-story">
-          <h2 className="job-title">
+          <Title className="job-title">
             <a
               ref={posting}
               className="posting-link row-link"
@@ -90,7 +94,7 @@ export function JobRow({
             >
               {job.title}
             </a>
-          </h2>
+          </Title>
           <div className="job-facts">
             {locations ? (
               <span className="job-fact">
@@ -121,16 +125,18 @@ export function JobRow({
             </div>
           ) : null}
         </div>
-        <div className="job-employer">
-          <a
-            className="job-company"
-            href={pageHref("company", locale, job.company.id)}
-          >
-            <CompanyMark company={job.company} />
-            <span>{job.company.name}</span>
-          </a>
-          <p className="job-source">{t("Company career page")}</p>
-        </div>
+        {onCompanyPage ? null : (
+          <div className="job-employer">
+            <a
+              className="job-company"
+              href={pageHref("company", locale, job.company.id)}
+            >
+              <CompanyMark company={job.company} />
+              <span>{job.company.name}</span>
+            </a>
+            <p className="job-source">{t("Company career page")}</p>
+          </div>
+        )}
         <a
           className="open-posting row-arrow"
           href={job.sourceUrl}

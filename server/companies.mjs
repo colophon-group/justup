@@ -2,6 +2,7 @@
 // exact-preview acceptance or account/request deletion; this never configures a crawler.
 import { createHash, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
+import { lastingLimit } from './store.mjs';
 import { readerAdmission } from './tasks.mjs';
 
 const KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -196,7 +197,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       return result(found, found.status === 'pending' ? 202 : 201);
     }
     if (db.prepare('SELECT count(*) AS n FROM justup_company_request_keys WHERE owner_id=?').get(ownerId).n >= maxPerOwner * 4) {
-      throw Object.assign(problem('task_limit', 429, 'The request limit has been reached.'), { retryAfter: 60 });
+      throw lastingLimit('The request limit has been reached.');
     }
     const fingerprint = createHash('sha256').update(JSON.stringify({ ...input, input: fold(input.input) })).digest('hex');
     const duplicate = db.prepare('SELECT * FROM justup_company_requests WHERE owner_id=? AND fingerprint=?').get(ownerId, fingerprint);
@@ -214,7 +215,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       return result(duplicate, duplicate.status === 'pending' ? 202 : 201);
     }
     if (db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n >= maxPerOwner) {
-      throw Object.assign(problem('task_limit', 429, 'The request limit has been reached.'), { retryAfter: 60 });
+      throw lastingLimit('The request limit has been reached.');
     }
     const companies = feed.companies({ q: input.input, limit: 50 }).items;
     const exact = companies.filter((company) => fold(company.name) === fold(input.input)).filter((company) => {
@@ -290,7 +291,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         return result(found);
       }
       if(!priorityAccess(ownerId))throw problem('access_denied',403);
-      if(db.prepare('SELECT count(*) AS n FROM justup_company_request_keys WHERE owner_id=?').get(ownerId).n>=maxPerOwner*4)throw problem('task_limit',429);
+      if(db.prepare('SELECT count(*) AS n FROM justup_company_request_keys WHERE owner_id=?').get(ownerId).n>=maxPerOwner*4)throw lastingLimit();
       const prior=db.prepare("SELECT * FROM justup_company_requests WHERE owner_id=? AND status='accepted' AND candidate_json IS NOT NULL ORDER BY created_at,id").all(ownerId)
         .find(found=>(feed.canonicalCompanyId?.(JSON.parse(found.candidate_json).companyId)??JSON.parse(found.candidate_json).companyId)===company.id);
       if(prior) {
@@ -299,7 +300,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         readingPreferences?.followAcceptedCompany(ownerId,company.id,locale);
         feed.ensureCompanySetup?.(company.id);return result(row(ownerId,prior.id));
       }
-      if(db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n>=maxPerOwner)throw problem('task_limit',429);
+      if(db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n>=maxPerOwner)throw lastingLimit();
       const id=randomUUID(),candidate=importedCandidate(company),fingerprint=createHash('sha256').update(`priority:${company.id}`).digest('hex');
       db.prepare(`INSERT INTO justup_company_requests(id,owner_id,input_text,domain,career_url,scope,fingerprint,status,candidate_json,preview_revision,clarification,task_id,created_at)
         VALUES(?,?,?,?,?,NULL,?,'candidate',?,1,NULL,NULL,?)`).run(id,ownerId,company.name,candidate.domain,null,fingerprint,JSON.stringify(candidate),now());
