@@ -318,9 +318,13 @@ for (const [language, prefix, search, signIn] of [['en', '', 'Search is unavaila
   await expect(page.locator('#request-form button')).toBeDisabled();
 });
 
-test('a lead typed before sign-in closes stays readable and can be sent once sign-in is open again', async ({ page }) => {
-  let open = true; const { authentication } = session();
-  const calls = await mockApi(page, { 'GET /session': () => session({ user: null, authentication: { ...authentication, loginEnabled: open, codesEnabled: open, reason: open ? null : 'policy_unavailable' } }) });
+for (const reason of ['policy_unavailable', 'dependency_unavailable']) test(`a lead typed before sign-in closes (${reason}) stays readable and can be sent once sign-in is open again`, async ({ page }) => {
+  let open = true; const before = session({ user: null });
+  // The server's own closed answer (server/http.mjs): nothing is on offer, and the visitor is still named.
+  const closed = { ...before, capabilities: { ...before.capabilities, search: false, companyRequests: false, visitorSearch: false },
+    authentication: { ...before.authentication, loginEnabled: false, codesEnabled: false, reason },
+    policies: reason === 'policy_unavailable' ? { ...before.policies, reviewed: false, reviewedLocale: null } : before.policies };
+  const calls = await mockApi(page, { 'GET /session': () => open ? before : closed });
   // The reader comes back to the tab, and the page reads the session again.
   const comeBack = () => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
   const query = page.locator('#request-query'), scope = page.locator('#request-scope'), send = page.getByRole('button', { name: 'Find company' });
@@ -328,7 +332,7 @@ test('a lead typed before sign-in closes stays readable and can be sent once sig
   await expect(page.locator('#request-closed')).toBeHidden(); await expect(send).toBeEnabled();
   open = false; await comeBack(); await expect(page.locator('#request-closed')).toHaveText('Sign-in is unavailable right now. Try again later.');
   for (const [field, text] of [[query, 'A local museum'], [scope, 'Its archive']]) { await expect(field).toHaveValue(text); await expect(field).toHaveJSProperty('readOnly', true); }
-  await expect(send).toBeDisabled();
+  await expect(send).toBeDisabled(); await expect(page.getByText('Your searches without an account no longer exist.')).toHaveCount(0);
   open = true; await comeBack(); await expect(page.locator('#request-closed')).toBeHidden(); await expect(query).toHaveJSProperty('readOnly', false);
   await expect(query).toHaveValue('A local museum'); await expect(scope).toHaveValue('Its archive');
   // Sending asks a signed-out reader to sign in first, and the lead waits.

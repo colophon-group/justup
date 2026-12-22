@@ -230,13 +230,13 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if (method === 'GET' && path === '/session') {
         let visitor=null;
         if (!viewer) {
-          if(visitorService&&policies(interfaceLocale).reviewed)visitor=visitorService.currentSession(visitorToken,{locale:interfaceLocale});
-          const liveOwner=visitorService?.sessionExists(visitorToken)??false;
+          // Closed policies or maintenance end no visitor. Without the name the page would drop what its reader typed.
+          visitor=visitorService?.liveSession(visitorToken)??null;
           const validHint=Boolean(visitorService)&&visitorToken===visitorHint(guestToken)&&!visitorService.tokenRetired(visitorToken);
           // A stale cookie pair must not deterministically bootstrap the same
           // future owner in two browsers. Only a live owner or valid current
           // unallocated hint may retain its prior CSRF seed.
-          if(visitorService&&!liveOwner&&!validHint)guestToken=randomBytes(32).toString('base64url');
+          if(visitorService&&!visitor&&!validHint)guestToken=randomBytes(32).toString('base64url');
           // Unchanged reads publish metadata only. A held seeded response must
           // not overwrite a newer login/logout cookie transition.
           const nextCookies=parsedCookies[csrfCookie]===guestToken?[]:[cookie(csrfCookie, guestToken, now() + 3_600_000)];
@@ -244,7 +244,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           // Repair lost allocation-cookie replies to the fixed owner deadline.
           // Keep live ownership; replace unknown hints only here, never during a
           // POST whose entire response could be lost.
-          if(visitorService){const hint=liveOwner?visitorToken:visitorHint(guestToken);if(liveOwner||hint!==visitorToken)nextCookies.push(cookie(visitorCookie,hint,visitor?.expiresAt??now()+86_400_000));}
+          if(visitorService){const hint=visitor?visitorToken:visitorHint(guestToken);if(visitor||hint!==visitorToken)nextCookies.push(cookie(visitorCookie,hint,visitor?.expiresAt??now()+86_400_000));}
           if(nextCookies.length)res.setHeader('Set-Cookie',nextCookies);
         }
         return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale,parsedCookies[codeCookie]));
