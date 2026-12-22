@@ -331,6 +331,8 @@ test('company identity reads reject mismatched successful responses before publi
 test("an error states a wait of up to an hour in seconds and a longer one in hours, rounded up", () => {
   const wait = (retryAfter?: number) => errorText(new ApiError(429, "search_limit", "Limit reached.", undefined, retryAfter));
   assert.equal(wait(), "Limit reached.");
+  assert.equal(wait(1), "Limit reached. Try again after 1 second.");
+  assert.equal(wait(2), "Limit reached. Try again after 2 seconds.");
   assert.equal(wait(3600), "Limit reached. Try again after 3600 seconds.");
   assert.equal(wait(3601), "Limit reached. Try again after 2 hours.");
   assert.equal(wait(86_400), "Limit reached. Try again after 24 hours.");

@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react';
 import type { CompanyReport } from '../../api/types.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
+import { translateCount } from '../../i18n/messages.ts';
 import { metadataText, salaryText } from '../search/format.ts';
 import { sevenDayComparison } from './listingActivity.ts';
 import { occupationDomainLabel } from './occupationDomains.ts';
@@ -44,11 +45,13 @@ export function ReportMetrics({ report }: { report: CompanyReport }) {
   const remote = workplace?.items.find(item => item.mode === 'remote')?.count ?? 0;
   const footprint = report.hiringFootprint?.state === 'observed' ? report.hiringFootprint : null;
   return <section className="report-metrics" aria-label={t('Listing snapshot')}>
-    <Metric label={t('LAST 14 DAYS')} value={fortnight === null ? NO_FIGURE : number(fortnight)} note={t('new listings observed')} />
+    <Metric label={t('LAST 14 DAYS')} value={fortnight === null ? NO_FIGURE : number(fortnight)}
+      note={fortnight === null ? t('new listings observed') : translateCount(locale, fortnight, { one: 'new listing observed', other: 'new listings observed' })} />
     <Metric label={t('SALARY DISCLOSURE')} value={salaries ? percent(share(salaries.reportedSampleSize, salaries.sampleSize)) : NO_FIGURE}
-      note={salaries ? `${number(salaries.reportedSampleSize)} / ${number(salaries.sampleSize)} ${t('listings report pay')}` : t('No recent sample')} />
+      note={salaries ? `${number(salaries.reportedSampleSize)} / ${number(salaries.sampleSize)} ${translateCount(locale, salaries.sampleSize, { one: 'listing reports pay', other: 'listings report pay' })}` : t('No recent sample')} />
     <Metric label={t('REMOTE ROLES')} value={workplace ? percent(share(remote, workplace.sampleSize)) : NO_FIGURE} note={t('of recent listings')} />
-    <Metric label={t('HIRING IN')} value={footprint ? number(footprint.countries.length) : NO_FIGURE} note={t('countries in job listings')} />
+    <Metric label={t('HIRING IN')} value={footprint ? number(footprint.countries.length) : NO_FIGURE}
+      note={footprint ? translateCount(locale, footprint.countries.length, { one: 'country in job listings', other: 'countries in job listings' }) : t('countries in job listings')} />
   </section>;
 }
 
@@ -110,7 +113,7 @@ export function ReportSalaries({ report }: { report: CompanyReport }) {
       <div className="report-currencies" role="group" aria-label={t('Salary currency')}>
         {currencies.map(block => <button key={block.currency} type="button" aria-pressed={block === active} onClick={() => setChosen(block.currency)}>{block.currency}</button>)}
       </div>
-      <p className="report-pay-sample"><strong>{number(active.sampleSize)}</strong> <span>{t('salary disclosures')}</span></p>
+      <p className="report-pay-sample"><strong>{number(active.sampleSize)}</strong> <span>{translateCount(locale, active.sampleSize, { one: 'salary disclosure', other: 'salary disclosures' })}</span></p>
       <ul className="report-pay-rows">{rows.map(row => <li key={row.id} className="report-pay-row">
         <div><span>{names.get(row.id) ?? row.id}</span><b>{salaryText({ min: row.min, max: row.max, currency: active.currency, period: 'year' }, locale, { compact: true })}</b></div>
         <div className="report-pay-track" aria-hidden="true"><i style={{ left: `${(row.min - lowest) / span * 100}%`, width: `${Math.max(2, (row.max - row.min) / span * 100)}%` }} /></div>

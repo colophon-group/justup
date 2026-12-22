@@ -154,7 +154,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
       {monitoring === null ? null : <div className="coverage-stats"><div className="stat"><b>{monitoring.toLocaleString(locale)}</b><span>{t('monitoring')}</span></div></div>}</div>
     <form id="company-search" className="catalogue-search" action={pageHref('companies', locale)} method="get" onSubmit={submit}>
       <label htmlFor="company-query">{t('Find a company')}</label>
-      <div className="query-field"><input ref={queryInput} id="company-query" name="q" maxLength={100} type="search" placeholder={t("Name, website or industry")} autoComplete="off" value={query} onChange={event => setQuery(event.target.value)} /><button className="search-submit" type="submit">{t("Search")} <span aria-hidden="true">↵</span></button></div>
+      <div className="query-field"><input ref={queryInput} id="company-query" name="q" maxLength={100} type="search" placeholder={t("Company name")} autoComplete="off" value={query} onChange={event => setQuery(event.target.value)} /><button className="search-submit" type="submit">{t("Search")} <span aria-hidden="true">↵</span></button></div>
     </form>
     <div className="section-heading"><h1>{t('The sources.')}</h1><a className="button dark" href={requestHref}>{t('Request a company +')}</a></div>
     <div className="catalogue-toolbar">
