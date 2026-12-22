@@ -1,6 +1,6 @@
 // The smoke test of the deployed site. No request is intercepted and nothing is faked.
 import { expect, test } from '@playwright/test';
-import { PAGES, checkCompanyPages, checkVisitorSearch, checkWording } from './site-checks.mjs';
+import { PAGES, checkCompanyPages, checkOffer, checkVisitorSearch, checkWording } from './site-checks.mjs';
 
 const commit = process.env.JUSTUP_SMOKE_COMMIT;
 
@@ -27,6 +27,10 @@ test('every public page reads as a finished product', async ({ page }) => {
   test.setTimeout(120_000);
   for (const path of PAGES) await checkWording(page, path);
   await checkCompanyPages(page);
+});
+
+test('Plus and its prices show only while it is on sale', async ({ page }) => {
+  await checkOffer(page);
 });
 
 test('a signed-out search shows current listings', async ({ page }) => {

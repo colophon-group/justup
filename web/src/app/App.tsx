@@ -31,7 +31,7 @@ import { sameAddress } from '../shared/account.ts';
 import { useSignedIn, type SignInAction } from './useSignedIn.ts';
 import { focusWhenLost, shown, useFocusAfterRemoval } from '../shared/useFocusAfterRemoval.ts';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
-import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, retiredVisitor, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
+import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, retiredVisitor, sessionBarrier, sessionDeadlineRemaining, sessionOfferChanged, type SessionBarrier } from './sessionCoherence.ts';
 
 const SIGNED_OUT_ELSEWHERE = "You’re no longer signed in on this device.";
 export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap | undefined }) {
@@ -276,7 +276,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       else if (accountEnded && refused) openSignIn(SIGNED_OUT_ELSEWHERE);
       refusedSession.current = null;
       readerRemoved.current = false;
-      sessionConfirmed(Boolean(next.user));
+      sessionConfirmed(Boolean(next.user), next.plusOnSale);
       sessionRef.current = next;
       client.setSession(next, keepsReader);
       setSession(next);
@@ -371,6 +371,15 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     }, delay);
     return () => clearTimeout(timer);
   }, [session, sessionStartedAt, barrier, connecting, refreshSession]);
+  /** Reads the session beside the page after the server was away, and shows it only when access or the offer changed. */
+  const recheckOffer = useCallback(async () => {
+    const shown = sessionRef.current;
+    if (!shown || sessionRequest.current) return;
+    try {
+      const next = await client.getSession();
+      if (sessionRef.current === shown && !sessionRequest.current && sessionOfferChanged(shown, next)) void refreshSession();
+    } catch { /* The next regular read reports a failure. */ }
+  }, [client, refreshSession]);
   const rebootstrapVisitor = useCallback(async () => {
     const previous = sessionRef.current;
     const generation = requestGeneration.current + 1;
@@ -551,7 +560,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onPersistenceReady={persistenceReady}
             ended={ended}
             onVisitorRebootstrap={rebootstrapVisitor}
-            onLiveInvalidated={reason => { if (reason === 'authority_lost' && !mayHaveRetiredVisitor()) ownerInDoubt.current = true; void refreshSession(); }}
+            onLiveInvalidated={reason => { if (reason === 'reconnect') { void recheckOffer(); return; } if (reason === 'authority_lost' && !mayHaveRetiredVisitor()) ownerInDoubt.current = true; void refreshSession(); }}
           /> : null}
           {interactive || route.page === "companies" ? <CompaniesPage
             key={`companies-${epoch}`}

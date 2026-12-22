@@ -14,6 +14,19 @@ const states = {
   freePeriodEnded: { session: session({ access: access.freePeriodEnded }), heading: 'Free period ended', body: 'Your searches and followed companies stay saved. Subscribe to see the latest matches.' },
   paidEnded: { session: session({ access: access.paidEnded }), heading: 'Paid access ended', body: 'Your searches and followed companies stay saved. Subscribe to see the latest matches.' },
 };
+const delayed = 'You see matches 48 hours after we first find them. Your searches and followed companies stay saved.';
+// The same accounts while Plus is not on sale; a subscriber sees what the states above show.
+const offSale = {
+  visitor: { session: visitor, heading: 'Signed out', body: 'Sign in to see the newest matches.' },
+  openEnded: { session: session({ access: access.openEnded }), heading: null, body: 'You have full access.' },
+  freeWeek: states.freeWeek,
+  plus: { ...states.plus, subscriber: true },
+  freePeriodEnded: { ...states.freePeriodEnded, heading: null, body: delayed },
+  paidEnded: { ...states.paidEnded, body: `Paid access has ended. ${delayed}` },
+  renewalFailed: { session: session({ access: { ...access.paidEnded, subscribed: true } }), heading: null, body: `Paid access has ended. ${delayed}`, subscriber: true },
+  paymentDue: { session: session({ access: { ...access.visitor, kind: 'past_due' } }), heading: 'Justup Plus', body: 'Your last payment failed. Update your payment method to get full access back.', subscriber: true },
+  paymentChecked: { session: session({ access: { ...access.visitor, kind: 'pending', subscribed: true, description: 'Payment status is being checked.' } }), heading: null, body: 'Payment status is being checked.', subscriber: true },
+};
 // D38: the product never reads as unfinished or gated.
 const unfinished = /payments are not enabled|preview|beta|coming soon|not open yet|invite|invitation/i;
 
@@ -55,6 +68,31 @@ for (const width of [1411, 390]) {
       });
     }
 
+    for (const [name, state] of Object.entries(offSale)) {
+      test(`while Plus is not on sale Settings shows the ${name} state without an offer`, async ({ page }) => {
+        const dialog = await openSettings(page, { ...state.session, plusOnSale: false });
+        if (state.heading) await expect(dialog.locator('#access-plan')).toHaveText(state.heading);
+        else await expect(dialog.locator('#access-plan')).toHaveCount(0);
+        await expect(dialog.locator('#account-access')).toHaveText(state.body);
+        await expect(page.locator('#account-open .account-plan')).toHaveCount(name === 'plus' ? 1 : 0);
+        if (state.subscriber) await expect(dialog.locator('#access-plans')).toHaveText('Manage plan ↗');
+        else {
+          await expect(dialog.locator('#access-plans')).toHaveCount(0);
+          await expect(dialog).not.toContainText(/Plus|USD|Subscribe|No card/);
+        }
+        await expect(dialog).not.toContainText(unfinished);
+        await capture(page, `${width === 390 ? 'm390' : 'desktop'}-settings-off-sale-${name}`);
+      });
+    }
+
+    test('while Plus is not on sale the sign-in dialog names no free week', async ({ page }) => {
+      const dialog = await openSettings(page, { ...visitor, plusOnSale: false });
+      await dialog.getByRole('button', { name: 'Sign in ↗', exact: true }).click();
+      await expect(page.locator('#sign-in-reason')).toHaveText('Keep your searches, follow companies and see the latest matches.');
+      await expect(page.locator('#sign-in-free-week')).toHaveCount(0);
+      await expect(page.locator('#sign-in-dialog')).not.toContainText(/week|card/i);
+    });
+
     test('Settings frames its three sections, changes the interface language and carries the quiet legal links', async ({ page }) => {
       const dialog = await openSettings(page, visitor);
       const box = await dialog.boundingBox();
@@ -93,6 +131,8 @@ for (const width of [1411, 390]) {
       await expect(signIn.locator('.dialog-heading .eyebrow')).toHaveText('Your Justup edition');
       await expect(signIn.getByRole('heading', { level: 2 })).toHaveText('Your edition awaits.');
       await expect(signIn.locator('#sign-in-reason')).toHaveText('Sign in for your first free week, saved searches and followed companies.');
+      // The reason already names the free week.
+      await expect(signIn.locator('#sign-in-free-week')).toHaveCount(0);
       await expect(signIn.getByLabel('Email address')).toBeFocused();
       await expect(signIn.getByRole('button', { name: 'Continue ↗', exact: true })).toBeVisible();
       await expect(signIn.locator('#registration-age-notice')).toContainText('at least 18 and legally able');

@@ -66,7 +66,9 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
       confirm('Your account has been deleted.');
       await onDeleted();
     } catch (error) {
-      if (!isAbortError(error) && !maybeDeleted(error)) deletionChanged('refused');
+      // A deletion that finishes later stays sent: the first signed-out session after it settles the mark.
+      const finishesLater = error instanceof ApiError && error.code === 'billing_termination_pending';
+      if (!isAbortError(error) && !maybeDeleted(error) && !finishesLater) deletionChanged('refused');
       if (!action.valid() || isAbortError(error)) return;
       if (maybeDeleted(error)) {
         // The session tells whether it worked. Asking again would end in a refusal that reads as an expired one.
