@@ -2,6 +2,7 @@
 // list. Read when changing durable scans, chronological delivery or private cleanup.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { canonicalCondition, CLASSIFIER_VERSION, evidenceEligible, planJevBatch } from './jev.mjs';
+import { spendSubject } from './spend-ledger.mjs';
 
 const DAY = 86_400_000, CURSOR_TTL = 600_000, RETENTION = 7 * DAY;
 const sha = (v) => createHash('sha256').update(typeof v === 'string' ? v : canonical(v)).digest('hex');
@@ -309,7 +310,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const interrupted=()=>({status:'failed',errorCode:admitted()?'task_interrupted':'processing_unavailable',output:null});
     const alive = () => { const viewer=authority(scan.owner_id,task.payload.presentationLocale);return admitted()&& !signal?.aborted&&(feed.generation()??'unavailable')===scan.generation&&!feed.coverage().stale&&viewer&&accessHashFor(scan.owner_id,viewer)===scan.access_hash&&searchLive(scan)&&taskLive(task)&&scanById(scan.id)?.task_id===task.id; };
     const viewer = authority(scan.owner_id, task.payload.presentationLocale);
-    const subject = viewer?.visitor ? { scope: 'visitor', id: scan.owner_id } : { scope: 'account', id: scan.owner_id };
+    const subject = spendSubject(scan.owner_id, viewer);
     while (alive() && now() - started < workMs && batches < 1 && watched(scanById(scan.id))) {
       if ((feed.generation() ?? 'unavailable') !== scan.generation || feed.coverage().stale) { pause = 'import_unavailable'; break; }
       if (!ownVersion || !executionAvailable()) {

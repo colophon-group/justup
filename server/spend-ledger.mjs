@@ -7,8 +7,9 @@ const DAY = 86_400_000;
 const RETAINED_DAYS = 40; // longer than MONTH_WINDOW_DAYS, so pruning never drops a counted row
 const SUBJECT_SCOPES = ['visitor', 'account'];
 const LIMIT_KEYS = ['monthlyNanodollars', 'dailyNanodollars', 'visitorDailyNanodollars', 'accountDailyNanodollars'];
-// Optional: per-workload daily limits, and a daily pool shared by all visitors.
-const OPTIONAL_KEYS = ['workloadDailyNanodollars', 'visitorPoolDailyNanodollars'];
+// Optional: per-workload daily limits, and a daily pool shared by every subject
+// without full access (visitors, and accounts without a paid plan or free week).
+const OPTIONAL_KEYS = ['workloadDailyNanodollars', 'sharedPoolDailyNanodollars'];
 const WORKLOAD = /^[a-z][a-z0-9_]{0,31}$/u;
 const amount = (v) => Number.isSafeInteger(v) && v > 0;
 const tx = (db, fn) => { db.exec('BEGIN IMMEDIATE'); try { const v = fn(); db.exec('COMMIT'); return v; } catch (e) { db.exec('ROLLBACK'); throw e; } };
@@ -30,8 +31,8 @@ function checkedLimits(provider, limits) {
       || Object.keys(limits).some((k) => !LIMIT_KEYS.includes(k) && !OPTIONAL_KEYS.includes(k)) || !LIMIT_KEYS.every((k) => amount(limits[k]))
       || limits.dailyNanodollars > limits.monthlyNanodollars
       || limits.visitorDailyNanodollars > limits.dailyNanodollars || limits.accountDailyNanodollars > limits.dailyNanodollars
-      || (limits.visitorPoolDailyNanodollars !== undefined && (!amount(limits.visitorPoolDailyNanodollars) || limits.visitorPoolDailyNanodollars > limits.dailyNanodollars
-        || limits.visitorDailyNanodollars > limits.visitorPoolDailyNanodollars))
+      || (limits.sharedPoolDailyNanodollars !== undefined && (!amount(limits.sharedPoolDailyNanodollars) || limits.sharedPoolDailyNanodollars > limits.dailyNanodollars
+        || limits.visitorDailyNanodollars > limits.sharedPoolDailyNanodollars || limits.accountDailyNanodollars > limits.sharedPoolDailyNanodollars))
       || !workloads || typeof workloads !== 'object' || Array.isArray(workloads)
       || Object.entries(workloads).some(([name, value]) => !WORKLOAD.test(name) || !amount(value) || value > limits.dailyNanodollars)) {
     throw new TypeError(`Invalid spend limits for ${provider}.`);
@@ -39,10 +40,14 @@ function checkedLimits(provider, limits) {
   return { ...limits, workloadDailyNanodollars: { ...workloads } };
 }
 
+// The subject a spend counts against: a visitor, or an account that shares the pool
+// unless it has full access.
+export const spendSubject = (id, viewer) => ({ scope: viewer?.visitor ? 'visitor' : 'account', id, shared: viewer?.access?.fullAccess !== true });
+
 // limits: {[provider]: {monthlyNanodollars, dailyNanodollars, visitorDailyNanodollars,
-// accountDailyNanodollars, workloadDailyNanodollars?, visitorPoolDailyNanodollars?}}.
-// A process that only deletes owner rows passes none. Visitor spend is also
-// counted in an anonymous 'visitor_pool' row, which survives visitor deletion.
+// accountDailyNanodollars, workloadDailyNanodollars?, sharedPoolDailyNanodollars?}}.
+// A process that only deletes owner rows passes none. Spend of a shared subject is
+// also counted in an anonymous 'shared_pool' row, which survives owner deletion.
 export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
   if (!db || typeof now !== 'function' || !limits || typeof limits !== 'object') throw new TypeError('A database is required.');
   const configured = new Map(Object.entries(limits).map(([provider, value]) => [provider, checkedLimits(provider, value)]));
@@ -57,7 +62,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     pooled INTEGER NOT NULL DEFAULT 0 CHECK(pooled IN (0,1))) STRICT;
     CREATE TABLE IF NOT EXISTS justup_model_spend_halts (
     provider TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;`);
-  // Reservations made before the visitor pool existed charged no pool.
+  // Reservations made before the pool existed charged no pool.
   if (!db.prepare("SELECT 1 FROM pragma_table_info('justup_model_spend_reservations') WHERE name='pooled'").get()) {
     db.exec('ALTER TABLE justup_model_spend_reservations ADD COLUMN pooled INTEGER NOT NULL DEFAULT 0 CHECK(pooled IN (0,1))');
   }
@@ -84,7 +89,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
       WHERE provider=? AND day=? AND scope=? AND scope_key=? AND workload=?`).run(reserved, settled, provider, day, scope, key, workload);
   }
   // The first limit a new reservation would pass, or null. scope names it:
-  // month, day, workload, visitor_pool, or the subject's own 'visitor' or 'account'.
+  // month, day, workload, shared_pool, or the subject's own 'visitor' or 'account'.
   function refusal(provider, value, { workload, subject, amountNanodollars }) {
     if (halted(provider)) return { code: 'budget_halted', scope: 'halt' };
     const today = utcDay(now()), exceeds = (used, limit) => used + amountNanodollars > limit;
@@ -92,14 +97,16 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     if (exceeds(spent(provider, 'app', '', today), value.dailyNanodollars)) return { code: 'budget_exhausted', scope: 'day' };
     const workloadLimit = value.workloadDailyNanodollars[workload];
     if (workloadLimit !== undefined && exceeds(spentOn(provider, workload, today), workloadLimit)) return { code: 'budget_exhausted', scope: 'workload' };
-    if (subject?.scope === 'visitor' && value.visitorPoolDailyNanodollars !== undefined
-        && exceeds(spent(provider, 'visitor_pool', '', today), value.visitorPoolDailyNanodollars)) return { code: 'budget_exhausted', scope: 'visitor_pool' };
+    if (pooled(value, subject) && exceeds(spent(provider, 'shared_pool', '', today), value.sharedPoolDailyNanodollars)) return { code: 'budget_exhausted', scope: 'shared_pool' };
     if (subject && exceeds(spent(provider, subject.scope, subject.id, today), value[`${subject.scope}DailyNanodollars`])) return { code: 'budget_exhausted', scope: subject.scope };
     return null;
   }
+  // A visitor always shares the pool; an account does when it says so.
+  const pooled = (value, subject) => value.sharedPoolDailyNanodollars !== undefined && (subject?.scope === 'visitor' || subject?.shared === true);
   function checkedRequest({ provider, workload, subject = null, amountNanodollars }) {
     if (typeof workload !== 'string' || !WORKLOAD.test(workload) || !amount(amountNanodollars)
-        || (subject !== null && (!SUBJECT_SCOPES.includes(subject?.scope) || typeof subject.id !== 'string' || !subject.id || subject.id.length > 128))) {
+        || (subject !== null && (!SUBJECT_SCOPES.includes(subject?.scope) || typeof subject.id !== 'string' || !subject.id || subject.id.length > 128
+          || (subject.shared !== undefined && typeof subject.shared !== 'boolean')))) {
       throw new SpendError('invalid_request');
     }
     return { value: limitsFor(provider), request: { workload, subject, amountNanodollars } };
@@ -117,7 +124,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     const { value, request } = checkedRequest(input);
     return refusal(input.provider, value, request);
   }
-  // subject: {scope:'visitor'|'account', id} or null for work done for nobody in particular.
+  // subject: {scope:'visitor'|'account', id, shared?} or null for work done for nobody in particular.
   function reserve(input) {
     const { value, request } = checkedRequest(input), { provider } = input, { workload, subject, amountNanodollars } = request;
     return tx(db, () => {
@@ -127,11 +134,11 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
       add(provider, today, 'app', '', workload, 1, amountNanodollars, 0);
       if (subject) add(provider, today, subject.scope, subject.id, workload, 1, amountNanodollars, 0);
       // The reservation records whether it charged the pool, so settlement undoes exactly that.
-      const pooled = subject?.scope === 'visitor' && value.visitorPoolDailyNanodollars !== undefined;
-      if (pooled) add(provider, today, 'visitor_pool', '', workload, 1, amountNanodollars, 0);
+      const shared = pooled(value, subject);
+      if (shared) add(provider, today, 'shared_pool', '', workload, 1, amountNanodollars, 0);
       const id = randomUUID();
       db.prepare('INSERT INTO justup_model_spend_reservations(id,provider,day,workload,scope,scope_key,amount_nano,created_at,pooled) VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(id, provider, today, workload, subject?.scope ?? null, subject?.id ?? null, amountNanodollars, at, pooled ? 1 : 0);
+        .run(id, provider, today, workload, subject?.scope ?? null, subject?.id ?? null, amountNanodollars, at, shared ? 1 : 0);
       return { id, amountNanodollars };
     });
   }
@@ -145,7 +152,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
       const settled = actualNanodollars ?? r.amount_nano, overrun = settled > r.amount_nano;
       update(r.provider, r.day, 'app', '', r.workload, -r.amount_nano, settled);
       if (r.scope && r.scope_key !== null) update(r.provider, r.day, r.scope, r.scope_key, r.workload, -r.amount_nano, settled);
-      if (r.pooled === 1) update(r.provider, r.day, 'visitor_pool', '', r.workload, -r.amount_nano, settled);
+      if (r.pooled === 1) update(r.provider, r.day, 'shared_pool', '', r.workload, -r.amount_nano, settled);
       db.prepare('DELETE FROM justup_model_spend_reservations WHERE id=?').run(id);
       if (overrun) db.prepare('INSERT OR IGNORE INTO justup_model_spend_halts VALUES(?,?,?)').run(r.provider, 'usage_overrun', now());
       return { overrun };
@@ -159,7 +166,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
   // Runs inside the caller's deletion transaction. App rows have no identity and stay.
   function deleteOwner(ownerId) {
     db.prepare(`DELETE FROM justup_model_spend WHERE scope IN ('visitor','account') AND scope_key=?`).run(ownerId);
-    // The pooled flag stays, so a settling visitor reservation still updates the anonymous pool row.
+    // The pooled flag stays, so a settling reservation still updates the anonymous pool row.
     db.prepare('UPDATE justup_model_spend_reservations SET scope_key=NULL WHERE scope_key=?').run(ownerId);
   }
   function cleanup() {

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { createSpendLedger, utcDay, MONTH_WINDOW_DAYS } from './spend-ledger.mjs';
 
 const USD = 1_000_000_000;
-const limits = { monthlyNanodollars: 4.5 * USD, dailyNanodollars: 0.5 * USD, visitorDailyNanodollars: 0.05 * USD, accountDailyNanodollars: 0.25 * USD };
+const limits = { monthlyNanodollars: 4.5 * USD, dailyNanodollars: 0.5 * USD, visitorDailyNanodollars: 0.05 * USD, accountDailyNanodollars: 250_000_000 };
 function setup(t, { at = '2026-03-10T12:00:00Z', providerLimits = limits } = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   let time = Date.parse(at);
@@ -151,7 +151,7 @@ test('visitor and account daily caps stop only their own subject', (t) => {
   s.reserve(0.05 * USD, visitor);
   assert.throws(() => s.reserve(1, visitor), { code: 'budget_exhausted' });
   s.reserve(0.05 * USD, { scope: 'visitor', id: 'visitor:two' });
-  s.reserve(0.25 * USD, account);
+  s.reserve(250_000_000, account);
   assert.throws(() => s.reserve(1, account), { code: 'budget_exhausted' });
   s.reserve(1);
   s.advance(86_400_000);
@@ -237,29 +237,35 @@ test('per-workload daily limits and the read-only check refuse before anything i
   assert.throws(() => createSpendLedger({ db: s.db, limits: { typesafe: { ...limits, workloadDailyNanodollars: { search_intent: USD } } } }), TypeError, 'a workload limit above the day is refused');
 });
 
-test('the visitor pool caps all visitors together and survives visitor deletion', (t) => {
-  const s = setup(t, { providerLimits: { ...limits, visitorPoolDailyNanodollars: 0.1 * USD } });
-  const visitor = (id) => ({ scope: 'visitor', id });
+test('the shared pool caps visitors and accounts without full access together and survives owner deletion', (t) => {
+  const s = setup(t, { providerLimits: { ...limits, sharedPoolDailyNanodollars: 300_000_000 } });
+  const visitor = (id) => ({ scope: 'visitor', id }), free = (id) => ({ scope: 'account', id, shared: true });
   const first = s.reserve(0.05 * USD, visitor('v1'));
-  s.ledger.settle(s.reserve(0.05 * USD, visitor('v2')).id, 0.04 * USD);
-  assert.deepEqual(s.ledger.check({ provider: 'typesafe', workload: 'ai_filter', subject: visitor('v3'), amountNanodollars: 0.02 * USD }), { code: 'budget_exhausted', scope: 'visitor_pool' });
-  assert.equal(s.ledger.check({ provider: 'typesafe', workload: 'ai_filter', subject: { scope: 'account', id: 'a1' }, amountNanodollars: 0.02 * USD }), null, 'accounts are outside the pool');
+  s.ledger.settle(s.reserve(250_000_000, free('f1')).id, 240_000_000);
+  for (const subject of [visitor('v3'), free('f2')]) {
+    assert.deepEqual(s.ledger.check({ provider: 'typesafe', workload: 'ai_filter', subject, amountNanodollars: 0.02 * USD }), { code: 'budget_exhausted', scope: 'shared_pool' });
+  }
+  for (const subject of [{ scope: 'account', id: 'a1' }, { scope: 'account', id: 'a1', shared: false }]) {
+    assert.equal(s.ledger.check({ provider: 'typesafe', workload: 'ai_filter', subject, amountNanodollars: 0.02 * USD }), null, 'full access is outside the pool');
+  }
   s.db.exec('BEGIN'); s.ledger.deleteOwner('v1'); s.db.exec('COMMIT');
   s.ledger.settle(first.id, 0.05 * USD);
-  const pool = () => s.db.prepare("SELECT reserved_nano AS reserved, settled_nano AS settled FROM justup_model_spend WHERE scope='visitor_pool'").get();
-  assert.deepEqual({ ...pool() }, { reserved: 0, settled: 0.09 * USD });
-  assert.throws(() => s.reserve(0.02 * USD, visitor('v3')), (e) => e.scope === 'visitor_pool');
+  const pool = () => s.db.prepare("SELECT sum(reserved_nano) AS reserved, sum(settled_nano) AS settled FROM justup_model_spend WHERE scope='shared_pool'").get();
+  assert.deepEqual({ ...pool() }, { reserved: 0, settled: 290_000_000 });
+  assert.throws(() => s.reserve(0.02 * USD, visitor('v3')), (e) => e.scope === 'shared_pool');
   assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope_key='v1'").get().n, 0);
-  assert.throws(() => createSpendLedger({ db: s.db, limits: { typesafe: { ...limits, visitorPoolDailyNanodollars: 0.01 * USD } } }), TypeError, 'a pool below one visitor is refused');
+  assert.throws(() => s.ledger.check({ provider: 'typesafe', workload: 'ai_filter', subject: { scope: 'account', id: 'a1', shared: 'yes' }, amountNanodollars: 1 }), { code: 'invalid_request' });
+  assert.throws(() => createSpendLedger({ db: s.db, limits: { typesafe: { ...limits, sharedPoolDailyNanodollars: 0.01 * USD } } }), TypeError, 'a pool below one visitor is refused');
+  assert.throws(() => createSpendLedger({ db: s.db, limits: { typesafe: { ...limits, sharedPoolDailyNanodollars: 200_000_000 } } }), TypeError, 'a pool below one account is refused');
 });
 
 test('settlement undoes only the pool charge its reservation made, whatever the current limits', (t) => {
   const s = setup(t);
-  const pool = () => ({ ...(s.db.prepare("SELECT coalesce(sum(reserved_nano),0) AS reserved, coalesce(sum(settled_nano),0) AS settled, count(*) AS n FROM justup_model_spend WHERE scope='visitor_pool'").get()) });
+  const pool = () => ({ ...(s.db.prepare("SELECT coalesce(sum(reserved_nano),0) AS reserved, coalesce(sum(settled_nano),0) AS settled, count(*) AS n FROM justup_model_spend WHERE scope='shared_pool'").get()) });
   const visitor = { scope: 'visitor', id: 'v1' };
   // Reserved before a pool was configured: no pool row exists, and settling under a pool adds none.
   const unpooled = s.reserve(0.02 * USD, visitor);
-  const pooledLedger = createSpendLedger({ db: s.db, limits: { typesafe: { ...limits, visitorPoolDailyNanodollars: 0.1 * USD } }, now: () => Date.parse('2026-03-10T12:00:00Z') });
+  const pooledLedger = createSpendLedger({ db: s.db, limits: { typesafe: { ...limits, sharedPoolDailyNanodollars: 300_000_000 } }, now: () => Date.parse('2026-03-10T12:00:00Z') });
   pooledLedger.settle(unpooled.id, 0.01 * USD);
   assert.deepEqual(pool(), { reserved: 0, settled: 0, n: 0 });
   // Reserved under the pool: settling without a pool still releases the pool's reservation.

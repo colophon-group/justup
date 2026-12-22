@@ -393,7 +393,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     try {
       if (typeof model?.resolveCompany !== 'function' || (typeof model.available === 'function' && !model.available('company_resolution'))) throw problem('dependency_unavailable', 503);
       resolution = resolutionData(await model.resolveCompany({ input: found.input_text, domain: found.domain, careerUrl: found.career_url, scope: found.scope,...(task.payload.presentationLocale?{presentationLocale:task.payload.presentationLocale}:{}) },
-        { signal, subject: { scope: 'account', id: task.ownerId } }));
+        { signal, subject: { scope: 'account', id: task.ownerId, shared: !priorityAccess(task.ownerId) } }));
     } catch (error) {
       // A spend limit says when research resumes: the rolling 32-day limit or a daily one, which resets at 00:00 UTC.
       const spendLimit = error.code === 'budget_exhausted';

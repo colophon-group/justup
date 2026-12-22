@@ -31,7 +31,7 @@ export const WORKLOADS = Object.freeze({
 // least 5 USD below it, so reaching the key's limit is an alarm, not the brake.
 export const MAX_MONTHLY_LIMIT_NANODOLLARS = 45_000_000_000;
 const DEFAULT_LIMITS = Object.freeze({ monthlyNanodollars: 40_000_000_000, dailyNanodollars: 1_300_000_000,
-  visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000, visitorPoolDailyNanodollars: 500_000_000,
+  visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000, sharedPoolDailyNanodollars: 500_000_000,
   workloadDailyNanodollars: Object.freeze({ search_intent: 1_000_000_000, hiring_wire: 500_000_000, company_resolution: 600_000_000 }) });
 
 // Tokens never exceed the bytes they encode; this covers message framing.
@@ -64,7 +64,7 @@ export function readModelLimits(env = process.env) {
     dailyNanodollars: read('DAILY', DEFAULT_LIMITS.dailyNanodollars),
     visitorDailyNanodollars: read('VISITOR_DAILY', DEFAULT_LIMITS.visitorDailyNanodollars),
     accountDailyNanodollars: read('ACCOUNT_DAILY', DEFAULT_LIMITS.accountDailyNanodollars),
-    visitorPoolDailyNanodollars: read('VISITOR_POOL_DAILY', DEFAULT_LIMITS.visitorPoolDailyNanodollars),
+    sharedPoolDailyNanodollars: read('SHARED_POOL_DAILY', DEFAULT_LIMITS.sharedPoolDailyNanodollars),
     workloadDailyNanodollars: {
       search_intent: read('SEARCH_DAILY', DEFAULT_LIMITS.workloadDailyNanodollars.search_intent),
       hiring_wire: read('WIRE_DAILY', DEFAULT_LIMITS.workloadDailyNanodollars.hiring_wire),

@@ -234,7 +234,7 @@ test('research spends against the requesting account, and a spend limit says whe
   let options;
   const f = fixture(t, { model: { async resolveCompany(_input, given) { options = given; throw Object.assign(new Error('limit'), { code: 'budget_exhausted' }); } } });
   const created = await f.create(body()), outcome = await f.service.runTask(f.claim(created.body.task.id));
-  assert.deepEqual(options.subject, { scope: 'account', id: 'owner-a' });
+  assert.deepEqual(options.subject, { scope: 'account', id: 'owner-a', shared: true }, 'an account without full access shares the pool');
   assert.equal(outcome.status, 'failed'); assert.equal(outcome.errorCode, 'company_research_limit');
   const [item] = (await f.service.route(f.ctx('GET'))).body.items;
   assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_limit_day'); assert.equal(item.clarification, null);

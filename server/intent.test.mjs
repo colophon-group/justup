@@ -247,8 +247,8 @@ test('identical model input is answered from the cache for ten minutes and compi
 });
 test('a search the budget cannot cover is refused at submission without a task',async t=>{
   let refusal=null;const asked=[];const f=fixture(undefined,{budget:input=>{asked.push(input);return refusal;}});t.after(()=>f.db.close());
-  await f.route('POST','/searches',{query:'backend',requestKey:'one'});assert.deepEqual(asked,[{subject:{scope:'account',id:'owner'}}]);
-  for(const [scope,code,status] of [['day','model_budget_exhausted',503],['month','model_budget_exhausted',503],['workload','model_budget_exhausted',503],['visitor_pool','model_budget_exhausted',503],['account','search_limit',429],['visitor','task_limit',429]]){
+  await f.route('POST','/searches',{query:'backend',requestKey:'one'});assert.deepEqual(asked,[{subject:{scope:'account',id:'owner',shared:true}}]);
+  for(const [scope,code,status] of [['day','model_budget_exhausted',503],['month','model_budget_exhausted',503],['workload','model_budget_exhausted',503],['shared_pool','model_budget_exhausted',503],['account','search_limit',429],['visitor','task_limit',429]]){
     refusal={code:'budget_exhausted',scope};
     await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:`k-${scope}`}),e=>e.code===code&&e.status===status&&(scope==='month'?e.retryAfter===undefined:e.retryAfter>0),scope);
   }

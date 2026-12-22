@@ -99,7 +99,7 @@ disagree. A heartbeat without a version reports `aiMatching` as unavailable.
 
 `server/spend-ledger.mjs` keeps spend in SQLite, shared by every paid provider:
 `justup_model_spend` holds one row per provider, UTC day, scope (`app`, `visitor`,
-`account` or the anonymous `visitor_pool`), owner and workload, with the call count, outstanding reservations
+`account` or the anonymous `shared_pool`), owner and workload, with the call count, outstanding reservations
 and settled spend in nanodollars. JEV uses provider `typesafe` and workload
 `ai_filter`. The runner reads its limits at startup, in nanodollars:
 

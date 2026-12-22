@@ -75,18 +75,18 @@ default below.
 | `DAILY_LIMIT_NANODOLLARS` | 1.30 USD | All workloads, per UTC day. |
 | `SEARCH_DAILY_LIMIT_NANODOLLARS` | 1.00 USD | Search interpretation, per UTC day. |
 | `WIRE_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | Hiring Wire, per UTC day. |
-| `VISITOR_POOL_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | All visitors together, per UTC day. |
+| `SHARED_POOL_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | Everyone without full access together, per UTC day: visitors, and accounts without a paid plan or free week. Readers with full access keep the rest of each workload limit. At least one visitor's and one account's daily limit. |
 | `VISITOR_DAILY_LIMIT_NANODOLLARS` | 0.05 USD | One visitor, per UTC day. |
 | `COMPANY_DAILY_LIMIT_NANODOLLARS` | 0.60 USD | Company resolution, per UTC day. |
 | `ACCOUNT_DAILY_LIMIT_NANODOLLARS` | 0.25 USD | One account, per UTC day. |
 
-A reservation is refused at the first limit it would cross, in this order: halt, month, day, workload, visitor pool,
+A reservation is refused at the first limit it would cross, in this order: halt, month, day, workload, shared pool,
 subject. The runner enforces the limits when it dispatches a request. The API checks the same limits read-only when
 a search is submitted, using a typical search reservation, and refuses early:
 
 | Refusal | Code | Message |
 | --- | --- | --- |
-| Month, day, workload or visitor-pool limit | `model_budget_exhausted` (503) | Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work. |
+| Month, day, workload or shared-pool limit | `model_budget_exhausted` (503) | Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work. |
 | An account's daily limit | `search_limit` (429) | You have reached today's limit for new searches. Your saved searches and their results still work. |
 | A visitor's daily limit | `task_limit` (429) | The task limit has been reached. |
 | Halted provider | `dependency_unavailable` (503) | This feature is temporarily unavailable. |
