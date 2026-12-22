@@ -315,7 +315,9 @@ delete `opened` and the downloaded objects at once.
 
 ### Restore
 
-`status` lists the sets on the volume. A restore stops Justup for some minutes:
+`status` lists the sets on the volume. A restore stops Justup for some minutes. When Justup is not healthy for another reason
+than its database, repair that first: a restore that is refused starts the old database again, and when that does not become
+healthy, the whole site stays stopped.
 
 ```sh
 ssh justup-deploy@<host> restore <set> <set>
@@ -352,8 +354,8 @@ looks for customers of Stripe in the set and in the present database before it s
 without a comparison. When it finds one, it is refused: deploy a configuration with the key first. Neither the API nor the
 runner starts on a restored database before the comparison is recorded in it.
 
-With an entry in `unmatchedSubscriptions` the site comes back closed, so that nobody who pays already buys again. Handle
-the list, then open it as after [new notices](#new-notices).
+With an entry in `unmatchedSubscriptions` the site comes back closed, so that nobody who pays already buys again, and `next`
+in the answer says so. Handle the list, then open it as after [new notices](#new-notices).
 
 When the present database is lost, a deployment and a rollback are refused. When it is broken inside, no release becomes healthy
 on it, and they end with `activating` true. A restore works in both cases, and starts the release that proved healthy last or

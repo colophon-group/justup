@@ -73,7 +73,6 @@ BACKUP = ("justup-backup.timer", "justup-backup.service")
 # Timers that run only after root has started them once, and the file on the volume that remembers it.
 STARTED = {INGEST[0]: ".ingest-started", BACKUP[0]: ".backups-started"}
 MOUNT = "srv-justup_preview.mount"
-NOT_STOPPED = f"A restore has not ended, and Justup could not be stopped. As root, stop it: systemctl disable --now {' '.join(reversed(SERVICES))}"
 # The one mark that keeps sign-in and search closed. The API reads identity.env after api.env, so this line wins.
 CLOSED = "JUSTUP_POLICIES_REVIEWED=false\n"
 # There from before sign-in and search open for the first time, and never removed by this program: from then on the database
@@ -209,6 +208,10 @@ SAFE_NAME = re.compile(r"[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*")
 
 class Refused(Exception):
     """The request is not carried out; the message is safe to show to the sender."""
+
+
+class NotStopped(Refused):
+    """Something of Justup may still run, or start with the host."""
 
 
 class Interrupted(BaseException):
@@ -1074,15 +1077,17 @@ class Host:
         try:
             # Nothing runs while a restore has not ended, except after its request was killed at the start of the services.
             if restoring:
-                self.stop_all()
+                self.stop_again()
             else:
                 self.systemctl("restart", SERVICES[0])
+        except NotStopped as error:
+            failed = error
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             failed = True
         self.announce("close", f"closing sign-in and search of {self.describe(slot)}", self.note)
         if restoring:
             if failed:
-                raise Refused(NOT_STOPPED)
+                raise failed
             return {**self.status(), "next": "Nothing runs, because a restore has not ended. Send check-billing; Justup then starts closed"}
         # The answer waits for the running API to say it.
         if failed or not self.healthy(slot) or self.is_open() is not False:
@@ -1312,6 +1317,7 @@ class Host:
         # Without an open restore this only compares, and changes nothing about the site.
         if result.get("unmatchedSubscriptions") and self.restoring():
             self.keep_closed()
+            result["next"] = "Sign-in and search are closed, because somebody pays whom the database does not know. Handle unmatchedSubscriptions, then send open"
         return result
 
     @staticmethod
@@ -1392,9 +1398,15 @@ class Host:
                 self.stop_again()
             else:
                 # The release from before runs again, or there is none: nothing is left to finish.
-                (self.volume / RESTORING).unlink()
+                self.end_restore()
             raise
-        (self.volume / RESTORING).unlink()
+        self.end_restore()
+
+    def end_restore(self) -> None:
+        """What was enabled is on disk before the mark goes, so a power loss never leaves disabled services without it."""
+        os.sync()
+        (self.volume / RESTORING).unlink(missing_ok=True)
+        self.sync(self.volume)
 
     def start_all(self, slot: Path) -> None:
         self.note_open(slot)
@@ -1410,17 +1422,25 @@ class Host:
 
     def stop_all(self) -> None:
         """Disabled too, so that a restart of the host starts nothing before the restore has ended or was undone."""
-        self.systemctl("disable", *SERVICES, *STARTED)
-        os.sync()
-        self.systemctl("stop", *STARTED, INGEST[1], ACCEPT_DROP, BACKUP[1], *reversed(SERVICES))
+        failures = []
+        for verb, units in (("disable", (*SERVICES, *STARTED)), ("stop", (*STARTED, INGEST[1], ACCEPT_DROP, BACKUP[1], *reversed(SERVICES)))):
+            try:
+                self.systemctl(verb, *units)
+            except subprocess.CalledProcessError:
+                failures.append(f"systemctl {verb} failed")
+            except subprocess.TimeoutExpired:
+                failures.append(f"systemctl {verb} took too long")
+            os.sync()
+        if failures:
+            raise NotStopped(f"Not everything could be disabled and stopped: {', '.join(failures)}")
 
     def stop_again(self) -> None:
         """The same after a start that failed. A signal waits until it is done."""
         waiting = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
         try:
             self.stop_all()
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            raise Refused(NOT_STOPPED) from None
+        except NotStopped as error:
+            raise NotStopped(f"The restore has not ended. {error}. As root, stop it: systemctl disable --now {' '.join(reversed(SERVICES))}") from None
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, waiting)
 
@@ -1570,7 +1590,7 @@ class Host:
                     if good:
                         self.start_old_database(error)
                     else:
-                        (self.volume / RESTORING).unlink(missing_ok=True)
+                        self.end_restore()
                 raise
         finally:
             if self.replaced:
@@ -1597,10 +1617,10 @@ class Host:
             raise Refused(f"{said}. The present database is refused too: {DATABASE_REFUSALS[cause]} ({cause}). Justup is stopped{'' if 'live_journal_' in said else '; restore another backup'}") from None
         try:
             self.finish_restore()
-        except (Refused, subprocess.CalledProcessError):
+        except (Refused, subprocess.CalledProcessError, subprocess.TimeoutExpired) as failure:
             # Without the mark, the release that proved healthy last runs again.
             if self.restoring():
-                raise Refused(f"{said}. The old database is in place, but Justup did not become healthy, so it is stopped; read the logs. Restore a backup, or send check-billing to start it again") from None
+                raise Refused(f"{said}. The old database is in place, but Justup did not become healthy; read the logs. {failure if isinstance(failure, NotStopped) else 'It is stopped'}. Restore a backup, or send check-billing to start it again") from None
 
     def copy_backup(self, source: Path, target: Path) -> int:
         """Copy the files of a backup to where nobody else can change them, and return the size of the unpacked database.

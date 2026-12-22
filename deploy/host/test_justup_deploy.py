@@ -607,7 +607,7 @@ class DeployTest(unittest.TestCase):
 
         self.host.systemctl = failing
         for request in ("check-billing", "close"):
-            with self.assertRaisesRegex(tool.Refused, "could not be stopped. As root, stop it: systemctl disable --now"):
+            with self.assertRaisesRegex(tool.Refused, "systemctl stop failed. As root, stop it: systemctl disable --now"):
                 self.ask(request)
         self.assertTrue(self.ask("status")["restoreUnfinished"])
 
@@ -695,6 +695,7 @@ class DeployTest(unittest.TestCase):
 
     def test_a_restore_ends_closed_while_somebody_pays_whom_the_database_does_not_know(self):
         unmatched = {"restoredBilling": "checked", "unmatchedSubscriptions": [{"subscription": "sub_1", "customer": "cus_1"}]}
+        closed = {**unmatched, "next": "Sign-in and search are closed, because somebody pays whom the database does not know. Handle unmatchedSubscriptions, then send open"}
         for deploys in (False, True):
             with self.subTest(deploys=deploys):
                 self.setUp()
@@ -712,9 +713,9 @@ class DeployTest(unittest.TestCase):
                         self.ask(f"restore {SET} {SET}")
                     self.billing = unmatched
                     self.deploy(1)
-                    self.assertEqual(self.ask("check-billing"), unmatched)
+                    self.assertEqual(self.ask("check-billing"), closed)
                 else:
-                    self.assertEqual(self.ask(f"restore {SET} {SET}")["billing"], unmatched)
+                    self.assertEqual(self.ask(f"restore {SET} {SET}")["billing"], closed)
                 self.assertEqual((self.ask("status")["open"], self.api_opened_by()), (False, False))
                 build = RELEASES[int(deploys)][1]
                 self.assertEqual((self.deploy(1 - int(deploys))["open"], self.back()["open"]), (False, False))
@@ -1770,10 +1771,44 @@ class DeployTest(unittest.TestCase):
                 raise subprocess.TimeoutExpired(("systemctl",), 180)
             return systemctl(verb, *units, **options)
         self.host.systemctl = failing
-        with self.assertRaises(subprocess.TimeoutExpired):
+        with self.assertRaisesRegex(tool.Refused, "stopped: systemctl stop took too long$"):
             self.ask(f"restore {SET} {SET}")
         self.assertIn(("systemctl", "enable", *tool.SERVICES), self.commands)
         self.assertEqual((self.started(), self.ask("status")["restoreUnfinished"]), ([tool.SERVICES], False))
+
+    def test_a_restore_that_was_refused_says_why_also_when_the_services_do_not_answer(self):
+        self.with_backup()
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
+        application, systemctl = self.host.application, self.host.systemctl
+        self.host.application = lambda *words, **options: {"stripe": "none"} if words[0] == "find-stripe" else application(*words, **options)
+        for verbs, said in ((("restart",), "It is stopped"), (("restart", "disable"), "systemctl disable failed. As root")):
+            calls = []
+
+            def failing(verb, *units, **options):
+                calls.append(verb)
+                # Only the stop after the failed start, not the one before the restore.
+                if verb == "restart":
+                    raise subprocess.TimeoutExpired(("systemctl",), 180)
+                if verb in verbs and "restart" in calls:
+                    raise subprocess.CalledProcessError(1, ("systemctl",))
+                return systemctl(verb, *units, **options)
+
+            self.host.systemctl = failing
+            with self.assertRaisesRegex(tool.Refused, f"set_damaged. The old database is in place, but Justup did not become healthy.*{said}"):
+                self.ask(f"restore {SET} {SET}")
+            self.assertEqual(calls[-1], "stop", "Also when disabling failed")
+            self.host.systemctl = systemctl
+            self.ask("check-billing")
+
+    def test_the_mark_of_a_restore_goes_after_the_enabled_services_are_on_disk(self):
+        self.failed_comparison()
+        steps, systemctl, sync, mark = [], self.host.systemctl, self.host.sync, self.volume / tool.RESTORING
+        self.host.systemctl = lambda verb, *units, **options: (steps.append(verb), systemctl(verb, *units, **options))[1]
+        self.host.sync = lambda path: (steps.append((path, mark.exists())), sync(path))
+        with mock.patch.object(tool.os, "sync", lambda: steps.append(("all", mark.exists()))):
+            self.ask("check-billing")
+        self.assertLess(steps.index("enable"), steps.index(("all", True)))
+        self.assertEqual(steps[-1], (self.volume, False))
 
     def test_a_restore_that_a_power_loss_cut_off_is_finished_by_request(self):
         self.with_backup()
