@@ -67,14 +67,13 @@ test('trusted environment JSON validates fixed locale URLs and fallback targets'
   for(const patch of [{JUSTUP_POLICY_LOCALES:'[]'},{JUSTUP_POLICY_LOCALES:'bad'},{JUSTUP_POLICY_LOCALES:JSON.stringify({de:{...entry('de'),reviewed:'true'}})},{JUSTUP_POLICY_FALLBACKS:'{"it":"en"}'}])assert.throws(()=>configFromEnv({...env,...patch}),/policy/);
 });
 
-test('shared admission upgrades the existing row in place and binds exact policy scope, build and expiry',()=>{
+test('shared admission replaces a proof table of another shape and binds exact policy scope, build and expiry',()=>{
   const db=new DatabaseSync(':memory:');let time=100_000;
   try{
-    db.exec("CREATE TABLE justup_visitor_admission(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL,source_commit TEXT,build_identity TEXT,policy_version TEXT,private_generation TEXT,checked_at INTEGER NOT NULL) STRICT; INSERT INTO justup_visitor_admission VALUES(1,1,'prior','prior','prior','prior',1)");
+    db.exec("CREATE TABLE justup_processing_admission(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL,source_commit TEXT,build_identity TEXT,policy_version TEXT,private_generation TEXT,checked_at INTEGER NOT NULL) STRICT; INSERT INTO justup_processing_admission VALUES(1,1,'prior','prior','prior','prior',1)");
     const c={...config,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',policyAssetProof:assetProof(['en'])};
     const queue=createProcessingAdmission({db,config:c,now:()=>time});assert.equal(queue.processingAvailable(),false);
-    assert.equal(db.prepare('SELECT source_commit FROM justup_processing_admission').get().source_commit,'prior');
-    assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='justup_visitor_admission'").get(),undefined);
+    assert.equal(db.prepare('SELECT count(*) n FROM justup_processing_admission').get().n,0);
     const api=createProcessingAdmission({db,config:c,now:()=>time,availability:()=>true});assert.equal(api.processingAvailable('en'),true);assert.equal(queue.processingAvailable('de'),false);
     const key=queue.processingPolicy('en').key;c.policyVersion='synthetic-revision';api.refreshAvailability();assert.equal(queue.processingAvailable('en'),false);
     c.policyAssetProof.locales.en.version=c.policyVersion;api.refreshAvailability();assert.notEqual(queue.processingPolicy('en').key,key);

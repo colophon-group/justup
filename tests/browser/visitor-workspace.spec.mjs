@@ -340,7 +340,7 @@ test('sign-in restores transferred searches, latest draft and viewed state along
   const other = { ...search(1, 'Museum roles'), id: 'member-search', title: 'Museum desk' };
   await context.route('https://employer.test/**', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
   const calls = await mockApi(page, {
-    'GET /session': () => signedIn ? session({ access: { kind: 'member', fullAccess: true, billingEnabled: false } }) : guest(),
+    'GET /session': () => signedIn ? session() : guest(),
     'GET /visitor/searches': () => ({ items: [] }),
     'GET /visitor/workspace': visitor.read, 'PATCH /visitor/workspace': visitor.save,
     'POST /visitor/searches': { search: search() },

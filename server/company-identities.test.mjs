@@ -69,7 +69,7 @@ test('host metadata cannot bind a source identity to a request in either import 
 test('known-company preview selects an exact catalogue ID while shared hosts and ambiguous names require research',async t=>{
   const f=fixture(t);f.load([['source-a','Subsidiary A'],['source-b','Subsidiary B'],['source-c','Same name'],['source-d','Same name']]);
   const tasks=createTasks({db:f.db,now:()=>AT}),companies=createCompanyService({db:f.db,feed:f.feed,tasks,now:()=>AT,
-    beforePrivateDelete:()=>{},model:{resolveCompany(){assert.fail('A catalogue lookup must not invoke inference.');}}});
+    recordDeletion:()=>{},model:{resolveCompany(){assert.fail('A catalogue lookup must not invoke inference.');}}});
   const submit=(body)=>companies.route({method:'POST',path:'/company-requests',url:new URL('https://preview.example/api/v1/company-requests'),accountId:'alice',viewer:{account:{id:'alice'}},body});
   const known=await submit({input:'Subsidiary B',requestKey:'known-source'});
   assert.equal(known.status,201);assert.equal(known.body.request.candidate.companyId,'source-b');

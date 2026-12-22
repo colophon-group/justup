@@ -1,6 +1,6 @@
 // Same-browser account ownership contracts. The shared fixture reads a real context cookie on every request.
 import { expect, test } from '@playwright/test';
-import { completed, job, search, session, task } from './api-fixture.mjs';
+import { access, completed, job, search, session, task } from './api-fixture.mjs';
 
 const START = Date.parse('2026-11-01T12:00:00.000Z');
 const names = { alpha: 'Alpha', beta: 'Beta', visitor: 'Visitor' };
@@ -33,16 +33,18 @@ async function sharedAccounts(context, baseURL, options = {}) {
     if (owner && !deleted.has(owner) && !(state.deadlineKind === 'session' && state.now >= state.deadline)) return owner;
     return state.deadlineKind === 'visitor' && state.now < state.deadline ? 'visitor' : null;
   };
+  const accessOf = owner => {
+    if (!owner || owner === 'visitor') return access.visitor;
+    if (state.deadlineKind !== 'access') return { ...access.plus, until: null };
+    return state.now < state.deadline ? { ...access.plus, until: new Date(state.deadline).toISOString() } : access.paidEnded;
+  };
   const dto = owner => session({
     user: owner && owner !== 'visitor' ? { id: owner, username: names[owner] } : null,
     visitor: owner === 'visitor' ? { expiresAt: new Date(state.deadline).toISOString() } : null,
     serverTime: new Date(state.now).toISOString(),
     expiresAt: owner && owner !== 'visitor' ? new Date(state.deadlineKind === 'session' ? state.deadline : START + 3_600_000).toISOString() : null,
     csrfToken: `csrf-${owner || 'guest'}`,
-    access: { kind: owner && owner !== 'visitor' ? 'account' : 'guest',
-      fullAccess: Boolean(owner && owner !== 'visitor' && !(state.deadlineKind === 'access' && state.now >= state.deadline)),
-      billingEnabled: false, until: state.deadlineKind === 'access' && state.now < state.deadline ? new Date(state.deadline).toISOString() : null,
-      description: state.deadlineKind === 'access' && state.now >= state.deadline ? 'Your paid period has ended.' : 'Current access.' },
+    access: accessOf(owner),
     capabilities: { search: true, visitorSearch: owner === 'visitor', companyRequests: false, follows: false, viewed: false, preferences: false, sse: false },
     authentication: { method: 'username_password', loginEnabled: true, registrationEnabled: true, requiresInvitation: false, reason: null },
   });
@@ -68,6 +70,9 @@ async function sharedAccounts(context, baseURL, options = {}) {
       const snapshot = dto(owner);
       if (call.page === holdPage) { const gate = deferred(); held.push({ route, snapshot, gate }); await gate.promise; return; }
       await respond(route, snapshot); return;
+    }
+    if (method === 'POST' && path === '/session/logout' && !owner) {
+      await respond(route, { error: { code: 'unauthenticated', message: 'Sign in to continue.' } }, 401); return;
     }
     if (method !== 'GET' && headers['x-csrf-token'] !== `csrf-${owner || 'guest'}`) {
       await respond(route, { error: { code: 'csrf_invalid', message: 'Reconnect before saving.' } }, 403); return;
@@ -160,8 +165,11 @@ async function revealJob(page, selector, clock = false) {
     return page.locator(selector).isVisible();
   }, { timeout: 5000, intervals: [100, 150, 250] }).toBe(true);
 }
-async function signIn(page, username = 'beta', password = 'test-only-password') {
-  await page.locator('#header-sign-in').click(); await page.locator('#auth-username').fill(username);
+async function signIn(page, username, password) {
+  await page.locator('#header-sign-in').click(); await fillSignIn(page, username, password);
+}
+async function fillSignIn(page, username = 'beta', password = 'test-only-password') {
+  await page.locator('#auth-username').fill(username);
   await page.locator('#auth-password').fill(password); await page.locator('#auth-submit').click();
 }
 async function signOut(page) {
@@ -222,6 +230,8 @@ test('failed deletion keeps both tabs signed in, and confirmed deletion clears t
   await expect(reader.locator('[data-job="alpha-job"]')).toHaveCount(0);
   await expect(reader.locator('#query')).toHaveValue('');
   await expect(reader.locator('#confirmation')).toBeEmpty();
+  // An account ended in another tab did not expire: nothing asks this reader to sign in again.
+  await expect(reader.locator('#sign-in-dialog')).toBeHidden();
   expect(fixture.calls.filter(call => call.key === 'DELETE /account')).toHaveLength(2);
   noInterpretation(fixture.calls);
 });
@@ -402,6 +412,66 @@ test('same-owner revalidation resumes the recorded task without interpreting a n
   expect(fixture.calls.filter(call => /^(?:POST|PATCH) \/(?:visitor\/)?searches(?:\/|$)/.test(call.key))).toEqual([]);
 });
 
+for (const travel of [0, 40]) test(`a deadline read that reaches the server 5 ms early and takes ${travel} ms still ends in sign-in`, async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL, { now: START + 1000, deadlineKind: 'session', deadline: START + 11_000 });
+  const [reader] = await openPages(context, baseURL, fixture, { clock: true });
+  const refreshed = reader.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/session');
+  await returnToTab(reader); await (await refreshed).finished();
+  await expect(reader.locator('#live-label')).toHaveText('LIVE EDITION');
+  const reads = () => fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length;
+  const before = reads();
+  fixture.state.now = START + 10_995; fixture.holdSessions(reader);
+  await reader.clock.runFor(10_000);
+  await expect.poll(reads).toBe(before + 1);
+  if (travel) await reader.clock.runFor(travel);
+  await fixture.releaseSessions();
+  await expect(reader.locator('#live-label')).toHaveText(travel ? 'CONNECTING' : 'LIVE EDITION');
+  await expect(reader.locator('#sign-in-dialog')).toBeHidden();
+  fixture.state.now = START + 11_000;
+  // The page clock is paused; advance it until the scheduled second read is made.
+  await expect.poll(async () => { await reader.clock.runFor(5); return reads(); }).toBe(before + 2);
+  await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+  await expect(reader.locator('#sign-in-form')).toBeVisible();
+  await expect(reader.locator('#service-notice')).toBeHidden();
+  expect(reads()).toBe(before + 2);
+});
+
+test('logging out of a session that is already over counts as signed out', async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader] = await openPages(context, baseURL, fixture);
+  await reader.locator('#account-open').click();
+  await context.clearCookies({ name: 'fixture_owner' });
+  await reader.locator('#logout').click();
+  await expect(reader.locator('#confirmation')).toHaveText('You’re signed out.');
+  await expect(reader.locator('#header-sign-in')).toBeVisible();
+  await expect(reader.locator('[data-job]')).toHaveCount(0);
+  await expect(reader.locator('#sign-in-dialog')).toBeHidden();
+  await expect(reader.locator('#service-notice')).toBeHidden();
+});
+
+for (const reachable of [true, false]) test(`an action refused for an expired session leads to a working sign-in ${reachable ? 'at once' : 'after reconnecting'}`, async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader] = await openPages(context, baseURL, fixture);
+  const dialog = reader.locator('#sign-in-dialog');
+  await context.clearCookies({ name: 'fixture_owner' });
+  if (!reachable) fixture.state.offlinePage = reader;
+  await reader.locator('#refresh-results').click();
+  await expect(reader.locator('[data-job]')).toHaveCount(0);
+  if (!reachable) {
+    await expect(reader.locator('#live-label')).toHaveText('SERVICE UNAVAILABLE');
+    await expect(dialog).toBeHidden();
+    fixture.state.offlinePage = null;
+    await reader.locator('#retry-session').click();
+  }
+  await expect(dialog).toBeVisible();
+  await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+  await expect(reader.locator('#service-notice')).toBeHidden();
+  await fillSignIn(reader, 'alpha');
+  await expect(dialog).toBeHidden();
+  await revealJob(reader, '[data-job="alpha-job"]');
+  await expect(reader.locator('#account-open .account-initials')).toBeVisible();
+});
+
 for (const kind of ['session', 'visitor', 'access']) {
   test(`${kind} deadline reconciles authoritative state without an extra grace period or polling`, async ({ context, baseURL }) => {
     const fixture = await sharedAccounts(context, baseURL, { owner: kind === 'visitor' ? null : 'alpha', now: START + 1000, deadlineKind: kind, deadline: START + 11_000 });
@@ -419,12 +489,16 @@ for (const kind of ['session', 'visitor', 'access']) {
     await reader.clock.runFor(1);
     if (kind === 'access') {
       await reader.locator('#account-open').click();
-      await expect(reader.locator('#account-access')).toHaveText('Your paid period has ended.');
+      await expect(reader.locator('#account-access')).toHaveText('Paid access has ended.');
       await expect(reader.locator('#account-name')).toHaveText('Alpha');
       await expect(reader.locator('[data-job="alpha-job"]')).toHaveCount(0);
     } else {
       await expect(reader.locator('#header-sign-in')).toBeVisible();
       await expect(reader.locator('[data-job]')).toHaveCount(0);
+      if (kind === 'session') {
+        await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+        await expect(reader.locator('#sign-in-form')).toBeVisible();
+      } else await expect(reader.locator('#sign-in-dialog')).toBeHidden();
     }
     await expect.poll(() => fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length).toBeGreaterThan(before);
     const after = fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length;
