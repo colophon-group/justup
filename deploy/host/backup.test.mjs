@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
-import { KEPT_SETS, backUp, backupSettings, bytesForNewSet, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
+import { KEPT_SETS, backUp, backupSettings, bytesForNewSet, createList, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
 import { DATABASE, JOURNAL, PACKED, checkSet, packDatabase, readManifest, reading, unpackDatabase, writeManifest } from './backup-set.mjs';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, start = Date.parse('2026-01-10T00:20:00Z');
@@ -30,12 +30,13 @@ function host(t) {
   const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE), { path: join(journals, JOURNAL), sharedState: true });
   const self = {
     store,
-    volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, free: 2 ** 40, settings: true, key: privateKey,
+    volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, stored: new Map(), leftover: [], unlisted: false, free: 2 ** 40, settings: true, key: privateKey,
     remove: id => transaction(store.db, () => self.journal.record('account', id)),
     run: () => backUp({ volume, clock: () => { self.onClock?.(); return self.now; }, free: () => self.free, signer: () => self.key ?? readSigningKey('not a key'), connect: () => {
       if (!self.settings) backupSettings({});
       return { seal: async (directory, names, output) => writeFileSync(output, JSON.stringify(Object.fromEntries(names.map(name => [name, readFileSync(join(directory, name)).toString('base64')])))),
-        put: async (key, file) => { if (self.offline) throw new Error('offline'); assert.ok(!self.bucket.has(key), key); self.bucket.set(key, JSON.parse(readFileSync(file, 'utf8'))); } };
+        put: async (key, file) => { if (self.offline) throw new Error('offline'); assert.ok(!self.bucket.has(key), key); self.bucket.set(key, JSON.parse(readFileSync(file, 'utf8'))); self.stored.set(key, { bytes: statSync(file).size, at: self.now }); },
+        list: async () => { if (self.unlisted) throw new Error('refused'); return [...self.leftover, ...[...self.stored].map(([key, object]) => ({ key, ...object }))]; } };
     } }),
     sets: () => readdirSync(backups).filter(name => name.endsWith('Z')).sort(),
     // What the owner has after opening an object.
@@ -336,11 +337,11 @@ test('a database of 2 GiB fits beside its newest set on the volume', () => {
   assert.ok(bytesForNewSet(100 * MIB) >= 1024 * MIB);
 });
 
-test('after the clock jumped, the set just taken is the one that is sent', async t => {
+test('a set from the future counts as expired, and the set just taken is the one that is sent', async t => {
   const site = host(t);
   site.now = start + 3 * DAY; await site.run();
   site.now = start; await site.run();
-  assert.deepEqual(site.sets(), [setName(start), setName(start + 3 * DAY)]);
+  assert.deepEqual(site.sets(), [setName(start)]);
   assert.equal(readManifest(site.open(site.keys('sets').at(-1)), { publicKey: HOST, now: site.now }).set, setName(start));
 });
 
@@ -378,6 +379,34 @@ test('a failed upload fails the run, and the next one sends the same set', async
   assert.equal((await site.run()).taken, false);
   assert.deepEqual(site.sets(), sets);
   assert.equal(site.bucket.size, 2);
+});
+
+test('once a day the bucket has to hold the set, whole, and nothing older than seven days', async t => {
+  const site = host(t);
+  await site.run();
+  // The set of this day was found, so nothing is asked again before the next one.
+  site.leftover = [{ key: 'throwaway/old', bytes: 1, at: site.now - 8 * DAY }]; site.unlisted = true;
+  site.now += HOUR; await site.run();
+  site.now += DAY;
+  await assert.rejects(site.run(), { codes: ['bucket_not_listed'] });
+  site.unlisted = false; site.now += HOUR;
+  await assert.rejects(site.run(), { codes: ['bucket_keeps_too_long'] });
+  const object = site.stored.get(site.keys('sets')[1]);
+  object.bytes--; site.now += HOUR;
+  await assert.rejects(site.run(), { codes: ['bucket_set_missing', 'bucket_keeps_too_long'] });
+  object.bytes++; site.leftover = []; site.now += HOUR; await site.run();
+});
+
+test('a journal is added only when there is room to check the set', async t => {
+  const site = host(t), aside = join(site.volume, 'aside');
+  renameSync(site.journalPath, aside);
+  await assert.rejects(site.run(), { code: 'journal_copy_failed' });
+  renameSync(aside, site.journalPath);
+  site.free = 256 * 1024 ** 2; site.now += HOUR;
+  await assert.rejects(site.run(), { codes: ['backup_no_room'] });
+  assert.equal(existsSync(join(site.backups, site.sets()[0], JOURNAL)), false);
+  site.free = 2 ** 40; site.now += HOUR; await site.run();
+  assert.ok(existsSync(join(site.backups, site.sets()[0], JOURNAL)));
 });
 
 test('a database that cannot be opened is not kept as a set', async t => {
@@ -429,6 +458,18 @@ test('requests carry the signature that AWS documents for its example', () => {
   const headers = signRequest({ method: 'GET', url: 'https://examplebucket.s3.amazonaws.com/test.txt', headers: { range: 'bytes=0-9' }, payloadSha256: createHash('sha256').digest('hex'),
     accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', region: 'us-east-1', now: Date.parse('2013-05-24T00:00:00Z') });
   assert.equal(headers.authorization, 'AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41');
+});
+
+test('the signature covers the query, as in the second example of AWS, and the list is read to its end', async () => {
+  const example = { method: 'GET', payloadSha256: createHash('sha256').digest('hex'), accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', region: 'us-east-1', now: Date.parse('2013-05-24T00:00:00Z') };
+  assert.match(signRequest({ ...example, url: 'https://examplebucket.s3.amazonaws.com/?prefix=J&max-keys=2' }).authorization, /Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7$/u);
+  const asked = [], page = (name, more) => `<?xml version="1.0"?><ListBucketResult><Name>justup-backups</Name>${more}<Contents><Key>${name}</Key><LastModified>2026-01-10T00:00:00.000Z</LastModified><Size>5</Size></Contents></ListBucketResult>`;
+  const answers = [page('one', '<IsTruncated>true</IsTruncated><NextContinuationToken>a/b+c=</NextContinuationToken>'), page('two', '<IsTruncated>false</IsTruncated>')];
+  const list = createList({ endpoint: ENDPOINT, accessKeyId: 'synthetic', secretAccessKey: 'synthetic', request: async url => {
+    const answer = answers.shift(); asked.push(url.href); return new Response(answer ?? 'no', { status: answer ? 200 : 403 }); } });
+  assert.deepEqual(await list(), ['one', 'two'].map(key => ({ key, bytes: 5, at: Date.parse('2026-01-10T00:00:00Z') })));
+  assert.deepEqual(asked, [`${ENDPOINT}/justup-backups?list-type=2`, `${ENDPOINT}/justup-backups?list-type=2&continuation-token=a%2Fb%2Bc%3D`]);
+  await assert.rejects(list(), /403/u);
 });
 
 test('an object is stored under its key, and a refusal is an error', async t => {

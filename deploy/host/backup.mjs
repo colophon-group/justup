@@ -15,7 +15,7 @@ const VOLUME = '/srv/justup_preview', BUCKET = 'justup-backups';
 export const KEPT_SETS = 7;
 // A copy leaves before it is seven days old. The next run can start almost two hours later, when this one or that one waits
 // for an ingest; after three hours without a backup the operator gets a mail.
-const HOUR_MS = 3_600_000, KEPT_MS = DELETION_RETENTION_MS - 3 * HOUR_MS, SENT = 'sent', JOURNAL_DIRECTORY = 'journal';
+const HOUR_MS = 3_600_000, CLOCK_SKEW_MS = 5 * 60_000, KEPT_MS = DELETION_RETENTION_MS - 3 * HOUR_MS, SENT = 'sent', CHECKED = 'checked', JOURNAL_DIRECTORY = 'journal';
 // The next job sweep needs room beside the finished set for its temporary tables: about 1 GB for 600,000 postings.
 const RESERVE_BYTES = 256 * 1024 ** 2, SWEEP_BYTES = 1024 ** 3;
 // justup-deploy names them.
@@ -24,17 +24,19 @@ const SET = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/u;
 export const setName = at => new Date(at).toISOString().replace(/[-:]|\.\d{3}/gu, '');
 const takenAt = name => Date.parse(name.replace(SET, '$1-$2-$3T$4:$5:$6Z'));
 const day = name => name.slice(0, 8);
+// A copy from the future was named while the clock was ahead. No restore accepts it, so it counts as expired.
+const recent = (at, now) => at <= now + CLOCK_SKEW_MS && now - at < KEPT_MS;
 const listSets = backups => readdirSync(backups).filter(name => SET.test(name)).sort();
 
 // Runs before anything else, also when no new copy can be made. What is neither a set nor the journal was left by a run that was killed.
 export function expire({ volume, now }) {
-  const backups = join(volume, 'backups'), recent = at => now - at < KEPT_MS;
-  // Sets of today, and of a later day after the clock jumped, do not push earlier ones out.
-  const sets = listSets(backups).filter(set => recent(takenAt(set))), earlier = sets.filter(set => day(set) < day(setName(now)));
+  const backups = join(volume, 'backups');
+  // Sets of today do not push earlier ones out.
+  const sets = listSets(backups).filter(set => recent(takenAt(set), now)), earlier = sets.filter(set => day(set) < day(setName(now)));
   const keep = new Set([...sets.filter(set => !earlier.includes(set)), ...earlier.slice(1 - KEPT_SETS)]);
   // The databases that a restore replaced.
-  for (const name of readdirSync(backups)) if (name.startsWith(REPLACED) && recent(takenAt(name.slice(REPLACED.length)))) keep.add(name);
-  if (recent(statSync(join(backups, JOURNAL_DIRECTORY), { throwIfNoEntry: false })?.mtimeMs ?? 0)) keep.add(JOURNAL_DIRECTORY);
+  for (const name of readdirSync(backups)) if (name.startsWith(REPLACED) && recent(takenAt(name.slice(REPLACED.length)), now)) keep.add(name);
+  if (recent(statSync(join(backups, JOURNAL_DIRECTORY), { throwIfNoEntry: false })?.mtimeMs ?? 0, now)) keep.add(JOURNAL_DIRECTORY);
   for (const name of readdirSync(backups)) if (!keep.has(name)) rmSync(join(backups, name), { recursive: true, force: true });
 }
 
@@ -78,8 +80,10 @@ function copyJournal({ state, journals, backups, clock, privateKey }) {
   }));
 }
 
-function addJournal({ backups, name, privateKey }) {
+function addJournal({ state, backups, name, privateKey, free }) {
   const set = join(backups, name), journal = join(backups, JOURNAL_DIRECTORY);
+  // It is unpacked for the check.
+  if (free(backups) < databaseBytes(state) + size(join(journal, JOURNAL)) + RESERVE_BYTES) throw noRoom();
   const copiedAt = (directory, file) => Date.parse(JSON.parse(readFileSync(join(directory, MANIFEST), 'utf8')).files[file].copiedAt);
   // The new set has no mark that it was sent, so it is sent again with its journal.
   return place(backups, name, async directory => {
@@ -95,7 +99,7 @@ function addJournal({ backups, name, privateKey }) {
 
 const size = path => statSync(path, { throwIfNoEntry: false })?.size ?? 0;
 const setBytes = (backups, set) => size(join(backups, set, PACKED)) + size(join(backups, set, JOURNAL));
-const newestRestorable = backups => listSets(backups).findLast(set => existsSync(join(backups, set, JOURNAL)));
+const newestRestorable = (backups, now) => listSets(backups).findLast(set => recent(takenAt(set), now) && existsSync(join(backups, set, JOURNAL)));
 const databaseBytes = state => size(join(state, DATABASE)) + size(join(state, `${DATABASE}-wal`));
 // The compressed file is at most 28 % of the copy, so half is ample. The copy is gone before a sweep can start, because the
 // two take turns. So the larger is needed of: the copy with its compressed file, and that file with a sweep.
@@ -105,8 +109,8 @@ const noRoom = () => Object.assign(new Error('The volume has too little free spa
 
 // Deletes sets until a new one fits: the oldest that were sent, then the oldest that never were. The newest set that can be
 // restored stays, and all do when that would not help. Returns whether one is gone that was never sent.
-function makeRoom({ state, backups, free }) {
-  const sets = listSets(backups), kept = newestRestorable(backups) ?? sets.at(-1), given = [], sent = set => existsSync(join(backups, set, SENT));
+function makeRoom({ state, backups, free, now }) {
+  const sets = listSets(backups), kept = newestRestorable(backups, now) ?? sets.at(-1), given = [], sent = set => existsSync(join(backups, set, SENT));
   let missing = bytesForNewSet(databaseBytes(state)) - free(backups);
   for (const set of [...sets.filter(sent), ...sets.filter(set => !sent(set))]) if (missing > 0 && set !== kept) { given.push(set); missing -= setBytes(backups, set); }
   if (missing > 0) throw noRoom();
@@ -121,8 +125,8 @@ function roomBeside({ state, backups, free }) {
   return Math.max(0, Math.min(KEPT_SETS - 1, Math.floor(room / (sets.length ? setBytes(backups, sets.at(-1)) : size(join(state, DATABASE)) || 1))));
 }
 
-// `connect()` reads the settings and returns `seal(directory, names, output)`, which writes an encrypted archive, and
-// `put(key, file)`, which stores it. `signer()` returns the key that signs. A failure carries the step it happened in,
+// `connect()` reads the settings and returns `seal(directory, names, output)`, which writes an encrypted archive,
+// `put(key, file)`, which stores it, and `list()`, which returns `{key, bytes, at}` of every object. `signer()` returns the key that signs. A failure carries the step it happened in,
 // because its own message may name data. One failure does not stop the rest, above all not the journal.
 export async function backUp({ volume = VOLUME, clock = Date.now, connect, signer, free = freeBytes }) {
   const now = clock(), state = join(volume, 'state'), journals = join(volume, 'journal'), backups = join(volume, 'backups'), name = setName(now), sealed = join(backups, '.sealed'), failures = [];
@@ -138,7 +142,9 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
   const send = async (directory, files, folder, identity) => {
     try {
       await remote.seal(directory, [...files, MANIFEST, SIGNATURE], sealed);
-      await remote.put(`${identity}/${folder}/${setName(clock())}.tar.age`, sealed);
+      const key = `${identity}/${folder}/${setName(clock())}.tar.age`, bytes = size(sealed);
+      await remote.put(key, sealed);
+      return { key, bytes };
     } finally { rmSync(sealed, { force: true }); }
   };
   const identity = () => {
@@ -159,7 +165,7 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
   if (!newest && privateKey) {
     taken = await attempt('backup_copy_failed', async () => {
       // The new set is made all the same, but the operator has to know.
-      if (makeRoom({ state, backups, free })) failures.push(Object.assign(new Error('A set was deleted that was never sent.'), { code: 'unsent_set_deleted' }));
+      if (makeRoom({ state, backups, free, now })) failures.push(Object.assign(new Error('A set was deleted that was never sent.'), { code: 'unsent_set_deleted' }));
       await copyDatabase({ state, backups, name, clock, privateKey });
     });
     if (taken) {
@@ -171,17 +177,27 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
   // A database copy is kept and sent without a good journal too; a later run adds the journal.
   if (newest) {
     const set = join(backups, newest);
-    if (copied && !existsSync(join(set, JOURNAL))) await attempt('journal_copy_failed', () => addJournal({ backups, name: newest, privateKey }));
+    if (copied && !existsSync(join(set, JOURNAL))) await attempt('journal_copy_failed', () => addJournal({ state, backups, name: newest, privateKey, free }));
     if (remote && !existsSync(join(set, SENT))) {
       await attempt('backup_upload_failed', async () => {
         if (free(backups) < setBytes(backups, newest) + RESERVE_BYTES) throw noRoom();
-        await send(set, [PACKED, JOURNAL].filter(file => existsSync(join(set, file))), 'sets', identity());
-        writeFileSync(join(set, SENT), '', { mode: 0o600 });
+        const sent = await send(set, [PACKED, JOURNAL].filter(file => existsSync(join(set, file))), 'sets', identity());
+        writeFileSync(join(set, SENT), JSON.stringify(sent), { mode: 0o600 });
       });
+    }
+    // Once a day, and every hour while something is wrong: is the set there, and does the bucket delete what is old?
+    if (remote && existsSync(join(set, SENT)) && !existsSync(join(set, CHECKED))) {
+      let objects;
+      const { key, bytes } = JSON.parse(readFileSync(join(set, SENT), 'utf8')), expect = (code, right) => attempt(code, () => { if (!right) throw new Error('The bucket does not hold what it should.'); });
+      if (await attempt('bucket_not_listed', async () => { objects = await remote.list(); })) {
+        const present = await expect('bucket_set_missing', objects.some(object => object.key === key && object.bytes === bytes));
+        const expiring = await expect('bucket_keeps_too_long', objects.every(object => clock() - object.at <= DELETION_RETENTION_MS));
+        if (present && expiring) writeFileSync(join(set, CHECKED), '', { mode: 0o600 });
+      }
     }
   }
   // What the operator has: the sets, when the newest one that can be restored is deleted, and how many stay from now on.
-  const good = newestRestorable(backups), left = { sets: listSets(backups).length, roomBeside: roomBeside({ state, backups, free }), lastSetExpiresAt: good ? new Date(takenAt(good) + KEPT_MS).toISOString() : null };
+  const good = newestRestorable(backups, now), left = { sets: listSets(backups).length, roomBeside: roomBeside({ state, backups, free }), lastSetExpiresAt: good ? new Date(takenAt(good) + KEPT_MS).toISOString() : null };
   if (failures.length) throw Object.assign(new Error('The backup failed.', { cause: failures[0] }), { code: failures[0].code, codes: [...new Set(failures.map(({ code }) => code))], left });
   return { event: 'backup', status: 'succeeded', set: newest, taken, ...left };
 }
@@ -201,11 +217,13 @@ export function createSeal({ recipient, age, tar = '/usr/bin/tar' }) {
 
 // AWS Signature Version 4, which R2's S3 interface uses. Returns the headers of the signed request.
 export function signRequest({ method, url, headers = {}, payloadSha256, accessKeyId, secretAccessKey, region = 'auto', now }) {
-  const { host, pathname } = new URL(url), stamp = setName(now), scope = `${day(stamp)}/${region}/s3/aws4_request`;
+  const { host, pathname, searchParams } = new URL(url), stamp = setName(now), scope = `${day(stamp)}/${region}/s3/aws4_request`;
   const hash = value => createHash('sha256').update(value).digest('hex'), hmac = (key, value) => createHmac('sha256', key).update(value).digest();
   const sent = { ...headers, 'x-amz-content-sha256': payloadSha256, 'x-amz-date': stamp };
   const signed = Object.entries({ ...sent, host }).map(([key, value]) => [key.toLowerCase(), value]).sort(([a], [b]) => a < b ? -1 : 1), names = signed.map(([key]) => key).join(';');
-  const request = [method, pathname, '', ...signed.map(([key, value]) => `${key}:${value}`), '', names, payloadSha256].join('\n');
+  const encoded = value => encodeURIComponent(value).replace(/[!'()*]/gu, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+  const query = [...searchParams].map(pair => pair.map(encoded).join('=')).sort().join('&');
+  const request = [method, pathname, query, ...signed.map(([key, value]) => `${key}:${value}`), '', names, payloadSha256].join('\n');
   const key = [day(stamp), region, 's3', 'aws4_request'].reduce(hmac, `AWS4${secretAccessKey}`);
   const signature = hmac(key, ['AWS4-HMAC-SHA256', stamp, scope, hash(request)].join('\n')).toString('hex');
   return { ...sent, authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope},SignedHeaders=${names},Signature=${signature}` };
@@ -219,6 +237,26 @@ export function createPut({ endpoint, accessKeyId, secretAccessKey, request = fe
     const response = await request(url, { method: 'PUT', headers, body: await openAsBlob(file), redirect: 'error', signal: AbortSignal.timeout(15 * 60_000) });
     await response.body?.cancel();
     if (!response.ok) throw new Error(`R2 answered ${response.status}.`);
+  };
+}
+
+// Every object of the bucket. The keys are ours and need no decoding.
+export function createList({ endpoint, accessKeyId, secretAccessKey, request = fetch, clock = Date.now }) {
+  return async () => {
+    const objects = [], value = (text, name) => new RegExp(`<${name}>([^<]*)</${name}>`, 'u').exec(text)?.[1];
+    for (let token = null, page = 0; page < 100; page++) {
+      const url = new URL(`${endpoint}/${BUCKET}`);
+      url.searchParams.set('list-type', '2');
+      if (token) url.searchParams.set('continuation-token', token);
+      const headers = signRequest({ method: 'GET', url, payloadSha256: createHash('sha256').digest('hex'), accessKeyId, secretAccessKey, now: clock() });
+      const response = await request(url, { headers, redirect: 'error', signal: AbortSignal.timeout(60_000) }), text = await response.text();
+      if (!response.ok || !text.includes('<ListBucketResult')) throw new Error(`R2 answered ${response.status}.`);
+      for (const [, entry] of text.matchAll(/<Contents>(.*?)<\/Contents>/gsu)) objects.push({ key: value(entry, 'Key'), bytes: Number(value(entry, 'Size')), at: Date.parse(value(entry, 'LastModified')) });
+      if (value(text, 'IsTruncated') !== 'true') return objects;
+      token = value(text, 'NextContinuationToken');
+      if (!token) break;
+    }
+    throw new Error('The list of the bucket has no end.');
   };
 }
 
@@ -238,7 +276,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   const started = Date.now();
   const connect = () => {
     const { recipient, storage } = backupSettings(process.env);
-    return { seal: createSeal({ recipient, age: join(dirname(process.execPath), '../../age/bin/age') }), put: createPut(storage) };
+    return { seal: createSeal({ recipient, age: join(dirname(process.execPath), '../../age/bin/age') }), put: createPut(storage), list: createList(storage) };
   };
   const signer = () => readSigningKey(readFileSync(join(process.env.CREDENTIALS_DIRECTORY, 'signing-key')));
   try {

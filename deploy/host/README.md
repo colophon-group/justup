@@ -116,6 +116,13 @@ without a new backup the operator gets a mail.
 - In the R2 bucket `justup-backups`, objects are named `<journal>/sets/<UTC time>.tar.age` and
   `<journal>/journals/<UTC time>.tar.age`. `<journal>` is the identity of the database's deletion journal, so the
   empty database of a new host never looks like a newer copy of the lost one.
+- Once a day, after the set of the day was sent, the run lists the bucket. It fails with `bucket_set_missing` when that set is
+  not there in its full size, with `bucket_keeps_too_long` when an object is older than seven days, which means that the
+  lifecycle rule does not work, and with `bucket_not_listed` when the key may not list.
+- A day whose set was never sent, because R2 could not be reached, exists only on the host and is lost with it.
+- A copy named more than five minutes in the future was made while the clock was ahead. No restore accepts it, and the next
+  run deletes it. A clock that jumps ahead by a week makes the next run delete every earlier copy on the host: compare
+  `date -u` first when all sets are gone, and use those in the bucket.
 - When the journal cannot be copied, the database copy is still kept and sent, the run fails, and the operator gets a mail.
   A later run adds the journal. A set without a journal is kept as long as any other.
 - Whatever else fails, a run still tries to copy and send the journal. Without a valid signing key it keeps an unsigned
@@ -193,6 +200,7 @@ ask -X PUT --data-binary first "$bucket/$object"             # 3
 ask -X PUT --data-binary second "$bucket/$object"            # 4
 ask -X DELETE "$bucket/$object"                              # 5
 ask "$bucket/$object"                                        # 6
+ask -o /dev/null "$bucket?list-type=2"                       # 7
 ```
 
 | Request | Right answer | On another answer |
@@ -202,6 +210,7 @@ ask "$bucket/$object"                                        # 6
 | 3 | 200 | The key cannot store, so the backup cannot either, and the refusals after it mean nothing |
 | 4 and 5 | An error | 200 or 204: the lock rule does not work. Set it again before the next backup |
 | 6 | `first 200` | The object was changed: as for 4 and 5 |
+| 7 | 200 | The key may not list, so every backup fails with `bucket_not_listed`: make a new key with the permission above |
 
 A 403 with `SignatureDoesNotMatch` means that the request was wrong and says nothing about the key. The lock rules have no
 address for this kind of key; 4 and 5 show their effect. Nobody deletes the object: the lock holds it for four days, and
@@ -433,8 +442,8 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can l
 | `status` | Prints the releases, unit states, backups, the last restore that has ended and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. `restoreUnfinished` is true from the start of a restore until everything runs again. `differsFromInstalled` names the units and host files that a release has in another version than the host; such a release may not run. |
 
 Every request adds a line with the time, its first 200 characters and its outcome to `/srv/justup_preview/audit.log`, also
-one that is refused or not understood. `logs tunnel` leaves out what follows a `?`, because the addresses of visitors'
-requests can be private. What works on the database runs as a service user in a
+one that is refused or not understood. Only `logs tunnel` is filtered: it leaves out what follows a `?`, because the addresses
+of visitors' requests can be private. The other programs write no addresses, texts or mail addresses in the first place. What works on the database runs as a service user in a
 sandbox, without a network except for the comparison with Stripe.
 
 A deployment is refused when the root disk has less than 5 GB free, the volume is not mounted or lacks room, or
@@ -609,7 +618,10 @@ systemctl stop justup-ingest.service justup-backup.service
 
 A deployment starts the services again. So does `systemctl enable --now` for the API, the runner, the
 tunnel and the two timers, in this order. A
-backup that fails is no reason to stop it: the copies that exist are deleted within seven days.
+backup that fails is no reason to stop it: it still deletes the copies that are too old.
+
+While the backup timer is stopped, nothing deletes the copies on the host. Within seven days of the time in its name, delete
+each set and each `replaced-` directory in `/srv/justup_preview/backups` by hand.
 
 ### Remove an earlier installation
 
