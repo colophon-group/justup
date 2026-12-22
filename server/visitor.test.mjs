@@ -779,6 +779,14 @@ test('measurement does not consume the visitor cap after repeated last-search de
   }
 });
 
+test('a viewed mark answers a withheld posting exactly like an unknown one',async t=>{
+  const s=await setup(t),c=s.client();await c.session();await s.create(c);const mark=jobId=>c.request('/visitor/viewed',{method:'POST',body:{jobId}});
+  const withheld=await mark('hidden-accepted'),unknown=await mark('no-such-job');
+  assert.equal(withheld.status,404);assert.equal(unknown.status,404);assert.deepEqual(withheld.body.error?.code,unknown.body.error?.code);assert.equal(withheld.body.error?.message,unknown.body.error?.message);
+  assert.equal((await mark('visible-accepted')).status,200);
+  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_viewed').get().n,1);
+});
+
 test('measurement handoff preserves event scope once and account deletion blocks late evidence resurrection',async t=>{
   const s=await setup(t,{measurement:true}),db=s.app.store.db,c=s.client();await c.session();const id=await s.create(c);await s.results(c,id);
   const source=await c.request('/visitor/viewed',{method:'POST',body:{jobId:'visible-accepted'}});assert.equal(source.status,200);

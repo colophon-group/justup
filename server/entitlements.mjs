@@ -49,26 +49,28 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     if(billingClosure?.get(accountId)?.closing_revision>0)return limited('pending','Account deletion is waiting for billing termination.');
     const trial = freePeriod?.get(accountId) ?? null;
     const paymentRows = subscriptions?.all(accountId) ?? [];
+    // Deleting the account would end such a subscription, also while its payment is late or being checked.
+    const subscribed = paymentRows.some((row) => row.status !== 'ended') ? { subscribed: true } : {};
     const paid = paymentRows.find((row) => !row.reconcile_pending && row.status !== 'ended'
       && row.paid_through_at != null && row.paid_through_at > at);
     if (paid) {
       const until = new Date(paid.paid_through_at).toISOString();
       const cancelled = paid.status === 'cancelled', pastDue = paid.status === 'past_due';
       return { kind: cancelled ? 'cancelled' : pastDue ? 'past_due' : 'paid', fullAccess: true,
-        legacy: false, premium: true, billingEnabled: false, until, canActivateFreePeriod: false,
+        legacy: false, premium: true, billingEnabled: false, until, canActivateFreePeriod: false, ...subscribed,
         description: cancelled ? 'Paid access remains active until the paid period ends.'
           : pastDue ? 'Payment needs attention; access remains active until the paid period ends.' : 'Paid access is active.' };
     }
     if (trial?.ends_at > at) return { kind: 'free', fullAccess: true, legacy: trial.kind === 'legacy',
       premium: false, billingEnabled: false, until: new Date(trial.ends_at).toISOString(),
-      canActivateFreePeriod: false, description: 'Free access is active.' };
-    if (paymentRows.some((row) => row.reconcile_pending)) return limited('pending', 'Payment status is being checked.');
-    if (trial || paymentRows.length) {
-      // `ended` names the grant that ended last. A subscription row without a paid-through time was ended by the
-      // provider, so it counts as the latest grant.
-      const paidEnd = paymentRows.reduce((latest, row) => Math.max(latest, row.paid_through_at ?? Infinity), -Infinity);
-      const ended = trial && trial.ends_at >= paidEnd ? 'free_period' : 'paid';
-      return { ...limited('expired', ended === 'paid' ? 'Paid access has ended.' : 'Your free period has ended.'), ended };
+      canActivateFreePeriod: false, ...subscribed, description: 'Free access is active.' };
+    if (paymentRows.some((row) => row.reconcile_pending)) return { ...limited('pending', 'Payment status is being checked.'), ...subscribed };
+    // A subscription without a paid-through time was never paid, so it granted nothing that could end.
+    const paidEnds = paymentRows.filter((row) => row.paid_through_at != null).map((row) => row.paid_through_at);
+    if (trial || paidEnds.length) {
+      // `ended` names the grant that ended last.
+      const ended = trial && trial.ends_at > Math.max(...paidEnds) ? 'free_period' : 'paid';
+      return { ...limited('expired', ended === 'paid' ? 'Paid access has ended.' : 'Your free period has ended.'), ended, ...subscribed };
     }
     return limited('ready', 'Your free period is ready to start.', true);
   };
@@ -112,7 +114,8 @@ export function createEntitlements({ db, now = Date.now, billingEventVerifier = 
   const subscription = db.prepare('SELECT * FROM access_subscriptions WHERE subscription_hash=?');
   const insertSubscription = db.prepare('INSERT INTO access_subscriptions VALUES (?,?,?,?,?,?,?)');
   const reserveSubscription = db.prepare('UPDATE access_subscriptions SET state_version=?,reconcile_pending=1 WHERE subscription_hash=?');
-  const updateSubscription = db.prepare('UPDATE access_subscriptions SET status=?,plan=?,paid_through_at=?,reconcile_pending=0 WHERE subscription_hash=?');
+  const updateSubscription = db.prepare(`UPDATE access_subscriptions SET status=?,plan=?,
+    paid_through_at=CASE WHEN ? THEN paid_through_at ELSE ? END,reconcile_pending=0 WHERE subscription_hash=?`);
   const billingEvent = db.prepare('SELECT canonical_hash FROM access_billing_events WHERE event_hash=?');
   const insertBillingEvent = db.prepare('INSERT INTO access_billing_events VALUES (?,?,?,?,?,?)');
   const deletePeriod = db.prepare('DELETE FROM access_free_periods WHERE account_id=?');
@@ -132,7 +135,7 @@ export function createEntitlements({ db, now = Date.now, billingEventVerifier = 
       liveAccount(accountId);
       const prior = freePeriod.get(accountId);
       if (prior) return accessForAccount(accountId);
-      if (db.prepare('SELECT 1 FROM access_subscriptions WHERE account_id=? LIMIT 1').get(accountId)) {
+      if (db.prepare('SELECT 1 FROM access_subscriptions WHERE account_id=? AND (paid_through_at IS NOT NULL OR reconcile_pending=1) LIMIT 1').get(accountId)) {
         throw failure('free_period_unavailable', 409, 'This free period is unavailable.');
       }
       const startedAt = now(), endsAt = startedAt + WEEK_MS;
@@ -202,7 +205,8 @@ export function createEntitlements({ db, now = Date.now, billingEventVerifier = 
       // A trusted provider adapter may atomically fence closure and preserve its
       // private reference mapping alongside the authoritative entitlement write.
       if(event.commit!==undefined&&event.commit()!==true)throw failure('billing_reconcile_required',409,'Billing state changed; retry reconciliation.');
-      updateSubscription.run(snapshot.status, snapshot.plan ?? null, snapshot.paidThroughAt ?? null, subscriptionHash);
+      // An ended subscription keeps the time it was paid through; its status alone denies access.
+      updateSubscription.run(snapshot.status, snapshot.plan ?? null, snapshot.status === 'ended' ? 1 : 0, snapshot.paidThroughAt ?? null, subscriptionHash);
       insertBillingEvent.run(eventHash, canonicalHash, event.accountId, subscriptionHash, reservation.version, now());
       try{onAccessTransition({ownerId:event.accountId,event:'subscription_transition',key:eventHash,viewer:{access:accessForAccount(event.accountId)},outcome:snapshot.status});}catch{}
       return { applied: true, access: accessForAccount(event.accountId) };

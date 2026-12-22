@@ -120,6 +120,24 @@ test('an expired account reports which grant ended last, and its description fol
   await revoked.event(lapsed.account.id, { eventId: 'event-ended', snapshot: { status: 'ended', plan: null, paidThroughAt: null } });
   revoked.advance(8 * DAY);
   assert.deepEqual(ended(revoked.auth.accessForAccount(lapsed.account.id)), ['expired', 'paid', 'Paid access has ended.']);
+
+  // A subscription that never settled a payment granted nothing.
+  const unpaid = fixture(t);
+  const lead = unpaid.register();
+  await unpaid.event(lead.account.id, { snapshot: { status: 'ended', plan: null, paidThroughAt: null } });
+  assert.equal(unpaid.auth.accessForAccount(lead.account.id).kind, 'ready');
+  assert.equal(unpaid.auth.activateFreePeriod(lead.token).kind, 'free');
+  unpaid.advance(8 * DAY);
+  assert.deepEqual(ended(unpaid.auth.accessForAccount(lead.account.id)), ['expired', 'free_period', 'Your free period has ended.']);
+});
+
+test('access says whether a subscription exists that deleting the account would end', async (t) => {
+  const f = fixture(t), { account, token } = f.register(), access = () => f.auth.accessForAccount(account.id);
+  f.auth.activateFreePeriod(token); assert.equal('subscribed' in access(), false);
+  await f.event(account.id); assert.deepEqual([access().kind, access().subscribed], ['paid', true]);
+  f.advance(8 * DAY); assert.deepEqual([access().kind, access().subscribed], ['expired', true]);
+  await f.event(account.id, { eventId: 'event-ended', snapshot: { status: 'ended', plan: null, paidThroughAt: null } });
+  assert.equal(access().kind, 'expired'); assert.equal('subscribed' in access(), false);
 });
 
 test('a stale concurrent snapshot cannot overwrite a newer cancellation', async (t) => {

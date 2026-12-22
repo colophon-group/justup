@@ -6,6 +6,7 @@ import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
+import { deletionEndsSubscription } from './accessState.ts';
 import { CodeField } from './CodeField.tsx';
 import { codeStatus, maybeDone, NO_STATUS, progress } from './codeStatus.ts';
 import { useCodeStep } from './useCodeStep.ts';
@@ -30,7 +31,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
   const requestKey = useRef(crypto.randomUUID());
   const email = session?.user?.email ?? '';
   const step = useCodeStep(session, 'delete_account', () => { setCode(''); setStatus(progress('That code has expired. Send a new one to continue.')); });
-  const codeSent = step.address !== null;
+  const codeSent = step.address !== null, ending = deletionEndsSubscription(session, locale);
   const sendButton = useRef<HTMLButtonElement>(null);
   // A deletion was sent and its answer lost. The next session read tells whether it worked.
   const unanswered = useRef(false);
@@ -86,6 +87,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
     <div className="dialog-heading"><span className="eyebrow">{t("Your account")}</span><button className="icon-close" aria-label={t("Keep account")} onClick={onClose}>×</button></div>
     <h2 id="delete-account-title">{t("Delete your account?")}</h2>
     <p>{t("This requests deletion of your account and saved data. Read the")}{" "}<a href={reviewedPolicyLinks(session?.policies, locale, window.location.origin)?.privacy ?? policyDocument(locale, "privacy")} target="_blank" rel="noopener">{t("Privacy notice")}</a>{" "}{t("for retention details.")}</p>
+    {ending ? <p id="delete-account-subscription"><strong>{ending}</strong></p> : null}
     <form id="delete-account-form" onSubmit={event => void submit(event)}>
       <p id="delete-account-code-sent">{codeSent ? t("We sent a code to {email}. Enter it to delete your account.", { email }) : t("To confirm, we’ll send a code to {email}.", { email })}</p>
       {codeSent ? <CodeField id="delete-code" label={t("Deletion code")} describedBy="delete-account-code-sent delete-account-status" value={code} open={open} busy={busy} refused={status.refused} onChange={setCode} /> : null}

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { CODE, enterDeletionCode, enterSignInCode, requestDeletionCode, requestSignInCode, signInWithCode } from './sign-in.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { mockApi, search, job, session, company, completed, task, proposal, companyRequest, capture } from './api-fixture.mjs';
+import { mockApi, search, job, session, company, completed, task, proposal, companyRequest, capture, access } from './api-fixture.mjs';
 const submit = async (page, query = 'Remote library jobs') => { await page.locator('#query').fill(query); await page.locator('#job-search button[type=submit]').click(); };
 const saved = { 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed() };
 test.beforeEach(async ({ page }) => { await page.setViewportSize({ width: 1280, height: 1100 }); });
@@ -126,6 +126,17 @@ test('after a reload, a refused new code returns to the one that still works', a
   await page.goto('/'); await page.locator('#header-sign-in').click(); await page.locator('#sign-in-resend').click();
   await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click();
   await expect(page.locator('#sign-in-code')).toBeFocused(); await expect(page.locator('#auth-status')).toHaveText('Too many tries. Try again in 10 min.');
+});
+
+for (const [state, current, text] of [
+  ['with paid time left', access.plus, 'Your subscription ends at once. Paid access until 10 January 2027 is lost.'],
+  ['with a failed renewal', { ...access.paidEnded, subscribed: true }, 'Your subscription ends at once.'],
+  ['without a subscription', access.freeWeek, null],
+]) test(`the delete dialog says what happens to the subscription ${state}`, async ({ page }) => {
+  await mockApi(page, { ...saved, 'GET /session': session({ access: current }) }); await page.goto('/');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();
+  await expect(page.locator('#delete-account-title')).toBeVisible();
+  const line = page.locator('#delete-account-subscription'); if (text) await expect(line).toHaveText(text); else await expect(line).toHaveCount(0);
 });
 
 test('a deletion code that cannot be sent keeps focus on the button', async ({ page }) => {

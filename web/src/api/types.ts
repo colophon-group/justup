@@ -40,6 +40,8 @@ export interface Session {
     until?: string | null;
     /** On an `expired` account: the grant that ended last. */
     ended?: 'free_period' | 'paid';
+    /** True while a subscription exists that deleting the account would end, paid or not. */
+    subscribed?: boolean;
     /** True when this account can start its free week now (`POST /access/activate`). */
     canActivateFreePeriod?: boolean;
     description?: string;

@@ -713,6 +713,7 @@ export function decodeSession(value: unknown): Session {
       ...(access.until === undefined ? {} : { until: access.until === null ? null : date(access.until) }),
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),
+      ...(access.subscribed === undefined ? {} : { subscribed: flag(access.subscribed, "subscription status") }),
       ...(access.canActivateFreePeriod === undefined ? {} : { canActivateFreePeriod: flag(access.canActivateFreePeriod, "free period availability") }),
     },
     capabilities: Object.fromEntries(

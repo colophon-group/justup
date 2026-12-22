@@ -9,7 +9,7 @@ The application SQLite schema epoch is **5**. `PRAGMA user_version`, `/api/v1/ve
 auth-owned restore receipt report this same epoch. `server/schema.mjs` owns the epoch; each feature module
 creates its own tables with `CREATE TABLE IF NOT EXISTS` when it is constructed.
 
-A new empty database initializes epoch 5. Startup rejects a populated database with any other epoch, or one
+A new empty database initializes epoch 7. Startup rejects a populated database with any other epoch, or one
 that lacks `justup_jobs` or `justup_companies`. There is no migration between epochs.
 
 Ingest runs, accepted search configurations, runner heartbeat messages, source-coverage snapshots and model
