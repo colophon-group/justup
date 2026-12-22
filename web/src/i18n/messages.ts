@@ -110,17 +110,11 @@ export const messages = {
   "Company updates": ["Unternehmensmeldungen", "Actualités des entreprises", "Aggiornamenti dalle aziende", "Noticias de empresas"],
   "Newly observed listings: {previous} previous week, {current} current week": ["Neu erfasste Stellenanzeigen: {previous} in der Vorwoche, {current} in der aktuellen Woche", "Nouvelles offres repérées : {previous} la semaine précédente, {current} cette semaine", "Nuovi annunci rilevati: {previous} la settimana precedente, {current} questa settimana", "Nuevas ofertas detectadas: {previous} la semana anterior, {current} esta semana"],
   "Newly observed listings changed {change}; {previous} previous week, {current} current week": ["Änderung neu erfasster Stellenanzeigen: {change}; {previous} in der Vorwoche, {current} in der aktuellen Woche", "Évolution des nouvelles offres repérées : {change} ; {previous} la semaine précédente, {current} cette semaine", "Variazione dei nuovi annunci rilevati: {change}; {previous} la settimana precedente, {current} questa settimana", "Cambio en las nuevas ofertas detectadas: {change}; {previous} la semana anterior, {current} esta semana"],
-  "Processing is unavailable until policies are approved for this language.": [
-    "Die Verarbeitung ist erst verfügbar, wenn die Hinweise für diese Sprache freigegeben sind.",
-    "Le traitement est indisponible tant que les notices ne sont pas approuvées pour cette langue.",
-    "L’elaborazione non è disponibile finché le informative non sono approvate per questa lingua.",
-    "El procesamiento no está disponible hasta que se aprueben los avisos para este idioma."
-  ],
-  "Processing is paused until current policy and data protections are available.": [
-    "Die Verarbeitung pausiert, bis die aktuellen Hinweise und Datenschutzmaßnahmen verfügbar sind.",
-    "Le traitement est suspendu jusqu’à la disponibilité des notices et des protections des données actuelles.",
-    "L’elaborazione è sospesa finché non sono disponibili le informative e le protezioni dei dati aggiornate.",
-    "El procesamiento está en pausa hasta que estén disponibles los avisos y las protecciones de datos actuales."
+  "This is unavailable right now. Try again later.": [
+    "Das ist gerade nicht verfügbar. Versuche es später erneut.",
+    "Cette fonction est momentanément indisponible. Réessayez plus tard.",
+    "Questa funzione non è al momento disponibile. Riprova più tardi.",
+    "Esta función no está disponible ahora. Vuelve a intentarlo más tarde."
   ],
   "Verify your account to activate the free period.": [
     "Bestätige dein Konto, um den kostenlosen Zeitraum zu aktivieren.",
@@ -141,10 +135,15 @@ export const messages = {
     "Elige un idioma de interfaz compatible."
   ],
 
-"For account access, the reviewed notices are in {language}.": ["Für den Kontozugriff gelten die geprüften Hinweise auf {language}.", "Pour l’accès au compte, les notices validées sont en {language}.", "Per accedere all’account, le informative approvate sono in {language}.", "Para acceder a la cuenta, los avisos revisados están en {language}."],
+  "Our privacy notice and terms are in {language}.": [
+    "Unsere Datenschutzhinweise und Nutzungsbedingungen sind auf {language}.",
+    "Notre notice de confidentialité et nos conditions d’utilisation sont en {language}.",
+    "La nostra informativa sulla privacy e le condizioni d’uso sono in {language}.",
+    "Nuestro aviso de privacidad y las condiciones de uso están en {language}."
+  ],
 "Your language preference changed elsewhere. Review your saved choice and try again.": ["Deine Spracheinstellung wurde anderswo geändert. Prüfe deine gespeicherte Auswahl und versuche es erneut.", "Votre préférence de langue a changé ailleurs. Vérifiez votre choix enregistré et réessayez.", "La preferenza di lingua è cambiata altrove. Controlla la scelta salvata e riprova.", "Tu preferencia de idioma cambió en otro lugar. Revisa tu elección guardada e inténtalo de nuevo."],
   "More companies ↗": [
-    "Weitere Firmen ↗",
+    "Weitere Unternehmen ↗",
     "Plus d’entreprises ↗",
     "Altre aziende ↗",
     "Más empresas ↗"
@@ -155,20 +154,14 @@ export const messages = {
     "Ricarica il catalogo",
     "Recargar el catálogo"
   ],
-  "Reload directory ↗": [
-    "Verzeichnis neu laden ↗",
-    "Recharger le répertoire ↗",
-    "Ricarica il catalogo ↗",
-    "Recargar el catálogo ↗"
-  ],
   "The company directory changed. Reload the directory to continue.": [
-    "Das Firmenverzeichnis hat sich geändert. Lade es neu, um fortzufahren.",
+    "Das Unternehmensverzeichnis hat sich geändert. Lade es neu, um fortzufahren.",
     "Le répertoire des entreprises a changé. Rechargez-le pour continuer.",
     "Il catalogo delle aziende è cambiato. Ricaricalo per continuare.",
     "El catálogo de empresas ha cambiado. Recárgalo para continuar."
   ],
   "The company directory could not be verified. Please try again shortly.": [
-    "Das Firmenverzeichnis konnte nicht überprüft werden. Versuche es in Kürze erneut.",
+    "Das Unternehmensverzeichnis konnte nicht überprüft werden. Versuche es in Kürze erneut.",
     "Le répertoire des entreprises n’a pas pu être vérifié. Réessayez dans un instant.",
     "Non è stato possibile verificare il catalogo delle aziende. Riprova tra poco.",
     "No se pudo verificar el catálogo de empresas. Inténtalo de nuevo en unos instantes."
@@ -193,16 +186,16 @@ export const messages = {
     "Cobertura no disponible temporalmente"
   ],
   "Find fresh jobs first observed in the last 14 days. Original employer sources, no paid placement, and transparent company coverage.": [
-    "Finde aktuelle Stellen, die wir in den letzten 14 Tagen erstmals gesehen haben. Originalquellen der Arbeitgeber, keine bezahlte Platzierung und transparente Firmenabdeckung.",
+    "Finde aktuelle Stellen, die wir in den letzten 14 Tagen erstmals gesehen haben. Originalquellen der Arbeitgeber, keine bezahlte Platzierung und transparente Abdeckung der Unternehmen.",
     "Trouvez des offres repérées pour la première fois dans les 14 derniers jours. Sources employeurs originales, aucun placement payant et couverture transparente des entreprises.",
     "Trova offerte rilevate per la prima volta negli ultimi 14 giorni. Fonti originali dei datori di lavoro, nessun posizionamento a pagamento e copertura trasparente delle aziende.",
     "Encuentra ofertas vistas por primera vez en los últimos 14 días. Fuentes originales de las empresas, sin posiciones de pago y con cobertura transparente."
   ],
-  "Browse the companies included in Justup and see the career pages we track. Coverage is reported openly; request a missing company.": [
-    "Durchsuche die Firmen auf Justup und sieh dir die erfassten Karriereseiten an. Die Abdeckung wird offen ausgewiesen; schlage eine fehlende Firma vor.",
-    "Parcourez les entreprises incluses dans Justup et leurs pages carrière suivies. La couverture est indiquée ouvertement ; proposez une entreprise manquante.",
-    "Esplora le aziende incluse in Justup e le pagine carriere che seguiamo. La copertura è dichiarata apertamente; proponi un’azienda mancante.",
-    "Explora las empresas incluidas en Justup y las páginas de empleo que seguimos. La cobertura se indica abiertamente; solicita una empresa que falte."
+  "Browse the companies included in Justup and open their hiring reports: roles, remote work and hiring countries in recent listings. Request a missing company.": [
+    "Durchsuche die Unternehmen auf Justup und öffne ihre Stellenberichte: Rollen, Remote-Arbeit und Länder in aktuellen Anzeigen. Schlage ein fehlendes Unternehmen vor.",
+    "Parcourez les entreprises présentes sur Justup et ouvrez leurs rapports de recrutement : postes, télétravail et pays dans les offres récentes. Proposez une entreprise manquante.",
+    "Esplora le aziende presenti su Justup e apri i loro rapporti sulle offerte: ruoli, lavoro da remoto e paesi negli annunci recenti. Proponi un’azienda mancante.",
+    "Explora las empresas incluidas en Justup y abre sus informes de empleo: puestos, trabajo remoto y países en las ofertas recientes. Solicita una empresa que falte."
   ],
 
   "{count} position still awaiting requirement checks.": [
@@ -260,11 +253,11 @@ export const messages = {
     "Accedi per continuare.",
     "Inicia sesión para continuar."
   ],
-  "Account access is unavailable until policies are approved.": [
-    "Der Kontozugriff ist bis zur Freigabe der Hinweise nicht verfügbar.",
-    "L’accès au compte est indisponible jusqu’à l’approbation des notices.",
-    "L’accesso all’account non è disponibile fino all’approvazione delle informative.",
-    "El acceso a la cuenta no está disponible hasta que se aprueben los avisos."
+  "Sign-in is unavailable right now. Try again later.": [
+    "Die Anmeldung ist gerade nicht möglich. Versuch es später noch einmal.",
+    "La connexion est momentanément indisponible. Réessayez plus tard.",
+    "L’accesso non è disponibile al momento. Riprova più tardi.",
+    "No se puede iniciar sesión ahora. Vuelve a intentarlo más tarde."
   ],
   "Account access is temporarily unavailable.": [
     "Der Kontozugriff ist vorübergehend nicht verfügbar.",
@@ -362,11 +355,11 @@ export const messages = {
     "Questa ricerca è cambiata. Ricaricala e riprova.",
     "Esta búsqueda ha cambiado. Recárgala e inténtalo de nuevo."
   ],
-  "This preview changed. Reload it and try again.": [
-    "Diese Vorschau hat sich geändert. Lade sie neu und versuche es erneut.",
-    "Cet aperçu a changé. Rechargez-le et réessayez.",
-    "Questa anteprima è cambiata. Ricaricala e riprova.",
-    "Esta vista previa ha cambiado. Recárgala e inténtalo de nuevo."
+  "This company match changed. Reload it and try again.": [
+    "Dieser Unternehmensvorschlag hat sich geändert. Lade ihn neu und versuche es erneut.",
+    "Cette correspondance a changé. Rechargez-la et réessayez.",
+    "Questa corrispondenza è cambiata. Ricaricala e riprova.",
+    "Esta coincidencia ha cambiado. Recárgala y vuelve a intentarlo."
   ],
   "Some requirements are unsupported.": [
     "Einige Anforderungen werden nicht unterstützt.",
@@ -521,7 +514,7 @@ export const messages = {
     "El servicio ha devuelto una versión confirmada inesperada."
   ],
   "The company check returned an unexpected result. Please try another lead.": [
-    "Die Firmenprüfung ergab ein unerwartetes Ergebnis. Versuche einen anderen Hinweis.",
+    "Die Prüfung des Unternehmens ergab ein unerwartetes Ergebnis. Versuche einen anderen Hinweis.",
     "La vérification de l’entreprise a renvoyé un résultat inattendu. Essayez une autre piste.",
     "La verifica dell’azienda ha restituito un risultato inatteso. Prova un’altra segnalazione.",
     "La comprobación de la empresa ha devuelto un resultado inesperado. Prueba otra pista."
@@ -1415,6 +1408,8 @@ export const messages = {
     "Connessione all’edizione…",
     "Conectando con la edición…"
   ],
+  "You’re signed out.": ["Du bist abgemeldet.", "Vous êtes déconnecté.", "Hai chiuso la sessione.", "Has cerrado sesión."],
+  "Your account has been deleted.": ["Dein Konto wurde gelöscht.", "Votre compte a été supprimé.", "Il tuo account è stato eliminato.", "Tu cuenta se ha eliminado."],
   "Your session expired. Reconnect before signing in again.": [
     "Deine Sitzung ist abgelaufen. Stelle die Verbindung wieder her, bevor du dich erneut anmeldest.",
     "Votre session a expiré. Reconnectez le service avant de vous reconnecter à votre compte.",
@@ -1438,18 +1433,6 @@ export const messages = {
     "Suppression de votre compte…",
     "Eliminazione del tuo account…",
     "Eliminando tu cuenta…"
-  ],
-  "Account access is unavailable right now. Please try again later.": [
-    "Der Kontozugriff ist gerade nicht verfügbar. Versuche es später erneut.",
-    "L’accès au compte est indisponible pour le moment. Réessayez plus tard.",
-    "L’accesso all’account non è disponibile al momento. Riprova più tardi.",
-    "El acceso a la cuenta no está disponible ahora. Inténtalo más tarde."
-  ],
-  "Account access is unavailable until the published notices and data protections are verified for this service.": [
-    "Der Kontozugriff ist nicht verfügbar, bis die veröffentlichten Hinweise und Datenschutzmaßnahmen für diesen Dienst geprüft sind.",
-    "L’accès au compte est indisponible jusqu’à la vérification des avis publiés et des protections des données pour ce service.",
-    "L’accesso all’account non è disponibile finché le informative pubblicate e le misure di protezione dei dati non sono verificate per questo servizio.",
-    "El acceso a la cuenta no está disponible hasta que se verifiquen los avisos publicados y las medidas de protección de datos de este servicio."
   ],
   "By creating an account, you confirm you are at least 18 and legally able to agree to the Terms.": [
     "Mit der Erstellung eines Kontos bestätigst du, dass du mindestens 18 Jahre alt bist und den Nutzungsbedingungen rechtswirksam zustimmen kannst.",
@@ -1571,11 +1554,11 @@ export const messages = {
     "Nessuna offerta tra gli annunci disponibili.",
     "No hay coincidencias entre las ofertas disponibles."
   ],
-  "More results are not available yet.": [
-    "Weitere Ergebnisse sind noch nicht verfügbar.",
-    "Aucun autre résultat disponible pour le moment.",
-    "Altri risultati non sono ancora disponibili.",
-    "Aún no hay más resultados disponibles."
+  "There may be more matches.": [
+    "Es könnte weitere Treffer geben.",
+    "D’autres résultats sont possibles.",
+    "Potrebbero esserci altre offerte.",
+    "Puede haber más resultados."
   ],
   "Check the latest results without changing your search.": [
     "Prüfe die neuesten Ergebnisse, ohne deine Suche zu ändern.",
@@ -1839,43 +1822,43 @@ export const messages = {
     "Fuentes:"
   ],
   "Sign in to request a company. Your lead stays here.": [
-    "Melde dich an, um eine Firma vorzuschlagen. Dein Hinweis bleibt hier.",
+    "Melde dich an, um ein Unternehmen vorzuschlagen. Dein Hinweis bleibt hier.",
     "Connectez-vous pour proposer une entreprise. Votre piste reste ici.",
     "Accedi per proporre un’azienda. La tua segnalazione resta qui.",
     "Inicia sesión para solicitar una empresa. Tu pista se queda aquí."
   ],
   "Which company did you mean?": [
-    "Welche Firma meinst du?",
+    "Welches Unternehmen meinst du?",
     "De quelle entreprise s’agit-il ?",
     "Quale azienda intendevi?",
     "¿A qué empresa te refieres?"
   ],
   "Company research has reached today’s limit. Try again after {time}.": [
-    "Die Firmenrecherche hat ihr Tageslimit erreicht. Versuche es nach {time} Uhr erneut.",
+    "Die Unternehmensrecherche hat ihr Tageslimit erreicht. Versuche es nach {time} Uhr erneut.",
     "La recherche d’entreprises a atteint sa limite du jour. Réessayez après {time}.",
     "La ricerca delle aziende ha raggiunto il limite di oggi. Riprova dopo le {time}.",
     "La búsqueda de empresas ha alcanzado el límite de hoy. Vuelve a intentarlo después de las {time}."
   ],
   "Today’s free company requests are used up. They are back at {time}.": [
-    "Die kostenlosen Firmenanfragen für heute sind aufgebraucht. Ab {time} Uhr gibt es wieder welche.",
+    "Die kostenlosen Unternehmensanfragen für heute sind aufgebraucht. Ab {time} Uhr gibt es wieder welche.",
     "Les demandes d’entreprises gratuites du jour sont épuisées. Elles reviennent à {time}.",
     "Le richieste gratuite di aziende per oggi sono esaurite. Tornano disponibili alle {time}.",
     "Las solicitudes gratuitas de empresas de hoy se han agotado. Vuelven a estar disponibles a las {time}."
   ],
   "Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.": [
-    "Die Firmenrecherche hat das Limit von Justup für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut; jeden Tag um 00:00 UTC wird wieder Spielraum frei.",
+    "Die Unternehmensrecherche hat das Limit von Justup für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut; jeden Tag um 00:00 UTC wird wieder Spielraum frei.",
     "La recherche d’entreprises a atteint la limite de Justup pour les 32 derniers jours. Réessayez dans quelques jours ; de la marge se libère chaque jour à 00 h 00 UTC.",
     "La ricerca delle aziende ha raggiunto il limite di Justup per gli ultimi 32 giorni. Riprova tra qualche giorno: ogni giorno alle 00:00 UTC si libera nuovo margine.",
     "La búsqueda de empresas ha alcanzado el límite de Justup para los últimos 32 días. Vuelve a intentarlo en unos días; cada día a las 00:00 UTC se libera margen."
   ],
   "We couldn’t confidently identify this company. Try its website or full name.": [
-    "Wir konnten diese Firma nicht eindeutig identifizieren. Versuche es mit ihrer Website oder dem vollständigen Namen.",
+    "Wir konnten dieses Unternehmen nicht eindeutig identifizieren. Versuche es mit seiner Website oder dem vollständigen Namen.",
     "Nous n’avons pas pu identifier cette entreprise avec certitude. Essayez son site ou son nom complet.",
     "Non siamo riusciti a identificare l’azienda con certezza. Prova il sito o il nome completo.",
     "No pudimos identificar esta empresa con seguridad. Prueba con su web o nombre completo."
   ],
   "Your company request is recorded. Career-page collection is not confirmed.": [
-    "Dein Firmenwunsch ist erfasst. Die Erfassung der Karriereseite ist nicht bestätigt.",
+    "Deine Unternehmensanfrage ist erfasst. Die Erfassung der Karriereseite ist nicht bestätigt.",
     "Votre demande est enregistrée. La collecte de la page carrière n’est pas confirmée.",
     "La tua richiesta è registrata. La raccolta della pagina carriere non è confermata.",
     "Tu solicitud está registrada. La recopilación de la página de empleo no está confirmada."
@@ -1898,8 +1881,8 @@ export const messages = {
     "In monitoraggio",
     "En seguimiento"
   ],
-  "Your company requests": ["Deine Firmenanfragen", "Vos demandes d’entreprise", "Le tue richieste di aziende", "Tus solicitudes de empresas"],
-  "Refresh company requests": ["Firmenanfragen aktualisieren", "Actualiser les demandes d’entreprise", "Aggiorna le richieste di aziende", "Actualizar solicitudes de empresas"],
+  "Your company requests": ["Deine Unternehmensanfragen", "Vos demandes d’entreprise", "Le tue richieste di aziende", "Tus solicitudes de empresas"],
+  "Refresh company requests": ["Unternehmensanfragen aktualisieren", "Actualiser les demandes d’entreprise", "Aggiorna le richieste di aziende", "Actualizar solicitudes de empresas"],
   "In the company catalogue": ["Im Unternehmenskatalog", "Dans le catalogue des entreprises", "Nel catalogo delle aziende", "En el catálogo de empresas"],
   "Monitoring confirmed": ["Überwachung bestätigt", "Suivi confirmé", "Monitoraggio confermato", "Seguimiento confirmado"],
   "Monitoring setup pending": ["Einrichtung der Überwachung ausstehend", "Configuration du suivi en attente", "Configurazione del monitoraggio in attesa", "Configuración del seguimiento pendiente"],
@@ -2059,11 +2042,11 @@ export const messages = {
     "Scopri cosa monitoriamo.",
     "Consulta qué revisamos."
   ],
-  "See which companies we check, when we last checked them and the career pages we track. Request any company we’re missing.": [
-    "Sieh, welche Unternehmen wir prüfen, wann die letzte Prüfung war und welche Karriereseiten wir verfolgen. Schlage fehlende Unternehmen vor.",
-    "Consultez les entreprises vérifiées, la date du dernier contrôle et les pages carrière suivies. Proposez les entreprises manquantes.",
-    "Scopri quali aziende controlliamo, quando le abbiamo controllate l’ultima volta e quali pagine carriere seguiamo. Proponi le aziende che mancano.",
-    "Consulta las empresas que revisamos, la última comprobación y las páginas de empleo seguidas. Solicita las que falten."
+  "See which companies we monitor and open their hiring reports. Request any company we’re missing.": [
+    "Sieh, welche Unternehmen wir überwachen, und öffne ihre Stellenberichte. Schlage fehlende Unternehmen vor.",
+    "Consultez les entreprises suivies et ouvrez leurs rapports de recrutement. Proposez les entreprises manquantes.",
+    "Scopri quali aziende monitoriamo e apri i loro rapporti sulle offerte. Proponi le aziende che mancano.",
+    "Consulta las empresas que revisamos y abre sus informes de empleo. Solicita las que falten."
   ],
   "No agencies. No reposts.": [
     "Keine Agenturen. Keine Reposts.",
@@ -2154,7 +2137,8 @@ export const messages = {
   "Sign in to request priority for this company.": ["Melde dich an, um Priorität für dieses Unternehmen anzufragen.", "Connectez-vous pour demander la priorité pour cette entreprise.", "Accedi per chiedere la priorità per questa azienda.", "Entra para solicitar prioridad para esta empresa."],
   "Plus priority": ["Plus-Priorität", "Priorité Plus", "Priorità Plus", "Prioridad Plus"],
   "Standard request": ["Standardanfrage", "Demande standard", "Richiesta standard", "Solicitud estándar"],
-  "Requested {date}": ["Angefragt {date}", "Demandées {date}", "Richiesta il {date}", "Solicitadas {date}"],
+  "Requested {date}": ["Angefragt am {date}", "Demandée le {date}", "Richiesta il {date}", "Solicitada el {date}"],
+  "Active free or paid access is required for company priority.": ["Priorität für Unternehmen gibt es nur mit aktivem kostenlosem oder bezahltem Zugang.", "La priorité pour une entreprise nécessite un accès gratuit ou payant actif.", "La priorità per un’azienda richiede un accesso gratuito o a pagamento attivo.", "La prioridad para una empresa requiere un acceso gratuito o de pago activo."],
   "Your companies start here.": ["Deine Unternehmen beginnen hier.", "Vos entreprises commencent ici.", "Le tue aziende iniziano qui.", "Tus empresas empiezan aquí."],
   "Follow companies to find them here.": ["Folge Unternehmen, um sie hier zu finden.", "Suivez des entreprises pour les retrouver ici.", "Segui le aziende per trovarle qui.", "Sigue empresas para encontrarlas aquí."],
   "No followed companies match.": ["Keine gefolgten Unternehmen passen.", "Aucune entreprise suivie ne correspond.", "Nessuna azienda seguita corrisponde.", "Ninguna empresa seguida coincide."],

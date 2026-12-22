@@ -1,0 +1,30 @@
+# Check the description on its own, so that an edit neither starts nor cancels the suites.
+name: Pull request text
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - edited
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-text-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  text:
+    name: Pull request text
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the description
+        run: python3 scripts/ci.py text --event "$GITHUB_EVENT_PATH"

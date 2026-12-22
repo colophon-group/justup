@@ -112,19 +112,18 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     if (exceeds(spent(provider, 'app', '', monthStart(today)), value.monthlyNanodollars)) return { code: 'budget_exhausted', scope: 'month' };
     const heldBack = value.heldBackDailyNanodollars, workloadLimit = value.workloadDailyNanodollars[workload];
     // What the day leaves for work nothing is held back for, and what that work has used of it.
-    const openDay = value.dailyNanodollars - total(heldBack);
-    const openDaySpent = () => spent(provider, 'app', '', today) - Object.keys(heldBack).reduce((sum, name) => sum + spentOn(provider, 'app', name, today), 0);
+    const sharedDay = value.dailyNanodollars - total(heldBack);
+    const sharedDaySpent = () => spent(provider, 'app', '', today) - Object.keys(heldBack).reduce((sum, name) => sum + spentOn(provider, 'app', name, today), 0);
     const limited = subject && tierOf(subject) !== 'paid' ? tierOf(subject) : null;
     const daily = (scope) => ({ code: 'budget_exhausted', scope: limited ? 'share' : scope });
     if (exceeds(spent(provider, 'app', '', today), value.dailyNanodollars)
-        || (heldBack[workload] === undefined && exceeds(openDaySpent(), openDay))) return daily('day');
+        || (heldBack[workload] === undefined && exceeds(sharedDaySpent(), sharedDay))) return daily('day');
     if (workloadLimit !== undefined && exceeds(spentOn(provider, 'app', workload, today), workloadLimit)) return daily('workload');
-    // Each share holds its own tier and every tier before it, so an 'open' reader needs room in both.
-    // 'open' spend counts in both shares, 'trial' spend only in the wider one.
+    // An 'open' reader needs room in both shares: 'open' spend counts in both shares, 'trial' spend only in the wider one.
     if (limited) for (const [share, tiers] of [['open', ['open']], ['trial', ['open', 'trial']]]) {
       if (!tiers.includes(limited)) continue;
       const used = (count) => tiers.reduce((sum, tier) => sum + count(tier), 0);
-      if (exceeds(used((tier) => spent(provider, tier, '', today)), readerShare(openDay, share))
+      if (exceeds(used((tier) => spent(provider, tier, '', today)), readerShare(sharedDay, share))
           || (workloadLimit !== undefined && exceeds(used((tier) => spentOn(provider, tier, workload, today)), readerShare(workloadLimit, share)))) return daily('share');
     }
     if (subject && exceeds(spent(provider, subject.scope, subject.id, today), value[`${subject.scope}DailyNanodollars`])) return { code: 'budget_exhausted', scope: subject.scope };

@@ -243,7 +243,7 @@ test('API role prohibits execution even if a provider is accidentally injected a
   assert.equal(result.output.pause, 'dependency_unavailable'); assert.equal(executed, 0);
   s.db.exec('BEGIN IMMEDIATE'); api.deleteAccountData(owner); s.db.exec('COMMIT');
   s.ledger.settle(inFlight.id, 200);
-  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope<>'app'").get().n, 0);
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope_key<>''").get().n, 0);
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_model_spend_reservations WHERE scope_key IS NOT NULL').get().n, 0);
   assert.deepEqual({ ...s.db.prepare("SELECT calls, settled_nano FROM justup_model_spend WHERE scope='app'").get() }, { calls: 2, settled_nano: 300 });
 });

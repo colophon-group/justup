@@ -270,6 +270,7 @@ test('the runner refuses at dispatch when the ledger has no room, with the same 
   const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'}),done=await f.run(a.body.task.id);
   assert.deepEqual([done.task.status,done.task.errorCode],['failed','search_limit']);
   const g=fixture(undefined,{},{...readModelLimits({}),workloadDailyNanodollars:{search_intent:tiny,hiring_wire:tiny}});t.after(()=>g.db.close());
+  g.setAccess({kind:'paid',fullAccess:true});
   const b=await g.route('POST','/searches',{query:'backend',requestKey:'one'}),refused=await g.run(b.body.task.id);
   assert.deepEqual([refused.task.status,refused.task.errorCode],['failed','model_budget_exhausted']);
   const h=fixture(undefined,{});t.after(()=>h.db.close());
