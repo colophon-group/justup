@@ -18,6 +18,7 @@ EnvironmentFile=/srv/justup_preview/current/config/alert.env
 ExecStart=/srv/justup_preview/current/runtime/bin/node deploy/host/alert.mjs
 TimeoutStartSec=3min
 MemoryMax=128M
+OOMScoreAdjust=800
 TasksMax=32
 LimitNOFILE=256
 ReadWritePaths=/srv/justup_preview/alert
