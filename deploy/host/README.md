@@ -256,7 +256,7 @@ Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 | `tunnel.env` | `TUNNEL_TOKEN`, the connector token of the tunnel. |
 | `alert.env` | `JUSTUP_ALERT_EMAIL`, the operator's address, and `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key. |
 | `backup.env` | `JUSTUP_BACKUP_RECIPIENT`, the public `age1…` key of the owner's pair; `JUSTUP_BACKUP_ENDPOINT`, `https://<account-id>.r2.cloudflarestorage.com`; `JUSTUP_BACKUP_ACCESS_KEY_ID` and `JUSTUP_BACKUP_SECRET_ACCESS_KEY`, limited to the bucket. |
-| `ingest.env` | Optional `JUSTUP_INGEST_*` settings. |
+| `ingest.env` | `JUSTUP_INGEST_*` settings. A file with only a comment keeps the defaults. |
 
 The build identity is not a setting; `justup-deploy` takes it from the release. Configuration goes first in the
 stream, which is a plain `ustar` archive; extended headers are refused:
