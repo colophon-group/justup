@@ -2,6 +2,9 @@
 // changing interpretation, proposal confirmation, primary filters or result cursors.
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { STALE_LISTINGS } from './feed.mjs';
+import { noDeletionJournal } from './deletion-journal.mjs';
+import { transaction } from './store.mjs';
 import { validateModelData } from './model-output.mjs';
 import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
 import { lastingLimit } from './store.mjs';
@@ -212,7 +215,7 @@ export async function interpretQuery({client,query,prior=null,capabilities,expli
 // client: the model client ({available, call, modelFor}); only the runner has one.
 // budget({subject}) -> null or the ledger's refusal ({code, scope}); the API asks
 // it before queueing, so a search the runner could not afford fails at once.
-export function createIntentService({db,feed,tasks,config={},now=Date.now,beforePrivateDelete,afterPrivateTransaction,withPrivateTransaction,client,budget,matching,availability,ownerAuthority,visitorIdentity,readingPreferences,records,onSearchCreated,onSearchDeleted}={}) {
+export function createIntentService({db,feed,tasks,config={},now=Date.now,recordDeletion=noDeletionJournal,client,budget,matching,availability,ownerAuthority,visitorIdentity,readingPreferences,records,onSearchCreated,onSearchDeleted}={}) {
   if(!db||!feed||!tasks) throw new TypeError('Search dependencies are required.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_searches(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0,accepted_json TEXT,draft_json TEXT,task_id TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_searches_owner ON justup_searches(owner_id);
@@ -220,6 +223,9 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     CREATE TABLE IF NOT EXISTS justup_search_proposals(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,expected_revision INTEGER NOT NULL,task_id TEXT NOT NULL,proposal_json TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_search_cursors(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,revision INTEGER NOT NULL,generation TEXT,access_hash TEXT NOT NULL,position INTEGER NOT NULL,created_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_search_delegate_cursors(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,revision INTEGER NOT NULL,generation TEXT,access_hash TEXT NOT NULL,delegate_cursor TEXT,created_at INTEGER NOT NULL) STRICT;
+    CREATE INDEX IF NOT EXISTS justup_search_proposals_owner ON justup_search_proposals(owner_id,search_id);
+    CREATE INDEX IF NOT EXISTS justup_search_cursors_owner ON justup_search_cursors(owner_id,search_id);
+    CREATE INDEX IF NOT EXISTS justup_search_delegate_cursors_owner ON justup_search_delegate_cursors(owner_id,search_id);
     CREATE TABLE IF NOT EXISTS justup_intent_cache(key TEXT PRIMARY KEY,output_json TEXT NOT NULL,created_at INTEGER NOT NULL,first_owner_id TEXT NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_intent_cache_owner ON justup_intent_cache(first_owner_id);`);
   const ownerOf=ctx=>ctx.viewer?.visitor?.id??ctx.accountId;
@@ -238,9 +244,11 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   }
   // Expired answers go on every store and in the runner's cleanup cycle.
   function cleanup(){db.prepare('DELETE FROM justup_intent_cache WHERE created_at<=?').run(now()-INTENT_CACHE_TTL_MS);}
-  function remember(key,output,owner){
+  // An answer that arrives after its search was deleted or handed over is not stored.
+  function remember(key,output,owner,searchId){
     cleanup();
-    db.prepare('INSERT INTO justup_intent_cache VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET output_json=excluded.output_json,created_at=excluded.created_at').run(key,JSON.stringify(output),now(),owner);
+    db.prepare(`INSERT INTO justup_intent_cache SELECT ?,?,?,owner_id FROM justup_searches WHERE owner_id=? AND id=?
+      ON CONFLICT(key) DO UPDATE SET output_json=excluded.output_json,created_at=excluded.created_at`).run(key,JSON.stringify(output),now(),owner,searchId);
   }
   const available=()=>typeof availability==='function'?availability()===true:executionAvailable();
   // The imported metadata catalogue is independent of result eligibility and
@@ -290,6 +298,11 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     readingPreferences?.deleteSearchData(owner,id);
     records?.deleteReference(owner,id);
   }
+  function deleteSearch(owner,id) {
+    purgeSearch(owner,id);const result=onSearchDeleted?.({ownerId:owner,searchId:id});
+    if(result&&typeof result.then==='function')throw new TypeError('Search deletion hooks must be synchronous.');
+  }
+  const replayDeletion={search(id){const found=db.prepare('SELECT owner_id FROM justup_searches WHERE id=?').get(id);if(found)deleteSearch(found.owner_id,id);}};
   function deleteAccountData(owner) {
     for(const s of db.prepare('SELECT id FROM justup_searches WHERE owner_id=?').all(owner)) purgeSearch(owner,s.id);
     db.prepare('DELETE FROM justup_intent_cache WHERE first_owner_id=?').run(owner);
@@ -315,7 +328,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     const subject=subjectOf(task.ownerId,taskAuthority(task));
     const result=await interpretQuery({client,query:task.payload.query,prior:accepted,capabilities:caps,explicitSearchOptions:searchOptions(task.ownerId,r.id),
       presentationLocale:task.payload.presentationLocale??readingPreferences?.preferences(task.ownerId).resolvedInterfaceLocale,subject,signal,records,
-      cache:{get:input=>cached(cacheKey(input)),set:(input,raw)=>remember(cacheKey(input),raw,task.ownerId)},
+      cache:{get:input=>cached(cacheKey(input)),set:(input,raw)=>remember(cacheKey(input),raw,task.ownerId,r.id)},
       proceed:()=>!taskAuthority(task)?'processing_unavailable':!live(task)?'revision_conflict':null});
     if(result.errorCode) return {status:'failed',errorCode:result.errorCode};
     return tx(db,()=>{
@@ -361,7 +374,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     if(coverage.stale||!coverage.verifiedAt){
       assertGeneration();
       const id=cursor??continuationToken(residual?delegateCursor:position);
-      return {...base,items:[],continuation:{cursor:id,state:'paused',retryAfterMs:5000},ai:{status:residual?'dependency_unavailable':'not_required'},coverage:{...coverage,stale:true,state:'import_unavailable',description:'Imported listings need verification.'}};
+      return {...base,items:[],continuation:{cursor:id,state:'paused',retryAfterMs:5000},ai:{status:residual?'dependency_unavailable':'not_required'},coverage:{...coverage,stale:true,state:'import_unavailable',description:STALE_LISTINGS}};
     }
     const jobs=feed.eligibleJobs({viewer:ctx.viewer}).filter(primaryFilter(configuration));
     assertGeneration();
@@ -429,10 +442,8 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
       });
     }
     if(ctx.method==='DELETE'&&ctx.path===`/searches/${id}`) {
-      if(typeof beforePrivateDelete!=='function') throw err('deletion_unavailable',503,'Deletion is temporarily unavailable.');
-      const remove=()=>{const barrier=ctx.viewer?.visitor?null:beforePrivateDelete();if(barrier&&typeof barrier.then==='function') throw new TypeError('Deletion barrier must be synchronous.');purgeSearch(ownerOf(ctx),id);const result=onSearchDeleted?.({ownerId:ownerOf(ctx),searchId:id});if(result&&typeof result.then==='function')throw new TypeError('Search deletion hooks must be synchronous.');};
-      if(withPrivateTransaction)withPrivateTransaction(remove);
-      else try{tx(db,remove);}finally{if(!db.isTransaction)afterPrivateTransaction?.();}
+      // A restored database expires every visitor, so only account searches are recorded.
+      transaction(db,()=>{if(!ctx.viewer.visitor)recordDeletion('search',id);deleteSearch(ownerOf(ctx),id);});
       return {status:200,body:{deleted:true}};
     }
     if(ctx.method==='POST'&&ctx.path===`/searches/${id}/confirm`) {
@@ -520,5 +531,5 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     // No visitor exists yet: this checks the app's limits and the shared visitor pool.
     admitBudget('new-visitor',{visitor:{}});
   }
-  return {cleanup,transferOwner,admitVisitorCreation,snapshot,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,deleteAccountData,runTask};
+  return {cleanup,transferOwner,admitVisitorCreation,snapshot,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,deleteAccountData,replayDeletion,runTask};
 }

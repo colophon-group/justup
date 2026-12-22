@@ -81,7 +81,7 @@ export function createRunnerStatusPublisher({path,identity,config,capabilities,c
   return {heartbeat};
 }
 // Completion observation is non-destructive in the queue role. The API owns
-// receipt release, including its private-deletion and backup barrier.
+// receipt release.
 export function createBillingRunnerHooks({billing,onTaskFinished,beforeClaim}){
   return {onTaskFinished(task){try{onTaskFinished(task);}finally{billing.taskFinished(task);}},
     async beforeClaim(){await beforeClaim();billing.reconcileCompletedTasks();}};
