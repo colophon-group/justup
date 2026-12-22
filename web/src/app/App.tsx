@@ -10,6 +10,7 @@ import { DEFAULT_SIGN_IN_REASON } from "../features/account/SignInDialog.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
+import type { CatalogueView } from "../features/companies/presentation.ts";
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
 import { MembershipPage } from "../features/account/MembershipPage.tsx";
 import { SearchWorkspace } from "../features/search/SearchWorkspace.tsx";
@@ -70,6 +71,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const [companyPrefill, setCompanyPrefill] =
     useState<CompanyRequestPrefill | null>(null);
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
+  const [catalogueView, setCatalogueView] = useState<CatalogueView | null>(null);
+  const trackRequests = useCallback(() => setCatalogueView("requested"), []);
+  const catalogueViewOpened = useCallback(() => setCatalogueView(null), []);
 
   const [dialog, setDialog] = useState<AccountDialog>(null),
     [signInReason, setSignInReason] = useState(DEFAULT_SIGN_IN_REASON);
@@ -86,6 +90,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const publicPage = initialPublicPage?.route.locale === route.locale && initialPublicPage.route.page === route.page && (route.page !== "company" || (initialPublicPage.route.page === "company" && initialPublicPage.route.id === route.id)) ? initialPublicPage : undefined;
   const [companyDocument, setCompanyDocument] = useState<{ id: string; state: PublicDocumentState } | null>(null);
   const companyDocumentChanged = useCallback((id: string, state: PublicDocumentState) => setCompanyDocument({ id, state }), []);
+  // Public HTML does not know a company that is still being added for the reader; signed in, the page asks again.
+  const notFound = route.page === "invalid" || publicPage?.outcome === "not-found" && !(route.page === "company" && session?.user);
   const [editionTime] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
   const editionZone = interactive ? undefined : 'UTC';
   const topLink = useRef<HTMLAnchorElement>(null),
@@ -370,7 +376,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             </span>
           </span>
         </div>
-        <HiringWire client={client} connected={!!session} generation={epoch} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
+        <HiringWire client={client} connected={!!session} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
         <main ref={mainRef} id="main" tabIndex={-1}>
           <div
             id="service-notice"
@@ -410,12 +416,14 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             session={session}
             onSignIn={openSignIn}
             onCompanyRequest={requestCompany}
+            openView={catalogueView}
+            onViewOpened={catalogueViewOpened}
             active={route.page === "companies" && publicPage?.outcome !== "unavailable"}
             initialCompanies={publicPage?.companies}
             initialCatalogue={publicPage?.catalogue}
             monitoringClock={monitoringClock}
           /> : null}
-          {route.page === "company" && publicPage?.outcome !== "unavailable" && publicPage?.outcome !== "not-found" ? (
+          {route.page === "company" && publicPage?.outcome !== "unavailable" && !notFound ? (
             <CompanyPage
               key={`${epoch}:${route.id}`}
               follows={follows}
@@ -442,6 +450,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             accountEpoch={epoch}
             prefill={companyPrefill}
             onPrefillConsumed={consumePrefill}
+            onTrackRequests={trackRequests}
           /> : null}
           {route.page === "membership" ? <MembershipPage
             key={`membership-${epoch}`}
@@ -452,7 +461,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onSessionRefresh={refreshSession}
           /> : null}
           {publicPage?.outcome === "unavailable" ? <section className="page empty-state"><h1>{t('Coverage temporarily unavailable')}</h1><p>{t('The company directory could not be verified. Please try again shortly.')}</p><a className="button outline" href={pageHref(route.page === "company" ? "company" : "companies", locale, route.page === "company" ? route.id : undefined)}>{t('Try again')}</a><a href={pageHref("jobs", locale)}>{t("← Back to search")}</a></section> : null}
-          {route.page === "invalid" || publicPage?.outcome === "not-found" ? (
+          {notFound ? (
             <section className="page empty-state">
               <h1>{t("Page not found.")}</h1>
               <a className="button dark" href={pageHref("jobs", locale)}>{t("Back to search ↗")}</a>

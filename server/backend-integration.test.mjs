@@ -9,6 +9,7 @@ import {createConfiguredApplication} from './main.mjs';
 import {createIntentService} from './intent.mjs';
 import {createCompanyProgress} from './company-progress.mjs';
 import {createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode} from './sign-in-test-helper.mjs';
+import {listRequestedCompany} from './company-test-fixtures.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
 import {createFakeModelClient} from './model-fake.mjs';
 import {localInterpretation} from './local-providers.mjs';
@@ -82,7 +83,7 @@ test('composed known-company priority stores its access grant and measures setup
   const f=await fixture(t),a=f.client(),b=f.client();await a.call('/session');await b.call('/session');
   const account=(await signInWithCode({post:(path,body)=>a.call(path,'POST',body),mailbox:f.mailbox,email:'priority-owner@example.test',usageVersion:'synthetic-reviewed'})).body.user;
   await signInWithCode({post:(path,body)=>b.call(path,'POST',body),mailbox:f.mailbox,email:'other-owner@example.test',usageVersion:'synthetic-reviewed'});
-  let target;for(let i=0;i<25;i++)target=f.app.feed.publishCompany({name:`Company ${String(i).padStart(2,'0')}`,domain:`company${i}.example.org`,websiteUrl:`https://company${i}.example.org/`,evidenceUrls:[]});
+  let target;for(let i=0;i<25;i++)target=listRequestedCompany({db:f.db,feed:f.app.feed},{name:`Company ${String(i).padStart(2,'0')}`,domain:`company${i}.example.org`,websiteUrl:`https://company${i}.example.org/`,evidenceUrls:[]});
   const path=`/account/companies/${target}/priority`;assert.equal((await a.call(path,'POST',{requestKey:'known'})).status,403);
   f.db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'active','monthly',?,0)").run('synthetic-paid',account.id,AT+DAY);
   const priority=await a.call(path,'POST',{requestKey:'known'});assert.equal(priority.status,200);assert.equal(priority.body.request.setup.priority,'premium');assert.equal(priority.body.request.setup.state,'queued');
