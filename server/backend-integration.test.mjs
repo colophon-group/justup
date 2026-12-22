@@ -21,7 +21,7 @@ async function fixture(t){
   const dir=mkdtempSync(join(tmpdir(),'justup-backend-integration-')),statusPath=join(dir,'runner-status.json'),sourceCommit='a'.repeat(40),buildIdentity='synthetic-build';
   writeFileSync(statusPath,JSON.stringify({schemaVersion:1,identity:'fixture-queue',sourceCommit,buildIdentity,ready:true,updatedAt:new Date(AT).toISOString(),capabilities:{search:true,companyRequests:true,aiMatching:false,signInCodes:true}}),{mode:0o640});
   const policy={privacyUrl:ORIGIN+'/privacy.html',usageUrl:ORIGIN+'/usage.html',version:'synthetic-reviewed',reviewed:true};
-  const app=await createConfiguredApplication({config:{dbPath:':memory:',servicesEnabled:true,allowedOrigin:ORIGIN,allowInsecureLocalhost:true,signInCodeKey:SIGN_IN_CONFIG.signInCodeKey,
+  const app=await createConfiguredApplication({config:{dbPath:':memory:',servicesEnabled:true,allowedOrigin:ORIGIN,allowInsecureLocalhost:true,signInCodeKey:SIGN_IN_CONFIG.signInCodeKey,personCheck:SIGN_IN_CONFIG.personCheck,
     sourceCommit,buildIdentity,runnerStatusPath:statusPath,policiesReviewed:true,policyLocales:{en:policy},policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit,version:policy.version}),liveResults:{pollMs:10,heartbeatMs:30}},now:()=>AT});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
   t.after(async()=>{app.server.closeAllConnections();await app.close();rmSync(dir,{recursive:true,force:true});});

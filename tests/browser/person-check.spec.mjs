@@ -3,14 +3,14 @@ import { expect, test } from '@playwright/test';
 import { mockApi, session } from './api-fixture.mjs';
 import { answerPersonCheck, PERSON_TOKEN, requestSignInCode } from './sign-in.mjs';
 
-const visitor = required => session({ user: null, authentication: { ...session().authentication, personCheck: { siteKey: '1x00000000000000000000AA', action: 'sign_in_code', required } } });
+const visitor = (required, locale) => session({ user: null, policies: { ...session().policies, locale, reviewedLocale: locale }, authentication: { ...session().authentication, personCheck: { siteKey: '1x00000000000000000000AA', action: 'sign_in_code', required } } });
 const requests = calls => calls.filter(call => call.key === 'POST /auth/code').map(call => call.body.personCheck);
 const refusal = (code, message, httpStatus = 403) => ({ httpStatus, body: { error: { code, message } } });
-const open = async (page, { required = true, outcome = 'pass', path = '/', handlers = {} } = {}) => {
+const open = async (page, { required = true, outcome = 'pass', locale = 'en', handlers = {} } = {}) => {
   const loaded = []; page.on('request', request => { if (new URL(request.url()).hostname === 'challenges.cloudflare.com') loaded.push(request.url()); });
   await answerPersonCheck(page, outcome);
-  const calls = await mockApi(page, { 'GET /session': visitor(required), ...handlers });
-  await page.goto(path); await expect(page.locator('#header-sign-in')).toBeVisible(); expect(loaded).toEqual([]);
+  const calls = await mockApi(page, { 'GET /session': visitor(required, locale), ...handlers });
+  await page.goto(locale === 'en' ? '/' : `/${locale}/`); await expect(page.locator('#header-sign-in')).toBeVisible(); expect(loaded).toEqual([]);
   await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-email')).toBeFocused();
   return { calls, loaded };
 };
@@ -33,11 +33,11 @@ test('a browser that has signed in before loads nothing from Cloudflare, unless 
   expect(requests(calls)).toEqual([undefined, undefined, PERSON_TOKEN]); expect(loaded).toHaveLength(1);
 });
 
-for (const [locale, path, question] of [['en', '/', 'Tick the box to get your code.'], ['de', '/de/', 'Setze das Häkchen, um deinen Code zu erhalten.'], ['fr', '/fr/', 'Cochez la case pour recevoir votre code.'],
-  ['it', '/it/', 'Spunta la casella per ricevere il codice.'], ['es', '/es/', 'Marca la casilla para recibir tu código.']]) {
+for (const [locale, question] of [['en', 'Tick the box to get your code.'], ['de', 'Setze das Häkchen, um deinen Code zu erhalten.'], ['fr', 'Cochez la case pour recevoir votre code.'],
+  ['it', 'Spunta la casella per ricevere il codice.'], ['es', 'Marca la casilla para recibir tu código.']]) {
   test(`a box to tick is announced, reached with the next Tab and answered with the keyboard on a phone: ${locale}`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 });
-    const { calls } = await open(page, { outcome: 'question', path });
+    const { calls } = await open(page, { outcome: 'question', locale });
     await page.locator('#sign-in-email').fill('reader@example.test'); await page.keyboard.press('Tab'); await expect(page.locator('#auth-submit')).toBeFocused(); await page.keyboard.press('Enter');
     await expect(page.locator('#auth-status')).toHaveText(question); await expect(page.locator('#auth-status')).toHaveAttribute('role', 'status'); expect(requests(calls)).toEqual([]);
     await expect(page.locator('#person-box')).toBeInViewport(); expect(await page.evaluate(() => window.personChecks[0])).toMatchObject({ language: locale, size: 'compact' });

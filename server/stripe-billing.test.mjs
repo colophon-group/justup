@@ -17,9 +17,11 @@ import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-bi
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
 import {policyScopes} from './policies.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
+import {createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode} from './sign-in-test-helper.mjs';
 
 const ORIGIN='https://preview.justup.work';
 const offers={weekly:{priceId:'price_Weekly',currency:'usd',amount:100},monthly:{priceId:'price_Monthly',currency:'usd',amount:400}};
+const SIGN_IN_CONFIG_WITH_BILLING={...SIGN_IN_CONFIG,readiness:()=>({...SIGN_IN_CONFIG.readiness(),capabilities:{signInCodes:true,stripeBilling:true}})};
 const list=data=>({object:'list',has_more:false,data});
 const hash=value=>createHash('sha256').update(value).digest('hex');
 async function fixture(t,{storage={},hooks={}}={}) {
@@ -27,7 +29,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
   const base={enabled:true,accountId:'acct_Sandbox',offers,portalConfigurationId:'bpc_Justup',origin:ORIGIN};
   const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
     allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),
-    stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
+    stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},personCheck:SIGN_IN_CONFIG.personCheck,readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
   const events=[],report=event=>events.push(event);let app=await createApplication({config,now,report});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
   const state={customer:null,checkouts:[],subscription:null,invoice:null,intent:null,charge:null,calls:[],customerKeys:[],terminationKeys:[],unavailable:false};
   function called(name){state.calls.push(name);if(state.unavailable)throw Object.assign(new Error('synthetic private failure'),{code:'provider_unavailable'});}
@@ -373,6 +375,21 @@ test('HTTP webhook exception is exact and signed, ordinary billing still require
   const headers={Cookie:cookie,'Content-Type':'application/json',Origin:ORIGIN,'X-CSRF-Token':session.csrfToken};
   assert.equal((await fetch(`${base}/account/billing/manage`,{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json'},body:'{"requestKey":"no-origin"}'})).status,403);
   assert.equal((await fetch(`${base}/account/billing/manage`,{method:'POST',headers,body:'{"requestKey":"proper"}'})).status,202);
+});
+
+test('a deletion that waits for Stripe takes the known-browser cookie at once, and a sign-in meanwhile sets none',async t=>{
+  const f=await fixture(t,{storage:SIGN_IN_CONFIG_WITH_BILLING});f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();
+  await new Promise(resolve=>f.app.server.listen(0,'127.0.0.1',resolve));
+  const base=`http://127.0.0.1:${f.app.server.address().port}/api/v1`,mailbox=createCodeMailbox({db:f.app.store.db,now:f.now}),email=f.owner.account.email;
+  const browser=(...start)=>{const jar=new Map(start);let csrf;return {jar,async call(method,path,body){
+    const response=await fetch(base+path,{method,headers:{Cookie:[...jar].map(pair=>pair.join('=')).join('; '),...(method==='GET'?{}:{Origin:ORIGIN,'X-CSRF-Token':csrf,'Content-Type':'application/json'})},...(body?{body:JSON.stringify(body)}:{})});
+    for(const value of response.headers.getSetCookie()){const [pair]=value.split(';'),at=pair.indexOf('=');if(/Max-Age=0$/.test(value))jar.delete(pair.slice(0,at));else jar.set(pair.slice(0,at),pair.slice(at+1));}
+    const json=await response.json();csrf=json.csrfToken??csrf;return {status:response.status,code:json.error?.code,body:json};}};};
+  const signIn=async({call})=>{await call('GET','/session');return signInWithCode({post:(path,body)=>call('POST',path,body),mailbox,email,usageVersion:'test-v1'});};
+  const first=browser();assert.equal((await signIn(first)).status,200);assert.ok(first.jar.has('__Host-justup_known'));await first.call('GET','/session');
+  const waiting=await deleteAccountWithCode({call:first.call,mailbox});assert.equal(waiting.status,409);assert.equal(waiting.code,'billing_termination_pending');
+  assert.equal(first.jar.has('__Host-justup_known'),false);assert.ok(first.jar.has('__Host-justup_session'));
+  const second=browser(),again=await signIn(second);assert.equal(again.status,200);assert.equal(second.jar.has('__Host-justup_known'),false);assert.equal(again.body.authentication.personCheck.required,true);
 });
 
 test('signed events are not counted against a network, and events without a customer are accepted and ignored',async t=>{

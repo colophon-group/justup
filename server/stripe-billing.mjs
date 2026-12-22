@@ -342,6 +342,8 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,terms=cr
     });
     fail('billing_termination_pending',409);
   }
+  // True from a confirmed deletion until the account is gone.
+  const deletionConfirmed=accountId=>accountRow(db,accountId)?.closing_revision>0;
   function assertDeletionReady(owner) {
     const binding=accountRow(db,owner);if(!binding)return;
     if(!terminationProven(binding)||hasTerminationReceipt(db,owner))fail('billing_termination_pending',409);
@@ -392,7 +394,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,terms=cr
     if(ctx.method==='POST'&&ctx.path==='/account/billing/reconcile')return {status:202,body:{operation:view(start(ctx,'reconcile'))}};
     fail('not_found',404);
   }
-  return {stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,assertDeletionReady,terminatedAccounts,deleteAccountData,pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
+  return {stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,deletionConfirmed,assertDeletionReady,terminatedAccounts,deleteAccountData,pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
     capabilities:()=>({billing:enabled()}),refreshAvailability:admission.refreshAvailability};
 }
 

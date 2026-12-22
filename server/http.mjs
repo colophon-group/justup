@@ -241,7 +241,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const result = auth.signIn(proof, { consume: proof.consume, beforeCreate: () => limit(network, 'signup'), previousToken: sessionToken, afterAuthenticated });
         const signedIn=auth.session(result.token);
         if(result.created)try{productRecords?.observe({ownerId:signedIn.account.id,event:'account_registered',key:'registration',viewer:signedIn,locale:interfaceLocale,outcome:'accepted'});}catch{}
-        const known = personCheck?.known.issue(signedIn.account.email) ?? null;
+        // An account that is being deleted leaves no trace in the browser, also after another sign-in.
+        const known = billing?.deletionConfirmed(signedIn.account.id) ? null : personCheck?.known.issue(signedIn.account.email) ?? null;
         res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known ? [cookie(knownCookie, known.token, known.expiresAt)] : [],
           ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
         return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known?.token}),visitorHandoff});
@@ -277,7 +278,13 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       }
       if (method === 'DELETE' && path === '/account') {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
-        const result = await auth.deleteAccount(token, confirmCode({ purpose: 'delete_account', accountId: viewer.account.id }));
+        const proof = confirmCode({ purpose: 'delete_account', accountId: viewer.account.id });
+        let result;
+        try { result = await auth.deleteAccount(token, proof); } catch (error) {
+          // The deletion is confirmed and finishes without this browser, so its cookie goes now.
+          if (error.code === 'billing_termination_pending') res.setHeader('Set-Cookie', cookie(knownCookie, '', now()));
+          throw error;
+        }
         res.setHeader('Set-Cookie', [cookieName, codeCookie, knownCookie].map(name => cookie(name, '', now()))); return finish(200, result);
       }
       if (method === 'GET' && path === '/jobs') {
