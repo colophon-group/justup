@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { digest, verifyArtifact } from './frontend-prepare.mjs';
-import { WORKER_FIRST, headersFile, httpsOrigin } from '../deploy/frontend/worker.mjs';
+import { headersFile, httpsOrigin, workerFirst } from '../deploy/frontend/worker.mjs';
 
 const { positionals, values: { indexed: indexing, former } } = parseArgs({ allowPositionals: true, options: { indexed: { type: 'boolean', default: false }, former: { type: 'string', multiple: true, default: [] } } });
 const [artifact, workerName, publicUrl, apiUrl, deploymentMode = 'preview'] = positionals;
@@ -25,7 +25,7 @@ const runtime = { publicOrigin, apiOrigin, apiPrefix: '/api/v1', deploymentMode,
 const config = {
   name: workerName, main: './worker.mjs', compatibility_date: '2026-10-30',
   workers_dev: workersDev, preview_urls: false, no_bundle: true, find_additional_modules: false,
-  assets: { directory: './assets', binding: 'ASSETS', run_worker_first: WORKER_FIRST, html_handling: 'none', not_found_handling: 'none' },
+  assets: { directory: './assets', binding: 'ASSETS', run_worker_first: workerFirst(release.assets.map(({ path }) => path)), html_handling: 'none', not_found_handling: 'none' },
   ...(workersDev ? {} : { routes: [publicHost, ...formerHosts].map(pattern => ({ pattern, custom_domain: true })) }),
   vars: { DEPLOYMENT_MODE: deploymentMode, PUBLIC_ORIGIN: publicOrigin, ...(indexing ? { INDEXING: 'allowed' } : {}), ...(formerHosts.length ? { FORMER_HOSTS: formerHosts.join(' ') } : {}), ...(apiDisabled ? { API_DISABLED: 'true' } : { API_ORIGIN: apiOrigin }), RELEASE_JSON: JSON.stringify(identity), RUNTIME_CONFIG_SHA256: digest(JSON.stringify(runtime)) },
   observability: { enabled: false },
