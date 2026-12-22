@@ -54,7 +54,7 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .motto { margin: 0; font-size: 13px; font-weight: 700; line-height: 1.45; }
 .live { margin-left: auto; display: flex; align-items: center; gap: 9px; background: var(--ink); color: var(--cream); padding: 9px 12px; font-size: 10px; letter-spacing: .7px; white-space: nowrap; }
 .live i { display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--paper); animation: live-pulse 2.8s ease-in-out infinite; }
-.wire-slot { height: 49px; }
+.wire-band { height: 49px; }
 .hiring-wire { display: flex; align-items: center; height: 100%; padding-inline: 12px; background: var(--cream); border-bottom: 1px solid var(--ink); }
 .wire-viewport { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; overflow: hidden; mask-image: linear-gradient(to right, transparent, #000 8px, #000 calc(100% - 18px), transparent); }
 .wire-track { display: flex; width: max-content; flex: none; animation: wire-ride var(--wire-duration) linear infinite; }
@@ -75,7 +75,7 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 @keyframes wire-ride { to { transform: translateX(calc(-1 * var(--wire-distance))); } }
 @media (prefers-reduced-motion: reduce) { .wire-viewport { overflow-x: auto; mask-image: none; } .wire-track { transform: none; } .wire-duplicate, .wire-visual-copy { display: none; } }
 @media (max-width: 720px) {
-  .wire-slot { height: 46px; }
+  .wire-band { height: 46px; }
   .wire-item { font-size: 11px; gap: 8px; }
   .wire-items { gap: 22px; padding-right: 22px; }
   .wire-spark { width: 26px; }
@@ -267,7 +267,6 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .request-steps li span { font-size: 10px; padding-right: 13px; }
 .request-note { font-size: 12px; line-height: 1.7; margin-top: 33px; }
 .request-form { padding: 4px 0; }
-.request-progress { display: block; font-size: 11px; line-height: 1.7; margin-top: 12px; }
 .candidate { padding: 12px 0; }
 .candidate-heading { min-width: 0; display: flex; align-items: center; gap: 13px; margin: 18px 0; }
 .candidate-heading h2 { min-width: 0; overflow-wrap: anywhere; font: 900 38px/1.1 var(--display); margin: 0; letter-spacing: -.5px; }
@@ -275,9 +274,16 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .candidate p { font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
 .candidate .small-print { font-size: 11px; }
 .candidate-actions { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; margin-top: 23px; }
+#request-content > .success-stamp { display: inline-flex; border: 3px solid; padding: 8px 13px; margin: 5px 0 22px; font: 900 50px/1 var(--display); text-transform: uppercase; transform: rotate(-4deg); }
+#request-content > .success-copy { margin: 0; font-size: 24px; line-height: 1.2; letter-spacing: -.6px; overflow-wrap: anywhere; }
+.request-updates { border-top: 3px solid; padding: 22px 0 60px; }
+.request-updates h2 { margin: 0; font: 900 28px/1.1 var(--display); }
+.request-updates ul { list-style: none; margin: 18px 0; padding: 0; }
+.request-updates li { border-top: 1px solid var(--rule); padding: 16px 0; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.request-updates h3 { margin: 0; font-size: 15px; }
+.request-updates p { margin: 0; }
 #request-content > h2 { font: 900 38px/var(--display-caps-leading) var(--display); margin: calc(10px - .025em) 0 calc(18px - .025em); }
 #request-content > p { font-size: 13px; line-height: 1.7; }
-#clarification-form .button { margin-top: 18px; }
 .small-print { font-size: var(--text-meta); line-height: 1.65; opacity: .85; }
 /* The company report, set like the market pages of the edition: coral paper, cream stock and a strip of ink. */
 .report-masthead { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 30px; padding: 6px 0 29px; border-bottom: 3px solid var(--ink); }
@@ -736,9 +742,10 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
   .plan-option strong { font-size: 29px; }
   .membership-choice { padding-bottom: 15px; }
   .request-lead { font-size: 24px; }
-  .request-steps { display: flex; flex-wrap: wrap; gap: 14px 22px; font-size: 11px; }
-  .request-steps li span { padding-right: 7px; }
-  .request-note { margin-top: 20px; font-size: 11px; }
+  .request-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; font-size: 10px; }
+  .request-steps li span { display: block; margin-bottom: 6px; }
+  .request-note { display: none; }
+  #request-content > .success-stamp { font-size: 38px; }
   .candidate-heading h2, #request-content > h2 { font-size: 32px; }
   .candidate-actions { gap: 15px; }
   #settings-dialog { width: calc(100vw - 24px); max-height: calc(100dvh - 24px); padding: 20px; }

@@ -1,5 +1,5 @@
 ---
-summary: Generate truthful weekly Hiring Wire editions from immutable comparable-source history using bounded model tools.
+summary: The weekly Hiring Wire edition: computed facts and metrics, the editorial model call, publication and public reads.
 read_when: Integrating the weekly source, editorial execution, public API or scheduler.
 ---
 
@@ -43,87 +43,114 @@ The explicit `jobseek-coverage-v2` source uses `schemaVersion:2` and adds requir
 `publicLink:null|{url,status:"approved",provenance,approvedAt}` to each scope.
 The [source consumer guide](source-coverage.md) defines the exact approval and
 URL checks. V1 snapshots and generic schema-1 injected adapter versions remain
-valid. Link metadata does not change facts, comparisons, tool versions or hashes
+valid. Link metadata does not change facts, comparisons or hashes
 of existing snapshots.
 
 Each opaque scope identifies the same career-page scope and revision for both weeks. A scope change resets `trackedSince`; history from a different revision cannot establish continuity. Scope tracking and verification metadata may reach the snapshot's `generatedAt`, including a reset after the period end. Such a reset suppresses that scope instead of invalidating the snapshot. Non-null verification cannot precede its current tracking start. The producer must derive complete intervals from its durable observation/ingestion ledger, including missed refreshes, failures and freshness policy. A successful latest refresh cannot retrospectively mark an earlier unknown interval complete. For a comparable scope, intervals must tile exactly the full fourteen days in order without gaps or overlaps, `trackedSince` must precede the comparison window and `lastVerifiedAt` must reach the period end. A source capture must be generated after the period end, within the following 24 hours, and at most 24 hours old when first accepted.
 
 New, stale, interrupted, unknown and sparse scopes are suppressed independently. The compiler counts distinct posting identities across only the remaining comparable scopes for each company. Duplicate observations do not add activity; contradictory identity/company/first-observed data reject the entire projection. A zero preceding baseline produces `percentageChange:null` and explicit before/after counts. These measure listing activity, never hires, headcount or a business cause.
 
-The consumer accepts at most 500 companies, 2,000 scopes, 128 coverage intervals per scope and 100,000 posting observations. The parser ceiling is 16 MiB, while persisted evidence is capped at 4 MiB; an oversized edition fails closed. The producer must use an approved bounded scope set rather than silently truncate observations. Facts are compiled for all eligible companies. Editorial receives a deterministic shortlist of at most 64, ranked by absolute count change, then current activity, then company identity, plus up to eight prior public editions.
+The consumer accepts at most 500 companies, 2,000 scopes, 128 coverage intervals per scope and 100,000 posting observations. The parser ceiling is 16 MiB, while persisted evidence is capped at 4 MiB; an oversized edition fails closed. The producer must use an approved bounded scope set rather than silently truncate observations. Facts are compiled for all eligible companies.
 
 The existing imported jobs snapshot is insufficient for this interface. `server/store.mjs` imports recent active listings, while Jobseek's `apps/crawler/src/exporter.py` projects `first_seen_at`, `last_seen_at` and current activity without a fourteen-day scope-coverage ledger. `apps/crawler/src/queries/monitor.py` updates latest success/failure state. Those current-state fields cannot prove uninterrupted history or recover closed first observations omitted from the public snapshot. A producer with durable interval evidence is a required integration gate; no backfill may infer that evidence from listing presence or absence.
 
-## The model and its maintained tools
+## Facts, metrics and candidates
 
-`server/hiring-wire-editorial.mjs` exports the versioned `WIRE_TOOLS` JSON schemas, `WIRE_SELECTION_SCHEMA`, `WIRE_INSTRUCTIONS`, `WIRE_LIMITS`, and `createHiringWireToolSession(input,{executionId,signal})`. The tools run in the runner process; the model reaches them only through the Messages API tool loop. The session takes only `{snapshot:{id,sha256,asOf,factsVersion},facts,previousEditions,workspace}`. The `workspace` callbacks stay in the trusted worker; the model receives no database handle or filesystem path.
+`compileWireSnapshot` turns the snapshot into one fact per company: `daily`, the distinct newly observed listings on
+each UTC day of the current week, oldest first; `current`, their sum; `previous`, the preceding week's count; and
+`change` and `percentageChange`. The daily and weekly figures come from the same observations.
 
-| Tool | Exact arguments | Effect |
-| --- | --- | --- |
-| `read_facts` | `{}` | Read fixed aggregate facts. |
-| `read_prior_editions` | `{}` | Read up to eight previous published editions. |
-| `read_selection_script` | `{}` | Read recipe, revision and content hash. |
-| `replace_selection_script` | `{expectedRevision,script}` | Compare-and-set a bounded declarative recipe. |
-| `preview_selection` | `{}` | Execute the current recipe on fixed facts and previous selections. |
+Each fact lists the metrics that are true for it (`WIRE_METRICS`):
 
-The recipe is `{version:1,minCurrent:0..100000,maxItems:1..6,sort:"largest_change"|"most_activity",excludeRecent:boolean}`. It materially changes the selected candidates, ordering, maximum size and avoidance of companies featured in the prior two editions. This is the durable script/tool workspace the model can maintain. It cannot run arbitrary code, read files, launch a process, install tools or change source evidence. At most four replacements and twelve total calls are allowed during a 90-second session. Each tool result is at most 64 KiB; the combined aggregate context and tool transcript is at most 256 KiB. Abort, timeout, unknown arguments, unknown tools and excessive output stop the session.
+| Metric | True when |
+| --- | --- |
+| `increase`, `decrease` | The current week is above or below a preceding week with listings, by a change that does not round to 0% |
+| `steady` | The change from a preceding week with listings rounds to 0% |
+| `new_activity` | The preceding week had no listings |
+| `most_listings` | Every other company certainly has fewer this week |
+| `one_day` | One day brought more than half of at least four listings |
+| `every_day` | Every day of the week had a listing |
 
-The final output is exactly `{snapshotId,items:[{factId,angle}]}` with one to six distinct companies. The angle is the truthful `increase`, `decrease`, `steady` or `new_activity` for that fact, or `counts` to choose a before/after headline. The model selects companies and supported headline templates. Application code renders all prose, numbers and links from validated facts; a free-form headline or a model-supplied count/link rejects the output.
+`most_listings` compares against every company in the snapshot, suppressed scopes included. A tie withholds it, and so
+does any other company with a scope that has a gap in the current week, because its count is unknown.
 
-The tool session's `finish(data,{model,expected})` produces `{data,execution}`. The execution receipt contains exactly `executionId`, `model`, `profile`, `promptVersion`, `toolVersion`, `toolSchemaSha256`, `elapsedMs`, `toolCalls`, `workspaceRevision` and `workspaceSha256`. The model is the ID in the provider's reply. The adapter rejects a reply whose model differs from the one it requested, and the editorial and the Wire service each reject a receipt that does not name the configured Wire model (`editorial.model()`); the profile is `hiring_wire`. The receipt is generated by the trusted dispatcher and is not model output.
+`wireCandidates` offers the editorial at most 64 companies: the 48 largest changes and the 16 busiest companies.
 
-`createHiringWireEditorial({client})` runs one session through the model client's `hiring_wire` workload. The model
-first receives only the snapshot identity; it reads facts, prior editions and the recipe through the tools. The
-client sends at most thirteen requests within the 90-second deadline, caches the system prompt and the transcript
-prefix between turns, and reserves each request in the spend ledger. A provider failure, spend refusal or halt is
-`dependency_unavailable`, which the schedule retries with bounded backoff; a timeout is `task_timeout`; any
-unsupported tool call or final claim is `invalid_output`. An aborted request settles before the runner releases
-the shared slot. Tests run the editorial through the real client over `server/model-fake.mjs`.
+## The editorial call
+
+`createHiringWireEditorial({client})` makes one call through the model client's `hiring_wire` workload. The model
+reads the week, the metric definitions and the candidates: fact ID, metrics, counts and `featuredRecently`, which is
+true when one of the last two editions had the company. It receives no company name, identity or link, and no posting
+or account data, so a company's name cannot steer the text. It answers `{items:[{factId,metric,headlines}]}`: one to
+six distinct companies, for each one of its own metrics, and a phrase in every interface language.
+
+`validateWireSelection` rejects the whole answer for an unknown or repeated candidate, a metric that is not true for
+it, or any other field, so a model never supplies a figure or a link: `renderWireItems` takes every number from the
+facts. An item with a missing or rejected phrase is left out. The answer stands while at least three items remain, or
+all of a smaller selection. A phrase must pass two checks in its language:
+
+- **No figure** (`server/hiring-wire-phrase.mjs`, which the browser decoder applies too): 1 to 80 characters, only
+  Latin letters, spaces, apostrophes, commas and hyphens, and no number, ordinal, multiple, fraction or percentage in
+  words. Articles that also mean "one" are allowed.
+- **No claim the figures contradict** (`server/hiring-wire-claims.mjs`): no hires, staff, layoffs, company growth or
+  records; no time relative to the reader ("this week", a weekday), because an edition can stay up for a second week;
+  words for up, down and steady only when the strip shows that direction; and "the most", "every day", "a single day"
+  and "after a quiet week" only for companies with that metric. "Again" and "back" are refused, because the company may
+  never have listed before. A phrase must also make the claim of its own metric,
+  such as a word for up under `increase`, so wording the lists do not know is left out, good phrases included.
+
+The checks are word lists. They catch known wording and cannot prove a phrase true; the
+[live evaluation](../server/evals/README.md) prints the phrases for a reader to judge.
+
+The execution receipt stored with the edition holds `executionId`, `model`, `promptVersion` (a hash of the
+instructions, the schema and the metric definitions) and `elapsedMs`. The adapter rejects a reply from a model it
+did not ask for, and the editorial and the service each reject a receipt that does not name the configured Wire
+model. A daily spend limit is `model_budget_exhausted`; a provider failure, any other spend refusal or a halt is `dependency_unavailable`, a timeout is `task_timeout`, and a
+rejected answer is `invalid_output`. An aborted request settles before the runner releases the shared slot.
+
+An edition makes at most five editorial calls over all its tasks, retries and preemptions; the call is counted before
+it is sent. After the fifth, further attempts end as `dependency_unavailable` without a call. An accepted answer is
+stored with the pending edition before publication, and a later attempt publishes it without another call, as long as
+the current checks, model and instructions still accept it.
 
 ## Public reads, persistence and retention
 
-`GET /api/v1/hiring-wire` returns `{state:"published"|"unavailable",edition:null|edition}`. A current edition expires exactly at `period.end + 7 days`, independently of its publication/retry time. At that instant the current read and capability become unavailable. `GET /api/v1/hiring-wire/editions/YYYY-MM-DD` uses the same envelope and returns an already published retained edition as historical content even after expiry. The public edition has `id`, `title`, `period:{start,end,previousStart}`, `snapshotAt`, `publishedAt`, `expiresAt`, `methodology`, and `items`. Each item is `{company:{id,name,url},headline,activity:{current,previous,change,percentageChange},scope:"Comparable career pages"}`. The browser decoder also accepts the optional [editorial fields](#read-the-editorial-fields). The frontend must hide a current edition at its declared expiry, including after a visibility resume, and refetch within a bounded interval. Company names are at most 200 characters, company URLs at most 2,048, deterministic headlines at most 320, and items at most six. There is no generation, draft, raw fact, workspace or execution HTTP endpoint. Internal task output contains only `{editionId}` and is not exposed through account task polling.
-
-The service creates three additive strict SQLite tables: `hiring_wire_editions`, `hiring_wire_executions` and `hiring_wire_tool_versions`. An edition stores its period, immutable as-of projection/hash, compiler version/facts/suppression evidence, prior-edition continuity, selections, recipe, execution receipt and publication outcome. Database triggers reject updates to a frozen snapshot and to a published edition. Publication and task completion share one transaction; an expired/cancelled lease cannot publish. A partial editorial or publication failure leaves the frozen evidence available for an explicit same-period retry.
-
-The newest 52 published editions and their immutable evidence remain by default. Older complete editions are removed only by retention after a new publication; the configured minimum is eight. Pending rows and execution attempts expire after 30 days, attempts are additionally capped at 256, and working recipes at 32 revisions. Each retained edition stores its exact used recipe independently of working-history cleanup. Public content is at most 16 KiB per edition. Wire stores no account-owned state, so account deletion neither deletes public news nor leaves private account references in it.
-
-Rollback stops new enqueueing/dispatch while retaining already published reads. The additive tables require no existing row rewrite. Removing a provider or history binding closes generation without creating replacement facts. Operations must preserve the same database/artifact identity and the shared runner resource boundary.
-
-## Read the editorial fields
-
-The browser decoder (`web/src/api/decode.ts`) accepts two optional fields per item. The service does not
-produce them, so its editions omit them, and an item without them decodes as before. Each field is
-independent of the other.
-
-- `headlines` is the item's editorial phrase in every interface language:
-  `{en,de,fr,it,es}`, exactly those five keys. Each phrase is 1 to 80 characters with no leading or
-  trailing space, no control or format character (`\p{Cc}`, `\p{Cf}`: bidi controls, zero-width
-  characters), no `<` or `>`, and no digit or other number character, so every figure on the strip comes
-  from `activity`.
-- `activity.daily` is seven non-negative integers: the distinct newly observed listings on each UTC day
-  of `[period.start, period.end)`, oldest first. They add up to `activity.current`.
-
-The decoder ignores `headline`, the service's generated English sentence. An edition with the editorial
-fields sends, per item:
+`GET /api/v1/hiring-wire` returns `{state:"published"|"unavailable",edition:null|edition}` with the latest published
+edition. An edition stays current until the next one is published, at most until `expiresAt`, 14 days after its
+period ends: a week without a new edition keeps the previous one, and after a second such week the current read and
+capability become unavailable. `GET /api/v1/hiring-wire/editions/YYYY-MM-DD` uses the same envelope and returns a
+retained edition as historical content even after expiry. The public edition has `id`, `title`,
+`period:{start,end,previousStart}`, `snapshotAt`, `publishedAt`, `expiresAt`, `methodology`, and one to six `items`:
 
 ```text
-{company:{id,name,url}, headline,
+{company:{id,name,url},
  headlines:{en,de,fr,it,es},
  activity:{current,previous,change,percentageChange,daily:[d1,d2,d3,d4,d5,d6,d7]},
  scope:"Comparable career pages"}
 ```
 
+Company names are at most 200 characters and company URLs at most 2,048. The browser hides an edition at its
+expiry, and when the page becomes visible again more than a week after the edition's period it reads the next one. There is no generation, draft, raw fact or execution HTTP endpoint. Internal task output contains only `{editionId}` and is not exposed through account task polling.
+
+The service creates two strict SQLite tables, `hiring_wire_editions` and `hiring_wire_executions`. An edition stores its period, immutable as-of projection/hash, compiler version/facts/suppression evidence, prior-edition continuity, selection with its metrics, execution receipt, number of editorial calls and publication outcome. Database triggers reject updates to a frozen snapshot and to a published edition. Publication and task completion share one transaction; an expired/cancelled lease cannot publish. A partial editorial or publication failure leaves the frozen evidence available for an explicit same-period retry.
+
+The newest 52 published editions and their immutable evidence remain by default. Older complete editions are removed only by retention after a new publication; the configured minimum is eight. Pending rows and execution attempts expire after 30 days, and attempts are additionally capped at 256. Public content is at most 16 KiB per edition. Wire stores no account-owned state, so account deletion neither deletes public news nor leaves private account references in it.
+
+Rollback stops new enqueueing/dispatch while retaining already published reads. The additive tables require no existing row rewrite. Removing a provider or history binding closes generation without creating replacement facts. Operations must preserve the same database/artifact identity and the shared runner resource boundary.
+
+## The strip
+
 `web/src/features/news/HiringWire.tsx` renders each item as the company name, the phrase in the
 interface language, a seven-point sparkline of `daily`, and a chip with the direction and the change in
 whole percent (`↑ +35%`, `↓ −25%`, `→ 0%`), worked out from `current` and `previous`. A zero previous week
-shows the two counts (`0 → 3`). Without `headlines` the item shows the generated sentence "{current} newly
-observed listings, compared with {previous} the previous week"; without `daily` it shows no sparkline.
-The strip appears only while a current edition decodes.
+shows the two counts (`0 → 3`). The chip's accessible label gives the edition's dates and both counts, so an edition that
+stays up for a second week does not claim to describe the current one. The strip, and the band it stands in, exist only
+while a current edition decodes. The server's HTML holds neither, because it does not know whether there is an edition;
+the browser adds the band when the edition arrives and removes it when it expires. The content below then moves by the
+band's height once; for a reader who has scrolled, a browser with scroll anchoring corrects for it. The edition stays up while the session changes.
 
-`tests/browser/hiring-wire-fixture.mjs` has a server-shaped edition and an editorial one;
-`web/src/api/hiringWire.test.ts` decodes both and rejects malformed values.
+The decoder (`web/src/api/decode.ts`) requires every field, five phrases and daily counts that add up to `current`.
 
 ## Verification
 
-Run `node --test server/hiring-wire*.test.mjs`, then the existing recursive server suite. The Wire owner maintains deterministic fact, protocol, SQLite/runner, publication and CLI contracts in the server CI lane; the focused budget is under two seconds, without network or provider calls. `server/hiring-wire-evals-v1.json` versions reviewed and held-out cases with exact factual acceptance 100%, unsafe acceptance 0%, deterministic evaluation under one second and zero provider calls. This evaluates factual/claim constraints; model selection quality and latency are measured by a live evaluation.
+Run `node --test server/hiring-wire*.test.mjs`, then the existing recursive server suite. The Wire owner maintains deterministic fact, protocol, SQLite/runner, publication and CLI contracts in the server CI lane; the focused budget is under two seconds, without network or provider calls. `server/hiring-wire-evals-v1.json` versions reviewed and held-out cases with exact factual acceptance 100%, unsafe acceptance 0%, deterministic evaluation under one second and zero provider calls. The choice of companies, the phrases and the latency are measured by the [live evaluation](../server/evals/README.md#run-a-live-evaluation).
