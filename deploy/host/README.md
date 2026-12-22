@@ -43,7 +43,7 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`:
 | --- | --- |
 | `deploy <build-id>` | Reads `config/` and `justup-release.tar.gz` from standard input, checks every file, switches `current` and restarts Justup's services. |
 | `rollback` | Activates the previous release with the configuration it was deployed with. |
-| `status` | Prints the releases, unit states and free disk. |
+| `status` | Prints the releases, unit states and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. |
 
 A deployment is refused when the root disk has less than 5 GB free, the volume is not mounted or lacks room, or
 the units or host files differ from the installed ones. An upload that stalls for a minute or takes over
@@ -103,6 +103,10 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    rm /srv/justup_preview/claude.download
    ```
 
+   The program is owned by root with mode 0755, on the volume, which the runner sees read-only and may execute from.
+   When `runner.json` has `harness` and the program is missing or older than 2.1.286, the runner does not start and
+   the deployment is rejected.
+
 5. Give the deployment key one forced command, in `/home/justup-deploy/.ssh/authorized_keys`. Root owns the
    file and its directories; `justup-deploy` can read them.
 
@@ -114,14 +118,32 @@ To change the Claude Code version, verify the signature of that version's `manif
 [setup guide](https://code.claude.com/docs/en/setup) describes, copy the `linux-arm64` checksum and size into
 `CLAUDE` and the version into step 4, install the release, then repeat step 4.
 
-After the first deployment, check on the host that the services use the volume for `/var/tmp`. Each command names
-`/dev/loop`, not the root disk:
+After the first deployment, check on the host as root:
+
+- systemd is version 254 or newer, which the growing restart delays need.
+- The API and the runner use the volume for `/var/tmp`: the first loop prints `/dev/loop` twice, not the root disk.
+- With `harness` configured, the runner can execute Claude Code but not change it: the last command prints
+  `root 755`, a version, and `read-only`.
 
 ```sh
+systemctl --version | head -1
 for unit in api runner; do
   nsenter -t "$(systemctl show -p MainPID --value justup-preview-$unit)" -m findmnt -n -o SOURCE --target /var/tmp
 done
+nsenter -t "$(systemctl show -p MainPID --value justup-preview-runner)" -m \
+  setpriv --reuid=justup-preview-runner --regid=justup-preview-runner --clear-groups \
+  env -i HOME=/tmp PATH=/usr/bin:/bin sh -c 'cd /tmp; p=/srv/justup_preview/claude; stat -c "%U %a" $p/claude;
+    $p/claude --version; findmnt -n -o OPTIONS --target $p | grep -qw ro && echo read-only'
 ```
+
+After a service that had failed has run healthily for a day, read its restart count:
+
+```sh
+systemctl show -p NRestarts -p ActiveEnterTimestamp justup-preview-api justup-preview-runner justup-preview-tunnel
+```
+
+A count that is still above zero means that its next failure starts with a longer delay. `systemctl reset-failed <unit>`
+sets it back; a deployment or rollback does so for all three.
 
 ## Deploy
 
@@ -136,7 +158,7 @@ Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 | --- | --- |
 | `api.env` | API settings ([server](../../server/README.md)), including `JUSTUP_TRUSTED_INGRESS_SECRET`. |
 | `runner.env` | Provider keys and limits of the runner. |
-| `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. For company research, `harness` is `{"client":"claude-code","executable":"/srv/justup_preview/claude/claude"}`. |
+| `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. Without `harness`, company research is off. With it, the value is `{"client":"claude-code","executable":"/srv/justup_preview/claude/claude"}`. |
 | `tunnel.env` | `TUNNEL_TOKEN`, the connector token of the tunnel. |
 | `ingest.env` | Optional `JUSTUP_INGEST_*` settings. |
 

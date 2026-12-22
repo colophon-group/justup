@@ -236,6 +236,7 @@ class DeployTest(unittest.TestCase):
             pass
 
         for action in ("deploy", "rollback"):
+            unproven = False
             for step in range(1, 40):
                 with self.subTest(action=action, step=step):
                     self.setUp()
@@ -267,6 +268,11 @@ class DeployTest(unittest.TestCase):
                     if not crashed:
                         break
                     self.host = self.make_host()
+                    # The operator sees that the running release is unproven, and nothing in between good and unproven.
+                    status = self.host.status()
+                    if not status["activating"]:
+                        self.assertEqual(status["current"]["buildId"], good)
+                    unproven = unproven or status["activating"]
                     known = self.host.link("previous") if self.host.activating() else self.host.link("current")
                     self.assertEqual(json.loads((known / "release.json").read_text())["buildId"], good)
                     # A next release that fails, with no room to spare, still returns to the good one.
@@ -274,6 +280,8 @@ class DeployTest(unittest.TestCase):
                     with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
                         self.deploy(1 - [build for _, build in RELEASES].index(good))
                     self.assertEqual(self.host.status()["current"]["buildId"], good)
+                    self.assertFalse(self.host.status()["activating"])
+            self.assertTrue(unproven)
             self.assertFalse(crashed)
             self.assertGreater(step, 10)
 
