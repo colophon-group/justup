@@ -3,10 +3,11 @@
 import { createFakeModelClient } from './model-fake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync,rmSync,mkdirSync,writeFileSync,readFileSync } from 'node:fs';
+import { mkdtempSync,rmSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { openStore,DAY_MS } from './store.mjs';
+import { deletionJournalPath } from './deletion-journal.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createIntentService,intentModelInput,primaryFilter } from './intent.mjs';
@@ -38,7 +39,7 @@ function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-un
   const reading=createReadingPreferencesService({db,feed,ownerAuthority,now:()=>AT});
   const matching=createMatchingService({db,feed,tasks,ownerAuthority,readingPreferences:reading,now:()=>AT,descriptions:DESCRIPTIONS,provider:provider??{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))})}});
   let interpretations=0;
-  const intent=createIntentService({db,feed,tasks,ownerAuthority,readingPreferences:reading,matching,now:()=>AT,client:createFakeModelClient({db,answers:{search_intent:input=>{interpretations++;return model?model(input):modelOutput();}}}),beforePrivateDelete:()=>{}});
+  const intent=createIntentService({db,feed,tasks,ownerAuthority,readingPreferences:reading,matching,now:()=>AT,client:createFakeModelClient({db,answers:{search_intent:input=>{interpretations++;return model?model(input):modelOutput();}}}),recordDeletion:()=>{}});
   const companies=createCompanyService({db,feed,tasks,readingPreferences:reading,now:()=>AT,model:{resolveCompany:async()=>({data:{status:'candidate',candidate:{name:'New Company',domain:'newcompany.com',websiteUrl:'https://newcompany.com/',evidenceUrls:['https://newcompany.com/about']},clarification:null},evidenceVerified:true})}});
   const ctx=(method,path,body,owner='alice')=>({method,path:path.split('?')[0],url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:ownerAuthority(owner)});
   const route=(method,path,body,owner)=>intent.route(ctx(method,path,body,owner));
@@ -252,8 +253,7 @@ test('exact-preview acceptance publishes canonical company and follows once whil
 
 test('real account deletion, rollback, reopen and restored-session invalidation include reading state without affecting another owner',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'justup-reading-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const path=join(dir,'state.sqlite');let reading,intent;
-  const backupDir=join(dir,'backups'),generationPath=join(dir,'private-generation');mkdirSync(backupDir,{mode:0o700});writeFileSync(generationPath,'00000000-0000-4000-8000-000000000000\n',{mode:0o600});
-  const config={dbPath:path,allowedOrigin:'https://preview.example',requiresInvitation:false,backupDir,privateGenerationPath:generationPath};
+  const config={dbPath:path,allowedOrigin:'https://preview.example',requiresInvitation:false};
   const factory=deps=>{const ownerAuthority=id=>{const access=deps.accessForAccount(id);return access?{account:{id},access}:null;};reading=createReadingPreferencesService({...deps,ownerAuthority});intent=createIntentService({...deps,ownerAuthority,readingPreferences:reading,client:createFakeModelClient({db:deps.db,answers:{search_intent:()=>modelOutput()}})});return [intent,reading];};
   let app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});
   const alice=await app.auth.register({username:'alice',password:'A test password with enough length'}),bob=await app.auth.register({username:'bob',password:'Another test password with enough length'});
@@ -264,12 +264,12 @@ test('real account deletion, rollback, reopen and restored-session invalidation 
   const search=await intent.route(ctx(aliceId,'POST','/searches',{query:'Engineer',requestKey:'search',options:{followedOnly:true,postingLanguages:['fr']}}));
   await app.close();app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});
   assert.equal(reading.preferences(aliceId).interfaceLocale,'es');assert.equal(reading.follows(aliceId).items.length,1);assert.deepEqual(reading.options(aliceId,search.body.search.id),{followedOnly:true,postingLanguages:['fr']});
-  assert.throws(()=>app.withPrivateTransaction(()=>{reading.deleteAccountData(aliceId);throw Error('rollback');}),/rollback/);assert.equal(reading.follows(aliceId).items.length,1);
+  assert.throws(()=>app.store.transaction(()=>{reading.deleteAccountData(aliceId);throw Error('rollback');}),/rollback/);assert.equal(reading.follows(aliceId).items.length,1);
   await app.auth.deleteAccount(alice.token,'A test password with enough length');
   for(const table of ['justup_company_follows','justup_follow_revisions','justup_preferences','justup_search_options'])assert.equal(app.store.db.prepare(`SELECT count(*) n FROM ${table} WHERE owner_id=?`).get(aliceId).n,0);
   assert.equal(reading.preferences(bobId).interfaceLocale,'fr');assert.equal(reading.follows(bobId).items.length,1);
   assert.throws(()=>reading.route(ctx(aliceId,'GET','/preferences')),{status:401});await app.close();
-  await prepareRestoredDatabase({dbPath:path});app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});t.after(()=>app.close());
+  await prepareRestoredDatabase({dbPath:path,journalPath:deletionJournalPath(path),now:()=>AT});app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});t.after(()=>app.close());
   assert.equal(app.auth.session(bob.token),null);assert.equal(reading.preferences(bobId).interfaceLocale,'fr');assert.equal(app.store.db.prepare('SELECT count(*) n FROM justup_company_follows WHERE owner_id=?').get(aliceId).n,0);
 });
 
