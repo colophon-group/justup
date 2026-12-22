@@ -45,6 +45,13 @@ const fingerprint = (state: SavedWorkspaceState) => JSON.stringify({
   activeSearchId: state.activeSearchId,
   drafts: Object.fromEntries(Object.entries(state.drafts).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
 });
+/** Whether the same draft was changed to different texts on both sides. */
+const draftsClash = (base: SavedWorkspaceState, local: SavedWorkspaceState, remote: SavedWorkspaceState) =>
+  [...new Set([base, local, remote].flatMap(state => Object.keys(state.drafts)))]
+    .some(id => local.drafts[id] !== base.drafts[id] && remote.drafts[id] !== base.drafts[id] && local.drafts[id] !== remote.drafts[id]);
+/** The search open on this page stays open. The stored one, which another device may have changed, counts only once this one is gone. */
+const keepingOpen = (saved: SavedWorkspaceState, openId: string | null, searches: Search[]): SavedWorkspaceState =>
+  openId === null || searches.some(search => search.id === openId) ? { ...saved, activeSearchId: openId } : saved;
 const withoutSearch = (saved: SavedWorkspaceState, id: string): SavedWorkspaceState => ({
   activeSearchId: saved.activeSearchId === id ? null : saved.activeSearchId,
   drafts: Object.fromEntries(Object.entries(saved.drafts).filter(([key]) => key !== id)),
@@ -137,17 +144,14 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       const edited = preserveCurrent || started !== serial.current || fingerprint(local) !== fingerprint(base.current);
       const canonical = reconcileInvalidatedSearch(current.current, searches, invalidated);
       const clashes = canonical.orphaned || (rebaseStored
-        ? [...new Set([...Object.keys(projected.drafts), ...Object.keys(remote.state.drafts), ...Object.keys(initialStored.drafts)])]
-          .some(id => projected.drafts[id] !== initialStored.drafts[id] && remote.state.drafts[id] !== initialStored.drafts[id] && projected.drafts[id] !== remote.state.drafts[id])
-          || projected.activeSearchId !== initialStored.activeSearchId && remote.state.activeSearchId !== initialStored.activeSearchId && projected.activeSearchId !== remote.state.activeSearchId
-        : edited && (Object.entries(local.drafts).some(([id, text]) => remote.state.drafts[id] !== undefined && remote.state.drafts[id] !== text
-        && !(creation && remote.state.drafts[id] === initialStored.drafts[id]) && !(creation?.id === id && remote.state.drafts[id] === creation.submitted))
-        || !!creation && remote.state.activeSearchId !== null && remote.state.activeSearchId !== creation.id
-          && remote.state.activeSearchId !== initialStored.activeSearchId));
+        ? draftsClash(initialStored, projected, remote.state)
+        : edited && Object.entries(local.drafts).some(([id, text]) => remote.state.drafts[id] !== undefined && remote.state.drafts[id] !== text
+        && !(creation && remote.state.drafts[id] === initialStored.drafts[id]) && !(creation?.id === id && remote.state.drafts[id] === creation.submitted)));
       // Merge actual saved-state deltas first, then retain only the transient
       // unresolved-request footprint that is still needed for same-key retry.
-      const saved = rebaseStored && !clashes
+      const merged = rebaseStored && !clashes
         ? mergeWorkspaceEdits(projected, local, mergeWorkspaceEdits(initialStored, projected, remote.state)) : remote.state;
+      const saved = stored.current ? keepingOpen(merged, current.current.selectedId, canonical.searches) : merged;
       if (scope === "visitor" && remote.revision === 0 && !searches.length) {
         // Nothing is stored for this visitor. Positions opened under a retired one wait for the next workspace.
         setViewError("");
@@ -319,6 +323,23 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
               noteSnapshot(remote); base.current = remote.state; setSyncError("");
               return;
             }
+            const local = savedWorkspace(current.current), projected = project();
+            if (error.status === 409 && !deletedSearchDrafts(held, current.current).length && !draftsClash(held.base, projected, remote.state)) {
+              // Each side changed something else. Both changes stay, and the next save stores them over the new revision.
+              const merged = mergeWorkspaceEdits(projected, local, mergeWorkspaceEdits(held.base, projected, remote.state));
+              const newest = searches.map(search => {
+                const here = current.current.searches.find(other => other.id === search.id);
+                return here && here.revision >= search.revision ? here : search;
+              });
+              base.current = remote.state;
+              if (recoveredCreate.current) recoveredCreate.current.remote = remote.state;
+              flushSync(() => {
+                noteSnapshot(remote);
+                apply({ type: "restored", searches: newest, saved: keepingOpen(merged, current.current.selectedId, newest), preserveLocal: false, authoritative: true });
+                setSyncError("");
+              });
+              return;
+            }
             // A removed search can fail ownership validation before the server
             // reaches its revision check. Only turn that error into a conflict
             // when the authoritative list actually confirms a missing search.
@@ -422,7 +443,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       activeSearchId: held.remote.state.activeSearchId && known.has(held.remote.state.activeSearchId) ? held.remote.state.activeSearchId : null,
       drafts: Object.fromEntries(Object.entries(held.remote.state.drafts).filter(([id]) => id === "new" || known.has(id))),
     };
-    const saved = choice === "saved" ? remote : mergeWorkspaceEdits(held.base, savedWorkspace(current.current), remote);
+    const saved = keepingOpen(choice === "saved" ? remote : mergeWorkspaceEdits(held.base, savedWorkspace(current.current), remote), current.current.selectedId, held.searches);
     recoveredCreate.current = null; invalidatedSearch.current = null;
     heldConflict.current = null; setConflict(null); base.current = held.remote.state;
     apply({ type: "restored", searches: held.searches, saved, preserveLocal: false, authoritative: true });

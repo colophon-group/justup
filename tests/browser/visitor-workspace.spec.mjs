@@ -122,37 +122,33 @@ test('reconciling an earlier lost save preserves and flushes typing made while i
   expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
 });
 
-for (const divergence of ['draft', 'selection']) {
-  test(`a lost workspace save still requires review when its remote ${divergence} differs`, async ({ page }) => {
-    await page.clock.install();
-    const visitor = stored({ ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: {} } }); let writes = 0;
-    const calls = await mockApi(page, {
-      'GET /session': guest(), 'GET /visitor/searches': { items: [search()] }, 'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
-      'GET /visitor/workspace': visitor.read,
-      'PATCH /visitor/workspace': call => {
-        if (++writes !== 1) return visitor.save(call);
-        visitor.save(call);
-        const current = visitor.read();
-        visitor.replace({ ...current, revision: current.revision + 1, state: divergence === 'draft'
-          ? { ...current.state, drafts: { 'search-1': 'A genuine edit in another tab' } }
-          : { ...current.state, activeSearchId: null } });
-        return { abort: true };
-      },
-    });
-    await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Remote library jobs');
-    await page.locator('#query').fill('My latest library edit'); await page.clock.runFor(1000);
-    await expect(page.locator('#workspace-sync-status')).toContainText('The service is unavailable');
-    await page.locator('#header-sign-in').click(); await signInWithCode(page);
-    await expect(page.locator('#auth-status')).toContainText('Review');
-    expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(0);
-    await page.getByRole('button', { name: 'Close sign in', exact: true }).click();
-    await expect(page.locator('#workspace-conflict')).toBeVisible();
-    await expect(page.locator('#query')).toHaveValue('My latest library edit');
-    expect(visitor.read().state.activeSearchId).toBe(divergence === 'selection' ? null : 'search-1');
-    expect(visitor.read().state.drafts['search-1']).toBe(divergence === 'draft' ? 'A genuine edit in another tab' : 'My latest library edit');
-    expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
+test('a lost workspace save still requires review when its remote draft differs', async ({ page }) => {
+  await page.clock.install();
+  const visitor = stored({ ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: {} } }); let writes = 0;
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': { items: [search()] }, 'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
+    'GET /visitor/workspace': visitor.read,
+    'PATCH /visitor/workspace': call => {
+      if (++writes !== 1) return visitor.save(call);
+      visitor.save(call);
+      const current = visitor.read();
+      visitor.replace({ ...current, revision: current.revision + 1, state: { ...current.state, drafts: { 'search-1': 'A genuine edit in another tab' } } });
+      return { abort: true };
+    },
   });
-}
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Remote library jobs');
+  await page.locator('#query').fill('My latest library edit'); await page.clock.runFor(1000);
+  await expect(page.locator('#workspace-sync-status')).toContainText('The service is unavailable');
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#auth-status')).toContainText('Review');
+  expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Close sign in', exact: true }).click();
+  await expect(page.locator('#workspace-conflict')).toBeVisible();
+  await expect(page.locator('#query')).toHaveValue('My latest library edit');
+  expect(visitor.read().state.activeSearchId).toBe('search-1');
+  expect(visitor.read().state.drafts['search-1']).toBe('A genuine edit in another tab');
+  expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
+});
 
 // Two saved searches, each with a stored draft. Only the first one is edited here.
 const garden = { ...search(1, 'Garden jobs'), id: 'search-2', title: 'Garden desk' };
@@ -542,3 +538,40 @@ for (const [name, email, elsewhereSignedIn] of [['the account they sign in to', 
     const opened = page.getByRole('button', { name: 'View positions', exact: true }); if (await opened.isVisible()) await opened.click();
     await (mine ? expect(row).toHaveClass(/viewed/) : expect(row).not.toHaveClass(/viewed/));
   });
+
+for (const kind of ['selection', 'other draft']) test(`a save refused because another device changed its ${kind} is stored without a question`, async ({ page }) => {
+  await page.clock.install(); const state = twoDrafts();
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': { items: [search(), garden] },
+    'GET /visitor/searches/search-1/results': completed([]), 'GET /visitor/searches/search-2/results': completed([], 1, 'search-2'),
+    'GET /visitor/workspace': state.read, 'PATCH /visitor/workspace': state.save,
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Library draft');
+  const now = state.read();
+  if (kind === 'selection') state.replace({ ...now, revision: now.revision + 1, state: { ...now.state, activeSearchId: null } });
+  else elsewhere(state, { 'search-1': 'Library elsewhere' });
+  await page.getByRole('tab', { name: 'Garden desk', exact: true }).click();
+  await page.locator('#query').fill('Garden here'); await page.clock.runFor(6000);
+  await expect.poll(() => calls.filter(call => call.key === 'PATCH /visitor/workspace').length).toBeGreaterThan(0); await page.clock.runFor(6000);
+  await expect.poll(() => state.read().state).toEqual({ activeSearchId: 'search-2', drafts: { 'search-1': kind === 'selection' ? 'Library draft' : 'Library elsewhere', 'search-2': 'Garden here' } });
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0); await expect(page.locator('#workspace-sync-status')).toBeEmpty();
+  await expect(page.getByRole('tab', { name: 'Garden desk', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: 'Library desk', exact: true }).click();
+  await expect(page.locator('#query')).toHaveValue(kind === 'selection' ? 'Library draft' : 'Library elsewhere');
+});
+
+test('a search opened on another device does not change the one open here when the reader comes back', async ({ page }) => {
+  const state = twoDrafts();
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': { items: [search(), garden] },
+    'GET /visitor/searches/search-1/results': completed([]), 'GET /visitor/searches/search-2/results': completed([], 1, 'search-2'),
+    'GET /visitor/workspace': state.read, 'PATCH /visitor/workspace': state.save,
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Library draft');
+  const now = state.read(); state.replace({ ...now, revision: now.revision + 1, state: { ...now.state, activeSearchId: 'search-2' } });
+  const before = workspaceReads(calls); await resumePage(page);
+  await expect.poll(() => workspaceReads(calls)).toBe(before + 1); await expect(page.locator('#session-private-surfaces')).toHaveAttribute('aria-busy', 'false');
+  await expect.poll(() => state.read().state.activeSearchId, { timeout: 10_000 }).toBe('search-1');
+  await expect(page.getByRole('tab', { name: 'Library desk', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#query')).toHaveValue('Library draft'); await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+});
