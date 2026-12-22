@@ -15,6 +15,7 @@ import {createRunner} from './runner.mjs';
 import {createBillingRunnerHooks} from './runner-adapter.mjs';
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
 import {connect} from 'node:net';
+import {request as httpRequest} from 'node:http';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
 
@@ -455,6 +456,15 @@ test('slow bodies from one address never end the body of another',async t=>{
 test('a signed event whose body arrives in two parts is accepted',async t=>{
   const f=await fixture(t);f.start();await f.work();f.paid();const route=await webhookRoute(f),request=route.slow(f.notification());
   await new Promise(resolve=>setTimeout(resolve,50));request.finish();assert.equal(await request.answer,200);request.drop();
+});
+
+test('a signed event that arrives in many small pieces is accepted, and a body of undeclared length ends at 256 KiB',async t=>{
+  const f=await fixture(t);f.start();await f.work();f.paid();const route=await webhookRoute(f),notice=f.notification(),port=f.app.server.address().port;
+  const send=async(pieces,signature)=>new Promise((resolve,reject)=>{
+    const request=httpRequest({port,host:'127.0.0.1',path:'/api/v1/billing/stripe/webhook',method:'POST',agent:false,headers:{'Content-Type':'application/json','Stripe-Signature':signature}},response=>{response.resume();resolve(response.statusCode);});
+    request.on('error',reject);for(const piece of pieces)request.write(piece);request.end();});
+  const bytes=Buffer.from(notice.body);assert.equal(await send(Array.from(bytes,(_,index)=>bytes.subarray(index,index+1)),notice.signature),200);
+  assert.equal(await send(Array(5).fill(Buffer.alloc(60_000,' ')),wellFormed(f)),400);
 });
 
 test('one account holds at most 32 unfinished bodies, and others are not affected',async t=>{

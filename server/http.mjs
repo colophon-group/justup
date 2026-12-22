@@ -12,7 +12,7 @@ import { TASK_ERROR_MESSAGES } from './tasks.mjs';
 
 const DISABLED = { sse: false };
 // Bodies read at once: for one account, visitor or site, and for all webhook requests together.
-const READER_BODIES = 32, WEBHOOK_BODIES = 16, WEBHOOK_BODY_MS = 5000;
+const READER_BODIES = 32, WEBHOOK_BODIES = 16, WEBHOOK_BODY_MS = 5000, WEBHOOK_BODY_BYTES = 262_144;
 const GUEST_ACCESS = { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false, until: null };
 const SAFE_ERRORS = new Map([
   ['invalid_input', 'Invalid request.'], ['unauthenticated', 'Sign in to continue.'],
@@ -57,17 +57,25 @@ function cookies(header) {
   }
   return result;
 }
+// Holds one body in a buffer of the largest size. Kept as they arrive, one-byte pieces would each cost far more
+// memory than their byte.
+function createBodyBuffer(maxBytes) {
+  const buffer = Buffer.allocUnsafe(maxBytes); let size = 0;
+  return {
+    add(chunk) {
+      if (size + chunk.length > maxBytes) throw problem('invalid_json');
+      chunk.copy(buffer, size); size += chunk.length;
+    },
+    bytes: () => buffer.subarray(0, size),
+  };
+}
 async function readBody(req, maxBytes) {
   if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) throw problem('invalid_json');
   if (Number(req.headers['content-length'] ?? 0) > maxBytes) throw problem('invalid_json');
-  const chunks = []; let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > maxBytes) throw problem('invalid_json');
-    chunks.push(chunk);
-  }
+  const received = createBodyBuffer(maxBytes);
+  for await (const chunk of req) received.add(chunk);
   let body;
-  try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))); } catch { throw problem('invalid_json'); }
+  try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(received.bytes())); } catch { throw problem('invalid_json'); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw problem('invalid_json');
   return body;
 }
@@ -77,8 +85,8 @@ function createWebhookReader(maxMs) {
   const unfinished=new Set();
   return async function read(req,site){
     if(!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type']??'')
-        ||Number(req.headers['content-length']??0)>262_144)throw problem('invalid_json');
-    const place={site,chunks:[],over:false};let timer;
+        ||Number(req.headers['content-length']??0)>WEBHOOK_BODY_BYTES)throw problem('invalid_json');
+    const place={site,received:createBodyBuffer(WEBHOOK_BODY_BYTES)};let timer;
     const ended=new Promise((_,reject)=>{place.end=reject;timer=setTimeout(()=>reject(problem('invalid_json')),maxMs);});
     unfinished.add(place);
     if(unfinished.size>WEBHOOK_BODIES){
@@ -87,12 +95,11 @@ function createWebhookReader(maxMs) {
       unfinished.delete(given);given.end(Object.assign(problem('billing_unavailable',503),{retryAfter:5}));
     }
     async function readAll(){
-      let bytes=0;
-      for await(const chunk of req){if(place.over)continue;bytes+=chunk.length;if(bytes>262_144)throw problem('invalid_json');place.chunks.push(chunk);}
-      return Buffer.concat(place.chunks);
+      for await(const chunk of req)place.received?.add(chunk);
+      return place.received?.bytes();
     }
     const reading=readAll();reading.catch(()=>{ /* A body that was given up ends with its connection. */ });
-    try{return await Promise.race([reading,ended]);}finally{clearTimeout(timer);unfinished.delete(place);place.over=true;place.chunks=[];}
+    try{return await Promise.race([reading,ended]);}finally{clearTimeout(timer);unfinished.delete(place);place.received=null;}
   };
 }
 // Limits how many bodies are read at once for one key, so that whoever sends slowly takes only their own places.
