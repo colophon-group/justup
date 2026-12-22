@@ -20,7 +20,8 @@ async function host(t) {
     volume, now: start, mails: [], attempts: [], broken: false, silent: false, fresh: false, log: JSON.stringify(refusal), runnerLog: '', events: [], unreadable: false, commands: [], maxDaily: 50, signIn: { enabled: true, resumesAt: null },
     free: { [volume]: 4e9, '/': 20e9 },
     units: { 'justup-preview-api.service': healthy(), 'justup-preview-runner.service': healthy(), 'justup-preview-tunnel.service': healthy(),
-      'justup-ingest.service': { active: 'inactive', sub: 'dead', restarts: 0 }, 'justup-ingest.timer': { active: 'active', sub: 'waiting', restarts: 0 } },
+      'justup-ingest.service': { active: 'inactive', sub: 'dead', restarts: 0 }, 'justup-ingest.timer': { active: 'active', sub: 'waiting', restarts: 0 },
+      'justup-backup.service': { active: 'inactive', sub: 'dead', restarts: 0 }, 'justup-backup.timer': { active: 'active', sub: 'waiting', restarts: 0 } },
     health: { ready: true, paused: false, lastRun: { status: 'succeeded' }, acceptedAt: start, changedAt: start, journalOk: true, maintenanceOk: true, spendOk: true, storageOk: true },
     async look(minutes = 5) {
       self.now += minutes * MINUTE;
@@ -43,7 +44,7 @@ async function host(t) {
           return output;
         }
         if (program.endsWith('journalctl')) return args.some(arg => arg.startsWith('--since=')) ? self.runnerLog : self.log;
-        return Object.entries(self.units).map(([id, unit]) => `Id=${id}\nActiveState=${unit.active}\nSubState=${unit.sub}\nNRestarts=${unit.restarts}`).join('\n\n');
+        return Object.entries(self.units).map(([id, unit]) => `Id=${id}\nActiveState=${unit.active}\nSubState=${unit.sub}\nNRestarts=${unit.restarts}\nResult=${unit.result ?? (unit.active === 'failed' ? 'exit-code' : 'success')}\nExecMainStatus=${unit.status ?? 0}\nExecMainExitTimestampMonotonic=${unit.ended ?? 0}`).join('\n\n');
       }, send: async mail => { self.attempts.push(mail); if (self.broken) throw Object.assign(new Error('down'), { code: 'provider_unavailable' }); self.mails.push(mail); } });
       return self.mails.slice(before);
     },
@@ -108,6 +109,88 @@ test('listings that grow old while a run is in progress are judged when it ends'
   assert.equal((await site.look()).length, 1);
   run();
   assert.deepEqual(await site.look(), []);
+});
+
+test('a failed backup gives one mail until a run succeeds, across attempts and a restart of the host', async t => {
+  const site = await host(t), backup = site.units['justup-backup.service'];
+  site.log = '{"event":"backup","status":"failed","error":"journal_copy_failed"}';
+  assert.deepEqual(await site.look(), []);
+  Object.assign(backup, { active: 'failed', sub: 'failed', result: 'exit-code', ended: 5 });
+  assert.match((await site.look())[0].text, /^justup-backup\.service could not make, check or send a backup \(journal_copy_failed\)\. When the last set that can be restored is deleted is unknown\.\n.*\nLog: \{"event":"backup","status":"failed","error":"journal_copy_failed"\}\n$/u);
+  Object.assign(backup, { active: 'activating', sub: 'start', result: 'success', ended: 0 });
+  assert.deepEqual(await site.look(), [], 'The next attempt runs');
+  Object.assign(backup, { active: 'inactive', sub: 'dead' });
+  assert.deepEqual(await site.look(), [], 'The host restarted');
+  backup.ended = 9;
+  assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: a problem ended']);
+  site.units['justup-backup.timer'].active = 'inactive';
+  assert.match((await site.look())[0].text, /^justup-backup\.timer is not running/u);
+});
+
+test('a backup that is three hours old is a problem, also while the next run waits, and a new one ends it', async t => {
+  const site = await host(t), backup = site.units['justup-backup.service'];
+  const done = () => JSON.stringify({ event: 'backup', status: 'succeeded', roomBeside: 6, lastSetExpiresAt: '2026-01-06T22:20:00.000Z', finishedAt: new Date(site.now).toISOString() });
+  site.fresh = true; site.log = done();
+  Object.assign(backup, { active: 'activating', sub: 'start' });
+  assert.deepEqual(await site.look(179), []);
+  assert.match((await site.look())[0].text, /^justup-backup\.service has made no backup for three hours\. The last set that can be restored is deleted from the host at 2026-01-06 22:20 UTC\./u);
+  assert.deepEqual(await site.look(), []);
+  site.log = done(); Object.assign(backup, { active: 'inactive', sub: 'dead', ended: 5 });
+  assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: a problem ended']);
+});
+
+test('a run that never got its turn says so', async t => {
+  const site = await host(t);
+  site.log = JSON.stringify({ event: 'backup', status: 'succeeded', roomBeside: 6, finishedAt: new Date(start).toISOString() });
+  Object.assign(site.units['justup-backup.service'], { active: 'failed', sub: 'failed', status: 75 });
+  assert.match((await site.look())[0].text, /\(the ingest and the backup take turns, and the other one did not end in time\)/u);
+});
+
+test('room for backups that runs out is told once while they still work', async t => {
+  const site = await host(t), backup = site.units['justup-backup.service'], done = roomBeside => JSON.stringify({ event: 'backup', status: 'succeeded', roomBeside });
+  site.log = done(3); backup.ended = 5;
+  assert.deepEqual(await site.look(), []);
+  site.log = done(2);
+  assert.match((await site.look())[0].text, /^room for backups is running out: only 2 earlier sets can stay/u);
+  site.log = '';
+  assert.deepEqual(await site.look(), []);
+  site.log = done(1);
+  assert.match((await site.look())[0].text, /only 1 earlier set can stay/u);
+  site.log = done(6);
+  assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: a problem ended']);
+});
+
+test('another backup failure is told, and a lasting one every day with the time the last set expires', async t => {
+  const site = await host(t), backup = site.units['justup-backup.service'];
+  const failed = (errors, lastSetExpiresAt) => JSON.stringify({ event: 'backup', status: 'failed', error: errors[0], errors, lastSetExpiresAt });
+  await site.look();
+  Object.assign(backup, { active: 'failed', sub: 'failed', result: 'exit-code', ended: 5 });
+  site.log = failed(['journal_upload_failed'], '2026-01-06T22:20:00.000Z');
+  assert.match((await site.look())[0].text, /\(journal_upload_failed\)\. The last set that can be restored is deleted from the host at 2026-01-06 22:20 UTC\./u);
+  assert.deepEqual(await site.look(), []);
+  site.log = failed(['journal_upload_failed', 'backup_no_room'], null);
+  assert.match((await site.look())[0].text, /\(journal_upload_failed, backup_no_room\)\. No set on the host can be restored\./u);
+  site.log = failed(['journal_upload_failed'], '2026-01-06T22:20:00.000Z');
+  assert.deepEqual(await site.look(), [], 'It changed back to what was told');
+  const sent = [];
+  // The ingest goes on, so that only the backup is told.
+  site.fresh = true;
+  for (let step = 0; step < 50; step++) sent.push(...await site.look(60));
+  assert.deepEqual(sent.map(({ subject }) => subject), ['Justup: a problem goes on', 'Justup: a problem goes on']);
+  assert.match(sent[0].text, /still could not make.*deleted from the host at 2026-01-06 22:20 UTC\.\n$/u);
+  site.log = failed(['reader@example.org'], 'reader@example.org');
+  const [mail] = await site.look(5);
+  assert.match(mail.text, /\(unknown\)/u); assert.doesNotMatch(mail.text, /example/u);
+});
+
+test('a run that was stopped is told as stopped, not with the line of an earlier run', async t => {
+  const site = await host(t);
+  site.log = '{"event":"backup","status":"failed","error":"journal_upload_failed","lastSetExpiresAt":null}';
+  Object.assign(site.units['justup-backup.service'], { active: 'failed', sub: 'failed', result: 'oom-kill', ended: 5 });
+  const [mail] = await site.look();
+  assert.match(mail.text, /a backup \(the run was stopped: oom-kill\)\. No set on the host can be restored\.\n.*\nLog: the run was stopped: oom-kill\n$/u);
+  site.sweep(false); site.units['justup-ingest.service'].result = 'timeout';
+  assert.match((await site.look())[0].text, /\nLog: the run was stopped: timeout\n$/u);
 });
 
 test('a service that crashes again and again gives one mail, and one when it stays up', async t => {
