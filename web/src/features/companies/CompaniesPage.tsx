@@ -8,6 +8,7 @@ import type { Company, CompanyCataloguePage, CompanyRequestPrefill, Session } fr
 import type { PublicBootstrap } from '../../public/bootstrap.ts';
 import { openPage, pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
+import type { MessageKey } from '../../i18n/messages.ts';
 import { CompanyMark } from '../../shared/CompanyMark.tsx';
 import { useViewportReveal } from '../../shared/useViewportReveal.ts';
 import {
@@ -175,7 +176,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
         <div className="company-industry">{company.industry || company.description || ''}</div>
         <div className="company-state"><span className={`status ${state.tone}`}>{state.label}</span>
           {notes.map(note => <p key={note} className="status-note">{note}</p>)}
-          {view !== 'requested' && requests.mode && canPrioritize(state) ? <PriorityControl company={company} requests={requests} mode={requests.mode} onSignIn={onSignIn} /> : null}</div>
+          {view !== 'requested' && requests.mode && canPrioritize(state) ? <PriorityControl place="row" company={company} requests={requests} mode={requests.mode} onSignIn={onSignIn} /> : null}</div>
         <div className="company-actions"><FollowButton companyId={company.id} name={company.name} follows={follows} onSignIn={owner ? undefined : onSignIn}
           onUnfollow={id => { if (view === 'followed') unfollowed.current = id; }} />
           <span className="company-open row-arrow" aria-hidden="true">↗</span></div>
@@ -194,21 +195,26 @@ export function CompaniesPage({ client, active, connected = true, session = null
 /**
  * "Prioritize ↑" for a company being set up. With full access it asks the server for priority, and shows
  * "Requested ✓" only once the server has recorded it. Without full access it opens the membership page;
- * signed out, it opens sign-in.
+ * signed out, it opens sign-in. The report of such a company has it in its header and in its pending section.
  */
-function PriorityControl({ company, requests, mode, onSignIn }: {
-  company: Company; requests: RequestedCompanies; mode: PriorityMode;
+const priorityLook = {
+  row: { className: 'company-priority', ask: 'Prioritize', done: 'Requested' },
+  'report-header': { className: 'button dark', ask: 'Request priority', done: 'Priority requested' },
+  'report-pending': { className: 'text-link', ask: 'Request higher priority', done: 'Priority requested' },
+} as const satisfies Record<string, { className: string; ask: MessageKey; done: MessageKey }>;
+export function PriorityControl({ place, company, requests, mode, onSignIn }: {
+  place: keyof typeof priorityLook; company: Company; requests: RequestedCompanies; mode: PriorityMode;
   onSignIn?: AskToSignIn | undefined;
 }) {
   const { t, locale } = useInterfaceLocale();
   const requested = mode === 'request' && requests.items.get(company.id)?.priority === 'premium';
-  const pending = requests.pending === company.id;
-  return <button type="button" className="company-priority" aria-pressed={requested} aria-busy={pending || undefined}
+  const pending = requests.pending === company.id, look = priorityLook[place];
+  return <button type="button" className={look.className} aria-pressed={requested} aria-busy={pending || undefined}
     aria-disabled={requested || requests.pending !== null || undefined}
-    aria-label={t(requested ? 'Priority already requested for {company}' : 'Request higher priority for {company}', { company: company.name })}
+    aria-label={place !== 'row' ? undefined : t(requested ? 'Priority already requested for {company}' : 'Request higher priority for {company}', { company: company.name })}
     onClick={() => {
       if (mode === 'sign-in') onSignIn?.('Sign in to request priority for this company.', { kind: 'priority', companyId: company.id, name: company.name });
       else if (mode === 'plans') openPage(pageHref('membership', locale));
       else if (!requested && requests.pending === null) void requests.prioritize(company.id);
-    }}>{requested ? <>{t('Requested')} <span aria-hidden="true">✓</span></> : <>{t('Prioritize')} <span aria-hidden="true">↑</span></>}</button>;
+    }}>{requested ? <>{t(look.done)} <span aria-hidden="true">✓</span></> : <>{t(look.ask)} <span aria-hidden="true">↑</span></>}</button>;
 }

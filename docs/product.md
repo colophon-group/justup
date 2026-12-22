@@ -106,7 +106,8 @@ searches, drafts and viewed postings into the account.
 - **Company report** (`/companies/:id`): identity, approved career-page links with their last check
   ([source coverage](source-coverage.md)), current role, salary, experience and workplace samples from fresh
   postings, and historical activity where the source history supports it
-  ([company reports](company-hiring-reports.md)). The report includes a globe of hiring locations.
+  ([company reports](company-hiring-reports.md)). The report includes a globe of hiring locations. While a
+  company has no report yet, its page offers priority as the catalogue does.
 - **Follow** a company from the catalogue or its report, and limit any search to followed companies
   ([reading preferences](reading-preferences.md)).
 - **Request a company.** The user names a company; known companies resolve immediately, unknown ones go

@@ -447,6 +447,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .report-pending-mark { font: 900 140px/1 var(--display); color: var(--cream); }
 .report-pending h2 { margin: 14px 0 17px; font: 900 55px/1 var(--display); }
 .report-pending p { margin: 0; font-size: 13px; line-height: 1.8; }
+.report-pending .text-link { margin-top: 25px; }
 @media (min-width: 721px) and (max-width: 1000px) {
   .report-market { grid-template-columns: 210px minmax(0, 1fr); }
   .report-quote { padding: 24px 20px; }

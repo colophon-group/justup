@@ -1,6 +1,7 @@
 // Company catalogue: views, count, status rows, follow, priority, empty states and tail at desktop and 390px.
 import { expect, test } from '@playwright/test';
 import { enterSignInCode, requestSignInCode, signInWithCode } from './sign-in.mjs';
+import { pendingCompanyReport } from './company-report-fixture.mjs';
 import { access, company, companyRequest, mockApi, session, task } from './api-fixture.mjs';
 
 const now = new Date().toISOString();
@@ -374,6 +375,50 @@ test('a Follow pressed signed out is never carried out for another account', asy
   await expect(followButton(page, 'library', 'Follow Test Library')).not.toHaveAttribute('aria-disabled', 'true');
   await expect(confirmation(page)).toBeEmpty();
   expect(changes()).toHaveLength(0);
+});
+
+const openReport = (page, id) => page.evaluate(id => { history.pushState(null, '', `/companies/${id}`); dispatchEvent(new PopStateEvent('popstate')); }, id);
+const noReport = { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
+
+for (const width of [1411, 390]) test(`the page of a company being added offers priority to its requester at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 1000 });
+  const calls = await readerApi(page, { 'GET /companies/meridian': { id: 'meridian', name: 'Meridian', coverage: { state: 'being_added' } }, 'GET /companies/meridian/report': noReport,
+    'GET /companies/library/report': noReport });
+  await page.goto('/companies'); await openReport(page, 'meridian');
+  const header = page.locator('.report-header-actions'), pending = page.locator('.report-pending');
+  await expect(header.getByRole('button')).toHaveText(['+ Follow', 'Request priority ↑']);
+  await expect(pending.getByRole('button')).toHaveText('Request higher priority ↑');
+  expect(await fits(page)).toBe(true);
+  await pending.getByRole('button', { name: 'Request higher priority' }).press('Enter');
+  for (const button of [header.getByRole('button', { name: 'Priority requested' }), pending.getByRole('button', { name: 'Priority requested' })]) {
+    await expect(button).toHaveText('Priority requested ✓'); await expect(button).toHaveAttribute('aria-disabled', 'true');
+    await button.click({ force: true });
+  }
+  await expect(header.getByRole('button', { name: 'Unfollow Meridian' })).toBeVisible();
+  expect(calls.filter(call => call.key.endsWith('/priority')).map(call => call.key)).toEqual(['POST /account/companies/meridian/priority']);
+  // The grant is the account's, so the page shows it again when it is opened again; a monitored company offers none.
+  await openReport(page, 'library'); await expect(page.locator('#company-page h1')).toHaveText('Test Library');
+  await expect(page.locator('#company-page').getByRole('button', { name: /priority/i })).toHaveCount(0);
+  await openReport(page, 'meridian'); await expect(header).toContainText('Priority requested ✓');
+});
+
+test('a priority request that fails on the report says so there', async ({ page }) => {
+  await readerApi(page, { 'GET /companies/meridian': meridian, 'GET /companies/meridian/report': pendingCompanyReport('meridian'),
+    'POST /account/companies/meridian/priority': { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } } });
+  await page.goto('/companies'); await openReport(page, 'meridian');
+  await page.getByRole('button', { name: 'Request priority', exact: true }).click();
+  await expect(page.locator('#company-page .follow-notice')).not.toBeEmpty();
+  await expect(page.getByRole('button', { name: 'Request priority', exact: true })).not.toHaveAttribute('aria-disabled', 'true');
+});
+
+test('priority pressed signed out on a report is carried out there after the sign-in', async ({ page }) => {
+  const { changes } = await visitorApi(page, { 'GET /companies/meridian': meridian, 'GET /companies/meridian/report': pendingCompanyReport('meridian') });
+  await openReport(page, 'meridian');
+  await page.getByRole('button', { name: 'Request priority', exact: true }).click();
+  await signInWithCode(page);
+  await expect(confirmation(page)).toHaveText('You’re signed in. Priority requested for Meridian.');
+  await expect(page.locator('.report-header-actions')).toContainText('Priority requested ✓');
+  expect(changes()).toHaveLength(1);
 });
 
 const lookUp = async page => {

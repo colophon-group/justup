@@ -11,7 +11,7 @@ import { DEFAULT_SIGN_IN_REASON } from "../features/account/SignInDialog.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
-import type { CatalogueView } from "../features/companies/presentation.ts";
+import { canPrioritize, catalogueStatus, type CatalogueView } from "../features/companies/presentation.ts";
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
 import { MembershipPage } from "../features/account/MembershipPage.tsx";
 import { SearchWorkspace } from "../features/search/SearchWorkspace.tsx";
@@ -328,9 +328,13 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   }, [route, focusMain]);
   const interfaceLanguage = useAccountLocale(client, session);
   const follows = useFollows(client, session);
+  const place = route.page === 'company' ? `company/${route.id}` : route.page;
+  const reportCompany = route.page === 'company' && companyDocument?.id === route.id ? companyDocument.state.company : undefined;
+  // The catalogue and the report of a company being set up show priority requests.
+  const requestsView = route.page === 'companies' || reportCompany && canPrioritize(catalogueStatus(reportCompany, locale, null)) ? place : null;
   // The server follows a company when it accepts a priority request for it.
-  const requests = useRequestedCompanies(client, session, route.page === 'companies' ? route.page : null, follows.retry);
-  const proveAddress = useSignedIn({ session, asked: askedAction, signInOpen: dialog === 'sign-in', place: route.page === 'company' ? `company/${route.id}` : route.page, follows, requests });
+  const requests = useRequestedCompanies(client, session, requestsView, follows.retry);
+  const proveAddress = useSignedIn({ session, asked: askedAction, signInOpen: dialog === 'sign-in', place, follows, requests });
   const signedIn = useCallback(async (email: string) => {
     proveAddress(email);
     setDialog(null);
@@ -447,6 +451,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             <CompanyPage
               key={`${epoch}:${route.id}`}
               follows={follows}
+              requests={requests}
               signedIn={!!session?.user}
               onSignIn={openSignIn}
               fullAccess={session?.access.fullAccess === true}
