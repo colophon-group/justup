@@ -681,7 +681,7 @@ export function decodeBillingOperation(value: unknown): BillingOperation {
   };
 }
 function decodePendingCode(value: Record<string, unknown>) {
-  const purpose = value.purpose === 'sign_in' || value.purpose === 'delete_account' ? value.purpose : fail("code purpose");
+  const purpose = value.purpose === 'sign_in' ? 'sign_in' as const : value.purpose === 'delete_account' ? 'delete_account' as const : fail("code purpose");
   return { purpose, email: text(value.email, "code address"), expiresAt: date(value.expiresAt) };
 }
 export function decodeSession(value: unknown): Session {
