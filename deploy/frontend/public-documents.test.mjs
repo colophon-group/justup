@@ -29,6 +29,8 @@ test('public documents have real shared HTML, canonical localized URLs, no priva
   const root = await handle(request('/'), environment());
   const rootHTML = await root.text();
   assert.equal(root.status, 200); assert.equal(calls, 0);
+  // The landing page asks the API nothing, so it cannot know of an edition and holds no place for one.
+  assert.doesNotMatch(rootHTML, /wire-band|hiring-wire/);
   assert.match(rootHTML, /Beat the/); assert.match(rootHTML, /No sponsored listings/);
   assert.match(rootHTML, /<link rel="canonical" href="https:\/\/public.justup.test\/">/);
   assert.equal((rootHTML.match(/name="description"/g) || []).length, 1);

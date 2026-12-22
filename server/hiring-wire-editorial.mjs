@@ -24,10 +24,18 @@ For each item return its factId, the one metric from its own list that makes it 
 
 Rules for every phrase, checked in every language. An item that breaks one is dropped:
 - Two to seven words, at most ${WIRE_PHRASE_LENGTH} characters, sentence case. Letters, spaces, apostrophes, commas and hyphens only.
-- State only what the metric says. Never give a cause, a forecast or a judgement of the company.
+- Say what the metric says, in plain words, in every language:
+  - increase: a word for up, as in "More new listings" or "Listing activity picks up".
+  - decrease: a word for down, as in "Fewer new listings" or "A slower week for new listings".
+  - steady: "steady", "stable" or "unchanged".
+  - new_activity: the form "New listings after a quiet week". Never "again", "back" or "return": the company may never have listed before.
+  - most_listings: "the most" or "busiest".
+  - one_day: "a single day".
+  - every_day: "every day".
+- Say nothing more. Never give a cause, a forecast or a judgement of the company.
 - No numbers in any form: no digits, number words, ordinals ("first"), percentages, multiples ("doubled") or fractions ("half"). The strip shows the computed figures beside the phrase.
 - The phrase must agree with the change between the weeks. Words like "more", "pick up" or "busier" only when it is up, "fewer", "slow" or "quieter" only when it is down, and "steady" or "unchanged" only for the steady metric, in any language. This holds for the other metrics too: write "Listings on every day of the week", not "Steady listings".
-- "The most" and "busiest" only for most_listings. "Every day" only for every_day. "A single day" only for one_day.
+- Use the words of one metric only for a company that has it: "the most" only with most_listings, "after" only with new_activity.
 - You do not know the company. Never name one.
 - The counts are new job listings. Never write about hires, staff, recruiting, growth, cuts or layoffs, and never of a record.
 - No time relative to the reader: not "today", "now", "this week", "last week", "previous week", "before" or a weekday. The phrase may be read a week later.

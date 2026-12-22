@@ -64,6 +64,18 @@ test('new listings after a pause are not read as a fall', () => {
   assert.equal(claimsHold('Langsamerer Zufluss neuer Anzeigen', 'de', UP), false);
 });
 
+test('the most is read without its article too', () => {
+  for (const [locale, phrase] of [['es', 'Mayor número de anuncios nuevos'], ['it', 'Maggior numero di annunci nuovi']]) {
+    assert.equal(claimsHold(phrase, locale, claim('most_listings', 1)), true, phrase);
+    assert.equal(claimsHold(phrase, locale, UP), false, phrase);
+  }
+});
+
+test('a return is never claimed, because the company may never have listed before', () => {
+  const phrases = { en: ['New listings after a pause, again', 'Listings are back after a quiet week'], de: ['Wieder neue Stellen nach ruhiger Woche'], fr: ['De nouveau des annonces après une pause'], it: ['Annunci di nuovo dopo una pausa'], es: ['Ofertas de nuevo tras una pausa'] };
+  for (const locale of WIRE_LOCALES) for (const phrase of phrases[locale]) assert.equal(claimsHold(phrase, locale, claim('new_activity', 1)), false, phrase);
+});
+
 test('the most, every day and a single day need their metric', () => {
   const said = {
     most_listings: { en: 'The most new listings', de: 'Spitzenreiter bei neuen Stellen', fr: 'Le plus de nouvelles annonces', it: 'Il maggior numero di annunci', es: 'El mayor número de ofertas' },

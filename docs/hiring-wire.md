@@ -95,7 +95,8 @@ all of a smaller selection. A phrase must pass two checks in its language:
 - **No claim the figures contradict** (`server/hiring-wire-claims.mjs`): no hires, staff, layoffs, company growth or
   records; no time relative to the reader ("this week", a weekday), because an edition can stay up for a second week;
   words for up, down and steady only when the strip shows that direction; and "the most", "every day", "a single day"
-  and a return after a pause only for companies with that metric. A phrase must also make the claim of its own metric,
+  and "after a quiet week" only for companies with that metric. "Again" and "back" are refused, because the company may
+  never have listed before. A phrase must also make the claim of its own metric,
   such as a word for up under `increase`, so wording the lists do not know is left out, good phrases included.
 
 The checks are word lists. They catch known wording and cannot prove a phrase true; the
@@ -143,7 +144,10 @@ Rollback stops new enqueueing/dispatch while retaining already published reads. 
 interface language, a seven-point sparkline of `daily`, and a chip with the direction and the change in
 whole percent (`↑ +35%`, `↓ −25%`, `→ 0%`), worked out from `current` and `previous`. A zero previous week
 shows the two counts (`0 → 3`). The chip's accessible label gives the edition's dates and both counts, so an edition that
-stays up for a second week does not claim to describe the current one. The strip appears only while a current edition decodes.
+stays up for a second week does not claim to describe the current one. The strip, and the band it stands in, exist only
+while a current edition decodes. The server's HTML holds neither, because it does not know whether there is an edition;
+the browser adds the band when the edition arrives and removes it when it expires. For a reader who has scrolled, the page
+scrolls by the band's height at that moment, so their place holds. The edition stays up while the session changes.
 
 The decoder (`web/src/api/decode.ts`) requires every field, five phrases and daily counts that add up to `current`.
 
