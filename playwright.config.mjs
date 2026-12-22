@@ -13,13 +13,13 @@ export default defineConfig({
   testIgnore: deployed ? [] : ['**/deployed.spec.mjs'],
   workers: 1,
   retries: 0,
-  reporter: process.env.CI ? 'github' : 'list',
+  reporter: process.env.CI ? [['list'], ['github']] : 'list',
   use: {
     baseURL,
     browserName: 'chromium',
     locale: 'en-US',
     trace: deployed ? 'off' : 'retain-on-failure',
-    screenshot: 'off',
+    screenshot: deployed ? 'off' : 'only-on-failure',
     video: 'off',
   },
   webServer: deployed ? undefined : [{

@@ -18,14 +18,19 @@ ROOT = Path(__file__).resolve().parents[1]
 GUIDELINES = {f"Q{n}" for n in range(1, 11)} | {f"T{n}" for n in range(1, 5)}
 CHECK = re.compile(r"^\s*-\s*\[([ xX])\]\s*((?:Q|T)\d+)\b.*?—\s*(Applied|N/A):\s*(.*?)\s*$")
 MARKDOWN_LINK = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.+?)(?:\s+#+)?\s*$")
+MARKDOWN_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 MARKDOWN_HEADER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 WORK_BRANCH = re.compile(r"^work/[a-z0-9]+(?:-[a-z0-9]+)+$")
 FULL_SUITES = ("typecheck", "build", "web", "deployment", "server", "browser")
+# The browser suite contains the assembled journeys, so a full run never selects them separately.
+SUITES = (*FULL_SUITES, "assembled")
 IMPACT = {
     "docs": (),
     "web": ("typecheck", "build", "web", "deployment", "browser"),
-    # The web contract suite consumes real server feed and company-report output.
-    "server": ("build", "web", "server", "deployment"),
+    # The web contract suite consumes real server feed and company-report output;
+    # the assembled journeys run the built app against the real server.
+    "server": ("build", "web", "server", "deployment", "assembled"),
     "shared": FULL_SUITES,
     "deployment": ("build", "deployment", "server", "browser"),
     "tooling": FULL_SUITES,
@@ -116,9 +121,10 @@ def classify(path: str) -> str:
 
 def select(paths: list[str], full_override: bool) -> tuple[tuple[str, ...], str]:
     kinds = {classify(path) for path in paths}
-    selected = FULL_SUITES if full_override else tuple(
-        suite for suite in FULL_SUITES if any(suite in IMPACT[kind] for kind in kinds)
-    )
+    wanted = {suite for kind in kinds for suite in IMPACT[kind]}
+    if "browser" in wanted:
+        wanted.discard("assembled")
+    selected = FULL_SUITES if full_override else tuple(suite for suite in SUITES if suite in wanted)
     if full_override:
         reason = "full-ci label requested every available suite"
     elif "unknown" in kinds:
@@ -128,19 +134,51 @@ def select(paths: list[str], full_override: bool) -> tuple[tuple[str, ...], str]
     return selected, reason
 
 
-def check_local_links() -> int:
+def heading_anchors(document: Path) -> set[str]:
+    """Return the fragment identifiers GitHub gives the document's headings."""
+    anchors: set[str] = set()
+    fence = ""
+    for line in document.read_text(encoding="utf-8").splitlines():
+        marker = MARKDOWN_FENCE.match(line)
+        if fence:
+            if marker and marker.group(1).startswith(fence):
+                fence = ""
+            continue
+        if marker:
+            fence = marker.group(1)
+            continue
+        heading = MARKDOWN_HEADING.match(line)
+        if not heading:
+            continue
+        text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", heading.group(1))
+        slug = re.sub(r"[^\w\- ]", "", text.lower()).replace(" ", "-")
+        anchor, repeat = slug, 0
+        while anchor in anchors:
+            repeat += 1
+            anchor = f"{slug}-{repeat}"
+        anchors.add(anchor)
+    return anchors
+
+
+def check_local_links(directory: Path = ROOT) -> int:
     count = 0
-    for document in sorted(ROOT.rglob("*.md")):
+    anchors: dict[Path, set[str]] = {}
+    for document in sorted(directory.rglob("*.md")):
         if any(part in {".git", "node_modules"} for part in document.parts):
             continue
         for raw in MARKDOWN_LINK.findall(document.read_text(encoding="utf-8")):
             target = raw.strip().split(" ", 1)[0].strip("<>")
             parsed = urlsplit(target)
-            if parsed.scheme or target.startswith(("#", "//")) or not parsed.path:
+            if parsed.scheme or parsed.netloc or not (parsed.path or parsed.fragment):
                 continue
-            linked = (document.parent / unquote(parsed.path)).resolve()
+            linked = (document.parent / unquote(parsed.path)).resolve() if parsed.path else document.resolve()
             if not linked.is_file():
-                raise ValueError(f"Broken local link in {document.relative_to(ROOT)}: {raw}")
+                raise ValueError(f"Broken local link in {document.relative_to(directory)}: {raw}")
+            if parsed.fragment and linked.suffix == ".md":
+                if linked not in anchors:
+                    anchors[linked] = heading_anchors(linked)
+                if unquote(parsed.fragment) not in anchors[linked]:
+                    raise ValueError(f"Link to a missing heading in {document.relative_to(directory)}: {raw}")
             count += 1
     return count
 
@@ -223,7 +261,7 @@ def run_pr(event_path: Path) -> None:
 
 def run_suites(selected: tuple[str, ...]) -> None:
     total_started = time.monotonic()
-    if not selected or any(suite not in FULL_SUITES for suite in selected):
+    if not selected or any(suite not in SUITES for suite in selected):
         raise ValueError("CI selected an empty or unrecognized runtime suite set.")
     if "deployment" in selected and ("build" not in selected or selected.index("build") > selected.index("deployment")):
         raise ValueError("Deployment contracts require the production build first.")
@@ -241,7 +279,7 @@ def run_suites(selected: tuple[str, ...]) -> None:
     started = time.monotonic()
     run("npm", "ci")
     append_summary([f"- Dependency installation: {time.monotonic() - started:.2f}s."])
-    if "browser" in selected:
+    if "browser" in selected or "assembled" in selected:
         started = time.monotonic()
         run(str(ROOT / "node_modules/.bin/playwright"), "install", "--with-deps", "chromium")
         append_summary([f"- Browser installation: {time.monotonic() - started:.2f}s."])
@@ -292,6 +330,23 @@ def selftest() -> None:
             assert "summary and read_when" in str(error)
         else:
             raise AssertionError("A guide without navigation metadata must fail validation")
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        (directory / "one.md").write_text(
+            "# Run `npm ci`, then [build](two.md)\n```sh\n# Not a heading\n```\n## Same\n## Same\n[Up](#same-1)\n",
+            encoding="utf-8",
+        )
+        assert heading_anchors(directory / "one.md") == {"run-npm-ci-then-build", "same", "same-1"}
+        (directory / "two.md").write_text("[One](one.md#run-npm-ci-then-build)\n", encoding="utf-8")
+        assert check_local_links(directory) == 3
+        for broken in ("one.md#not-a-heading", "#missing", "absent.md"):
+            (directory / "two.md").write_text(f"[One]({broken})\n", encoding="utf-8")
+            try:
+                check_local_links(directory)
+            except ValueError as error:
+                assert broken in str(error)
+            else:
+                raise AssertionError(f"A dangling link must fail validation: {broken}")
     for name in ("work/neutral-branch-names", "work/fresh-job-workspace-browser-tests"):
         validate_branch_name(name)
     for name in ("codex/product-design", "feature/fresh-job-workspace", "work/agent", "hotfix/restore-login", "release/v1.2.3", "main"):
@@ -314,7 +369,8 @@ def selftest() -> None:
     assert select(["web/src/app/App.tsx"], True) == (FULL_SUITES, "full-ci label requested every available suite")
     assert select(["web/public/privacy.html", "web/public/policies.css"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
     assert select(["docs/product.md"], True)[0] == FULL_SUITES
-    assert select([".github/workflows/ci.yml"], False)[0] == FULL_SUITES
+    for path in (".github/workflows/ci.yml", ".github/workflows/full-suite.yml"):
+        assert select([path], False)[0] == FULL_SUITES
     assert classify("scripts/unregistered.mjs") == "unknown"
     assert classify("scripts/test-server.mjs") == "tooling"
     assert classify("scripts/test-web.mjs") == "tooling"
@@ -323,7 +379,8 @@ def selftest() -> None:
     assert classify("web/README.md") == "docs"
     assert select(["deploy/ingest/justup-ingest.service", "deploy/ingest/units.test.mjs"], False)[0] == ("build", "deployment", "server", "browser")
     for path in ("server/auth.mjs", "server/store.mjs", "server/feed.mjs", "server/company-reports.mjs"):
-        assert select([path], False)[0] == ("build", "web", "deployment", "server")
+        assert select([path], False)[0] == ("build", "web", "deployment", "server", "assembled")
+    assert select(["server/auth.mjs", "deploy/frontend/worker.mjs"], False)[0] == ("build", "web", "deployment", "server", "browser")
     for path in ("server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts"):
         assert select([path], False)[0] == FULL_SUITES
     for suites in IMPACT.values():
@@ -343,6 +400,8 @@ def selftest() -> None:
     assert {classify(path) for path in browser_pr_paths} == {"tooling", "web"}
     assert select(browser_pr_paths, False)[0] == FULL_SUITES
     assert select(["server/auth.mjs", "web/src/app/App.tsx"], False)[0] == FULL_SUITES
+    registered = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["scripts"]
+    assert required_commands(SUITES, registered)[-1] == "test:assembled"
     assert required_commands(("server",), {"test:server": "node scripts/test-server.mjs"}) == ("test:server",)
     try:
         required_commands(("server",), {})
