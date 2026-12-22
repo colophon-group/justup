@@ -4,6 +4,7 @@ import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, o
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { locked } from './maintenance.mjs';
+import { hasRemoval, REMOVAL_KINDS } from './removals.mjs';
 import { problem, transaction } from './store.mjs';
 
 // Backups expire at this age, and so does an entry: every backup older than it is gone.
@@ -13,6 +14,7 @@ export const DELETION_RETENTION_MS = 7 * 86_400_000;
 const SEEN_WINDOW_MS = 3 * 60_000;
 // What an entry can name. Each table has a random `id` that stands for one record for good.
 const TABLES = { account: 'auth_accounts', search: 'justup_searches', company_request: 'justup_company_requests', recovered_draft: 'justup_recovered_drafts' };
+const known = kind => Object.hasOwn(TABLES, kind) || REMOVAL_KINDS.includes(kind);
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const unavailable = () => problem('deletion_unavailable', 503, 'Deletion is temporarily unavailable.');
 const exact = (value, keys) => value !== null && typeof value === 'object' && Object.keys(value).join() === keys;
@@ -22,10 +24,14 @@ export const noDeletionJournal = () => { throw unavailable(); };
 export const deletionJournalPath = dbPath => dbPath === ':memory:' ? null : join(dirname(resolve(dbPath)), 'deletion-journal.jsonl');
 
 const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
-const stored = (db, { kind, id }) => hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id));
+// Whether the deletion is still to be done. A removal is done when the database remembers it, whether or not it ever held the posting.
+const stored = (db, { kind, id }) => REMOVAL_KINDS.includes(kind) ? !hasRemoval(db, { kind, id }) : hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id));
+
+const isEntry = line => (exact(line, 'at,kind,id') || exact(line, 'at,kind,id,postings') && Array.isArray(line.postings) && line.postings.every(id => ID.test(id)))
+  && Number.isSafeInteger(line.at) && known(line.kind) && ID.test(line.id);
 
 // The first line is {journal,since}: the journal's identity and the time from
-// which it is complete. Then {at,kind,id} per deletion, and {kept} for a
+// which it is complete. Then {at,kind,id} per deletion, with the IDs of its `postings` for a removed company or address, and {kept} for a
 // deletion whose transaction rolled back.
 function read(path) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -42,7 +48,7 @@ function read(path) {
     if (!exact(head, 'journal,since') || !ID.test(head.journal) || !Number.isSafeInteger(head.since)) throw new Error();
     for (const line of lines) {
       if (exact(line, 'kept')) { for (const entry of entries) if (entry.id === line.kept) entry.kept = true; }
-      else if (exact(line, 'at,kind,id') && Number.isSafeInteger(line.at) && Object.hasOwn(TABLES, line.kind) && ID.test(line.id)) entries.push({ ...line, kept: false });
+      else if (isEntry(line)) entries.push({ ...line, kept: false });
       else throw new Error();
     }
     return { journal: head.journal, since: head.since, entries, bytes: Buffer.byteLength(whole), torn: whole !== text };
@@ -56,7 +62,7 @@ function replace(path, { journal, since, entries }) {
   try {
     const fd = openSync(temporary, 'wx', 0o600);
     try {
-      writeFileSync(fd, [{ journal, since }, ...entries.map(({ at, kind, id }) => ({ at, kind, id }))].map(line => `${JSON.stringify(line)}\n`).join(''));
+      writeFileSync(fd, [{ journal, since }, ...entries.map(({ at, kind, id, postings }) => ({ at, kind, id, postings }))].map(line => `${JSON.stringify(line)}\n`).join(''));
       fsyncSync(fd);
     } finally { closeSync(fd); }
     renameSync(temporary, path);
@@ -138,13 +144,13 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
   }
 
   // Call once per SQL transaction, inside it and before deleting the record.
-  function record(kind, id) {
+  function record(kind, id, postings) {
     if (!db.isTransaction) throw new TypeError('A deletion is recorded inside its SQL transaction.');
-    if (!Object.hasOwn(TABLES, kind) || !ID.test(id)) throw new TypeError('Unknown deletion.');
+    if (!known(kind) || !ID.test(id) || postings?.some(posting => !ID.test(posting))) throw new TypeError('Unknown deletion.');
     try {
       settle();
       unsettled = { kind, id };
-      const entry = { at: currentTime(), kind, id };
+      const entry = { at: currentTime(), kind, id, postings };
       append(entry);
       // Commits or rolls back with the deletion itself.
       writeNote(db, { journal: readNote(db).journal_id, at: entry.at, last: entry });

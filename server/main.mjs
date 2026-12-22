@@ -108,12 +108,12 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     // The live account's subscription was ended before its deletion was recorded.
     const { services, auth } = await composeServices({ store, config: { dbPath }, now, serviceFactories: [createApiServices],
       recordDeletion: () => {}, available: () => false, assertAccountDeletable: false });
-    const replay = Object.assign({}, auth.replayDeletion, ...services.map(service => service.replayDeletion));
+    const replay = Object.assign({}, store.replayDeletion, auth.replayDeletion, ...services.map(service => service.replayDeletion));
     // First, so that an interrupted preparation leaves no usable session or paid access.
     const { sessionsDeleted } = auth.invalidateAllSessions();
     expireRestoredVisitors(store.db);
     const subscriptionsPaused = services.reduce((sum, service) => sum + (service.pauseRestoredSubscriptions?.() ?? 0), 0);
-    store.transaction(() => { for (const { kind, id } of deletions) replay[kind](id); });
+    store.transaction(() => { for (const { kind, id, at, postings } of deletions) replay[kind](id, at, postings); });
     // The spend ledger is now as old as the backup. Paid providers stay off until an
     // operator has compared each provider's console with the ledger and cleared the halt.
     const ledger = createSpendLedger({ db: store.db });

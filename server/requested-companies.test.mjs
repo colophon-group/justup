@@ -15,6 +15,7 @@ import {compileIntent,createIntentService} from './intent.mjs';
 import {readMonitoringApproval} from './company-monitoring.mjs';
 import {requestedCompanyId,requestedEntry} from './requested-companies.mjs';
 import {createHandler} from './http.mjs';
+import {find,remove} from './remove-posting.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),DAY=86_400_000,TOKENS={alice:'a'.repeat(43),bob:'b'.repeat(43)};
 const candidate=(name='Quillmoss',extra={})=>({name,domain:'quillmoss.example.org',websiteUrl:'https://quillmoss.example.org/',evidenceUrls:['https://quillmoss.example.org/about'],...extra});
@@ -484,4 +485,30 @@ for(const lowFirst of [true,false])test(`the first publication gives the public 
   f.makePrivate(one,SOURCE);
   assert.deepEqual(f.progress.published({catalogueId:SOURCE}).items.map(item=>item.companyId),[two]);
   assert.equal((await f.get(`/companies/${SOURCE}`)).body.name,names.get(two));
+});
+
+test('a removed company leaves the catalogue for good, and its requester reads the ordinary answer for one that cannot be added',async t=>{
+  const f=await fixture(t),ordinary=candidate('Fernwick',{domain:'fernwick.example.org',websiteUrl:'https://fernwick.example.org/',evidenceUrls:['https://fernwick.example.org/about']});
+  const own=await f.request('alice'),other=await f.request('alice',ordinary);
+  // The control: an operator found no usable source for the other company.
+  f.db.exec('BEGIN IMMEDIATE');f.progress.update({companyId:other.companyId,expectedRevision:1,state:'blocked',reason:'source_evidence_unavailable'});f.db.exec('COMMIT');
+  const approval=f.approvalFor(own.companyId,{sourceCompanyId:SOURCE});f.apply(approval);
+  assert.equal((await f.get(`/companies/${SOURCE}`)).status,200);
+  // In the catalogue, and no posting of it has arrived yet.
+  f.db.exec('CREATE TABLE justup_viewed(owner_id TEXT,job_id TEXT)');
+  const {company}=find({db:f.db,wanted:SOURCE});assert.deepEqual([company.companyId,company.company,company.postings],[SOURCE,'Quillmoss',0]);
+  const journal={record(){}},take=()=>remove({db:f.db,journal,kind:'company',id:SOURCE,postings:0,now:()=>AT});
+  assert.equal(take().removal,'done');assert.equal(take().removal,'already_removed');
+  assert.equal(find({db:f.db,wanted:SOURCE}).company,null);
+  f.advance(60_000);f.sweep([{id:'source-job',companyId:SOURCE,companyName:'Quillmoss'}]);
+  for(const viewer of [null,'alice','bob']) {
+    assert.equal((await f.get(`/companies/${SOURCE}`,viewer)).status,404);
+    assert.doesNotMatch(JSON.stringify((await f.get('/companies',viewer)).body),/quillmoss/iu);
+  }
+  const requests=(await f.route('alice','GET','/company-requests')).body.items,setup=id=>{const {state,reason,nextAction}=requests.find(item=>item.id===id).setup;return {state,reason,nextAction};};
+  assert.deepEqual(setup(own.id),setup(other.id));assert.doesNotMatch(JSON.stringify(requests),/remov/iu);
+  // Not under its old ID again, whoever asks: only the operator is told why.
+  const bobs=await f.request('bob');
+  for(const handle of [own.companyId,bobs.companyId])assert.throws(()=>f.apply(f.approvalFor(handle,{sourceCompanyId:SOURCE})),{code:'company_removed'});
+  assert.equal((await f.get(`/companies/${SOURCE}`,'bob')).status,404);
 });

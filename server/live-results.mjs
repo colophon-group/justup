@@ -76,11 +76,11 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
     // Read before the snapshot: whatever changes while it is computed changes the key of the next poll.
     const key = intent.snapshotKey(request);
     if (!saved || saved.access !== access || saved.refreshAt <= at || saved.key !== key) {
-      const generation = feed.generation();
+      const generation = feed.generation(), removals = feed.removalCount();
       const search = await intent.snapshot(request);
       if (!connections.has(connection) || closed) return;
-      // Hides the import and the access from the client and tells it when either changed.
-      const basis = hash({ generation, access });
+      // Hides the import, the removals and the access from the client and tells it when one of them changed.
+      const basis = hash({ generation, removals, access });
       const retry = search.continuation.state === 'paused' ? search.continuation.retryAfterMs ?? REFRESH_MS : REFRESH_MS;
       saved = { search, basis, generation, access, fingerprint: fingerprintOf(basis, search), key,
         refreshAt: at + Math.max(1, Math.min(REFRESH_MS, retry)) };

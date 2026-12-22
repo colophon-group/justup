@@ -454,7 +454,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
   /** What a live snapshot depends on besides the time. While it stays the same, only passing time can change the snapshot. */
   function snapshotKey(request) {
     const {viewer,search}=liveSearch(request);
-    return hash({generation:feed.generation?.()??null,coverage:feed.coverage(),access:viewer.access??null,
+    return hash({generation:feed.generation?.()??null,removals:feed.removalCount?.()??null,coverage:feed.coverage(),access:viewer.access??null,
       ai:search.configuration.residualAi?matching?.progress(request.ownerId,request.searchId)??null:null});
   }
   /** The first rows of one accepted search and its hidden count. It is not a read of the search. */

@@ -294,5 +294,20 @@ ssh justup-deploy@<host> rollback
 The proof covers the notices in the release. The site serves them from its own [deployment](../frontend/README.md), so
 deploy the same release there.
 
+## Removing a posting on request
+
+As root, first find the posting or company, then remove it with its ID given twice. There is no undo:
+
+```sh
+cd /srv/justup_preview/current/app
+removal() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite \
+  JUSTUP_SHARED_STATE=true ../runtime/bin/node server/remove-posting.mjs "$@"; }
+removal --find
+removal --remove posting <ID> <ID>
+```
+
+[Removal on request](../../docs/job-data.md#removal-on-request) has the steps, the answers, the forms for a company or a shared address,
+and what you can tell the person who asked.
+
 `host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
 against a temporary root.

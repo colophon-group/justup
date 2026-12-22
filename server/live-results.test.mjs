@@ -12,6 +12,7 @@ import { fakeDescriptions } from './jev-fake.mjs';
 import { CLASSIFIER_VERSION, JEV_MAX_CANDIDATES } from './jev.mjs';
 import { createVisitorIdentity, createVisitorService } from './visitor.mjs';
 import { createLiveResultsService } from './live-results.mjs';
+import { removeForGood } from './removals.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
@@ -127,6 +128,34 @@ test('local HTTP streams incremental canonical arrivals and recovers bound opaqu
   assert.equal((await resumed.next()).data.reason, 'resumed'); resumed.close();
   const missed = await s.connect('a', { headers: { 'Last-Event-ID': 'z'.repeat(43) } }); assert.equal((await missed.next()).data.reason, 'recovery');
   const bad = await s.connect('a', { headers: { 'Last-Event-ID': 'invalid' } }); assert.equal(bad.res.status, 400);
+});
+
+test('a posting removed on request leaves an open search, with and without the AI filter', async t => {
+  for (const residual of [false, true]) {
+    const s = await setup(t); s.importJobs([job('newer', AT - 2 * DAY), job('older')]); s.search('a', 'search-a', residual);
+    if (residual) { await s.results(); await s.work(); }
+    const stream = await s.connect(); let event = await stream.next();
+    assert.deepEqual(ids(event), ['newer', 'older']);
+    s.app.store.transaction(() => removeForGood(s.app.store.db, 'posting', 'newer', AT));
+    // With the filter a new scan starts. It uses the kept verdict of the other posting, so no provider is asked again.
+    if (residual) assert.deepEqual((await s.results()).items.map(item => item.id), ['older']);
+    do event = await stream.next(); while (residual && !ids(event).length);
+    assert.deepEqual(ids(event), ['older']);
+    stream.close();
+  }
+});
+
+test('a removal below the snapshot makes the browser ask about its rows again', async t => {
+  const s = await setup(t), all = Array.from({ length: 120 }, (_, index) => `job-${index}`);
+  s.importJobs(all.map((id, index) => job(id, AT - 3 * DAY - index * 60_000))); s.search();
+  const stream = await s.connect(), first = await stream.next(), take = id => s.app.store.transaction(() => removeForGood(s.app.store.db, 'posting', id, AT));
+  assert.deepEqual(ids(first), all.slice(0, 96));
+  take('job-110'); const outside = await stream.next();
+  // The same rows under another basis: that is the browser's signal to ask.
+  assert.deepEqual(ids(outside), ids(first)); assert.notEqual(outside.data.basis, first.data.basis);
+  assert.deepEqual((await s.shown(all)).body.matching, all.filter(id => id !== 'job-110'));
+  take('job-5'); const inside = await stream.next();
+  assert.deepEqual(ids(inside), all.filter(id => id !== 'job-5').slice(0, 96)); assert.notEqual(inside.data.basis, outside.data.basis);
 });
 
 test('explicit stream locale requires one supported query value and binds replay to the exact reviewed policy proof',async t=>{

@@ -22,7 +22,7 @@ const HOST_FILE = /^deploy\/host\/(justup[^/]*)$/u;
 export const ENTRY_POINTS = [
   'server/main.mjs', 'server/runner.mjs', 'server/ingest.mjs', 'deploy/host/alert.mjs',
   // Operator commands on the application database.
-  'server/product-records-cli.mjs', 'scripts/company-requests/setup.mjs', 'scripts/hiring-wire/enqueue.mjs', 'scripts/hiring-wire/check-snapshot.mjs',
+  'server/product-records-cli.mjs', 'server/remove-posting.mjs', 'scripts/company-requests/setup.mjs', 'scripts/hiring-wire/enqueue.mjs', 'scripts/hiring-wire/check-snapshot.mjs',
 ];
 
 async function place(root, path, bytes, mode = 0o644) {
