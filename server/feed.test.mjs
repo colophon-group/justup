@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore, DAY_MS } from './store.mjs';
-import { createFeed, SWEEP_TTL_MS, SOURCE_TTL_MS } from './feed.mjs';
+import { createFeed, CURRENT_TTL_MS, SWEEP_TTL_MS } from './feed.mjs';
 import { listRequestedCompany } from './company-test-fixtures.mjs';
 const AT = Date.parse('2026-10-31T12:00:00Z'), iso = (v) => new Date(v).toISOString();
 const viewer = { account: { id: 'account-a' }, access: { fullAccess: true } };
@@ -51,7 +51,7 @@ test('missing evidence pauses the feed while a fresh eligible zero completes', (
   const unavailable = feed.list();
   assert.deepEqual(unavailable.items, []);
   assert.deepEqual(unavailable.continuation, { cursor: null, state: 'paused', retryAfterMs: 5000 });
-  assert.deepEqual(unavailable.coverage, { kind: 'imported_snapshot', verifiedAt: null, stale: true,
+  assert.deepEqual(unavailable.coverage, { kind: 'imported_snapshot', verifiedAt: null, current: false, stale: true, changesAt: null,
     state: 'import_unavailable', description: 'Listings are out of date. Results return with the next update.' });
   assert.equal(unavailable.ai.status, 'not_required');
   add([['too-recent-for-guest', 1]]);
@@ -59,35 +59,71 @@ test('missing evidence pauses the feed while a fresh eligible zero completes', (
   assert.deepEqual(completed.items, []);
   assert.equal(completed.continuation.state, 'exhausted');
   assert.equal(completed.continuation.retryAfterMs, null);
-  assert.deepEqual(completed.coverage, { kind: 'imported_snapshot', verifiedAt: iso(AT), stale: false });
+  assert.deepEqual(completed.coverage, { kind: 'imported_snapshot', verifiedAt: iso(AT), current: true, stale: false, changesAt: iso(AT + CURRENT_TTL_MS) });
 });
 
 test('coverage is limited when a sweep shows fewer postings than the source found', (t) => {
   const { feed, add } = setup(t);
   add([['match', 3]], AT, { found: 2 });
-  assert.deepEqual(feed.list().coverage, { kind: 'imported_snapshot', verifiedAt: iso(AT), stale: false, state: 'limited_coverage' });
+  assert.deepEqual(feed.list().coverage, { kind: 'imported_snapshot', verifiedAt: iso(AT), current: true, stale: false,
+    changesAt: iso(AT + CURRENT_TTL_MS), state: 'limited_coverage' });
   assert.deepEqual(feed.list().items.map((job) => job.id), ['match']);
   add([['match', 3]], AT, { found: null });
   assert.equal(feed.coverage().state, 'limited_coverage', 'an unknown source count is not complete');
 });
 
-test('a successful sweep of a stalled source is stale; a moving source is fresh', (t) => {
-  const { feed, add, advance } = setup(t);
-  add([['old', 3]], AT, { sourceAt: AT - SOURCE_TTL_MS });
-  assert.equal(feed.coverage().stale, true); assert.deepEqual(feed.list({ viewer }).items, []);
-  advance(1000); add([['old', 3]], AT + 1000, { sourceAt: AT - SOURCE_TTL_MS + 2000 });
-  assert.equal(feed.coverage().stale, false); assert.deepEqual(feed.list({ viewer }).items.map(j => j.id), ['old']);
-  advance(1000); add([['newest', 0.1]], AT + 2000, { sourceAt: null });
-  assert.equal(feed.coverage().stale, false, 'a recent discovery shows the source is moving');
-  advance(1000); add([], AT + 3000);
-  assert.equal(feed.coverage().stale, true, 'an empty sweep has no source evidence');
+test('the age counts from the newest discovery or change the last sweep read', (t) => {
+  const { feed, add, advance } = setup(t), stated = () => feed.coverage().verifiedAt;
+  add([['old', 3], ['new', 0.1]], AT, { sourceAt: AT - 2 * DAY_MS }); assert.equal(stated(), iso(AT - 0.1 * DAY_MS), 'a discovery');
+  advance(1000); add([['old', 3]], AT + 1000, { sourceAt: AT + 500 }); assert.equal(stated(), iso(AT + 500), 'a change of an old posting');
+  advance(1000); add([], AT + 2000);
+  assert.deepEqual([feed.coverage().stale, stated()], [true, null], 'an empty sweep has no source evidence');
+});
+test('sweeps of a source that stands still count as missed: the age is shown from 3 hours and results pause at 24', (t) => {
+  const { s, feed, add, advance } = setup(t), hour = 3_600_000, rows = [['valid', 3]];
+  add(rows);
+  for (let h = 1; h <= 25; h++) {
+    advance(hour);
+    // Good sweeps of the stalled source and refused sweeps alternate, and neither renews the age.
+    if (h % 3 === 0) s.recordFailedRun({ startedAt: AT + h * hour - 1000, finishedAt: AT + h * hour, error: 'sweep_incomplete' });
+    else add(rows, AT + h * hour, { sourceAt: AT });
+    const { current, stale, verifiedAt } = feed.coverage(), { items, continuation } = feed.list();
+    assert.deepEqual([h, current, stale, verifiedAt, items.length, continuation.state, feed.company('company').coverage.verifiedAt],
+      [h, h < 3, h >= 24, iso(AT), h >= 24 ? 0 : 1, h >= 24 ? 'paused' : 'exhausted', iso(AT)]);
+  }
+  assert.equal(feed.ingestStatus().lastSuccess.finishedAt, iso(AT + 25 * hour)); assert.equal(feed.ingestStatus().lastSuccess.newestSourceAt, iso(AT));
+  advance(hour); add(rows, AT + 26 * hour, { sourceAt: AT + 26 * hour - 60_000 });
+  assert.deepEqual([feed.coverage().current, feed.coverage().verifiedAt, feed.list().items.length], [true, iso(AT + 26 * hour - 60_000), 1]);
+});
+test('listings are current for 3 hours after a sweep, served with their time until 24 hours, then paused', (t) => {
+  const { feed, add, advance } = setup(t), rows = [['valid', 3]]; add(rows);
+  const state = () => { const { verifiedAt, current, stale, changesAt } = feed.coverage();
+    return [current, stale, verifiedAt, changesAt, feed.list().items.length, feed.list().continuation.state]; };
+  const soon = [true, false, iso(AT), iso(AT + CURRENT_TTL_MS), 1, 'exhausted'], later = [false, false, iso(AT), iso(AT + SWEEP_TTL_MS), 1, 'exhausted'];
+  assert.deepEqual([CURRENT_TTL_MS, SWEEP_TTL_MS], [3 * 3_600_000, 24 * 3_600_000]);
+  advance(CURRENT_TTL_MS - 1); assert.deepEqual(state(), soon);
+  advance(1); assert.deepEqual(state(), later);
+  advance(SWEEP_TTL_MS - CURRENT_TTL_MS - 1); assert.deepEqual(state(), later);
+  advance(1); assert.deepEqual(state(), [false, true, iso(AT), null, 0, 'paused']);
+  add(rows, AT + SWEEP_TTL_MS);
+  assert.deepEqual(state(), [true, false, iso(AT + SWEEP_TTL_MS), iso(AT + SWEEP_TTL_MS + CURRENT_TTL_MS), 1, 'exhausted']);
+});
+test('failed sweeps never reset the age, which began with a change before the last good sweep', (t) => {
+  const { s, feed, add, advance } = setup(t), hour = 3_600_000, changed = AT - 2 * hour;
+  add([['valid', 3]], AT, { sourceAt: changed });
+  for (let h = 1; h <= 22; h++) {
+    advance(hour); s.recordFailedRun({ startedAt: AT + h * hour - 1000, finishedAt: AT + h * hour, error: 'sweep_incomplete' });
+    const { current, stale, verifiedAt } = feed.coverage(), age = h + 2;
+    assert.deepEqual([age, current, stale, verifiedAt, feed.list().items.length], [age, age < 3, age === 24, iso(changed), age === 24 ? 0 : 1]);
+  }
+  add([['valid', 3]], AT + 22 * hour); assert.equal(feed.coverage().current, true); assert.equal(feed.list().items.length, 1);
 });
 test('thresholds are configuration and stay bounded', (t) => {
-  const { feed, add, advance } = setup(t, { sweepTtlMs: 60_000, sourceTtlMs: 120_000 });
+  const { feed, add, advance } = setup(t, { sweepTtlMs: 60_000 });
   add([['a', 3]]); advance(59_999); assert.equal(feed.coverage().stale, false);
   advance(1); assert.equal(feed.coverage().stale, true);
   const s = openStore(); t.after(() => s.close());
-  for (const options of [{ sweepTtlMs: 0 }, { sweepTtlMs: DAY_MS + 1 }, { sourceTtlMs: 8 * DAY_MS }]) {
+  for (const options of [{ currentTtlMs: 0 }, { currentTtlMs: DAY_MS + 1 }, { sweepTtlMs: 0 }, { sweepTtlMs: DAY_MS + 1 }]) {
     assert.throws(() => createFeed({ db: s.db, ...options }), TypeError);
   }
 });
@@ -155,14 +191,11 @@ test('company catalogue exposes imported identity without inventing monitoring o
   assert.throws(() => feed.company('absent'), { status: 404 });
 });
 
-test('a company states no update time when a successful sweep read a stalled source, however long ago the sweep was', (t) => {
+test('a company states when its listings last changed at the source, and keeps that time as it ages', (t) => {
   const { feed, add, advance } = setup(t), stated = () => [feed.company('company'), feed.companies().items[0]].map((co) => co.coverage.verifiedAt);
-  add([['old-source', 3]], AT, { sourceAt: AT - SOURCE_TTL_MS });
-  assert.equal(feed.ingestStatus().lastSuccess.finishedAt, iso(AT)); assert.deepEqual(stated(), [null, null]);
-  add([['old-source', 3]], AT, { sourceAt: AT - SOURCE_TTL_MS + 1 });
-  assert.deepEqual(stated(), [iso(AT), iso(AT)]);
-  // The time stays true as it ages, so the sweep's own age never removes it.
-  advance(DAY_MS); assert.deepEqual(stated(), [iso(AT), iso(AT)]);
+  const changed = AT - 13 * 3_600_000; add([['old-source', 3]], AT, { sourceAt: changed });
+  assert.deepEqual(stated(), [iso(changed), iso(changed)]);
+  advance(DAY_MS); assert.deepEqual(stated(), [iso(changed), iso(changed)]);
 });
 
 test('a company whose newest posting left the source window states no update time', (t) => {

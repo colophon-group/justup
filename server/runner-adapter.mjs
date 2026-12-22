@@ -55,7 +55,7 @@ export function runnerIdentity(env=process.env){
   return {sourceCommit,buildIdentity};
 }
 // Every key runner.json may have.
-export const RUNNER_KEYS=Object.freeze(['dbPath','sharedState','runnerStatusPath','anthropic','harness','jev','matching','sweepTtlMs','sourceTtlMs','hiringWire','sourceCoverage','signInMail','stripeBilling']);
+export const RUNNER_KEYS=Object.freeze(['dbPath','sharedState','runnerStatusPath','anthropic','harness','jev','matching','sweepTtlMs','hiringWire','sourceCoverage','signInMail','stripeBilling']);
 export function bindRunnerConfig(config,env=process.env){
   const identity=runnerIdentity(env);
   if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(k=>!RUNNER_KEYS.includes(k))||typeof config.dbPath!=='string'||!isAbsolute(config.dbPath)||!isAbsolute(runnerStatusPath(config))||!validWireConfiguration(config.hiringWire)||!validSourceCoverage(config.sourceCoverage)||!validJevConfiguration(config.jev)||!validModelClientConfiguration(config.anthropic)||!validHarnessConfiguration(config.harness))throw new Error('Runner configuration is unavailable.');
@@ -128,7 +128,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
   const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs')]);
   const store=openStore(config.dbPath,{sharedState:config.sharedState===true});let heartbeatTimer,cleanupTimer,mailTimer;
   try{
-    const feed=createFeed({db:store.db,sweepTtlMs:config.sweepTtlMs,sourceTtlMs:config.sourceTtlMs}),tasks=createTasks({db:store.db});
+    const feed=createFeed({db:store.db,sweepTtlMs:config.sweepTtlMs}),tasks=createTasks({db:store.db});
     const identity=createVisitorIdentity({db:store.db,config:{dbPath:config.dbPath,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity},accessForAccount:createAccessReader({db:store.db})});
     const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
     const records=createProductRecords({db:store.db,tasks,ownerAuthority:identity.principal});

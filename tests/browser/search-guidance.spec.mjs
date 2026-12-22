@@ -261,6 +261,83 @@ test("a newly stale page clears visible jobs and discards unverified page items 
       .url.searchParams.has("cursor"),
   ).toBe(false);
 });
+test("an open page follows the age of the listings and recovers without a reload", async ({ page }) => {
+  const updated = "2026-12-06T08:05:00.000Z", hour = 3_600_000, start = Date.parse(updated);
+  let now = start + 2.9 * hour, sweep = start, failed = false;
+  const results = () => {
+    if (failed) return { status: 503, body: { error: { code: "unavailable", message: "Unavailable." } } };
+    const age = now - sweep, current = age < 3 * hour, stale = age >= 24 * hour, iso = value => new Date(value).toISOString();
+    const coverage = { kind: "imported_snapshot", verifiedAt: iso(sweep), current, stale, changesAt: stale ? null : iso(sweep + (current ? 3 : 24) * hour) };
+    return stale ? { ...unavailable, asOf: iso(now), coverage: { ...unavailable.coverage, ...coverage } }
+      : { ...completed([job(sweep === start ? 1 : 2)]), asOf: iso(now), coverage };
+  };
+  await page.clock.install();
+  await mockApi(page, { "GET /searches": { items: [search()] }, "GET /searches/search-1/results": results });
+  await page.goto("/de/");
+  const time = await page.evaluate(value => new Intl.DateTimeFormat("de", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(value)), updated);
+  const said = translate("de", "Listings updated {time}", { time }), heading = page.locator("#search-results h1"), status = page.locator("#live-status");
+  const pass = async ms => { now += ms; await page.clock.fastForward(ms); };
+  await expect(heading).toHaveText(translate("de", "Just in."));
+  await expect(status).not.toContainText(said);
+  await pass(0.1 * hour + 5000);
+  await expect(status).toContainText(said);
+  await expect(heading).toHaveText(translate("de", "Positions"));
+  await expect(page.locator("[data-job]")).toHaveCount(1);
+  await pass(21 * hour);
+  await expect(page.locator("#feed-status")).toContainText(translate("de", "Listings are out of date. Results return with the next update."));
+  await expect(page.locator("[data-job]")).toHaveCount(0);
+  failed = true; await pass(65_000);
+  await expect(page.locator("#retry-results")).toBeVisible();
+  failed = false; sweep = now; await pass(65_000);
+  await expect(page.locator('[data-job="job-2"]')).toHaveCount(1);
+  await expect(heading).toHaveText(translate("de", "Just in."));
+  await expect(status).not.toContainText(said.slice(0, 20));
+});
+test("the first update after an age of 3 hours replaces the rows, so withdrawn positions go", async ({ page }) => {
+  const at = "2026-12-06T12:00:00.000Z", verifiedAt = "2026-12-06T08:05:00.000Z";
+  let result = { ...completed([job(1), job(2)]), asOf: at, coverage: { kind: "imported_snapshot", verifiedAt, current: false, stale: false, changesAt: "2026-12-07T08:05:00.000Z" } };
+  await page.clock.install();
+  await mockApi(page, { "GET /searches": { items: [search()] }, "GET /searches/search-1/results": () => result });
+  await page.goto("/");
+  await expect(page.locator("[data-job]")).toHaveCount(2);
+  await expect(page.locator("#search-results h1")).toHaveText("Positions");
+  result = { ...completed([job(2), job(3)]), asOf: at, coverage: { kind: "imported_snapshot", verifiedAt: at, current: true, stale: false, changesAt: "2026-12-06T15:00:00.000Z" } };
+  await page.clock.fastForward(65_000);
+  await expect(page.locator("#search-results h1")).toHaveText("Just in.");
+  await expect(page.locator('[data-job="job-1"]')).toHaveCount(0);
+  await expect(page.locator('[data-job="job-2"]')).toHaveCount(1);
+  await page.clock.runFor(5000);
+  await expect(page.locator('[data-job="job-3"]')).toHaveCount(1);
+  await expect(page.locator(".new-badge")).toHaveCount(0);
+});
+test("a failed first read does not announce new positions", async ({ page }) => {
+  await mockApi(page, { "GET /searches": { items: [search()] }, "GET /searches/search-1/results": { status: 503, body: { error: { code: "unavailable", message: "Unavailable." } } } });
+  await page.goto("/");
+  await expect(page.locator("#retry-results")).toBeVisible();
+  await expect(page.locator("#search-results h1")).toHaveText("Positions");
+});
+test("loading more is not lost to the read that checks the age of the listings", async ({ page }) => {
+  const coverage = { kind: "imported_snapshot", verifiedAt: "2026-12-06T08:05:00.000Z", current: false, stale: false, changesAt: "2026-12-07T08:05:00.000Z" };
+  const first = { ...completed([job(1)]), asOf: "2026-12-06T12:00:00.000Z", coverage, continuation: { state: "open", cursor: "next", retryAfterMs: null } };
+  let reads = 0, release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await page.clock.install();
+  await mockApi(page, { "GET /searches": { items: [search()] }, "GET /searches/search-1/results": async ({ url }) => {
+    if (url.searchParams.has("cursor")) return { ...completed([job(2)]), asOf: first.asOf, coverage };
+    if (++reads > 1) await held;
+    return first;
+  } });
+  await page.goto("/");
+  await expect(page.locator('[data-job="job-1"]')).toHaveCount(1);
+  await page.clock.fastForward(65_000);
+  await expect.poll(() => reads).toBe(2);
+  await expect(page.locator('[data-job="job-2"]')).toHaveCount(0);
+  await page.locator("#feed-tail").scrollIntoViewIfNeeded();
+  await page.clock.runFor(5000);
+  await expect(page.locator('[data-job="job-2"]')).toHaveCount(1);
+  release();
+});
 test("prefill replaces only local discovery state and sends no rejection or new request until submit", async ({
   page,
 }) => {
