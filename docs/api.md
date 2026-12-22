@@ -163,7 +163,7 @@ Residual matching runs only after freshness and primary filters. JEV returns acc
 | --- | --- |
 | `GET /companies?q=…&limit=20&cursor=…` | Public catalogue page `{items,coverage,nextCursor}` of imported identities and requested companies with recorded monitoring. |
 | `GET /companies/:id` | Public canonical identity/source evidence; absent history remains unavailable. An earlier ID of the company answers with the current `id` and `movedFrom`, the requested one. A company being added answers its signed-in requesters and is `404 not_found` for everyone else. |
-| `GET /companies/:id/report` | Public deterministic report with career-page tracking, guest-eligible role labels and reported salary samples. No query parameters or generation side effects. |
+| `GET /companies/:id/report` | Public deterministic report with career-page tracking, guest-eligible role labels and reported salary samples. Without full access, [breakdowns of fewer than five listings](company-hiring-reports.md#leave-out-thin-breakdowns) are left out. No query parameters or generation side effects. |
 | `GET /account/companies?view=followed\|requested&q=…&limit=20&cursor=…` | Private bounded catalogue `{accountId,view,items,coverage,nextCursor}` using the same canonical company rows. |
 | `POST /account/companies/:id/priority` | `{requestKey}` → `200 {request}` for a company the account can see; a new action requires active free or paid access. Reuses or creates a confirmed private request without research. |
 | `GET /company-requests` | Account-owned requests and current state. |

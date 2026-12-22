@@ -9,7 +9,7 @@ import { createFeed } from '../../../server/feed.mjs';
 // @ts-expect-error Real report compiler proves the projection matches current structured evidence.
 import { createCompanyReports } from '../../../server/company-reports.mjs';
 // @ts-expect-error The browser fixtures are untyped JavaScript shared with Playwright.
-import { companyReportSample, emptySampleCompanyReport, fullCompanyReport, hiringFootprintSample, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport, sourceOnlyCompanyReport, staleCompanyReport, staleCoveredCompanyReport, shortHistoryCompanyReport, unavailableSampleCompanyReport } from '../../../tests/browser/company-report-fixture.mjs';
+import { companyReportSample, emptySampleCompanyReport, fullCompanyReport, hiringFootprintSample, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport, sourceOnlyCompanyReport, staleCompanyReport, staleCoveredCompanyReport, thinCompanyReport, shortHistoryCompanyReport, unavailableSampleCompanyReport } from '../../../tests/browser/company-report-fixture.mjs';
 
 type Raw = Record<string, any>;
 const ID = 'library';
@@ -233,7 +233,33 @@ test('the sample-state fixtures decode as the states the report shows', () => {
   const many = decode(manyRolesCompanyReport(ID));
   assert.ok(many.roleSalaries?.state === 'available');
   assert.equal(many.roleSalaries.currencies[0]!.roles.length, 9);
-  assert.equal(many.hiringFootprint?.countries.length, 7);
+  assert.ok(many.hiringFootprint?.state === 'observed' && many.hiringFootprint.countries.length === 7);
+});
+
+test('each section is withheld by itself, keeps the listing count and carries no figure', () => {
+  const thin = (): Raw => thinCompanyReport(ID), value = decode({ ...thin(), hiringRoles: { ...thin().hiringRoles, items: [{ id: 'x', name: 'PRIVATE_CANARY', count: 1 }] } });
+  const tooFew = { state: 'too_few', sampleSize: 4, minimum: 5 };
+  for (const key of ['hiringRoles', 'experienceMix', 'workplaceMix', 'hiringFootprint'] as const) assert.deepEqual(value[key], tooFew, key);
+  assert.deepEqual(value.reportedSalaries, { ...tooFew, reportedSampleSize: 2 });
+  // Sections that know nothing stay as they are, whether or not the roles are withheld.
+  const nothing = { state: 'available', sampleSize: 4, labelledSampleSize: 0, unknownSampleSize: 4, items: [] };
+  const nowhere = { state: 'unknown', source: 'geonames_place_countries_v1', sampleSize: 4, knownSampleSize: 0, unknownSampleSize: 4, countries: [] };
+  const roles = decode({ ...thin(), experienceMix: nothing, hiringFootprint: nowhere });
+  assert.deepEqual([roles.hiringRoles, roles.experienceMix, roles.workplaceMix, roles.hiringFootprint], [tooFew, nothing, tooFew, nowhere]);
+  assert.deepEqual(decode({ ...thin(), hiringRoles: nothing }).workplaceMix, tooFew);
+  const cases: [string, (v: Raw) => void][] = [
+    ['a sample of the minimum', v => { for (const key of ['hiringRoles', 'experienceMix', 'workplaceMix', 'hiringFootprint', 'reportedSalaries']) v[key] = { ...v[key], sampleSize: 5 }; }],
+    ['no listing', v => { v.hiringRoles.sampleSize = 0; }],
+    ['no minimum', v => { v.hiringRoles = { state: 'too_few', sampleSize: 4 }; }],
+    ['another mix sample', v => { v.workplaceMix = { ...v.workplaceMix, sampleSize: 3 }; }],
+    ['another country sample', v => { v.hiringFootprint = { ...v.hiringFootprint, sampleSize: 3 }; }],
+    ['another salary sample', v => { v.reportedSalaries = { ...v.reportedSalaries, sampleSize: 3 }; }],
+    ['more pay than listings', v => { v.reportedSalaries = { ...v.reportedSalaries, reportedSampleSize: 5 }; }],
+    ['an unavailable mix', v => { v.workplaceMix = { state: 'unavailable' }; }],
+    ['pay per role', v => { v.reportState = 'current'; v.roleSalaries = tooFew; }],
+    ['skills', v => { v.reportState = 'current'; v.skills = tooFew; }],
+  ];
+  for (const [name, change] of cases) { const report = thin(); change(report); assert.throws(() => decode(report), /returned an invalid/, name); }
 });
 
 test('a short history holds only its covered days', () => {

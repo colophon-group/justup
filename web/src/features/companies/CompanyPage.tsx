@@ -14,7 +14,7 @@ import { CompanyMark } from '../../shared/CompanyMark';
 import { useFocusAfterRemoval } from '../../shared/useFocusAfterRemoval.ts';
 import { canPrioritize, catalogueStatus, coverageLabel, isBeingAdded, listingsUpdated, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
 import { HiringOverTime } from './HiringOverTime.tsx';
-import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, hasMetrics } from './ReportFigures.tsx';
+import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, hasMetrics, hasWithheld } from './ReportFigures.tsx';
 import { CompanyGlobe } from './CompanyGlobe';
 import { CompanyPositions } from './CompanyPositions.tsx';
 
@@ -74,13 +74,16 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   const [reportRetry, setReportRetry] = useState(0);
   const [error, setError] = useState<{ message: string; missing: boolean } | null>(null);
   useEffect(() => {
-    if (initialReport?.companyId === id && reportRetry === 0) return;
-    const controller = new AbortController(); setReport(null); setReportRead('loading');
+    // The public page carries the report of a reader without full access.
+    if (!fullAccess && initialReport?.companyId === id && reportRetry === 0) { setReport(initialReport); setReportRead('idle'); return; }
+    const controller = new AbortController(); setReportRead('loading');
+    // With full access a report that is complete stays on the page while it is read again.
+    setReport(shown => fullAccess && shown?.companyId === id && !hasWithheld(shown) ? shown : null);
     client.getCompanyReport(id, controller.signal).then(report => {
       if (!controller.signal.aborted) { setReport(report); setReportRead('idle'); }
     }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setReportRead('failed'); });
     return () => controller.abort();
-  }, [client, id, initialReport, reportRetry]);
+  }, [client, id, fullAccess, initialReport, reportRetry]);
   const keepFocus = useFocusAfterRemoval();
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -102,6 +105,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   const companyReport = report?.companyId === id ? report : null;
   // The public report and positions do not know a company that is still being added.
   const beingAdded = isBeingAdded(company);
+  const limited = sessionKnown && !fullAccess;
   const pending = beingAdded || companyReport?.reportState === 'pending';
   const priority = (place: 'report-header' | 'report-pending') => pending && requests.mode && canPrioritize(catalogueStatus(company, locale, monitoringTime))
     ? <PriorityControl place={place} company={company} requests={requests} mode={requests.mode} sessionKnown={sessionKnown} onSignIn={onSignIn} /> : null;
@@ -133,20 +137,20 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
     </header>
     <FollowNotice follows={follows} />
     {pending && requests.error ? <p role="status" className="follow-notice">{notice(requests.error)}</p> : null}
-    {reportRead === 'loading' ? <p className="report-loading" role="status"><span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t('Opening the company report…')}</span></p> : null}
+    {reportRead === 'loading' && !companyReport ? <p className="report-loading" role="status"><span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t('Opening the company report…')}</span></p> : null}
     {pending ? <ReportPending beingAdded={beingAdded}>{priority('report-pending')}</ReportPending> : <>
       {companyReport?.listingActivity ? <HiringOverTime activity={companyReport.listingActivity} stale={companyReport.reportState === 'stale'} /> : null}
       {companyReport && hasMetrics(companyReport) ? <ReportMetrics report={companyReport} /> : null}
       {companyReport?.hiringRoles || companyReport?.roleSalaries ? <div className="report-analysis-grid">
-        <RoleMix report={companyReport} />
+        <RoleMix report={companyReport} limited={limited} />
         <ReportSalaries report={companyReport} />
       </div> : null}
       {companyReport ? <div className="report-bottom-grid">
-        <CompanyGlobe key={id} footprint={companyReport.hiringFootprint} />
-        {hasListingNotes(companyReport) ? <ListingNotes report={companyReport} /> : null}
+        <CompanyGlobe key={id} footprint={companyReport.hiringFootprint} limited={limited} />
+        {hasListingNotes(companyReport) ? <ListingNotes report={companyReport} limited={limited} /> : null}
       </div> : null}
     </>}
     {positionsReady && !beingAdded ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} fullAccess={fullAccess} viewed={viewed} onViewed={onViewed} /> : null}
-    <ReportRecord report={companyReport} pending={pending} failed={reportRead === 'failed' && !beingAdded} onRetry={() => setReportRetry(value => value + 1)} />
+    <ReportRecord report={companyReport} pending={pending} failed={reportRead === 'failed' && !companyReport && !beingAdded} onRetry={() => setReportRetry(value => value + 1)} />
   </section>;
 }
