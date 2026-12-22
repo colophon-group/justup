@@ -269,6 +269,8 @@ test('a minute after a deletion its text is in neither the database file nor the
   t.mock.timers.tick(60_000);
   for (const text of ['synthetic-leaver', 'Synthetic private draft', 'Synthetic private essay']) assert.deepEqual(holding(files, text), ['database'], text);
   await f.app.auth.deleteAccount(token);
+  // Deletions that wait for billing are finished in the same maintenance; one that fails does not stop the cut.
+  f.app.services.push({ terminatedAccounts() { throw new Error('synthetic failure'); } }, { terminatedAccounts: () => ['unknown-account'] });
   t.mock.timers.tick(60_000);
   for (const text of ['synthetic-leaver', 'Synthetic private draft', 'Synthetic private essay']) assert.deepEqual(holding(files, text), [], text);
 });
