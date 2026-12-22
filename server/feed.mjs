@@ -1,12 +1,13 @@
 // Public projections and time/access filtering for the swept job feed.
 // Pages, companies and single postings are read by index; every read applies the
 // source window, the reader's access and the freshness gate, then publicJob.
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createCursors } from './cursors.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, problem } from './store.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
 import { countMatches, searchPage } from './job-search.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
+import {initializeRequestedCompanies,createRequestedCompanies} from './requested-companies.mjs';
 
 export function publicJob(job) {
   return {
@@ -21,6 +22,10 @@ const HOUR_MS = 3_600_000;
 const STALE_LISTINGS = 'Listings are out of date. Results return with the next update.';
 export const SWEEP_TTL_MS = 3 * HOUR_MS;
 export const SOURCE_TTL_MS = 12 * HOUR_MS;
+// Whether the source itself was still moving when the sweep finished. A sweep of
+// a stalled source succeeds, but its listings are older than the sweep.
+export const sourceWasCurrent = (run, sourceTtlMs = SOURCE_TTL_MS) =>
+  run.newest_source_at != null && run.finished_at - run.newest_source_at < sourceTtlMs;
 // Results are current while the last successful sweep is recent and the source
 // itself still moves: a sweep of a stalled source "succeeds" with old data.
 export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS } = {}) {
@@ -36,10 +41,11 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   const window = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;
   if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS)) throw new TypeError('Invalid feed configuration.');
   const cursors = createCursors({ secret: cursorSecret });
-  db.exec('CREATE TABLE IF NOT EXISTS justup_requested_companies(id TEXT PRIMARY KEY,domain TEXT NOT NULL UNIQUE,data_json TEXT NOT NULL) STRICT');
   initializeCompanyIdentities(db);
-  const canonicalId=id=>canonicalCompanyId(db,id);
   initializeCompanyProgress(db);
+  initializeRequestedCompanies(db);
+  const requests=createRequestedCompanies({db});
+  const canonicalId=id=>canonicalCompanyId(db,requests.catalogueId(id));
   const setup=createCompanyProgress({db,canonicalCompanyId:canonicalId,now});
   const latest = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
   const generation = () => latest()?.generation ?? null;
@@ -112,30 +118,36 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id),bodyText: r.body_text, evidenceHash: r.evidence_hash }));
   }
   const eligibleJobs = ({ viewer = null } = {}) => eligibleAt(viewer, now());
-  function companyDto(source,readSetup=setup.publicSnapshot) {
-    const id=canonicalId(source.id),requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
-    const known=requested?JSON.parse(requested.data_json):null;
+  // When the imported listings were last brought up to date; null when the last sweep read a stalled source.
+  function listingsUpdatedAt() {
+    const run=latest();
+    return run&&sourceWasCurrent(run,sourceTtlMs)?new Date(run.finished_at).toISOString():null;
+  }
+  function companyDto(source,readSetup=setup.publicSnapshot,verifiedAt=listingsUpdatedAt()) {
+    const id=canonicalId(source.id),known=requests.published(id);
+    // A company without a posting in the source window of that sweep has no listings to date.
+    const listed=verifiedAt!==null&&Date.parse(verifiedAt)-source.newest_posting_at<=SOURCE_WINDOW_MS;
     return { id, name:known?.name??source.name, slug: source.slug, logoUrl: null,
-      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot' }, setup:readSetup(id), history: null,
-      evidence: [...(known?.evidence??[]),{ source: 'jobseek_public', url: typeof source.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.slug)
+      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot', verifiedAt: listed?verifiedAt:null }, setup:readSetup(id), history: null,
+      evidence: [{ source: 'jobseek_public', url: typeof source.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.slug)
         ? `https://jseek.co/en/company/${source.slug}` : 'https://jseek.co/' }] };
   }
-  function catalogue() {
-    const found = new Map(),readSetup=setup.publicReader();
+  // privateCompanies: unpublished companies of the one account that reads this page.
+  function catalogue(privateCompanies=[]) {
+    const found = new Map(),readSetup=setup.publicReader(),verifiedAt=listingsUpdatedAt();
     for (const source of db.prepare('SELECT * FROM justup_companies ORDER BY newest_posting_at DESC, id').all()) {
       const id=canonicalId(source.id);
-      if (!found.has(id)) found.set(id,companyDto(source,readSetup));
+      if (!found.has(id)) found.set(id,companyDto(source,readSetup,verifiedAt));
     }
-    for(const row of db.prepare('SELECT data_json FROM justup_requested_companies').all()) {
-      const company=JSON.parse(row.data_json);
-      if(!found.has(company.id))found.set(company.id,{...company,setup:readSetup(company.id)});
-    }
+    for(const company of requests.allPublished())if(!found.has(company.id))found.set(company.id,{...company,setup:readSetup(company.id)});
+    for(const company of privateCompanies)if(!found.has(company.id))found.set(company.id,company);
     return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, 'en') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
   function companyPage({ q = '', cursor = null, limit = 20, privateScope = null } = {}) {
     if (typeof q !== 'string' || q.length > 100 || /[\u0000-\u001f\u007f]/u.test(q)) throw problem('invalid_query');
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
-    const needle = q.trim().toLocaleLowerCase('en'), all = catalogue(), at = now();
+    const needle = q.trim().toLocaleLowerCase('en'), at = now();
+    const all = catalogue(privateScope?.companyIds.map(id => requests.privateTo(privateScope.ownerId, canonicalId(id))).filter(Boolean));
     // Accepted public identities can change between imports. Bind the cursor to
     // both the import and the allowlisted catalogue, never to account state.
     const generation = createHash('sha256').update(JSON.stringify([latest()?.generation ?? null, all])).digest('hex');
@@ -154,28 +166,25 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     if(typeof ownerId!=='string'||!ownerId||!['followed','requested'].includes(view)||!Array.isArray(companyIds))throw problem('invalid_input');
     return companyPage({...options,privateScope:{ownerId,view,companyIds}});
   }
-  function company(id) {
+  function listedCompany(id) {
     id=canonicalId(id);
     const source = db.prepare('SELECT * FROM justup_companies WHERE id=? OR id IN (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) ORDER BY newest_posting_at DESC, id LIMIT 1').get(id,id);
     if(source)return companyDto(source);
-    const requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
-    if(!requested)throw problem('not_found',404,'Not found.');
-    return {...JSON.parse(requested.data_json),setup:setup.publicSnapshot(id)};
+    const published=requests.published(id);
+    return published&&{...published,setup:setup.publicSnapshot(id)};
   }
-  function publishCompany(candidate) {
-    if(candidate.companyId)return company(candidate.companyId).id;
-    // A confirmed catalogue ID establishes reuse. Names and official hosts do
-    // not bind a newly researched request to any imported source identity.
+  // A company being added answers its requesters only (ownerId). Everyone else gets the answer for a company that does not exist.
+  function company(id,{ownerId=null}={}) {
+    const own=listedCompany(id)??requests.privateTo(ownerId,canonicalId(id));
+    if(!own)throw problem('not_found',404,'Not found.');
+    return own;
+  }
+  // The company a confirmed candidate stands for. A confirmed catalogue ID establishes reuse. Names and
+  // official hosts do not bind a newly researched request to any imported source identity.
+  function requestCompany(candidate,ownerId) {
+    if(candidate.companyId)return company(candidate.companyId,{ownerId}).id;
     if(!candidate.domain)throw problem('preview_conflict',409);
-    const prior=db.prepare('SELECT id,data_json FROM justup_requested_companies WHERE domain=?').get(candidate.domain);
-    if(prior){
-      const known=JSON.parse(prior.data_json),fold=value=>value.normalize('NFKC').trim().toLocaleLowerCase('en');
-      if(fold(known.name)!==fold(candidate.name)||known.websiteUrl!==candidate.websiteUrl)throw problem('preview_conflict',409);
-      return prior.id;
-    }
-    const id=randomUUID(),value={id,name:candidate.name,slug:null,logoUrl:null,websiteUrl:candidate.websiteUrl,
-      coverage:{state:'requested'},history:null,evidence:candidate.evidenceUrls.map(url=>({source:'company_request',url}))};
-    db.prepare('INSERT INTO justup_requested_companies VALUES(?,?,?)').run(id,candidate.domain,JSON.stringify(value));return id;
+    return requests.join(candidate,ownerId);
   }
   /** One page of a company's postings, including those of an approved source company tracked for it. */
   function companyPositions(id, { viewer = null, cursor = null, limit = 12 }) {
@@ -184,5 +193,5 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     return page('positions', { companyId }, { viewer, cursor, limit }, (range) => companyRows(sourceCompanyIds(db, [companyId, ...setup.positionSources(companyId, now())]), range),
       (job) => publicJob(job.companyId === companyId ? job : { ...job, companyId, companyName: name }));
   }
-  return { cursors, searchResults, hiddenCount, companies, accountCompanies, company, companyPositions, publishCompany,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, requestedCompanies:()=>db.prepare('SELECT data_json FROM justup_requested_companies ORDER BY id').all().map(r=>JSON.parse(r.data_json)), coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { cursors, searchResults, hiddenCount, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }
