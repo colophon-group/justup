@@ -22,7 +22,8 @@ swap) and its files stay on a fixed-size volume at `/srv/justup_preview`.
 
 `install` writes the host's own public addresses into `justup-own-addresses.conf` beside each unit with internet access,
 because the host answers them itself, also for services that a firewall hides. When the addresses change, a deployment prints a
-note; run `install` again.
+note. Run `install` again and then deploy or restart the services: a running unit keeps the limits it was started with. When
+the `ip` command cannot name the addresses, installing and deploying are refused.
 
 The services start only when a release is active. A service that keeps failing is retried after growing delays, up
 to ten minutes; a deployment or rollback starts it at once.

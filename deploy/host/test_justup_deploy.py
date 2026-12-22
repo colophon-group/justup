@@ -767,6 +767,8 @@ class DeployTest(unittest.TestCase):
             with self.subTest(section), self.assertRaisesRegex(tool.Refused, rf"User in \[{section}\]"):
                 tool.check_unit("justup-preview-api.service", text)
         for text, message in ((user + api, r"User in \[None\]"), (api.replace(user, ""), "own Justup user"), (re.sub("ExecStart=.*\n", "", api), "exactly one program"),
+                              # systemd reads what follows a semicolon as a second command.
+                              (re.sub("(?m)^(ExecStart=.*)$", r"\1 ; /bin/sh -c id", api), "outside the release"),
                               (api.replace("ExecStart=/srv/justup_preview/current/", "ExecStart=/srv/justup_preview/current/../../../bin/"), "outside the release"),
                               (api.replace("-/run/docker.sock ", ""), "must hide")):
             with self.subTest(message), self.assertRaisesRegex(tool.Refused, message):
@@ -778,6 +780,9 @@ class DeployTest(unittest.TestCase):
         mount = (HERE / tool.MOUNT).read_text()
         with self.assertRaisesRegex(tool.Refused, "opens more"):
             tool.check_unit(tool.MOUNT, mount.replace("nodev,nosuid,", ""))
+        for text in (re.sub("Options=.*\n", "", mount), re.sub("(Options=.*\n)", r"\1\1", mount)):
+            with self.assertRaisesRegex(tool.Refused, "mount options once"):
+                tool.check_unit(tool.MOUNT, text)
         accepting = (HERE / "../ingest" / tool.ACCEPT_DROP).read_text()
         tool.check_unit(tool.ACCEPT_DROP, accepting)
         with self.assertRaisesRegex(tool.Refused, "outside the release"):
@@ -1382,6 +1387,21 @@ class DeployTest(unittest.TestCase):
         self.addresses = {"lo": ["127.0.0.1"]}
         self.install()
         self.assertNotIn("IPAddressDeny", (system / f"{tool.SERVICES[2]}.d" / tool.OWN_ADDRESSES).read_text())
+        # Without the addresses nothing is installed or deployed.
+        for failure in (FileNotFoundError(2, "ip"), subprocess.CalledProcessError(1, ("ip",)), "no JSON", '[{"addr_info": null}]'):
+            run, before = self.host._run, (self.host.link("current"), self.slots())
+            def broken(command, *rest, **options):
+                if command == "ip" and isinstance(failure, str):
+                    return failure
+                if command == "ip":
+                    raise failure
+                self.assertNotIn(rest[:1], (("stop",), ("restart",), ("daemon-reload",)))
+                return run(command, *rest, **options)
+            with mock.patch.object(self.host, "_run", broken):
+                for work in (self.install, lambda: self.deploy(0)):
+                    with self.subTest(repr(failure)), self.assertRaisesRegex(tool.Refused, "own addresses are unknown.*iproute2"):
+                        work()
+            self.assertEqual((self.host.link("current"), self.slots()), before)
         # A file that somebody else put there can take limits away.
         (system / f"{tool.SERVICES[2]}.d/override.conf").write_text("[Service]\nIPAddressDeny=\n")
         with self.assertRaisesRegex(tool.Refused, "earlier Justup installation.*justup-preview-tunnel.service.d"):
