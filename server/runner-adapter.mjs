@@ -84,7 +84,7 @@ export function createRunnerStatusPublisher({path,identity,config,capabilities,c
 // receipt release, including its private-deletion and backup barrier.
 export function createBillingRunnerHooks({billing,onTaskFinished,beforeClaim}){
   return {onTaskFinished(task){try{onTaskFinished(task);}finally{billing.taskFinished(task);}},
-    async beforeClaim(){await beforeClaim();billing.reconcileCompletedTasks();}};
+    async beforeClaim(){await beforeClaim();billing.reconcileCompletedTasks();billing.scheduleChecks();}};
 }
 export function createJevProvider({config,ledger,env=process.env}){
   if(config===undefined)return null;

@@ -49,7 +49,7 @@ function limited(kind, description, canActivateFreePeriod = false) {
 // When a subscription row stops giving access. A check in progress (`reconcile_pending`) changes nothing: the last
 // settled state holds. Only a subscription that renews has the allowance; Stripe reports a failed attempt as past due.
 function grantEnd(row) {
-  if (row.paid_through_at == null || row.status === 'ended') return 0;
+  if (row.paid_through_at == null || !['active', 'cancelled', 'past_due'].includes(row.status)) return 0;
   return row.paid_through_at + (row.status === 'active' ? RENEWAL_ALLOWANCE_MS : 0);
 }
 
@@ -212,7 +212,7 @@ export function createEntitlements({ db, now = Date.now, identityProofVerifier =
       if (prior) return accessForAccount(accountId);
       const verified = identity.get(accountId);
       if (!verified) throw failure('identity_unverified', 403, 'Verify your account before starting free access.');
-      if (db.prepare('SELECT 1 FROM access_subscriptions WHERE account_id=? AND (paid_through_at IS NOT NULL OR status IN ('unknown','active','past_due')) LIMIT 1').get(accountId)) {
+      if (db.prepare("SELECT 1 FROM access_subscriptions WHERE account_id=? AND (paid_through_at IS NOT NULL OR status IN ('unknown','active','past_due')) LIMIT 1").get(accountId)) {
         throw failure('free_period_unavailable', 409, 'This free period is unavailable.');
       }
       const startedAt = now(), legacy = Boolean(verified.legacy_hash);

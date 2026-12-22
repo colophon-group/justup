@@ -73,6 +73,8 @@ export function stripeEventReference(event, {accountId} = {}) {
     if (!id(chargeId, 'ch')) fail();
     return {eventId:event.id, kind:'charge', resourceId:chargeId, customerId:null};
   }
+  // Justup always sells to a customer; anything else in this Stripe account is not its business.
+  if (value.customer == null) return null;
   const customerId = objectId(value.customer);
   if (!id(customerId,'cus')) fail();
   return {eventId:event.id, kind:shape[0], resourceId:value.id, customerId};
