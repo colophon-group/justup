@@ -98,7 +98,7 @@ export const BILLING_EVENTS = {
     todo: 'Stripe reports customers that no account here knows, after a restore. Cancel their subscriptions, refund what was paid and ask them to subscribe again' },
   billing_check_unresolved: { title: 'a subscription cannot be settled with Stripe', todo: 'The subscription or the deletion of these accounts could not be settled with Stripe three times in a row. After a restore their paid access stays paused until a check succeeds. Look them up in Stripe. While Stripe cannot be reached, one account stands for all', where: 'the logs of the API and the runner, which name the accounts and the reason' },
   payment_in_local_currency: { title: 'readers pay in another currency', id: 'subscriptionId', form: /^sub_[A-Za-z0-9]{1,128}$/u,
-    todo: 'Stripe let readers pay in another currency than our price. They have their access and nothing is owed. Switch Adaptive Pricing off in Stripe\'s payment settings. These subscriptions keep their currency' },
+    todo: 'Stripe let readers pay in another currency than our price. They have their access and nothing is owed. Switch Adaptive Pricing off in Stripe. If it is off already, nothing is left to do' },
   account_deletion_overdue: { title: 'a confirmed deletion waits for Stripe', todo: 'Readers confirmed the deletion of their account more than a day ago, and it still waits for the end of their subscription. End it in Stripe', where: 'the log of the API, which names the accounts' },
 };
 const IDS_A_MAIL = 50;
