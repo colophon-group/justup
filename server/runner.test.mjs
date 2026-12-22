@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createRunner } from './runner.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createTasks,WIRE_PAUSE_MS } from './tasks.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 function queue(kind='search_intent') {
   const record={id:'task',ownerId:'owner',kind,status:'pending',leaseToken:'lease',output:null};let claims=0,completions=0,beats=0;
@@ -115,7 +116,7 @@ test('company research claims before Wire and after every foreground kind',async
 test('the entry point tells the operator why the AI filter keeps it from starting, and nothing about other errors',async t=>{
   const root=realpathSync(await mkdtemp(join(tmpdir(),'justup-runner-')));t.after(()=>rm(root,{recursive:true,force:true}));
   const path=join(root,'runner.json'),preload=join(root,'preload.mjs');
-  await writeFile(path,JSON.stringify({dbPath:join(root,'application.sqlite'),jev:{client:'live'}}),{mode:0o600});
+  await writeFile(path,JSON.stringify({dbPath:databaseFile(join(root,'application.sqlite')),jev:{client:'live'}}),{mode:0o600});
   // The configuration has to belong to root and the record is null or invalid here, whatever the repository holds.
   await writeFile(preload,`import fs from 'node:fs';import { syncBuiltinESMExports } from 'node:module';
     const {lstatSync,readFileSync}=fs;

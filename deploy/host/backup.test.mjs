@@ -10,7 +10,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
+import { deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
+import { createDatabase } from '../../server/create-database.mjs';
+import { checkDatabase } from '../../server/database.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
 import { KEPT_SETS, backUp, backupSettings, bytesForNewSet, createList, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
@@ -27,7 +29,9 @@ const HOST = hex(publicKey);
 function host(t) {
   const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-backup-test-'))), state = join(volume, 'state'), journals = join(volume, 'journal'), backups = join(volume, 'backups');
   for (const directory of [state, journals, backups]) mkdirSync(directory);
-  const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE), { path: join(journals, JOURNAL), sharedState: true });
+  const journalPath = join(journals, JOURNAL);
+  createDatabase(join(state, DATABASE), { deletionJournalPath: journalPath, now: () => start });
+  const store = openStore(join(state, DATABASE));
   const self = {
     store,
     volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, stored: new Map(), leftover: [], unlisted: false, free: 2 ** 40, settings: true, key: privateKey,
@@ -59,7 +63,7 @@ const opens = async set => { await unpackDatabase(set); checkSet(set); };
 
 test('the first run of a day takes a set and every run sends the journal, each under its own name', async t => {
   const site = host(t);
-  assert.deepEqual(await site.run(), { event: 'backup', status: 'succeeded', set: '20260110T002000Z', taken: true, sets: 1, roomBeside: 6, lastSetExpiresAt: '2026-01-16T21:20:00.000Z' });
+  assert.deepEqual(await site.run(), { event: 'backup', status: 'succeeded', set: '20260110T002000Z', taken: true, sets: 1, roomBeside: 6, newestSetAt: '2026-01-10T00:20:00.000Z', lastSetExpiresAt: '2026-01-16T21:20:00.000Z' });
   await opens(join(site.backups, '20260110T002000Z'));
   assert.deepEqual([...site.bucket.keys()], ['journals', 'sets'].map(folder => `${site.identity()}/${folder}/20260110T002000Z.tar.age`));
   assert.deepEqual(readManifest(site.open(site.keys('sets')[0]), { publicKey: HOST, now: site.now }), { set: '20260110T002000Z', copied: { [PACKED]: start, [JOURNAL]: start } });
@@ -162,7 +166,7 @@ test('the check prints when each file was copied and unpacks the database', asyn
   const db = new DatabaseSync(join(directory, DATABASE)); db.exec('PRAGMA user_version=1'); db.close();
   rmSync(join(directory, PACKED)); await packDatabase(directory);
   writeManifest(directory, { set: site.sets()[0], copied: { [PACKED]: site.now, [JOURNAL]: site.now }, privateKey });
-  assert.match(run(directory, HOST).stderr, /Refused: schema_epoch_differs \(the database has 1, this release \d+\)\n$/u, 'Not called damaged');
+  assert.match(run(directory, HOST).stderr, /Refused: database_other_release\n$/u, 'Not called damaged');
 });
 
 test('a journal sent before the database was copied is refused, and the one in the set repeats every deletion', async t => {
@@ -223,6 +227,37 @@ test('the journal is still copied when the database cannot be', async t => {
   assert.deepEqual([site.sets(), site.keys('sets').length, site.keys('journals').length], [[], 0, 1]);
 });
 
+test('a copy is never live, and only the live database is copied', async t => {
+  const site = host(t), database = join(site.state, DATABASE), copy = join(site.volume, 'copy');
+  const { set } = await site.run(), taken = join(site.backups, set);
+  assert.deepEqual(readdirSync(taken).sort(), [JOURNAL, 'manifest.json', 'manifest.sig', PACKED, 'sent'].sort());
+  await opens(taken);
+  assert.throws(() => checkDatabase(join(taken, DATABASE)), { code: 'database_not_live' });
+  checkDatabase(database);
+  renameSync(join(taken, DATABASE), copy);
+  const states = { database_missing: () => rmSync(database), database_empty: () => writeFileSync(database, ''), database_unreadable: () => writeFileSync(database, 'x'.repeat(200)), database_not_live: () => copyFileSync(copy, database) };
+  for (const [code, make] of Object.entries(states)) {
+    make(); site.now += DAY;
+    const sent = site.bucket.size;
+    await assert.rejects(site.run(), error => { assert.deepEqual([error.codes, error.left.sets, error.left.newestSetAt, error.left.lastSetExpiresAt], [[code], 1, '2026-01-10T00:20:00.000Z', '2026-01-16T21:20:00.000Z']); return error.code === code; });
+    assert.deepEqual([site.sets(), site.bucket.size], [[set], sent]);
+  }
+  // Seven days are the longest, whatever else is wrong.
+  site.now = start + 7 * DAY - 3 * HOUR;
+  await assert.rejects(site.run(), error => error.code === 'database_not_live' && error.left.sets === 0 && error.left.newestSetAt === null);
+});
+
+test('a set of less than half the size is made, and the operator hears of it', async t => {
+  const site = host(t);
+  site.store.db.exec('CREATE TABLE filler(value BLOB); INSERT INTO filler VALUES(randomblob(1000000))');
+  await site.run();
+  site.store.db.exec('DELETE FROM filler'); site.now += DAY;
+  await assert.rejects(site.run(), { codes: ['set_much_smaller'] });
+  assert.equal(site.sets().length, 2);
+  site.now += HOUR; await site.run();
+  site.now += DAY; await site.run();
+});
+
 test('seven sets stay, and none as long as seven days', async t => {
   const site = host(t);
   for (let index = 0; index < 9; index++, site.now += DAY) await site.run();
@@ -236,14 +271,14 @@ test('expired sets and leftovers of a killed run go before settings are read or 
   for (const name of ['.incoming', '.sealed.d']) { mkdirSync(join(site.backups, name)); writeFileSync(join(site.backups, name, DATABASE), 'left behind'); }
   writeFileSync(join(site.backups, '.sealed'), 'left behind');
   site.settings = false; site.free = 0; site.now += 7 * DAY - 3 * HOUR;
-  await assert.rejects(site.run(), { codes: ['invalid_settings', 'backup_no_room'], left: { sets: 0, roomBeside: 0, lastSetExpiresAt: null } });
+  await assert.rejects(site.run(), { codes: ['invalid_settings', 'backup_no_room'], left: { sets: 0, roomBeside: 0, newestSetAt: null, lastSetExpiresAt: null } });
   assert.deepEqual(readdirSync(site.backups), ['journal']);
 });
 
 test('wrong settings or a wrong key stop neither the copies on the host nor what the operator is told', async t => {
   const site = host(t), copied = directory => readFileSync(join(site.backups, directory, JOURNAL), 'utf8');
   await site.run();
-  const left = { sets: 1, roomBeside: 6, lastSetExpiresAt: '2026-01-16T21:20:00.000Z' };
+  const left = { sets: 1, roomBeside: 6, newestSetAt: '2026-01-10T00:20:00.000Z', lastSetExpiresAt: '2026-01-16T21:20:00.000Z' };
   site.settings = false; site.now += HOUR; site.remove('account-gone');
   await assert.rejects(site.run(), { codes: ['invalid_settings'], left });
   assert.match(copied('journal'), /account-gone/u);
@@ -272,7 +307,7 @@ test('the journal is sent whatever else fails, and the run reports every failure
   const site = host(t);
   await site.run();
   site.now += DAY; site.free = 0;
-  await assert.rejects(site.run(), { code: 'backup_no_room', codes: ['backup_no_room'], left: { sets: 1, roomBeside: 0, lastSetExpiresAt: '2026-01-16T21:20:00.000Z' } });
+  await assert.rejects(site.run(), { code: 'backup_no_room', codes: ['backup_no_room'], left: { sets: 1, roomBeside: 0, newestSetAt: '2026-01-10T00:20:00.000Z', lastSetExpiresAt: '2026-01-16T21:20:00.000Z' } });
   assert.equal(site.keys('journals').length, 2);
 
   // A new journal starts while a set without any is left: that set can never be completed.
@@ -413,19 +448,16 @@ test('a database that cannot be opened is not kept as a set', async t => {
   const site = host(t);
   rmSync(join(site.state, DATABASE)); writeFileSync(join(site.state, DATABASE), 'not a database');
   for (const suffix of ['-wal', '-shm']) rmSync(join(site.state, DATABASE + suffix), { force: true });
-  await assert.rejects(site.run(), { codes: ['journal_copy_failed', 'backup_copy_failed'] });
+  await assert.rejects(site.run(), { codes: ['database_unreadable'] });
   assert.deepEqual(readdirSync(site.backups), []);
 });
 
 test('the backup user can read the journal of shared storage through its group', t => {
-  const site = host(t), shared = join(site.volume, 'shared');
-  mkdirSync(shared); chmodSync(shared, 0o2770);
+  const site = host(t), shared = join(site.volume, 'shared'), journal = join(shared, 'journal', JOURNAL);
+  for (const directory of [shared, join(shared, 'journal')]) { mkdirSync(directory); chmodSync(directory, 0o2770); }
   const mask = process.umask(0o007);
-  try {
-    const store = openStore(join(shared, DATABASE), { sharedState: true });
-    openDeletionJournal({ db: store.db, path: join(shared, JOURNAL) }); store.close();
-  } finally { process.umask(mask); }
-  assert.equal(statSync(join(shared, JOURNAL)).mode & 0o777, 0o640);
+  try { createDatabase(join(shared, DATABASE), { sharedState: true, deletionJournalPath: journal }); } finally { process.umask(mask); }
+  assert.equal(statSync(journal).mode & 0o777, 0o640);
   assert.equal(statSync(site.journalPath).mode & 0o777, 0o600);
 });
 

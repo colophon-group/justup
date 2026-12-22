@@ -139,8 +139,11 @@ test('the packaged API starts outside the checkout with the build identity', asy
   const probe = createServer().listen(0, '127.0.0.1'); await once(probe, 'listening');
   const { port } = probe.address(); probe.close(); await once(probe, 'close');
   const secret = Buffer.alloc(32, 7).toString('base64url'), headers = { 'X-Justup-Ingress': secret, 'X-Justup-Client-IP': '192.0.2.1' };
-  const child = spawn(process.execPath, ['server/main.mjs'], { cwd: join(extracted, 'app'), stdio: ['ignore', 'ignore', 'pipe'], env: {
-    JUSTUP_DB_PATH: join(temporary, 'api.sqlite'), JUSTUP_ORIGIN: 'https://site.example.test', JUSTUP_PORT: String(port),
+  const dbPath = join(temporary, 'api.sqlite'), app = join(extracted, 'app');
+  const created = execFileSync(process.execPath, ['server/main.mjs', '--create-database'], { cwd: app, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { JUSTUP_DB_PATH: dbPath } });
+  assert.equal(JSON.parse(created).database, 'created');
+  const child = spawn(process.execPath, ['server/main.mjs'], { cwd: app, stdio: ['ignore', 'ignore', 'pipe'], env: {
+    JUSTUP_DB_PATH: dbPath, JUSTUP_ORIGIN: 'https://site.example.test', JUSTUP_PORT: String(port),
     JUSTUP_TRUSTED_INGRESS_SECRET: secret, JUSTUP_SOURCE_COMMIT: sha, JUSTUP_BUILD_ID: built.buildId } });
   let errors = ''; child.stderr.on('data', chunk => { errors += chunk; });
   const exited = once(child, 'exit');
@@ -195,14 +198,15 @@ test('the build ships what an entry point reaches and refuses references it cann
     await writeFile(join(repository, 'server/main.mjs'), source);
     run('add', '-A'); run('commit', '-qm', name);
     const revision = run('rev-parse', 'HEAD');
-    return buildRelease(revision, await webBuild(revision, run('rev-parse', 'HEAD^{tree}')), join(temporary, `reach-${name}`), { ...options, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs'] });
+    return buildRelease(revision, await webBuild(revision, run('rev-parse', 'HEAD^{tree}')), join(temporary, `reach-${name}`), { ...options, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs', 'server/schema.mjs'] });
   };
+  await writeFile(join(repository, 'server/schema.mjs'), 'export const SCHEMA_VERSION = 42;');
   await writeFile(join(repository, 'server/lazy.mjs'), 'export const data = new URL("./data.json", import.meta.url);');
   await writeFile(join(repository, 'server/data.json'), '{}');
   await writeFile(join(repository, 'server/unreached.mjs'), '');
   const { archive } = await build('dynamic', "export const load = () => import('./lazy.mjs');");
   const { files } = await verifyRelease(await extract(archive));
-  assert.deepEqual(files.map(file => file.path).filter(path => path.startsWith('app/')), ['app/server/data.json', 'app/server/lazy.mjs', 'app/server/main.mjs']);
+  assert.deepEqual(files.map(file => file.path).filter(path => path.startsWith('app/')), ['app/server/data.json', 'app/server/lazy.mjs', 'app/server/main.mjs', 'app/server/schema.mjs']);
   await assert.rejects(build('missing', "export const load = () => import('./absent.mjs');"), /absent\.mjs, named by server\/main\.mjs/u);
   await assert.rejects(build('missing-data', "export const data = new URL('./absent.json', import.meta.url);"), /absent\.json, named by server\/main\.mjs/u);
   await assert.rejects(build('computed', 'export const load = name => import(name);'), /Computed module or data path/u);
@@ -215,17 +219,20 @@ test('only a clean checkout of a commit on main is built, or of another commit w
   await mkdir(join(repository, 'deploy/host'), { recursive: true });
   await writeFile(join(repository, 'deploy/host/settings.mjs'), 'export const shippedSettings = () => ({});');
   const run = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args], { cwd: repository }).toString().trim();
+  await mkdir(join(repository, 'server'), { recursive: true });
+  await writeFile(join(repository, 'server/schema.mjs'), 'export const SCHEMA_VERSION = 42;');
   const commit = async text => { await writeFile(join(repository, 'server/main.mjs'), text); run('add', '-A'); run('commit', '-qm', 'change'); return run('rev-parse', 'HEAD'); };
   run('init', '-q');
   const first = await commit('// 1'), second = await commit('// 2');
   let count = 0;
-  const build = async (source, more = {}) => buildRelease(source, await webBuild(source, run('rev-parse', `${source}^{tree}`)), join(temporary, `source-${++count}`), { ...options, check: undefined, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs'], ...more });
+  const build = async (source, more = {}) => buildRelease(source, await webBuild(source, run('rev-parse', `${source}^{tree}`)), join(temporary, `source-${++count}`), { ...options, check: undefined, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs', 'server/schema.mjs'], ...more });
   await assert.rejects(build(second), /not on origin\/main/u, 'without origin/main');
   run('update-ref', 'refs/remotes/origin/main', first);
   await assert.rejects(build(second), /not on origin\/main/u);
   const marked = await build(second, { unmerged: true }), unmerged = await extract(marked.archive);
   assert.equal(marked.onMain, false);
   assert.equal((await verifyRelease(unmerged)).unmerged, true);
+  assert.equal((await verifyRelease(unmerged)).schemaVersion, 42);
   const manifest = JSON.parse(await readFile(join(unmerged, 'release.json'), 'utf8')); delete manifest.unmerged;
   await writeFile(join(unmerged, 'release.json'), JSON.stringify(manifest));
   await assert.rejects(verifyRelease(unmerged), /build ID differs/u, 'the mark is taken off');

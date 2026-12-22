@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDeletionJournal } from '../../server/deletion-journal.mjs';
+import { createDatabase } from '../../server/create-database.mjs';
+import { LIVE_MARK, checkDatabase } from '../../server/database.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
 import { DATABASE, JOURNAL, PACKED, writeManifest } from './backup-set.mjs';
@@ -26,7 +28,9 @@ function host(t) {
   const self = {
     volume, state, backups, privateKey, publicKey: hex(publicKey), journalPath: join(journals, JOURNAL), ready: join(work, 'ready'),
     running(now, act) {
-      const store = openStore(join(state, DATABASE)), journal = openDeletionJournal({ db: store.db, path: self.journalPath, now: () => now });
+      const path = join(state, DATABASE);
+      if (!existsSync(path)) createDatabase(path, { deletionJournalPath: self.journalPath, now: () => now });
+      const store = openStore(path), journal = openDeletionJournal({ db: store.db, path: self.journalPath, now: () => now });
       try { return act({ db: store.db, remove: id => transaction(store.db, () => journal.record('account', id)) }); } finally { store.close(); }
     },
     backUp: now => backUp({ volume, clock: () => now, free: () => 2 ** 40, signer: () => privateKey, connect: () => ({ seal: async (directory, names, output) => writeFileSync(output, ''), put: async () => {} }) }),
@@ -36,6 +40,7 @@ function host(t) {
       cpSync(join(from.backups, SET), join(work, 'set'), { recursive: true });
       if (existsSync(join(from.backups, 'journal'))) cpSync(join(from.backups, 'journal'), join(work, 'journal'), { recursive: true });
       const result = await restore({ state, live: self.journalPath, work, name, publicKey: from.publicKey, now });
+      checkDatabase(join(self.ready, DATABASE));
       for (const suffix of ['-wal', '-shm']) rmSync(join(state, DATABASE + suffix), { force: true });
       for (const file of readdirSync(self.ready)) cpSync(join(self.ready, file), file === JOURNAL ? self.journalPath : join(state, file));
       return result;
@@ -109,9 +114,9 @@ test('a damaged live journal and one of another database are never replaced by a
   const site = host(t);
   site.running(start, () => {});
   await site.backUp(start);
-  for (const content of ['damaged\n', `${JSON.stringify({ journal: 'another', since: start })}\n`]) {
+  for (const [content, code] of [['damaged\n', 'live_journal_damaged'], [`${JSON.stringify({ journal: 'another', since: start })}\n`, 'live_journal_of_another_database']]) {
     writeFileSync(site.journalPath, content);
-    await assert.rejects(site.restore(start + HOUR), { code: 'journal_does_not_cover_set' });
+    for (const name of [SET, 'opened']) await assert.rejects(site.restore(start + HOUR, { name }), { code });
     assert.equal(readFileSync(site.journalPath, 'utf8'), content);
   }
 });
@@ -140,12 +145,39 @@ test('a new host takes the opened backup of the lost one with its journal', asyn
   const lost = host(t), site = host(t);
   lost.running(start, ({ db }) => mark(db, 'kept'));
   await lost.backUp(start);
-  site.running(start + DAY, () => {});
-  await assert.rejects(site.restore(start + DAY, { from: lost }), { code: 'journal_does_not_cover_set' }, 'Only an opened backup may replace the journal of another database');
+  // A journal here repeats deletions that the backup does not know, so nothing replaces it, whether its database is there or lost.
+  site.running(start + DAY, ({ remove }) => remove('account-gone'));
+  const present = readFileSync(site.journalPath, 'utf8');
+  for (const lose of [() => {}, () => { for (const end of ['', '-wal', '-shm']) rmSync(join(site.state, DATABASE + end), { force: true }); }]) {
+    lose();
+    for (const name of [SET, 'opened']) await assert.rejects(site.restore(start + DAY, { name, from: lost }), { code: 'live_journal_of_another_database' });
+    assert.equal(readFileSync(site.journalPath, 'utf8'), present);
+  }
+  rmSync(site.journalPath);
   const done = await site.restore(start + DAY, { name: 'opened', from: lost });
   assert.deepEqual([done.set, done.journal], [SET, 'copy']);
   assert.deepEqual(readdirSync(site.ready).sort(), [JOURNAL, DATABASE]);
   site.running(start + DAY, ({ db }) => assert.deepEqual(marks(db), ['kept']));
+});
+
+test('the log of a lost database keeps its bytes when somebody has put another file in its place', async t => {
+  const site = host(t), database = join(site.state, DATABASE);
+  site.running(start, () => {});
+  await site.backUp(start);
+  const live = join(site.volume, 'live'), backup = join(site.volume, 'backup');
+  for (const [copy, number] of [[live, LIVE_MARK], [backup, 0]]) { const db = new DatabaseSync(database); db.prepare('VACUUM INTO ?').run(copy); db.close(); const other = new DatabaseSync(copy); other.exec(`PRAGMA application_id=${number}`); other.close(); }
+  for (const file of [live, backup]) {
+    cpSync(file, database); writeFileSync(`${database}-wal`, 'the last changes');
+    const before = readFileSync(database);
+    for (const lose of [() => {}, () => rmSync(site.journalPath, { force: true })]) {
+      lose();
+      const work = join(site.volume, 'looked'); rmSync(work, { recursive: true, force: true }); mkdirSync(work);
+      cpSync(join(site.backups, SET), join(work, 'set'), { recursive: true });
+      await restore({ state: site.state, live: site.journalPath, work, name: SET, publicKey: site.publicKey, now: start + HOUR });
+      assert.equal(readFileSync(`${database}-wal`, 'utf8'), 'the last changes');
+      assert.deepEqual(readFileSync(database), before);
+    }
+  }
 });
 
 test('an opened backup of this very host still needs its live journal', async t => {
@@ -166,12 +198,11 @@ test('an opened backup never passes over a live journal that may be its own, wha
     for (const suffix of ['-wal', '-shm']) rmSync(database + suffix, { force: true });
     loss(database);
     const journal = readFileSync(site.journalPath, 'utf8');
-    // Unreadable, and no database to say whose it is.
-    writeFileSync(site.journalPath, 'damaged\n');
-    await assert.rejects(site.restore(start + 2 * HOUR, { name: 'opened' }), { code: 'live_journal_unreadable' });
-    // Its own, but damaged further down.
-    writeFileSync(site.journalPath, `${journal}damaged\n`);
-    await assert.rejects(site.restore(start + 2 * HOUR, { name: 'opened' }), { code: 'journal_does_not_cover_set' });
+    // Unreadable from the start, or damaged further down.
+    for (const content of ['damaged\n', `${journal}damaged\n`]) {
+      writeFileSync(site.journalPath, content);
+      await assert.rejects(site.restore(start + 2 * HOUR, { name: 'opened' }), { code: 'live_journal_damaged' });
+    }
     writeFileSync(site.journalPath, journal);
     const done = await site.restore(start + 2 * HOUR, { name: 'opened' });
     assert.deepEqual([done.journal, done.journalLastEntryAt], ['live', new Date(start + HOUR).toISOString()]);

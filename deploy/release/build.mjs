@@ -164,8 +164,9 @@ export async function buildRelease(source, web, output, { cwd = CHECKOUT, unmerg
     await importModules(join(root, 'app'));
     await placeRuntimes(root, runtimes, scratch, download);
     const noticesSha256 = await placePolicyProof(root, sourceSha);
+    const { SCHEMA_VERSION: schemaVersion } = await import(pathToFileURL(join(root, 'app/server/schema.mjs')).href);
     const versions = Object.fromEntries(Object.entries(runtimes).map(([name, { version }]) => [name, version]));
-    const release = await describeRelease(root, { sourceSha, treeSha, runtimes: versions, unmerged });
+    const release = await describeRelease(root, { sourceSha, treeSha, runtimes: versions, schemaVersion, unmerged });
     const archiveSha256 = await packRelease(root, join(out, ARCHIVE));
     return { buildId: release.buildId, onMain: !unmerged, sourceSha, treeSha, runtimes: versions, noticesSha256, archive: join(out, ARCHIVE), archiveSha256 };
   } catch (error) {

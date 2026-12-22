@@ -9,15 +9,15 @@ import { pathToFileURL } from 'node:url';
 import { createGunzip, createGzip } from 'node:zlib';
 import { connectDatabase } from '../../server/database.mjs';
 import { DELETION_RETENTION_MS, deletionsToReplay } from '../../server/deletion-journal.mjs';
-import { SCHEMA_VERSION, assertCurrentSchema } from '../../server/schema.mjs';
 
 // A set holds the database compressed; the manifest vouches for the compressed file.
 export const DATABASE = 'preview.sqlite', PACKED = `${DATABASE}.gz`, JOURNAL = 'deletion-journal.jsonl', MANIFEST = 'manifest.json', SIGNATURE = 'manifest.sig';
 const CLOCK_SKEW_MS = 5 * 60_000, SPKI_ED25519 = Buffer.from('302a300506032b6570032100', 'hex');
-const refuse = (code, detail) => { throw Object.assign(new Error('The backup is refused.'), { code, detail }); };
+const refuse = code => { throw Object.assign(new Error('The backup is refused.'), { code }); };
 
 export function sync(path) { const descriptor = openSync(path, 'r'); try { fsyncSync(descriptor); } finally { closeSync(descriptor); } }
-export function reading(path, work) { const db = connectDatabase(path, { readOnly: true }); try { return work(db); } finally { db.close(); } }
+// Refuses a file of another release, and one that has the log of another database beside it.
+export function reading(path, work) { const db = connectDatabase(path, { state: 'copy', readOnly: true }); try { return work(db); } finally { db.close(); } }
 
 function sha256(path) {
   if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return null;
@@ -60,10 +60,7 @@ export function readManifest(directory, { publicKey, now }) {
 // The journal's identity, which stays with a database for as long as its journal does.
 export const journalIdentity = path => reading(path, db => db.prepare('SELECT journal_id FROM justup_deletion_journal WHERE id=1').get().journal_id);
 
-export function checkDatabase(db) {
-  const epoch = db.prepare('PRAGMA user_version').get().user_version;
-  if (epoch !== SCHEMA_VERSION) refuse('schema_epoch_differs', `the database has ${epoch}, this release ${SCHEMA_VERSION}`);
-  assertCurrentSchema(db);
+export function checkIntegrity(db) {
   if (db.prepare('PRAGMA integrity_check(1)').get().integrity_check !== 'ok') throw new Error('The copied database is damaged.');
 }
 export async function packDatabase(directory) {
@@ -77,12 +74,12 @@ export async function unpackDatabase(directory) {
   rmSync(path, { force: true });
   try {
     await pipeline(createReadStream(join(directory, PACKED)), createGunzip(), createWriteStream(path, { flags: 'wx', mode: 0o600 }));
-    reading(path, checkDatabase);
+    reading(path, checkIntegrity);
   } catch (error) { rmSync(path, { force: true }); throw error; }
 }
 // Throws unless the unpacked database opens, is undamaged and can be restored with the journal beside it.
 export function checkSet(directory) {
-  reading(join(directory, DATABASE), db => { checkDatabase(db); deletionsToReplay({ db, path: join(directory, JOURNAL) }); });
+  reading(join(directory, DATABASE), db => { checkIntegrity(db); deletionsToReplay({ db, path: join(directory, JOURNAL) }); });
 }
 
 // A set can be restored with another journal only when that was copied after its database. In an older one, deletions made
@@ -105,7 +102,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     const other = journal && checkJournal(directory, copied, journal, options);
     console.log(JSON.stringify({ set, copiedAt: Object.fromEntries(Object.entries(copied).map(([name, at]) => [name, time(at)])), ...other && { journalCopiedAt: time(other) } }, null, 2));
   } catch (error) {
-    console.error(`Refused: ${error.code ?? 'the database does not open or is damaged'}${error.detail ? ` (${error.detail})` : ''}`);
+    console.error(`Refused: ${error.code ?? 'the database does not open or is damaged'}`);
     process.exitCode = 1;
   }
 }
