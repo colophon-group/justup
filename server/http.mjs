@@ -135,7 +135,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     };
     try {
       // The key under which everything of one client site is counted; no address leaves this function.
-      const network = ingressNetwork(req), networkKey = digest(`network:${clientSite(network)}`);
+      const network = ingressNetwork(req), site = clientSite(network), networkKey = digest(`network:${site}`);
       const url = new URL(req.url, origin.origin);
       if (!url.pathname.startsWith('/api/v1/')) throw problem('not_found', 404);
       const path = url.pathname.slice('/api/v1'.length), method = req.method;
@@ -162,7 +162,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const authRoute = method === 'POST' && ['/auth/code', '/auth/session'].includes(path);
       const mutation = method !== 'GET';
       category = authRoute ? 'auth' : mutation ? 'mutation' : path === '/health' || path === '/version' ? 'health' : 'read';
-      if (category !== 'health') limit.request(category, { network, site: networkKey, accountId: viewer?.account.id, visitorId });
+      if (category !== 'health') limit.request(mutation ? 'mutation' : 'read', { network, site: networkKey, accountId: viewer?.account.id, visitorId });
       let body;
       if (mutation) {
         if (req.headers.origin !== origin.origin) throw problem('forbidden', 403);
@@ -339,7 +339,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         }
         let ownerToken=visitorToken,opened;
         const mayAllocate=hint=>hint===visitorHint(guestToken)&&!visitorService.tokenRetired(hint);
-        const allocation={locale:interfaceLocale,beforeAllocate:()=>{limit(network,'visitor');limit(networkKey,'visitorSite');}};
+        const allocation={locale:interfaceLocale,beforeAllocate:()=>{if(site!==network)limit(network,'visitor');limit(networkKey,'visitorSite');}};
         if((path==='/visitor/workspace'&&['GET','PATCH'].includes(method)||path==='/visitor/searches'&&method==='GET')&&!viewer&&!visitorService.currentSession(ownerToken,{locale:interfaceLocale})){
           if(!mayAllocate(ownerToken))throw problem('unauthenticated',401);
           if(method==='GET')return finish(200,path==='/visitor/searches'?{items:[]}:visitorService.emptyWorkspace());

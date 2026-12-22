@@ -134,18 +134,19 @@ test('a signed-in reader keeps their own allowance while strangers at the same a
 });
 
 test('all networks of one IPv6 /48 share a ceiling', async t => {
-  const s = await setup(t, { rateLimits: { readGuest: 1, readSite: 2 } }), status = async ip => (await s.get('/session', ingress(ip))).status;
+  const s = await setup(t, { rateLimits: { readGuest: 1, readGuestSite: 2 } }), status = async ip => (await s.get('/session', ingress(ip))).status;
   assert.deepEqual([await status('2001:db8:5:1::1'), await status('2001:db8:5:1::1'), await status('2001:db8:5:2::1'), await status('2001:db8:5:3::1'), await status('2001:db8:6:1::1')], [200, 429, 200, 429, 200]);
 });
 
 test('authentication and webhook mutation caps use the same authenticated client identity', async t => {
-  const s = await setup(t, { rateLimits: { auth: 1, mutationGuest: 1 } });
-  for (const path of ['/auth/session', '/billing/stripe/webhook']) {
+  const s = await setup(t, { rateLimits: { mutationGuest: 1 } });
+  // Both count as changes, so each path uses its own addresses.
+  for (const [path, net] of [['/auth/session', '192.0.2'], ['/billing/stripe/webhook', '198.51.100']]) {
     const send = ip => fetch(s.base + '/api/v1' + path, { method: 'POST',
       headers: { ...ingress(ip), Origin: 'https://foreign.example', 'Content-Type': 'application/json' }, body: '{}' });
-    assert.equal((await send('192.0.2.1')).status, path === '/auth/session' ? 403 : 400);
-    assert.equal((await send('192.0.2.2')).status, path === '/auth/session' ? 403 : 400);
-    assert.equal((await send('192.0.2.1')).status, 429);
+    assert.equal((await send(`${net}.1`)).status, path === '/auth/session' ? 403 : 400);
+    assert.equal((await send(`${net}.2`)).status, path === '/auth/session' ? 403 : 400);
+    assert.equal((await send(`${net}.1`)).status, 429);
   }
   assert.equal(s.calls.acceptances, 0); assert.deepEqual(s.calls.webhooks, []);
 });

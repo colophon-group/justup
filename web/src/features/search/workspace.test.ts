@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { emptyWorkspace, hasUnsavedTab, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
+import { emptyWorkspace, hasUnsavedTab, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch, unsavedEdits } from "./workspace.ts";
 import { ageText, metadataText, salaryText, workplaceKind } from "./format.ts";
 import type { Search } from "../../api/types.ts";
 const search = (id = "s", revision = 1, query = "Library jobs"): Search => ({
@@ -342,4 +342,15 @@ test("deleting the selected search selects the neighbouring tab", () => {
   assert.equal(queryText(toUnsaved), "Unsent");
   const only = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a")] });
   assert.equal(workspaceReducer(only, { type: "deleted", id: "a" }).selectedId, null);
+});
+test("unsaved edits are the drafts that differ from the stored copy, and a workspace can open with them", () => {
+  const stored = { activeSearchId: "one", drafts: { one: "Library jobs", two: "Museum jobs" } };
+  assert.equal(unsavedEdits(stored, { ...stored, drafts: { ...stored.drafts, new: "" } }), null);
+  assert.equal(unsavedEdits(stored, { activeSearchId: null, drafts: stored.drafts }), null);
+  const unsaved = unsavedEdits(stored, { activeSearchId: "one", drafts: { ...stored.drafts, one: "Library jobs by day", new: "Archive jobs" } });
+  assert.deepEqual(unsaved, { activeSearchId: "one", drafts: { one: "Library jobs by day", new: "Archive jobs" } });
+  const opened = workspaceReducer(emptyWorkspace(unsaved), { type: "restored", searches: [search("one", 1)], saved: stored, preserveLocal: true });
+  assert.equal(opened.selectedId, "one");
+  assert.equal(queryText(opened), "Library jobs by day");
+  assert.equal(opened.drafts.new, "Archive jobs");
 });

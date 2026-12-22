@@ -4,7 +4,7 @@ import type { MutableRefObject } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import type { SavedWorkspaceState, Search, SearchScope, WorkspaceSnapshot } from "../../api/types.ts";
-import { mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
+import { mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch, unsavedEdits } from "./workspace.ts";
 import type { Action, Workspace } from "./workspace.ts";
 
 interface Props {
@@ -17,6 +17,8 @@ interface Props {
   current: MutableRefObject<Workspace>;
   serial: MutableRefObject<number>;
   apply: (action: Action) => void;
+  /** The workspace opens with edits that are not stored, so its first read keeps them. */
+  opensUnsaved: boolean;
 }
 interface Conflict { remote: WorkspaceSnapshot; searches: Search[]; base: SavedWorkspaceState }
 interface RecoveredCreate { local: SavedWorkspaceState; remote: SavedWorkspaceState }
@@ -37,7 +39,7 @@ const fingerprint = (state: SavedWorkspaceState) => JSON.stringify({
   activeSearchId: state.activeSearchId,
   drafts: Object.fromEntries(Object.entries(state.drafts).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
 });
-export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, state, current, serial, apply }: Props) {
+export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, state, current, serial, apply, opensUnsaved }: Props) {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [syncError, setSyncError] = useState("");
   const [viewError, setViewError] = useState("");
@@ -116,9 +118,9 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     recoveredCreate.current = null;
     pendingDeletion.current = null; refreshingDeletion.current = null;
     pendingViewed.current.clear(); heldConflict.current = null; setConflict(null); setSnapshot(null); setViewed(new Set()); setViewError("");
-    if (scope) reading.current = read();
+    if (scope) reading.current = read(undefined, opensUnsaved);
     return () => { controller.abort(); ready.current = false; };
-  }, [scope, owner, read]);
+  }, [scope, owner, read, opensUnsaved]);
   useEffect(() => client.onSessionResumed(() => {
     if (!scope || guard.current.controller.signal.aborted || renewingVisitor.current) return;
     // Reconcile a possibly committed interrupted save, retaining newer local edits.
@@ -269,6 +271,14 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) throw new Error("Your latest edits are still being saved. Please try again.");
   }, [save, sendViewed, project, refreshOwnedDeletion]);
+  // A sign-in moves the stored workspace into the account. A failed save does not stop it: the edits
+  // that are not stored are returned, for the account's workspace to open with. An open conflict stops
+  // it, because only the reader can settle that.
+  const flushBeforeSignIn = useCallback(async (signal: AbortSignal): Promise<SavedWorkspaceState | null> => {
+    try { await flush(signal); }
+    catch (error) { if (signal.aborted || isAbortError(error) || heldConflict.current) throw error; }
+    return unsavedEdits(base.current, project());
+  }, [flush, project]);
   const deleteOwnedSearch = async (id: string, onDeleted: () => void) => {
     if (!scope) throw new Error("Reconnect before changing saved searches.");
     const generation = guard.current.generation;
@@ -363,6 +373,6 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       recoveredCreate.current = { local: { ...local, drafts: { ...local.drafts, new: unresolvedSubmitted } }, remote: base.current };
     }
   };
-  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, deleteOwnedSearch, refreshAfterCreate, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, viewed, markViewed,
+  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, flushBeforeSignIn, deleteOwnedSearch, refreshAfterCreate, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, viewed, markViewed,
     retry: () => { if (pendingDeletion.current) void flush().catch(() => {}); else if (!ready.current) reading.current = read(); else void flush().catch(() => {}); } };
 }

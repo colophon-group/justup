@@ -4,15 +4,17 @@ import { problem } from './store.mjs';
 
 const MINUTE = 60_000;
 const CATEGORIES = Object.freeze({
-  // One account or visitor; everyone else on one network together; one site.
+  // One account or visitor.
   read: { ceiling: 120, windowMs: MINUTE },
-  readGuest: { ceiling: 600, windowMs: MINUTE },
-  readSite: { ceiling: 1200, windowMs: MINUTE },
   mutation: { ceiling: 30, windowMs: MINUTE },
-  mutationGuest: { ceiling: 150, windowMs: MINUTE },
-  mutationSite: { ceiling: 300, windowMs: MINUTE },
-  auth: { ceiling: 6, windowMs: MINUTE },
-  authSite: { ceiling: 60, windowMs: MINUTE },
+  // All accounts of one site together, and as much again for all its visitors.
+  readSite: { ceiling: 6000, windowMs: MINUTE },
+  mutationSite: { ceiling: 600, windowMs: MINUTE },
+  // Requests that name no reader: one network, and all networks of one site.
+  readGuest: { ceiling: 3000, windowMs: MINUTE },
+  readGuestSite: { ceiling: 6000, windowMs: MINUTE },
+  mutationGuest: { ceiling: 300, windowMs: MINUTE },
+  mutationGuestSite: { ceiling: 600, windowMs: MINUTE },
   // Sign-in codes: requests per network, per address and network, networks with
   // the full allowance per address, and codes entered per address and network.
   // The daily limit per network is durable (sign-in-codes.mjs).
@@ -20,8 +22,9 @@ const CATEGORIES = Object.freeze({
   codeAddress: { ceiling: 5, windowMs: 60 * MINUTE },
   codeAddressNetworks: { ceiling: 20, windowMs: 60 * MINUTE },
   codeAttempt: { ceiling: 15, windowMs: 60 * MINUTE },
+  // New visitors of one IPv6 /64, and of one site. The site's stays below 5,000 in the
+  // visitor lifetime of 24 hours, so one site cannot replace the table.
   visitor: { ceiling: 20, windowMs: 60 * MINUTE },
-  // Below 5,000 in the visitor lifetime of 24 hours, so one site cannot replace the table.
   visitorSite: { ceiling: 200, windowMs: 60 * MINUTE },
   signup: { ceiling: 10, windowMs: 60 * MINUTE },
 });
@@ -58,14 +61,14 @@ export function createRateLimiter({ ceilings = {}, maxEntries = 10_000, keyOf = 
     return bucket.count += all ? Infinity : 1;
   }
   // Counts one request: against its account or visitor, who share an address with others, or against the
-  // network when nobody is known. Then against the site, where accounts are counted apart, so that signed-out
-  // traffic cannot lock them out. A refused request does not use up the site's allowance.
+  // network when it names neither. Then against the site, where accounts, visitors and requests without a reader
+  // are counted apart, so that none of the three can use up another's part. A refused request does not use up
+  // the site's allowance.
   function limitRequest(category, { network, site, accountId = null, visitorId = null }) {
-    const siteKey = `${accountId ? 'account' : 'guest'}:${site}`, siteCategory = `${category}Site`;
+    const reader = accountId ?? visitorId, guest = reader === null ? 'Guest' : '';
+    const siteKey = `${accountId !== null ? 'account' : visitorId !== null ? 'visitor' : 'guest'}:${site}`, siteCategory = `${category}${guest}Site`;
     check(siteKey, siteCategory);
-    if (category === 'auth') limit(network, category);
-    else if (accountId ?? visitorId) limit(accountId ?? visitorId, category);
-    else limit(network, `${category}Guest`);
+    limit(reader ?? network, `${category}${guest}`);
     limit(siteKey, siteCategory);
   }
   return Object.assign(limit, { check, request: limitRequest });

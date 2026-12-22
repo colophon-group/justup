@@ -9,10 +9,11 @@ export interface Workspace {
   busy: boolean;
   deletedIds: ReadonlySet<string>;
 }
-export const emptyWorkspace = (): Workspace => ({
+/** `unsaved` holds edits this page could not store before the sign-in that opened this workspace. */
+export const emptyWorkspace = (unsaved: SavedWorkspaceState | null = null): Workspace => ({
   searches: [],
-  selectedId: null,
-  drafts: {},
+  selectedId: unsaved?.activeSearchId ?? null,
+  drafts: { ...unsaved?.drafts },
   status: "",
   proposal: null,
   busy: false,
@@ -35,6 +36,11 @@ export function savedWorkspace(state: Workspace, omitEmptyNew = false): SavedWor
     activeSearchId: state.selectedId && ids.has(state.selectedId) ? state.selectedId : null,
     drafts: Object.fromEntries(Object.entries(state.drafts).filter(([id, text]) => id === "new" ? !omitEmptyNew || text.length > 0 : ids.has(id)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
   };
+}
+/** The drafts that differ from the stored copy, with the selection, or null when there are none. */
+export function unsavedEdits(stored: SavedWorkspaceState, local: SavedWorkspaceState): SavedWorkspaceState | null {
+  const drafts = Object.fromEntries(Object.entries(local.drafts).filter(([id, text]) => text !== (stored.drafts[id] ?? "")));
+  return Object.keys(drafts).length ? { activeSearchId: local.activeSearchId, drafts } : null;
 }
 // Only this browser's changes replace a newer stored copy after explicit review.
 export function mergeWorkspaceEdits(base: SavedWorkspaceState, local: SavedWorkspaceState, remote: SavedWorkspaceState): SavedWorkspaceState {

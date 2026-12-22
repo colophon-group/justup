@@ -110,7 +110,7 @@ test('task status is owner-only and generic stored output never reaches HTTP', a
   assert.ok(!JSON.stringify(task.body).includes('hiddenJob')); assert.ok(!JSON.stringify(task.body).includes('private'));
 });
 test('rate limits, sanitized errors and diagnostic metadata omit sensitive inputs', async (t) => {
-  const s = await setup(t, { config: { rateLimits: { auth: 1 } } });
+  const s = await setup(t, { config: { rateLimits: { mutationGuest: 1 } } });
   assert.equal((await s.login()).res.status, 200);
   const repeated = await s.login(); assert.equal(repeated.res.status, 429); assert.ok(Number(repeated.res.headers.get('retry-after')) > 0);
   for (const log of s.logs) assert.deepEqual(Object.keys(log).sort(), ['category', 'durationMs', 'requestId', 'status']);

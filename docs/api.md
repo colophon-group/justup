@@ -17,7 +17,21 @@ The API uses Node.js 24 ES modules, built-in HTTP/crypto/SQLite and one bounded 
 
 A protected API origin requires private frontend authentication before every route, including health, body reading and application dispatch. The frontend sends `X-Justup-Ingress` with the shared 32-byte base64url secret (43 canonical ASCII characters) and exactly one plain IPv4 or IPv6 address in `X-Justup-Client-IP`. Missing, wrong or repeated credentials and missing, malformed or repeated addresses return generic HTTP 403. Hostnames, ports, brackets, address lists and IPv6 zone identifiers are rejected. The API ignores other forwarding headers. This credential belongs only to the private frontend runtime and API; it never goes to browsers.
 
-After ingress authentication, [`server/rate-limit.mjs`](../server/rate-limit.mjs) counts requests in three steps. A reader, which is a live account session or a live visitor, gets 120 reads and 30 mutations a minute, whatever address they use. Requests that name no reader share 600 reads and 150 mutations a minute per client network: an IPv4 address (IPv4-mapped spellings included) or the /64 of an IPv6 address. A site, which is an IPv4 address or an IPv6 /48, gets 1,200 reads and 300 mutations a minute for its accounts and as many again for everyone else, so signed-out traffic cannot lock out signed-in readers at the same address. Sign-in requests count per network (6 a minute) and site (60 a minute). A network gets 10 new accounts and 20 new signed-out visitors an hour, a site 200 new visitors an hour. A refused request does not count against the site. [Code limits](auth.md#limits) apply on top. Over a limit the API answers 429 `rate_limit` with `Retry-After`. Each category keeps hashed readers, networks or sites in its own table of at most 10,000; a full table forgets its oldest entry and never refuses a new one. Request identity never changes the shared socket, and application ownership still comes only from the session. With no ingress secret, generic local development/test composition uses the direct socket and ignores every supplied forwarding header.
+After ingress authentication, [`server/rate-limit.mjs`](../server/rate-limit.mjs) counts requests by the minute and new visitors by the hour:
+
+| Counted for | Reads a minute | Mutations a minute | New visitors an hour |
+| --- | --- | --- | --- |
+| One reader: a live account session or a live visitor, at any address | 120 | 30 | |
+| All accounts of one site | 6,000 | 600 | |
+| All visitors of one site | 6,000 | 600 | 200 |
+| Requests that name no reader, one network | 3,000 | 300 | 20 for an IPv6 /64 |
+| Requests that name no reader, one site | 6,000 | 600 | |
+
+A network is an IPv4 address (IPv4-mapped spellings included) or the /64 of an IPv6 address. A site is an IPv4 address or an IPv6 /48. Accounts, visitors and requests without a reader are counted apart, so none of the three can use up another's part. Sign-in requests are mutations like any other. A network gets 10 new accounts an hour. A refused request does not count against the site.
+
+What one person can still do to others at the same site: use up the part of requests without a reader, so that people who have no visitor yet wait for up to a minute; use up the hour's 200 new visitors, so that new people there can read and sign in, but not save a draft or search, for up to an hour; and fill the part of visitors with 50 visitors, or of accounts with 50 accounts, at full speed.
+
+[Code limits](auth.md#limits) apply on top. Over a limit the API answers 429 `rate_limit` with `Retry-After`. Each category keeps hashed readers, networks or sites in its own table of at most 10,000; a full table forgets its oldest entry and never refuses a new one. Request identity never changes the shared socket, and application ownership still comes only from the session. With no ingress secret, generic local development/test composition uses the direct socket and ignores every supplied forwarding header.
 
 All browser calls use same-origin `/api/v1` routes. Bodies and responses are JSON except the workspace event streams, which use `text/event-stream`. Times are ISO 8601 UTC; job discovery timestamps always retain their source value. IDs come from the server. Private records derive ownership from the session, never a supplied account ID.
 

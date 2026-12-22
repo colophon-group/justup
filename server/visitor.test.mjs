@@ -39,7 +39,7 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
   let time=START,modelCalls=0,providerCalls=0,companyCalls=0,failNextHandoff=false;
   const accounts=new Map(['one','two'].map(id=>[id,{id,email:`${id}@example.test`,access:{kind:'paid',fullAccess:true,legacy:false,premium:false,billingEnabled:false,until:null}}]));
   const sessions=new Map();let identity,intent,matching,visitor,companies,records;
-  const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:ORIGIN,policiesReviewed,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policyVersion:'test-reviewed',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-reviewed'}),visitor:visitorConfig,...SIGN_IN_CONFIG,...runtime,rateLimits:{auth:100,...runtime.rateLimits}};
+  const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:ORIGIN,policiesReviewed,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policyVersion:'test-reviewed',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-reviewed'}),visitor:visitorConfig,...SIGN_IN_CONFIG,...runtime,rateLimits:{...runtime.rateLimits}};
   const app=await createApplication({now:()=>time,config,
     authFactory:realAuth?undefined:({db,deleteAccountData})=>({cleanup:()=>{},acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
       session:token=>{const id=sessions.get(token),a=accounts.get(id);return a?{account:{id:a.id,email:a.email},expiresAt:time+DAY,access:a.access}:null;},
@@ -76,7 +76,7 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
 // Two page-local CSRF snapshots share one browser cookie jar. Consume the real
 // replies first, then publish their cookies in a deliberate transport order.
 for(const order of [[0,1],[1,0]])test(`logout guest bootstraps converge in reply order ${order.join('-')} without replaying credentials`,async t=>{
-  const s=await setup(t,{realAuth:true,runtime:{...diskRuntime(t),rateLimits:{auth:30,read:200,mutation:100}}});
+  const s=await setup(t,{realAuth:true,runtime:{...diskRuntime(t),rateLimits:{read:200,mutation:100}}});
   for(const name of ['first-reader','second-reader'])s.app.auth.signIn({email:`${name}@example.test`});
   const browser=s.client();await browser.session();
   const codeRequest=(client,headers={})=>client.request('/auth/code',{method:'POST',body:{email:'second-reader@example.test',acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true}},headers});
@@ -292,7 +292,7 @@ test('visitor submits, edits and retries its own search with filtered exact hidd
 });
 
 test('visitor policy, Origin, CSRF, bounded admission and lifetime submission controls run before models',async t=>{
-  const s=await setup(t,{visitor:{maxSubmissions:1},runtime:{rateLimits:{visitor:1}}}),a=s.client();const first=await a.session();
+  const s=await setup(t,{visitor:{maxSubmissions:1},runtime:{rateLimits:{visitorSite:1}}}),a=s.client();const first=await a.session();
   const invalid=await a.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'bad'},headers:{Origin:'https://elsewhere.example'}});assert.equal(invalid.status,403);
   const csrf=await a.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'bad'},headers:{'X-CSRF-Token':'x'.repeat(43)}});assert.equal(csrf.status,403);
   await s.create(a);assert.equal((await a.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'another'}})).status,429);
@@ -556,6 +556,15 @@ test('visitors at one address have their own allowance, which others there canno
   assert.equal((await save(one,1,'Designer')).status,200);assert.equal((await save(one,2,'Nurse')).status,200);assert.equal((await save(one,3,'Cook')).status,429);
   assert.equal((await save(two,1,'Designer')).status,200);
   await third.session();assert.equal((await save(third,0,'Engineer')).status,200);
+});
+
+test('an IPv4 address can bring 200 new visitors an hour; the next reader still reads and learns how long to wait',async t=>{
+  const s=await setup(t),save=c=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:0,activeSearchId:null,drafts:{new:'Engineer'}}});
+  for(let index=0;index<200;index++){const c=s.client();await c.session();assert.equal((await save(c)).status,200,`reader ${index+1}`);}
+  s.advance(20*60_000);
+  const late=s.client();await late.session();const refused=await save(late);assert.equal(refused.status,429);assert.equal(refused.res.headers.get('retry-after'),'2400');
+  assert.equal((await late.session()).status,200);assert.equal((await late.request('/jobs')).status,200);
+  s.advance(40*60_000);await late.session();assert.equal((await save(late)).status,200);
 });
 
 test('new visitors are limited per IPv6 /48 across its networks',async t=>{

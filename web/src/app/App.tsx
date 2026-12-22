@@ -4,7 +4,7 @@ import { useAccountLocale } from "../i18n/useAccountLocale.ts";
 import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClient, errorText, isAbortError } from "../api/client.ts";
-import type { CompanyRequestPrefill, Session } from "../api/types.ts";
+import type { CompanyRequestPrefill, SavedWorkspaceState, Session } from "../api/types.ts";
 import { AccountButton, AccountControls } from "../features/account/AccountControls.tsx";
 import { DEFAULT_SIGN_IN_REASON } from "../features/account/SignInDialog.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
@@ -13,7 +13,7 @@ import { CompanyPage } from "../features/companies/CompanyPage.tsx";
 import type { CatalogueView } from "../features/companies/presentation.ts";
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
 import { MembershipPage } from "../features/account/MembershipPage.tsx";
-import { SearchWorkspace } from "../features/search/SearchWorkspace.tsx";
+import { SearchWorkspace, type WorkspaceBridge } from "../features/search/SearchWorkspace.tsx";
 import { useRoute, pageHref, navigate } from "./useRoute.ts";
 import { applyPublicMetadata, publicMetadata, type PublicDocumentState } from '../public/metadata.ts';
 import type { PublicBootstrap } from "../public/bootstrap.ts";
@@ -43,9 +43,12 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   useLayoutEffect(() => {
     client.setExplicitRequestLocale(explicitRequestLocale);
   }, [client, explicitRequestLocale]);
-  const workspaceBridge = useRef<{ flush: (signal?: AbortSignal) => Promise<void> } | null>(null);
+  const workspaceBridge = useRef<WorkspaceBridge | null>(null);
+  // Edits a visitor could not store before signing in. Only the workspace that the sign-in opens gets them.
+  const unsavedBeforeSignIn = useRef<SavedWorkspaceState | null>(null);
+  const [unsavedAtSignIn, setUnsavedAtSignIn] = useState<SavedWorkspaceState | null>(null);
   const persistenceReady = useCallback((bridge: typeof workspaceBridge.current) => { workspaceBridge.current = bridge; }, []);
-  const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { await workspaceBridge.current?.flush(signal); }, []);
+  const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { unsavedBeforeSignIn.current = await workspaceBridge.current?.flushBeforeSignIn(signal) ?? null; }, []);
   const [session, setSession] = useState<Session | null>(null),
     [notice, setNotice] = useState("Connecting to the edition…"),
     [connecting, setConnecting] = useState(true),
@@ -113,6 +116,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     client.setSession(null);
     sessionRef.current = null;
     setSession(null);
+    unsavedBeforeSignIn.current = null;
+    setUnsavedAtSignIn(null);
     setCompanyPrefill(null);
     setEpoch((value) => value + 1);
     setDialog(null);
@@ -186,10 +191,14 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         heldFocus.current = null;
         // Search handoff must reload the merged server workspace, while a
         // company lead prepared by this visitor remains in its own editor.
+        setUnsavedAtSignIn(unsavedBeforeSignIn.current);
+        unsavedBeforeSignIn.current = null;
         setSearchGeneration((value) => value + 1);
         setDialog(null);
       } else if (previous && !keepsReader && !reclaimedVisitor) {
         heldFocus.current = null;
+        unsavedBeforeSignIn.current = null;
+        setUnsavedAtSignIn(null);
         setEpoch((value) => value + 1);
         setCompanyPrefill(null);
         setDialog(null);
@@ -410,6 +419,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             dialogOpen={dialog !== null}
             onCompanyRequest={requestCompany}
             onPersistenceReady={persistenceReady}
+            unsaved={unsavedAtSignIn}
             onVisitorRebootstrap={rebootstrapVisitor}
             onLiveInvalidated={reason => { if (reason === 'authority_lost') ownerInDoubt.current = true; void refreshSession(); }}
           /> : null}

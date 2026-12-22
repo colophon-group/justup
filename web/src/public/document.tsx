@@ -18,7 +18,7 @@ const TIMEOUT_MS = 2500;
 const escape = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 
 
-async function publicJSON(target: URL, fetchUpstream: typeof fetch, ingress: Headers): Promise<{ status: number; value?: unknown }> {
+async function publicJSON(target: URL, fetchUpstream: typeof fetch, ingress: Headers): Promise<{ status: number; value?: unknown; retryAfter?: string | null }> {
   const controller = new AbortController();
   let deadlineReject: (reason: Error) => void = () => {};
   const deadline = new Promise<never>((_, reject) => { deadlineReject = reject; });
@@ -28,7 +28,7 @@ async function publicJSON(target: URL, fetchUpstream: typeof fetch, ingress: Hea
     const headers = new Headers(ingress);
     headers.set('Accept', 'application/json');
     const response = await Promise.race([fetchUpstream(target, { headers, credentials: 'omit', redirect: 'manual', signal: controller.signal, cache: 'no-store' }), deadline]);
-    if (response.status === 404) { void response.body?.cancel().catch(() => {}); return { status: 404 }; }
+    if (response.status === 404 || response.status === 429) { void response.body?.cancel().catch(() => {}); return { status: response.status, retryAfter: response.headers.get('Retry-After') }; }
     if (response.status !== 200 || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') || '')) { void response.body?.cancel().catch(() => {}); throw new Error('Public source unavailable'); }
     if (Number(response.headers.get('content-length')) > MAX_BYTES || !response.body) { void response.body?.cancel().catch(() => {}); throw new Error('Oversized public source'); }
     reader = response.body.getReader();
@@ -102,6 +102,9 @@ export async function renderPublicDocument(request: Request, env: Record<string,
       const target = new URL(route.page === 'companies' ? '/api/v1/companies' : `/api/v1/companies/${encodeURIComponent(route.id)}`, origin);
       if (route.page === 'companies') { target.searchParams.set('limit', String(MAX_COMPANIES)); target.searchParams.set('q', catalogueQuery); if (cursor) target.searchParams.set('cursor', cursor); }
       const response = await publicJSON(target, fetchUpstream, ingress);
+      // Requests without a cookie share one limit per network, so strangers there can use it up. The browser then
+      // loads the page itself, with its own cookies: a known reader has a limit of their own.
+      if (response.status === 429) return new Response(template, { status: 429, headers: { 'Content-Type': 'text/html; charset=utf-8', ...(response.retryAfter ? { 'Retry-After': response.retryAfter } : {}) } });
       if (response.status === 404 && route.page === 'company') initial.outcome = 'not-found';
       else if (response.status !== 200) initial.outcome = 'unavailable';
       else if (route.page === 'companies') {

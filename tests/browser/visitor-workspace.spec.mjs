@@ -153,6 +153,50 @@ for (const divergence of ['draft', 'selection']) {
   });
 }
 
+const refusedSave = { status: 429, headers: { 'Retry-After': '2400' }, body: { error: { code: 'rate_limit', message: 'Too many requests. Try again later.' } } };
+test('a refused draft save does not stop the sign-in, and the account gets the text afterwards', async ({ page }) => {
+  const member = stored(); let signedIn = false;
+  const calls = await mockApi(page, {
+    'GET /session': () => signedIn ? session() : guest(), 'GET /visitor/searches': { items: [] }, 'GET /visitor/workspace': empty,
+    'PATCH /visitor/workspace': refusedSave,
+    'POST /auth/session': () => { signedIn = true; return session(); },
+    'GET /searches': { items: [] }, 'GET /workspace': member.read, 'PATCH /workspace': member.save,
+  });
+  await page.goto('/'); await page.locator('#query').fill('Museum jobs near home');
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#header-sign-in')).toBeHidden(); await expect(page.locator('#query')).toHaveValue('Museum jobs near home');
+  await expect.poll(() => member.read().state.drafts.new).toBe('Museum jobs near home');
+  expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(1);
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+});
+test('an unsaved edit of a transferred search opens with that search after the sign-in', async ({ page }) => {
+  const saved = { ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: {} } }, member = stored(saved); let signedIn = false;
+  await mockApi(page, {
+    'GET /session': () => signedIn ? session() : guest(), 'GET /visitor/searches': { items: [search()] }, 'GET /visitor/workspace': saved,
+    'GET /visitor/searches/search-1/results': completed([visibleJob(1)]), 'PATCH /visitor/workspace': refusedSave,
+    'POST /auth/session': () => { signedIn = true; return session(); },
+    'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed([visibleJob(1)]), 'GET /workspace': member.read, 'PATCH /workspace': member.save,
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Remote library jobs'); await page.locator('#query').fill('Library jobs without nights');
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#header-sign-in')).toBeHidden(); await expect(page.locator('#query')).toHaveValue('Library jobs without nights');
+  await expect.poll(() => member.read().state).toEqual({ activeSearchId: 'search-1', drafts: { 'search-1': 'Library jobs without nights' } });
+});
+test('unsaved text meets another unsent draft in the account: the reader chooses, nothing is overwritten', async ({ page }) => {
+  const member = stored({ ...empty(), revision: 4, state: { activeSearchId: null, drafts: { new: 'Draft from the laptop' } } }); let signedIn = false;
+  await mockApi(page, {
+    'GET /session': () => signedIn ? session() : guest(), 'GET /visitor/searches': { items: [] }, 'GET /visitor/workspace': empty, 'PATCH /visitor/workspace': refusedSave,
+    'POST /auth/session': () => { signedIn = true; return session(); },
+    'GET /searches': { items: [] }, 'GET /workspace': member.read, 'PATCH /workspace': member.save,
+  });
+  await page.goto('/'); await page.locator('#query').fill('Draft from the phone');
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#workspace-conflict')).toBeVisible(); await expect(page.locator('#query')).toHaveValue('Draft from the phone');
+  expect(member.read().state.drafts.new).toBe('Draft from the laptop');
+  await page.locator('#keep-local-drafts').click();
+  await expect.poll(() => member.read().state.drafts.new).toBe('Draft from the phone');
+});
+
 test('search handoff preserves a visitor company lead without starting discovery', async ({ page }) => {
   let signedIn = false;
   const calls = await mockApi(page, {

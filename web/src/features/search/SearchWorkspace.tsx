@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
-import type { CompanyRequestPrefill, Session } from "../../api/types.ts";
+import type { CompanyRequestPrefill, SavedWorkspaceState, Session } from "../../api/types.ts";
 import { Dialog } from "../../shared/Dialog.tsx";
 import { LandingOverview } from "./LandingOverview.tsx";
 import { ResultFeed } from "./ResultFeed.tsx";
@@ -13,6 +13,8 @@ import { PostingLanguages } from "./PostingLanguages.tsx";
 import { SearchWarning } from "./SearchWarning.tsx";
 import { useWorkspace } from "./useWorkspace.ts";
 import { draftKey, hasUnsavedTab } from "./workspace.ts";
+/** What the page needs from the workspace on screen before a sign-in replaces it. */
+export interface WorkspaceBridge { flushBeforeSignIn: (signal: AbortSignal) => Promise<SavedWorkspaceState | null> }
 interface Props {
   followInvalidation: FollowControl["invalidation"];
   followsNothing: boolean;
@@ -23,7 +25,9 @@ interface Props {
   onSignIn: (reason?: string) => void;
   dialogOpen: boolean;
   onCompanyRequest: (prefill: CompanyRequestPrefill) => void;
-  onPersistenceReady: (bridge: { flush: (signal?: AbortSignal) => Promise<void> } | null) => void;
+  onPersistenceReady: (bridge: WorkspaceBridge | null) => void;
+  /** Edits that could not be stored before the sign-in that opened this workspace. Read once, when it opens. */
+  unsaved: SavedWorkspaceState | null;
   onVisitorRebootstrap: () => Promise<void>;
   onLiveInvalidated: (reason: LiveUnavailable) => void;
 }
@@ -38,11 +42,12 @@ export function SearchWorkspace({
   dialogOpen,
   onCompanyRequest,
   onPersistenceReady,
+  unsaved,
   onVisitorRebootstrap,
   onLiveInvalidated,
 }: Props) {
   const { t, notice, locale } = useInterfaceLocale();
-  const workspace = useWorkspace(client, session, onVisitorRebootstrap);
+  const workspace = useWorkspace(client, session, onVisitorRebootstrap, unsaved);
   const { state, search, query } = workspace;
   const [followRefresh, setFollowRefresh] = useState(0), [followError, setFollowError] = useState(false);
   useEffect(() => {
@@ -52,9 +57,9 @@ export function SearchWorkspace({
     return () => controller.abort();
   }, [followInvalidation, followRefresh, workspace.refreshFollowedSearches]);
   useLayoutEffect(() => {
-    onPersistenceReady({ flush: workspace.flush });
+    onPersistenceReady({ flushBeforeSignIn: workspace.flushBeforeSignIn });
     return () => onPersistenceReady(null);
-  }, [onPersistenceReady, workspace.flush]);
+  }, [onPersistenceReady, workspace.flushBeforeSignIn]);
   const [focused, setFocused] = useState(false),
     [pendingDelete, setPendingDelete] = useState<string | null>(null),
     [pendingDiscard, setPendingDiscard] = useState<string | null>(null),
