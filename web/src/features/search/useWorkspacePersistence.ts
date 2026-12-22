@@ -14,6 +14,8 @@ interface Props {
   owner: string | undefined;
   hasVisitor: boolean;
   onVisitorRebootstrap: () => Promise<void>;
+  /** Text kept from searches that ended. It is not stored again before the reader changes it or signs in. */
+  keptText: string | undefined;
   state: Workspace;
   current: MutableRefObject<Workspace>;
   serial: MutableRefObject<number>;
@@ -46,7 +48,7 @@ const withoutSearch = (saved: SavedWorkspaceState, id: string): SavedWorkspaceSt
   activeSearchId: saved.activeSearchId === id ? null : saved.activeSearchId,
   drafts: Object.fromEntries(Object.entries(saved.drafts).filter(([key]) => key !== id)),
 });
-export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, state, current, serial, apply }: Props) {
+export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, keptText, state, current, serial, apply }: Props) {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [syncError, setSyncError] = useState("");
   const [viewError, setViewError] = useState("");
@@ -90,6 +92,10 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     stored.current = next; setSnapshot(next);
     setViewed(previous => new Set([...previous, ...next.viewed.map(item => item.jobId)]));
   }, []);
+  // The first save makes a signed-out reader a visitor, whose searches end at a deadline. A failed read is repeated after the next save.
+  useEffect(() => {
+    if (scope === "visitor" && !hasVisitor && snapshot && snapshot.revision > 0) void client.learnVisitor().catch(() => {});
+  }, [client, scope, hasVisitor, snapshot?.revision]);
   // The stored state that this tab's edits started from. Reading again keeps it while a question is
   // open, so that a draft this tab never touched follows the other tab. The first read has none.
   const knownBase = () => stored.current ? heldConflict.current?.base ?? base.current : null;
@@ -338,13 +344,16 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     saving.current = running;
     return running;
   }, [client, scope, owner, current, noteSnapshot, project, renewVisitor, read]);
+  /** Whether the page holds nothing but the kept text. Saving it unasked would start a new visitor. */
+  const onlyKeptText = useCallback(() => !!keptText && scope === "visitor" && !hasVisitor
+    && fingerprint(savedWorkspace(current.current)) === fingerprint({ activeSearchId: null, drafts: { new: keptText } }), [keptText, scope, hasVisitor, current]);
   useEffect(() => {
-    if (!scope || !ready.current || heldConflict.current) return;
+    if (!scope || !ready.current || heldConflict.current || onlyKeptText()) return;
     // Autosave uses at most twelve writes per minute; deliberate submission and
     // sign-in can flush immediately without waiting for this background cadence.
     const timer = setTimeout(() => { void save().catch(() => {}); }, Math.max(800, 5000 - (Date.now() - lastSaveAt.current)));
     return () => clearTimeout(timer);
-  }, [scope, state.drafts, state.selectedId, state.searches, snapshot?.revision, save]);
+  }, [scope, state.drafts, state.selectedId, state.searches, snapshot?.revision, save, onlyKeptText]);
   const flush = useCallback(async (signal?: AbortSignal) => {
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (pendingDeletion.current) await refreshOwnedDeletion();
@@ -371,7 +380,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   // The reader leaves the text field. While a question or the message of a failed read is shown, another
   // message would move its buttons away from the pointer that is pressing them, and the click would be lost.
   const saveOnLeave = () => {
-    if (heldConflict.current || syncError && !ready.current && !loading && !pendingDeletion.current) return;
+    if (heldConflict.current || syncError && !ready.current && !loading && !pendingDeletion.current || onlyKeptText()) return;
     void flush().catch(() => {});
   };
   /** Settles as soon as the server has deleted the search; the workspace is read again after that. */
@@ -416,10 +425,10 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     void refreshOwnedDeletion().catch(() => {}).finally(release);
   };
   useEffect(() => {
-    const leave = () => { void flush().catch(() => {}); };
+    const leave = () => { if (!onlyKeptText()) void flush().catch(() => {}); };
     window.addEventListener("pagehide", leave);
     return () => window.removeEventListener("pagehide", leave);
-  }, [flush]);
+  }, [flush, onlyKeptText]);
   const resolveConflict = (choice: "local" | "saved") => {
     const held = heldConflict.current;
     if (!held) return;
