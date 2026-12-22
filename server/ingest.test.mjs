@@ -25,7 +25,7 @@ function setup(t, { count = 3, ...options } = {}) {
   const run = (extra = {}) => runIngest({ store, client, now: () => at, log: (line) => lines.push(line), ...extra });
   const feed = createFeed({ db: store.db, now: () => at, cursorSecret: 'x'.repeat(32) });
   const viewer = { account: { id: 'account' }, access: { fullAccess: true } };
-  return { store, source, client, run, lines, feed, visible: () => feed.list({ viewer, limit: 50 }).items.map((job) => job.id),
+  return { store, source, client, run, lines, feed, visible: () => feed.searchResults({}, { scope: {}, viewer, limit: 50 }).items.map((job) => job.id),
     advance: (ms) => { at += ms; }, now: () => at };
 }
 
@@ -89,7 +89,7 @@ test('a later sweep updates, closes and withdraws postings and describes only ne
   assert.equal(row(deleted.id).active, 1, 'absence is not a closure');
   assert.ok(row(changed.id).body_text.includes('documented role'), 'an update keeps the stored description');
   assert.deepEqual(f.visible(), ['job-new', 'job-0000', 'job-0004', 'job-0005']);
-  assert.deepEqual(f.feed.list().items.map((job) => job.id), [], 'guests see nothing younger than 48 hours');
+  assert.deepEqual(f.feed.searchResults({}, { scope: {} }).items.map((job) => job.id), [], 'guests see nothing younger than 48 hours');
   const all = f.store.db.prepare("SELECT data_json FROM justup_jobs WHERE id='job-0000'").get();
   assert.equal(JSON.parse(all.data_json).title, 'Principal Engineer');
 });

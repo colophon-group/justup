@@ -220,7 +220,7 @@ company catalogue and pages read it. A company is never deleted, so it outlives 
 | Table | Holds |
 | --- | --- |
 | `justup_job_feed` | One narrow row per listed posting, stored newest first: source company, folded title and one value set for each of location, language, workplace, employment type and seniority. `evidence_key` identifies the text the AI filter would judge; it is null when the filter cannot judge the posting. |
-| `justup_value_sets` | Each distinct list of values some listed posting carries. |
+| `justup_value_sets` | Each distinct list of values some listed posting carries. The filter values on offer are read here. |
 | `justup_value_set_members` | Every filter value that matches a set. `Bern, Switzerland` also matches `Switzerland`, and `de-CH` also matches `de`; such wider values have `observed=0`. |
 | `justup_job_titles` | A three-character index of the folded titles. Terms of one or two characters are looked up in the feed row instead. Titles are folded when a sweep writes them and each term once per query; a term over 100 characters or with more than 30 combining marks in a row matches no title. |
 
@@ -230,9 +230,10 @@ own transaction, because replaced titles slow title searches.
 
 Each successful run deletes postings first observed before that midnight and run records older than 30 days.
 
-Each successful run gets a new generation ID. Feed cursors (`GET /jobs`, company positions) are keyset cursors on
-`(first observed, id)`, so a run does not invalidate them; they are bound to the
-access mode and company scope and have no age limit. Search result cursors and live snapshots follow the generation.
+Each successful run gets a new generation ID. The cursors of company positions and search results are keyset cursors on
+`(first observed, id)`: a run does not invalidate them and they have no age limit. They are bound to the access mode and
+to the company or the search, revision and owner. Cursors of a search with an AI condition and live snapshots follow the
+generation.
 
 ## Tests
 

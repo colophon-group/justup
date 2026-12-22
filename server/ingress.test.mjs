@@ -31,7 +31,7 @@ async function setup(t, config = {}, services = []) {
 
 test('protected origin rejects unauthenticated requests before any application work', async t => {
   const s = await setup(t);
-  for (const path of ['/health', '/version', '/session', '/jobs']) {
+  for (const path of ['/health', '/version', '/session', '/companies']) {
     const res = await s.get(path, { Cookie: '__Host-justup_session=' + TOKEN });
     assert.equal(res.status, 403);
     assert.equal((await res.json()).error.code, 'forbidden');

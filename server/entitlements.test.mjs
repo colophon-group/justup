@@ -385,11 +385,11 @@ test('the same feed withholds fresh jobs until verified free access is activated
     identityProofVerifier: async (proof) => proof });
   const feed = createFeed({ db: store.db, now: () => at, cursorSecret: 'x'.repeat(32) });
   const { account, token } = await auth.register({ username: 'tester', password: PASSWORD });
-  assert.deepEqual(feed.list({ viewer: auth.session(token) }).items.map((row) => row.id), ['older']);
+  assert.deepEqual(feed.searchResults({}, { scope: {}, viewer: auth.session(token) }).items.map((row) => row.id), ['older']);
   await auth.recordIdentityProof({ accountId: account.id, subjectKey: key('verified-person-0001'), verifiedAt: at });
-  assert.deepEqual(feed.list({ viewer: auth.session(token) }).items.map((row) => row.id), ['older']);
+  assert.deepEqual(feed.searchResults({}, { scope: {}, viewer: auth.session(token) }).items.map((row) => row.id), ['older']);
   auth.activateFreePeriod(token);
-  assert.deepEqual(feed.list({ viewer: auth.session(token) }).items.map((row) => row.id), ['fresh', 'older']);
+  assert.deepEqual(feed.searchResults({}, { scope: {}, viewer: auth.session(token) }).items.map((row) => row.id), ['fresh', 'older']);
 });
 
 

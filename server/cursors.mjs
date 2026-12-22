@@ -29,7 +29,7 @@ export function createCursors({ secret }) {
       const expected = Buffer.from(sign('cursor', kind, data)), actual = Buffer.from(signature);
       if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) throw problem('invalid_cursor');
       const [scoped, position] = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'));
-      if (scoped !== digest(kind, scope)) throw problem('stale_cursor', 409, 'These results changed. Reload them and try again.');
+      if (scoped !== digest(kind, scope)) throw problem('stale_cursor', 409);
       return position;
     },
   };

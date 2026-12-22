@@ -129,17 +129,6 @@ test('conflicting selected and query languages produce honest zero without dropp
   assert.equal(f.interpretations(),1);
 });
 
-test('the compiler catalogue canonicalises a stored row that still holds an older tag',async t=>{
-  let seen;
-  const f=fixture(t,{model:input=>{seen=input.capabilities.values.postingLanguages;return modelOutput();}});
-  // A row written before tags were canonical keeps them until the next sweep rewrites it.
-  f.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locales',json('[\"iw\"]')) WHERE id='a-fr'").run();
-  const options=(await f.route('GET','/search-options')).body.postingLanguages.map(item=>item.id);
-  assert.ok(options.includes('he'));assert.ok(!options.includes('iw'));
-  await f.create();
-  assert.ok(seen.includes('he'));assert.ok(!seen.includes('iw'));
-});
-
 test('a selected language matches its regional and script variants, and offers stay separate per tag',async t=>{
   const rows=[['a-de','alpha',['de']],['a-de-CH','alpha',['de-CH']],['a-de-AT','alpha',['de-AT']],['a-zh-TW','alpha',['zh-Hant-TW']],['a-sr','alpha',['sr']],['a-sr-RS','alpha',['sr-Latn-RS']]];
   const f=fixture(t,{rows});
@@ -319,7 +308,7 @@ test('live snapshots share canonical filtering without cursors, scroll advanceme
   const pendingCount=taskCount();await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(taskCount(),pendingCount);
   await f.run('ai_match');const accepted=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});
   assert.equal(accepted.searches[0].items.length,4);assert.equal(accepted.searches[0].reconciliation.complete,true);assert.equal(f.db.prepare('SELECT delivered FROM justup_match_scans').get().delivered,0);
-  for(const table of ['justup_search_cursors','justup_search_delegate_cursors','justup_match_cursors'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
+  for(const table of ['justup_search_delegate_cursors','justup_match_cursors'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
   const next=snapshot([['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]]),newJob=snapshot([['new','alpha',['en']]]).jobs[0];newJob.firstObserved=iso(AT-DAY_MS);next.jobs.push(newJob);f.store.importSnapshot(next);
   const updated=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer}),state=updated.searches[0];
   assert.notEqual(updated.generation,accepted.generation);assert.equal(updated.revisionKey,JSON.stringify([[search.id,1]]));assert.deepEqual(state.items,[]);assert.equal(state.reconciliation.complete,true);assert.deepEqual(state.reconciliation.retainedItemIds,accepted.searches[0].items.map(j=>j.id));

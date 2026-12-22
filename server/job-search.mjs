@@ -116,7 +116,7 @@ export function stageSearchChanges(db) {
 export const compactTitles = (db) => db.exec("INSERT INTO justup_job_titles(justup_job_titles) VALUES('optimize')");
 
 /** The conditions on `justup_job_feed f` for one filter configuration. An empty list of values matches nothing. */
-function conditions(db, filters) {
+export function conditions(db, filters) {
   const sql = [], values = [];
   const add = (condition, ...bound) => { sql.push(` AND ${condition}`); values.push(...bound); };
   for (const [list, operator] of [[filters.companyInclude, 'IN'], [filters.companyExclude, 'NOT IN']]) {
@@ -151,3 +151,9 @@ export function countMatches(db, filters, { after, upper }) {
   const match = conditions(db, filters);
   return db.prepare(`SELECT count(*) AS n FROM justup_job_feed f WHERE f.first_seen_at>? AND f.first_seen_at<=?${match.sql}`).get(after, upper, ...match.values).n;
 }
+/** The filter values of one kind that listed postings carry themselves. */
+export const observedValues = (db, kind) => db.prepare('SELECT DISTINCT value FROM justup_value_set_members WHERE kind=? AND observed=1 ORDER BY value').all(kind).map((row) => row.value);
+/** `{id, name}` of every seniority a listed posting carries, named as in the newest one. */
+export const observedSeniority = (db) => db.prepare(`SELECT s.id FROM justup_value_sets s WHERE s.kind='seniority' AND s.values_json<>'[]'`).all().map(({ id }) => JSON.parse(db.prepare(`SELECT
+    json_extract(j.data_json,'$.seniority') AS seniority FROM (SELECT id FROM justup_job_feed WHERE seniority_set=? ORDER BY first_seen_at DESC,id LIMIT 1) f
+    CROSS JOIN justup_jobs j INDEXED BY sqlite_autoindex_justup_jobs_1 ON j.id=f.id`).get(id).seniority));

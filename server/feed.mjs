@@ -5,6 +5,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createCursors } from './cursors.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, problem } from './store.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
+import { countMatches, searchPage } from './job-search.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
 
 export function publicJob(job) {
@@ -17,7 +18,7 @@ export function publicJob(job) {
   };
 }
 const HOUR_MS = 3_600_000;
-export const STALE_LISTINGS = 'Listings are out of date. Results return with the next update.';
+const STALE_LISTINGS = 'Listings are out of date. Results return with the next update.';
 export const SWEEP_TTL_MS = 3 * HOUR_MS;
 export const SOURCE_TTL_MS = 12 * HOUR_MS;
 // Results are current while the last successful sweep is recent and the source
@@ -60,18 +61,31 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   // can prefer the feed-order index and walk the whole window.
   const BY_COMPANY = 'INDEXED BY justup_jobs_company', BY_ID = 'INDEXED BY sqlite_autoindex_justup_jobs_1';
   const storedJob = (row) => ({ ...JSON.parse(row.data_json), companyId: canonicalId(row.company_id) });
-  // At most `limit` postings in feed order, after `position` when one is given:
-  // of the whole window, or of the given source companies.
-  function pageRows(viewer, at, { position, sources, limit }) {
-    const visible = bounds(viewer, at), first = position?.first ?? visible.upper + 1;
-    const values = { lower: visible.lower, upper: Math.min(visible.upper, first), first, id: position?.id ?? '', limit };
-    const shown = `${SHOWN} AND (first_seen_at<$first OR id>$id)`;
-    const rows = sources
-      ? db.prepare(`SELECT j.company_id,j.data_json FROM json_each($sources) s CROSS JOIN justup_jobs j ${BY_ID} ON j.id IN
-          (SELECT id FROM justup_jobs ${BY_COMPANY} WHERE company_id=s.value AND ${shown} ${ORDER} LIMIT $limit)
-          ORDER BY j.first_seen_at DESC,j.id LIMIT $limit`).all({ ...values, sources: JSON.stringify(sources) })
-      : db.prepare(`SELECT company_id,data_json FROM justup_jobs INDEXED BY justup_jobs_listed WHERE ${shown} ${ORDER} LIMIT $limit`).all(values);
-    return rows.map(storedJob);
+  // One page of postings for this reader, newest first and then by ID. `read`
+  // returns up to `limit` rows after `position`, the last row served, so a page
+  // continues whatever a sweep added or withdrew since. The cursor is bound to
+  // `scope` and the reader's access.
+  function page(kind, scope, { viewer, cursor, limit }, read, project = publicJob) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
+    const at = now(), coverage = coverageAt(at), bound = { ...scope, access: access(viewer) };
+    const position = cursor == null ? null : cursors.read(cursor, kind, bound), result = { asOf: new Date(at).toISOString(), coverage, ai: { status: 'not_required' } };
+    if (coverage.stale) return { ...result, items: [], continuation: { cursor, state: 'paused', retryAfterMs: 5000 } };
+    const found = read({ ...bounds(viewer, at), position, limit: limit + 1 }), shown = found.slice(0, limit), last = shown.at(-1), more = found.length > limit;
+    return { ...result, items: shown.map((row) => project(storedJob(row))), continuation: {
+      cursor: more ? cursors.issue(kind, bound, { first: last.first_seen_at, id: last.id }) : null, state: more ? 'open' : 'exhausted', retryAfterMs: null } };
+  }
+  function companyRows(sources, { lower, upper, position, limit }) {
+    const first = position?.first ?? upper + 1;
+    return db.prepare(`SELECT j.id,j.first_seen_at,j.company_id,j.data_json FROM json_each($sources) s CROSS JOIN justup_jobs j ${BY_ID} ON j.id IN
+        (SELECT id FROM justup_jobs ${BY_COMPANY} WHERE company_id=s.value AND ${SHOWN} AND (first_seen_at<$first OR id>$id) ${ORDER} LIMIT $limit)
+      ORDER BY j.first_seen_at DESC,j.id LIMIT $limit`).all({ lower, upper: Math.min(upper, first), first, id: position?.id ?? '', limit, sources: JSON.stringify(sources) });
+  }
+  /** One page of the postings that match a search's primary filters. `scope` names the search, its revision and owner. */
+  const searchResults = (filters, { viewer = null, scope, cursor = null, limit = 12 }) => page('search', scope, { viewer, cursor, limit }, (range) => searchPage(db, filters, range));
+  /** How many matches readers without full access do not see yet: those first observed in the last 48 hours. */
+  function hiddenCount(filters) {
+    const at = now();
+    return coverageAt(at).stale ? null : countMatches(db, filters, { after: at - 2 * DAY_MS, upper: at });
   }
   // Every posting of one public company this reader may see, in feed order.
   function companyJobs(companyId, { viewer = null } = {}) {
@@ -98,25 +112,6 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id),bodyText: r.body_text, evidenceHash: r.evidence_hash }));
   }
   const eligibleJobs = ({ viewer = null } = {}) => eligibleAt(viewer, now());
-  function list({ viewer = null, cursor = null, limit = 12 } = {}, company = null) {
-    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
-    const at = now(), currentCoverage = coverageAt(at);
-    const companyId = company?.id ?? null;
-    const sourceIds = company ? setup.positionSources(companyId, at) : [];
-    const companyScope = company ? createHash('sha256').update(JSON.stringify(sourceIds)).digest('hex') : null;
-    // The position is the last row served, whatever a sweep added or withdrew since.
-    const scope = { access: access(viewer), companyId, companyScope }, position = cursor == null ? null : cursors.read(cursor, 'jobs', scope);
-    if (currentCoverage.stale) return { asOf: new Date(at).toISOString(), items: [],
-      continuation: { cursor, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'not_required' }, coverage: currentCoverage };
-    const matches = pageRows(viewer, at, { position, limit: limit + 1, sources: company && sourceCompanyIds(db, [companyId, ...sourceIds]) });
-    const page = matches.slice(0, limit), last = page.at(-1), more = matches.length > limit;
-    const items = page.map(job => publicJob(company && job.companyId !== companyId
-      ? {...job, companyId, companyName:company.name} : job));
-    return { asOf: new Date(at).toISOString(), items, continuation: {
-      cursor: more ? cursors.issue('jobs', scope, { first: Date.parse(last.firstObserved), id: last.id }) : null,
-      state: more ? 'open' : 'exhausted', retryAfterMs: null,
-    }, ai: { status: 'not_required' }, coverage: currentCoverage };
-  }
   function companyDto(source,readSetup=setup.publicSnapshot) {
     const id=canonicalId(source.id),requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
     const known=requested?JSON.parse(requested.data_json):null;
@@ -182,6 +177,12 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       coverage:{state:'requested'},history:null,evidence:candidate.evidenceUrls.map(url=>({source:'company_request',url}))};
     db.prepare('INSERT INTO justup_requested_companies VALUES(?,?,?)').run(id,candidate.domain,JSON.stringify(value));return id;
   }
-  const companyPositions = (id, options) => list(options,company(id));
-  return { cursors, list, companies, accountCompanies, company, companyPositions, publishCompany,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, requestedCompanies:()=>db.prepare('SELECT data_json FROM justup_requested_companies ORDER BY id').all().map(r=>JSON.parse(r.data_json)), coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  /** One page of a company's postings, including those of an approved source company tracked for it. */
+  function companyPositions(id, { viewer = null, cursor = null, limit = 12 }) {
+    const { id: companyId, name } = company(id);
+    // The position stays right when the tracked sources change, so the cursor is not bound to them.
+    return page('positions', { companyId }, { viewer, cursor, limit }, (range) => companyRows(sourceCompanyIds(db, [companyId, ...setup.positionSources(companyId, now())]), range),
+      (job) => publicJob(job.companyId === companyId ? job : { ...job, companyId, companyName: name }));
+  }
+  return { cursors, searchResults, hiddenCount, companies, accountCompanies, company, companyPositions, publishCompany,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, requestedCompanies:()=>db.prepare('SELECT data_json FROM justup_requested_companies ORDER BY id').all().map(r=>JSON.parse(r.data_json)), coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }

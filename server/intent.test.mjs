@@ -1,9 +1,11 @@
 // Provider-free compiler and SQLite state-transition contracts; no model auth.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { createIntentService,compileIntent,intentCapabilities,primaryFilter,intentModelInput,INTENT_CACHE_TTL_MS } from './intent.mjs';
+import { createFeed } from './feed.mjs';
+import { sweepWindow } from './fixtures/window-store.mjs';
+import { openStore } from './store.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
 import { createFakeModelClient,FAKE_MODEL,providerError } from './model-fake.mjs';
@@ -20,7 +22,7 @@ function output(filters={},requirements,residualAi=null) {
 function job(id,extra={}) { return {id,companyId:'acme',companyName:'Acme Labs',companySlug:'acme-labs',title:'Backend Engineer',bodyText:'Python services and databases.',firstObserved:`2026-10-2${id==='a'?'9':'8'}T10:00:00Z`,locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],locales:['en'],employmentTypes:['full_time'],seniority:{id:'senior',name:'Senior'},...extra}; }
 // answers: the fake model's {search_intent(input)}; it runs behind the real adapter and ledger.
 function fixture(answers={search_intent:async()=>output({titleAny:['backend']})},config={},limits=readModelLimits({})) {
-  const db=new DatabaseSync(':memory:'),records=new Map();let seq=0,generation='g1',clock=at,currentAccess={kind:'free'};
+  const store=openStore(),db=store.db,records=new Map();let seq=0,sweeps=0,clock=at,currentAccess={kind:'free'};
   const ledger=createSpendLedger({db,limits:{[ANTHROPIC_PROVIDER]:limits},now:()=>clock}),client=createFakeModelClient({ledger,answers,now:()=>clock});
   const tasks={
     enqueue(args){const prior=[...records.values()].find(r=>r.ownerId===args.ownerId&&r.kind===args.kind&&r.requestKey===args.requestKey);if(prior)return prior;const t={...args,id:`task-${++seq}`,status:'pending',output:null,createdAt:new Date(clock).toISOString(),updatedAt:new Date(clock).toISOString()};records.set(t.id,t);return t;},
@@ -30,13 +32,17 @@ function fixture(answers={search_intent:async()=>output({titleAny:['backend']})}
     publicView(t,result=null){return {id:t.id,kind:t.kind,status:t.status,createdAt:t.createdAt,updatedAt:t.updatedAt,result:['succeeded','warning'].includes(t.status)?result:null,error:null};},
   };
   const jobs=[job('a'),job('b',{title:'Designer',companyId:'other',companyName:'Other',companySlug:'other'})];
-  const feed={eligibleJobs:({viewer})=>viewer?.account?.id?jobs:jobs.filter(j=>j.id==='b'),generation:()=>generation,coverage:()=>({verifiedAt:new Date(at).toISOString(),stale:false}),publicJob:j=>({id:j.id,title:j.title,firstObserved:j.firstObserved})};
+  const feed=createFeed({db,now:()=>clock,cursorSecret:'x'.repeat(32)});
+  // One successful sweep that returns exactly these postings, a second after the last one.
+  const sweep=(listed=jobs)=>sweepWindow(store,listed.map(j=>({sourceUrl:`https://example.org/${j.id}`,active:true,reserved:false,hasContent:true,lastObserved:new Date(at-600_000).toISOString(),salary:null,...j,
+    evidence:{source:'jobseek_public',bodyFetchedAt:null,bodyUrl:null,bodySha256:null,textSha256:null,bodyBytes:0,normalizationVersion:1,truncated:false}})),at-600_000+1000*sweeps++);
+  sweep();
   let deletions=0;
   const service=createIntentService({db,feed,tasks,now:()=>clock,recordDeletion:()=>{deletions++;},client,ownerAuthority:id=>({account:{id},access:currentAccess}),...config});
   const ctx=(method,path,body,owner='owner')=>({method,path:path.split('?')[0],url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:owner?{account:{id:owner},access:{kind:'free'}}:null});
   const route=(method,path,body,owner)=>service.route(ctx(method,path,body,owner));
   async function run(id) { const t=records.get(id);Object.assign(t,{status:'running',leaseToken:`lease-${id}`,leaseUntil:clock+60000});const result=await service.runTask({...t});if(!result.committed)tasks.complete(id,t.leaseToken,result);return {result,task:t,projection:service.taskResult(t,{accountId:t.ownerId})}; }
-  return {db,ledger,tasks,records,jobs,feed,service,ctx,route,run,get deletions(){return deletions;},setGeneration:v=>generation=v,setClock:v=>clock=v,setAccess:v=>currentAccess=v};
+  return {db,sweep,ledger,tasks,records,jobs,feed,service,ctx,route,run,get deletions(){return deletions;},setClock:v=>clock=v,setAccess:v=>currentAccess=v};
 }
 
 test('compiler normalizes dataset aliases and rejects unavailable values with exact paths',()=>{
@@ -112,10 +118,9 @@ test('warned company prefill survives explicit confirmation without creating a c
 });
 test('known imported company without eligible jobs compiles to a fresh zero result and never a missing-company hint',async t=>{
   let sent;const f=fixture({search_intent:async input=>{sent=input;return output({companyInclude:['known-old']});}});t.after(()=>f.db.close());
-  f.db.exec('CREATE TABLE justup_jobs(company_id TEXT,first_seen_at INTEGER,data_json TEXT);CREATE TABLE justup_companies(id TEXT,name TEXT,slug TEXT,newest_posting_at INTEGER)');
-  const metadata={companyId:'known-old',companyName:'Known Old',companySlug:'known-old',locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],employmentTypes:['full_time'],locales:['en'],seniority:null,id:'must-not-enter-capabilities',title:'must-not-enter-capabilities',bodyText:'must-not-enter-capabilities'};
-  f.db.prepare('INSERT INTO justup_jobs VALUES(?,?,?)').run('known-old',at-20*86400000,JSON.stringify(metadata));f.db.prepare('INSERT INTO justup_companies VALUES(?,?,?,?)').run('known-old','Known Old','known-old',at-20*86400000);f.feed.eligibleJobs=()=>[];
-  const caps=f.service.compilerCapabilities();assert.equal(caps.values.companies[0].id,'known-old');assert.equal(JSON.stringify(caps).includes('must-not-enter-capabilities'),false);
+  const secret='must-not-enter-capabilities';f.sweep([...f.jobs,job(secret,{companyId:'known-old',companyName:'Known Old',companySlug:'known-old',title:secret,bodyText:secret})]);
+  assert.equal(JSON.stringify(f.service.compilerCapabilities()).includes(secret),false);f.sweep();
+  const caps=f.service.compilerCapabilities();assert(caps.values.companies.some(c=>c.id==='known-old'));
   const reference=output({},[{id:'company',text:'Company known-old',handling:'unsatisfied',reason:'No current jobs.',bindings:[],companyReference:{input:'known-old',scope:null}}]);assert.equal(compileIntent(reference,caps,{query:'Jobs at known-old'}).value.warnings.some(w=>w.companyRequestPrefill),false);
   const created=await f.route('POST','/searches',{query:'Jobs at known-old',requestKey:'known'}),done=await f.run(created.body.task.id);assert.equal(done.task.status,'succeeded');assert.equal(JSON.stringify(sent).includes('must-not-enter-capabilities'),false);
   const page=(await f.route('GET',`/searches/${created.body.search.id}/results?revision=1`)).body;assert.deepEqual(page.items,[]);assert.equal(page.continuation.state,'exhausted');assert.equal(page.coverage.stale,false);
@@ -190,37 +195,50 @@ test('newer drafts and deletion make late model completions inert',async t=>{
   const next=f.run(b.body.task.id);await Promise.resolve();await f.route('DELETE',`/searches/${a.body.search.id}`);release(output({titleAny:['designer']}));await next;
   assert.deepEqual((await f.route('GET','/searches')).body.items,[]);assert.equal(f.records.size,0);assert.equal(f.deletions,1);
 });
-test('cursor binds revision, access and generation and never exposes internal body',async t=>{
+test('a search cursor lasts across sweeps and is bound to its search, revision and access',async t=>{
   const f=fixture({search_intent:async()=>output({},[{id:'r1',text:'All jobs',handling:'preference',reason:'No binding filter.'}])});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'All jobs',requestKey:'one'});await f.run(a.body.task.id);
   const path=`/searches/${a.body.search.id}/results?revision=1&limit=1`,page=(await f.route('GET',path)).body;
   assert.equal(page.items[0].id,'a');assert.equal(page.continuation.state,'open');assert.equal(JSON.stringify(page).includes('bodyText'),false);
   const next=(await f.route('GET',`${path}&cursor=${page.continuation.cursor}`)).body;assert.equal(next.items[0].id,'b');assert.equal(next.continuation.state,'exhausted');
-  const ctx=f.ctx('GET',`${path}&cursor=${page.continuation.cursor}`);ctx.viewer.access={kind:'expired'};f.setAccess({kind:'expired'});await assert.rejects(()=>f.service.route(ctx),{code:'stale_cursor'});
-  f.setGeneration('g2');await assert.rejects(()=>f.route('GET',`${path}&cursor=${page.continuation.cursor}`),{status:409});
+  const again=(from=path)=>f.route('GET',`${from}&cursor=${page.continuation.cursor}`);
+  // A sweep adds a newer posting and withdraws the one already served; hours pass.
+  f.sweep([job('new',{firstObserved:'2026-10-29T12:00:00Z'}),f.jobs[1]]);f.setClock(at+2*3_600_000);assert.deepEqual((await again()).body.items.map(j=>j.id),['b']);
+  f.setAccess({kind:'expired'});assert.equal((await again()).body.items[0].id,'b','the reader sees the same postings');
+  f.setAccess({kind:'paid',fullAccess:true});await assert.rejects(()=>again(),{code:'stale_cursor',status:409});f.setAccess({kind:'free'});
+  const other=await f.route('POST','/searches',{query:'All jobs',requestKey:'two'});await f.run(other.body.task.id);
+  await assert.rejects(()=>again(`/searches/${other.body.search.id}/results?revision=1&limit=1`),{code:'stale_cursor'});
+  await assert.rejects(()=>f.route('GET',`${path}&cursor=${page.continuation.cursor}x`),{code:'invalid_cursor',status:400});
+  const edit=await f.route('PATCH',`/searches/${a.body.search.id}`,{query:'Every job',expectedRevision:1,requestKey:'edit'});await f.run(edit.body.task.id);
+  await assert.rejects(()=>again(path.replace('revision=1','revision=2')),{code:'stale_cursor'});
 });
-test('an import change during primary matching invalidates the result before publication', async t => {
-  const f = fixture(); t.after(() => f.db.close());
-  const created = await f.route('POST', '/searches', {query:'backend',requestKey:'one'});
-  await f.run(created.body.task.id);
-  const path = `/searches/${created.body.search.id}/results?revision=1`;
-  f.feed.eligibleJobs = () => {
-    f.setGeneration('g2');
-    f.feed.coverage = () => ({ stale:false,verifiedAt:new Date(at).toISOString(),state:'limited_coverage' });
-    return [];
-  };
-  await assert.rejects(() => f.route('GET',path), {code:'stale_cursor',status:409});
-  const page = (await f.route('GET',path)).body;
-  assert.equal(page.coverage.state,'limited_coverage');
-  assert.equal(page.continuation.state,'exhausted');
-  assert.deepEqual(page.items,[]);
+test('results and the hidden count follow the filters and the reader\'s access',async t=>{
+  const f=fixture({search_intent:async()=>output({titleAny:['engineer'],locations:['Switzerland']})});t.after(()=>f.db.close());
+  const fresh=(id,extra)=>job(id,{firstObserved:'2026-10-31T10:00:00Z',...extra});
+  f.sweep([...f.jobs,fresh('hidden-1'),fresh('hidden-2'),fresh('hidden-other',{title:'Cook'})]);
+  const a=await f.route('POST','/searches',{query:'Engineer in Switzerland',requestKey:'one'});await f.run(a.body.task.id);
+  const results=async()=>(await f.route('GET',`/searches/${a.body.search.id}/results?revision=1`)).body,limited=await results();
+  assert.deepEqual(limited.items.map(j=>j.id),['a']);assert.deepEqual(limited.hiddenMatches,{status:'exact',count:2});assert.equal(JSON.stringify(limited).includes('hidden-'),false);
+  f.setAccess({kind:'paid',fullAccess:true});const full=await results();
+  assert.deepEqual(full.items.map(j=>j.id),['hidden-1','hidden-2','a']);assert.deepEqual(full.hiddenMatches,{status:'exact',count:0});
 });
-test('stale or unverified source pauses before eligibility work and resumes without claiming exhaustion',async t=>{
-  const f=fixture();t.after(()=>f.db.close());const created=await f.route('POST','/searches',{query:'backend',requestKey:'one'});await f.run(created.body.task.id);
-  const original=f.feed.eligibleJobs;let calls=0;f.feed.eligibleJobs=(args)=>{calls++;return original(args);};const path=`/searches/${created.body.search.id}/results?revision=1`;
-  for(const coverage of [{stale:true,verifiedAt:new Date(at).toISOString()},{stale:false,verifiedAt:null}]){f.feed.coverage=()=>coverage;const page=(await f.route('GET',path)).body;assert.equal(page.continuation.state,'paused');assert.equal(page.continuation.retryAfterMs,5000);assert.equal(page.coverage.state,'import_unavailable');assert.equal(page.coverage.description,'Listings are out of date. Results return with the next update.');assert.equal(page.ai.status,'not_required');assert.deepEqual(page.items,[]);assert.equal(calls,0);
-    f.feed.coverage=()=>({stale:false,verifiedAt:new Date(at).toISOString()});const resumed=(await f.route('GET',`${path}&cursor=${page.continuation.cursor}`)).body;assert.equal(resumed.items[0].id,'a');calls=0;
-    f.setGeneration('new-generation');await assert.rejects(()=>f.route('GET',`${path}&cursor=${page.continuation.cursor}`),{code:'stale_cursor'});f.setGeneration('g1');}
+test('the catalogue offers what listed postings carry themselves',async t=>{
+  const f=fixture();t.after(()=>f.db.close());
+  f.sweep([job('a',{locales:['de-CH'],locations:[{name:'Bern, Switzerland',workplace:'hybrid'}],seniority:{id:'lead',name:'Lead'},employmentTypes:['part_time']}),job('b',{seniority:null})]);
+  const {values}=f.service.compilerCapabilities();
+  assert.deepEqual([values.locations,values.workplaces,values.employmentTypes,values.seniority],[['Bern, Switzerland','Zurich, Switzerland'],['hybrid','onsite'],['full_time','part_time'],[{id:'lead',name:'Lead',aliases:['Lead']}]]);
+  assert.deepEqual((await f.route('GET','/search-options')).body.postingLanguages.map(l=>l.id),['de-CH','en']);
+  f.sweep([job('b')]);assert.deepEqual((await f.route('GET','/search-options')).body.postingLanguages.map(l=>l.id),['en']);
+});
+test('stale listings pause results with the reader\'s own cursor and resume after the next sweep',async t=>{
+  const f=fixture({search_intent:async()=>output({},[{id:'r1',text:'All jobs',handling:'preference',reason:'No binding filter.'}])});t.after(()=>f.db.close());
+  const created=await f.route('POST','/searches',{query:'All jobs',requestKey:'one'});await f.run(created.body.task.id);
+  const path=`/searches/${created.body.search.id}/results?revision=1&limit=1`,{cursor}=(await f.route('GET',path)).body.continuation;
+  f.setClock(at+3*3_600_000);
+  for(const own of [null,cursor]){const page=(await f.route('GET',own?`${path}&cursor=${own}`:path)).body;
+    assert.deepEqual(page.continuation,{cursor:own,state:'paused',retryAfterMs:5000});assert.deepEqual(page.items,[]);assert.deepEqual(page.hiddenMatches,{status:'unavailable',count:null});
+    assert.equal(page.coverage.state,'import_unavailable');assert.equal(page.coverage.description,'Listings are out of date. Results return with the next update.');assert.equal(page.ai.status,'not_required');}
+  f.setClock(at);f.sweep();assert.deepEqual((await f.route('GET',`${path}&cursor=${cursor}`)).body.items.map(j=>j.id),['b']);
 });
 test('residual condition without matching stays active with a resumable paused empty batch',async t=>{
   const f=fixture({search_intent:async()=>output({titleAny:['backend']},[{id:'r1',text:'Infrastructure',handling:'ai',reason:'Requires body interpretation.'}],{condition:'Infrastructure work',requirementIds:['r1']})},{config:{aiMatchingAvailable:true}});t.after(()=>f.db.close());
@@ -239,7 +257,7 @@ test('injected matching owns its opaque continuation and receives only eligible 
   f.feed.coverage=()=>({stale:false,verifiedAt:new Date(at).toISOString()});await f.route('GET',`${path}&cursor=${paused.continuation.cursor}`);
   assert.deepEqual(supplied.jobs.map(j=>j.id),['a']);assert.equal(supplied.cursor,'matching-cursor');
   matching.page=async()=>{
-    f.setGeneration('g2');
+    f.sweep();
     return {items:[],continuation:{state:'exhausted',cursor:null,retryAfterMs:null},ai:{status:'insufficient_evidence'}};
   };
   await assert.rejects(()=>f.route('GET',`${path}&cursor=${first.continuation.cursor}`),{code:'stale_cursor',status:409});
@@ -269,15 +287,15 @@ test('held-out compiler fixtures enforce acceptance, warning and unsafe-output r
   }
 });
 test('identical model input is answered from the cache for ten minutes and compiled again each time',async t=>{
-  let calls=0;const f=fixture({search_intent:async()=>{calls++;return output({companyInclude:['acme']});}});t.after(()=>f.db.close());
+  let calls=0;const f=fixture({search_intent:async()=>{calls++;return output({locations:['Zurich, Switzerland']});}});t.after(()=>f.db.close());
   const first=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'one'});assert.equal((await f.run(first.body.task.id)).task.status,'succeeded');
   const second=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'two'},'someone-else');assert.equal((await f.run(second.body.task.id)).task.status,'succeeded');
   assert.equal(calls,1,'a second owner with identical input reuses the answer');
   assert.equal(f.db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND scope_key='someone-else'").get().n,0,'a hit spends nothing');
   // A changed catalogue changes the model input, so the answer is asked for again; a cached answer the catalogue rejects is never accepted.
-  f.jobs[0]={...f.jobs[0],companyId:'acme-new',companyName:'Acme New',companySlug:'acme-new'};
+  f.sweep(f.jobs.map(j=>({...j,locations:[{name:'Bern, Switzerland',workplace:'onsite'}]})));
   const third=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'three'});await f.run(third.body.task.id);assert.equal(calls,3,'a new input misses, and its rejected answer gets one repair');
-  f.jobs[0]=job('a');f.setClock(at+INTENT_CACHE_TTL_MS+1);
+  f.sweep();f.setClock(at+INTENT_CACHE_TTL_MS+1);
   const fourth=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'four'});await f.run(fourth.body.task.id);assert.equal(calls,4,'an expired entry misses');
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_intent_cache').get().n,1,'expired entries are removed on write');
   f.db.exec('BEGIN');f.service.deleteAccountData('owner');f.db.exec('COMMIT');

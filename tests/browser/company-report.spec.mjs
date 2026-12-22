@@ -167,6 +167,31 @@ for (const viewport of [DESKTOP, PHONE]) {
       expect(errors).toEqual([]);
     });
 
+    test('positions already shown stay when the next page fails, and the list goes on where it stopped', async ({ page }) => {
+      const replies = [{ status: 503, body: { error: { code: 'dependency_unavailable', message: 'Unavailable.' } } },
+        { items: [], continuation: { state: 'paused', cursor: 'next' } }, { items: [job(3)], continuation: { state: 'open', cursor: 'last' } },
+        { status: 409, body: { error: { code: 'stale_cursor', message: 'Changed.' } } }], asked = [];
+      await mockApi(page, { 'GET /session': session({ user: null }), 'GET /companies/library/report': fullCompanyReport('library'),
+        'GET /companies/library/positions': call => { const cursor = call.url.searchParams.get('cursor'); asked.push(cursor);
+          return cursor ? replies.shift() : { items: [job(1), job(2)], continuation: { state: 'open', cursor: 'next' } }; } });
+      await page.goto('/companies/library#positions');
+      const section = page.locator('#positions'), titles = section.locator('[data-job]').getByRole('heading');
+      await section.getByRole('button', { name: 'More positions' }).click();
+      for (let failure = 0; failure < 2; failure++) {
+        await expect(section.getByRole('status')).toHaveText('Positions are temporarily unavailable.');
+        await expect(titles).toHaveText(['Librarian 1', 'Librarian 2']);
+        await expect(section.getByRole('button')).toHaveText(['Try again']);
+        await section.getByRole('button').click();
+        await expect.poll(() => replies.length).toBe(2 - failure);
+      }
+      await expect(titles).toHaveText(['Librarian 1', 'Librarian 2', 'Librarian 3']);
+      // A cursor that no longer fits starts the list again.
+      await section.getByRole('button', { name: 'More positions' }).click();
+      await expect(titles).toHaveText(['Librarian 1', 'Librarian 2']);
+      await expect(section.getByRole('status')).toHaveCount(0);
+      expect(asked.filter(Boolean)).toEqual(['next', 'next', 'next', 'last']);
+    });
+
     test('a pending report shows the first-report block and no figures', async ({ page }) => {
       const errors = await openReport(page, pendingCompanyReport('library'));
       await expect(page.locator('.report-since')).toHaveText('First report incoming');

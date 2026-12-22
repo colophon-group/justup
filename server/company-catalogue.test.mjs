@@ -71,8 +71,8 @@ test('private continuations bind scope, normalized filter, catalogue and members
   const next=(await f.page('view=followed&limit=1')).body.nextCursor;
   f.store.importSnapshot({schemaVersion:1,snapshotAt:new Date(AT).toISOString(),verifiedAt:new Date(AT).toISOString(),jobs:[],observations:[]});
   await assert.rejects(f.page(`view=followed&cursor=${next}`),{code:'stale_cursor'});
-  const expires=(await f.page('view=followed&limit=1')).body.nextCursor;f.advance(600_000);
-  await assert.rejects(f.page(`view=followed&cursor=${expires}`),{code:'stale_cursor'});
+  const later=(await f.page('view=followed&limit=1')).body.nextCursor;f.advance(600_000);
+  assert.ok((await f.page(`view=followed&cursor=${later}`)).body.items.length,'a cursor has no age limit');
   for(const query of ['','view=all','view=followed&view=requested','view=followed&ownerId=bob','view=followed&q=a&q=b',`view=followed&q=${'a'.repeat(101)}`])await assert.rejects(f.page(query),{code:'invalid_query'});
   for(const limit of ['0','51','01','1.5',''])await assert.rejects(f.page(`view=followed&limit=${limit}`),{code:'invalid_limit'});
 });
