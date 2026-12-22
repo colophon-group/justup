@@ -2,7 +2,7 @@
 // data/places.tsv, written by scripts/places.mjs. It stays one block of bytes with small number arrays beside it: rows
 // are read when asked for, because the same table as objects takes many times the memory. See docs/places.md.
 import {readFileSync} from 'node:fs';
-import {postingCountryCode} from '../shared/geonames-country-codes.mjs';
+import {geonamesCountryCode} from '../shared/geonames-country-codes.mjs';
 
 export const PLACE_COLUMNS=['id','parent','type','population','en','de','fr','it','es','other','code','members'];
 export const PLACE_TYPES=['country','region','city','group','area'];
@@ -69,7 +69,7 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     const rows=[];for(let parent=parents[row];parent;parent=parents[rows.at(-1)])rows.push(rowOf(parent));return rows;
   }
   const countryOf=row=>types[row]===COUNTRY?row:ancestors(row).at(-1)??-1;
-  const isoOf=row=>postingCountryCode({id:idOf(row),geoType:'country'});
+  const isoOf=row=>geonamesCountryCode(idOf(row));
   const codesOf=row=>types[row]===COUNTRY?[isoOf(row)]:(fields(row)[CODE]??'').split(' ').filter(Boolean);
   const nameOf=(row,locale)=>{const values=fields(row);return values[NAMES+LANGUAGES.indexOf(locale)]||values[NAMES];};
 
@@ -198,3 +198,7 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
   }
   return {size:count,place,parents:parentsOf,countryCode,label,find,mentioned,expand};
 }
+
+let shared=null;
+/** The one table of this process, read at the first call. */
+export const places=()=>shared??=openPlaces();

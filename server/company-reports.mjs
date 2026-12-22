@@ -3,7 +3,7 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { DAY_MS, problem } from './store.mjs';
 import { compileWireSnapshot, digest } from './hiring-wire-facts.mjs';
-import { postingCountryCode } from '../shared/geonames-country-codes.mjs';
+import { places } from './places.mjs';
 import { occupationDomain } from './occupation-domains.mjs';
 
 const iso = value => new Date(value).toISOString();
@@ -20,7 +20,7 @@ const METHODOLOGY = Object.freeze({
   salaries: 'Reported numeric salary bounds among currently eligible public sample listings, grouped by currency and period without conversion or annualization. Crossed aggregate bounds remain unknown. These are listing values, not employee pay.',
   experience: 'Reported experience bounds in years among currently eligible public sample listings. Missing or inconsistent bounds remain unknown.',
   workplace: 'Reported workplace labels among currently eligible public sample listings. Count a mode once per listing, and allow multiple modes per listing.',
-  footprint: 'Direct country locations among currently eligible public sample listings, identified by GeoNames country ID. A country is counted once per listing. Listings without a mapped country remain unknown.',
+  footprint: 'Countries of the places named by currently eligible public sample listings, from the GeoNames ID of each place. A country is counted once per listing. Listings without a place in a known country remain unknown.',
 });
 
 // Each section counts one posting at a time, so a large company is read in
@@ -31,7 +31,7 @@ function footprint() {
   return {
     add(job) {
       sampleSize++;
-      const countries = new Set(job.locations.map(postingCountryCode));
+      const countries = new Set(job.locations.map(({ id }) => places().countryCode(id)));
       countries.delete(null);
       if (countries.size === 0) return;
       knownSampleSize++;
@@ -39,7 +39,7 @@ function footprint() {
     },
     result: () => ({
       state: knownSampleSize > 0 ? 'observed' : 'unknown',
-      source: 'jobseek_direct_country_locations_v1',
+      source: 'geonames_place_countries_v1',
       sampleSize,
       knownSampleSize,
       unknownSampleSize: sampleSize - knownSampleSize,
