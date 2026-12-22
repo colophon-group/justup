@@ -160,7 +160,8 @@ function subscriptionEvidence(subscription, binding, prices) {
 }
 
 // Invoice aggregate dates do not define service. Exactly one non-prorated line,
-// one successful on-Stripe payment and its current unrefunded charge must agree.
+// one successful on-Stripe payment and its current charge must agree. `refunded` means the whole charge was
+// given back; a partial refund leaves the period paid. `disputed` stays true after the bank has decided.
 export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,binding,prices,now=Date.now()} = {}) {
   const {item,offer} = subscriptionEvidence(subscription,binding,prices);
   if (!Number.isSafeInteger(now) || now <= 0) fail();
@@ -171,7 +172,7 @@ export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,b
       || objectId(invoice.parent.subscription_details?.subscription) !== binding.subscriptionId
       || !['subscription_create','subscription_cycle'].includes(invoice.billing_reason)
       || invoice.amount_due !== offer.amount || invoice.amount_paid !== offer.amount
-      || invoice.amount_remaining !== 0 || invoice.post_payment_credit_notes_amount !== 0
+      || invoice.amount_remaining !== 0 || !integer(invoice.post_payment_credit_notes_amount)
       || invoice.pre_payment_credit_notes_amount !== 0) fail();
   const line = oneItem(invoice.lines), parent = line?.parent?.subscription_item_details;
   if (!plain(line) || line.object !== 'line_item' || line.livemode !== false
@@ -195,9 +196,29 @@ export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,b
   testObject(charge,'charge',objectId(paymentIntent.latest_charge),'ch');
   if (objectId(charge.customer) !== binding.customerId || objectId(charge.payment_intent) !== paymentIntent.id
       || charge.currency !== offer.currency || charge.amount !== offer.amount || charge.amount_captured !== offer.amount
-      || charge.paid !== true || charge.captured !== true || charge.refunded !== false
-      || charge.amount_refunded !== 0 || charge.disputed !== false || charge.status !== 'succeeded') fail();
-  return {invoiceId:invoice.id,paidThroughAt:line.period.end * 1000};
+      || charge.paid !== true || charge.captured !== true || typeof charge.refunded !== 'boolean'
+      || !integer(charge.amount_refunded) || charge.refunded !== (charge.amount_refunded === charge.amount)
+      || typeof charge.disputed !== 'boolean' || charge.status !== 'succeeded') fail();
+  return {invoiceId:invoice.id,chargeId:charge.id,paidThroughAt:line.period.end * 1000,refunded:charge.refunded,disputed:charge.disputed};
+}
+
+const latest = periods => periods.reduce((newest, period) => !newest || period.paidThroughAt > newest.paidThroughAt ? period : newest, null);
+
+/** Stripe can still renew or collect this subscription. */
+export const stripeSubscriptionLive = subscription => !['canceled','incomplete_expired'].includes(subscription.status);
+
+/** The subscription will not renew: cancelled, or to be cancelled at a set time. The portal may set either field. */
+export const stripeRenewalStopped = subscription => !stripeSubscriptionLive(subscription)
+  || subscription.cancel_at_period_end === true || subscription.cancel_at != null;
+
+/**
+ * What a refund or dispute asks of a live subscription. A full refund of the current period ends it at once. A
+ * dispute, on this period or an earlier one, lets the paid period run out and stops the renewal.
+ */
+export function stripeRequiredStop({subscription,settledPeriods=[],earlierDispute=false} = {}) {
+  if (!stripeSubscriptionLive(subscription)) return null;
+  if (latest(settledPeriods)?.refunded) return 'now';
+  return (earlierDispute || settledPeriods.some(period => period.disputed)) && !stripeRenewalStopped(subscription) ? 'at_period_end' : null;
 }
 
 export function stripeEntitlementSnapshot({subscription,settledPeriods=[],binding,prices,observedAt} = {}) {
@@ -210,10 +231,10 @@ export function stripeEntitlementSnapshot({subscription,settledPeriods=[],bindin
         || !Number.isSafeInteger(period.paidThroughAt) || period.paidThroughAt <= 0
         || period.paidThroughAt > observedAt + 62 * DAY) fail();
   }
-  const paidThroughAt = settledPeriods.length ? Math.max(...settledPeriods.map(value => value.paidThroughAt)) : null;
-  const canKeepPaidPeriod = ['active','past_due','canceled'].includes(subscription.status);
-  const status = !canKeepPaidPeriod ? 'ended' : subscription.status === 'past_due' ? 'past_due'
-    : subscription.status === 'canceled' || subscription.cancel_at_period_end ? 'cancelled' : 'active';
+  const newest = latest(settledPeriods), paidThroughAt = newest?.paidThroughAt ?? null;
+  const canKeepPaidPeriod = ['active','past_due','unpaid','canceled'].includes(subscription.status) && !newest?.refunded;
+  const status = !canKeepPaidPeriod ? 'ended' : ['past_due','unpaid'].includes(subscription.status) ? 'past_due'
+    : stripeRenewalStopped(subscription) ? 'cancelled' : 'active';
   return {accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt,status,plan,
     paidThroughAt:status === 'ended' ? null : paidThroughAt};
 }

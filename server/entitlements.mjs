@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
 const MAX_TIMESTAMP = 8_640_000_000_000_000;
+// A renewal is billed about an hour after the period ends. Access goes on meanwhile, at most this long.
+const RENEWAL_ALLOWANCE_MS = 3 * 3_600_000;
 const BILLING_WINDOW_MS = 62 * DAY_MS;
 
 function failure(code, status, message) {
@@ -44,6 +46,13 @@ function limited(kind, description, canActivateFreePeriod = false) {
     until: null, canActivateFreePeriod, description };
 }
 
+// When a subscription row stops giving access. A check in progress (`reconcile_pending`) changes nothing: the last
+// settled state holds. Only a subscription that renews has the allowance; Stripe reports a failed attempt as past due.
+function grantEnd(row) {
+  if (row.paid_through_at == null || row.status === 'ended') return 0;
+  return row.paid_through_at + (row.status === 'active' ? RENEWAL_ALLOWANCE_MS : 0);
+}
+
 function tableExists(db, name) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 }
@@ -58,7 +67,7 @@ export function createAccessReader({ db, now = Date.now } = {}) {
   const identity = tableExists(db, 'access_identities') ? db.prepare('SELECT legacy_hash FROM access_identities WHERE account_id=?') : null;
   const freePeriod = tableExists(db, 'access_free_periods') ? db.prepare('SELECT kind, ends_at FROM access_free_periods WHERE account_id=?') : null;
   const subscriptions = tableExists(db, 'access_subscriptions')
-    ? db.prepare('SELECT status, paid_through_at, reconcile_pending FROM access_subscriptions WHERE account_id=? ORDER BY paid_through_at DESC') : null;
+    ? db.prepare('SELECT status, paid_through_at FROM access_subscriptions WHERE account_id=? ORDER BY paid_through_at DESC') : null;
   const billingClosure=tableExists(db,'justup_billing_accounts')?db.prepare('SELECT closing_revision FROM justup_billing_accounts WHERE account_id=?'):null;
 
   return function accessForAccount(accountId) {
@@ -70,10 +79,9 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     const identityRow = identity?.get(accountId) ?? null;
     const trial = freePeriod?.get(accountId) ?? null;
     const paymentRows = subscriptions?.all(accountId) ?? [];
-    const paid = paymentRows.find((row) => !row.reconcile_pending && row.status !== 'ended'
-      && row.paid_through_at != null && row.paid_through_at > at);
+    const paid = paymentRows.find((row) => grantEnd(row) > at);
     if (paid) {
-      const until = new Date(Math.min(paid.paid_through_at, ceiling)).toISOString();
+      const until = new Date(Math.min(paid.paid_through_at > at ? paid.paid_through_at : grantEnd(paid), ceiling)).toISOString();
       const cancelled = paid.status === 'cancelled', pastDue = paid.status === 'past_due';
       return { kind: cancelled ? 'cancelled' : pastDue ? 'past_due' : 'paid', fullAccess: true,
         legacy: false, premium: true, billingEnabled: false, until, canActivateFreePeriod: false,
@@ -83,7 +91,9 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     if (trial?.ends_at > at) return { kind: 'free', fullAccess: true, legacy: trial.kind === 'legacy',
       premium: false, billingEnabled: false, until: new Date(Math.min(trial.ends_at, ceiling)).toISOString(),
       canActivateFreePeriod: false, description: 'Free access is active.' };
-    if (paymentRows.some((row) => row.reconcile_pending)) return limited('pending', 'Payment status is being checked.');
+    // The subscription still exists at Stripe: the reader pays its open invoice instead of buying another one.
+    if (paymentRows.some((row) => row.status === 'past_due')) return limited('past_due', 'Your last payment failed. Update your payment method to get full access back.');
+    if (paymentRows.some((row) => ['unknown', 'active'].includes(row.status))) return limited('pending', 'Payment status is being checked.');
     // A subscription without a paid-through time was never paid, so it granted nothing that could end.
     const paidEnds = paymentRows.filter((row) => row.paid_through_at != null).map((row) => row.paid_through_at);
     if (trial || paidEnds.length) {
@@ -149,6 +159,7 @@ export function createEntitlements({ db, now = Date.now, identityProofVerifier =
     paid_through_at=CASE WHEN ? THEN paid_through_at ELSE ? END,reconcile_pending=0 WHERE subscription_hash=?`);
   const billingEvent = db.prepare('SELECT canonical_hash FROM access_billing_events WHERE event_hash=?');
   const insertBillingEvent = db.prepare('INSERT INTO access_billing_events VALUES (?,?,?,?,?,?)');
+  const forgetBillingEvents = db.prepare('DELETE FROM access_billing_events WHERE account_id=? AND received_at<?');
   const deleteIdentity = db.prepare('DELETE FROM access_identities WHERE account_id=?');
   const deletePeriod = db.prepare('DELETE FROM access_free_periods WHERE account_id=?');
   const deleteSubscriptions = db.prepare('DELETE FROM access_subscriptions WHERE account_id=?');
@@ -201,7 +212,7 @@ export function createEntitlements({ db, now = Date.now, identityProofVerifier =
       if (prior) return accessForAccount(accountId);
       const verified = identity.get(accountId);
       if (!verified) throw failure('identity_unverified', 403, 'Verify your account before starting free access.');
-      if (db.prepare('SELECT 1 FROM access_subscriptions WHERE account_id=? AND (paid_through_at IS NOT NULL OR reconcile_pending=1) LIMIT 1').get(accountId)) {
+      if (db.prepare('SELECT 1 FROM access_subscriptions WHERE account_id=? AND (paid_through_at IS NOT NULL OR status IN ('unknown','active','past_due')) LIMIT 1').get(accountId)) {
         throw failure('free_period_unavailable', 409, 'This free period is unavailable.');
       }
       const startedAt = now(), legacy = Boolean(verified.legacy_hash);
@@ -223,8 +234,8 @@ export function createEntitlements({ db, now = Date.now, identityProofVerifier =
     const subscriptionHash = opaqueHash('subscription', event.subscriptionId);
     const canonical = { accountId: event.accountId, subscriptionHash };
     const canonicalHash = createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
-    // Reserve a version and pause this subscription before any network read.
-    // If reconciliation fails, retrying the event can clear the pause.
+    // Reserve a version before any network read, so that an older snapshot cannot
+    // overwrite a newer one. The last settled access holds until this one commits.
     const reservation = transaction(() => {
       liveAccount(event.accountId);
       const oldEvent = billingEvent.get(eventHash);
@@ -265,7 +276,7 @@ export function createEntitlements({ db, now = Date.now, identityProofVerifier =
       const current = subscription.get(subscriptionHash);
       if (current && current.account_id !== event.accountId) throw failure('billing_conflict', 409, 'Billing event conflict.');
       // Another attempt started while this provider snapshot was read. Its
-      // reservation has paused access; retry this event with a fresh snapshot.
+      // reservation is newer; retry this event with a fresh snapshot.
       if (!current?.reconcile_pending || current.state_version !== reservation.version) {
         throw failure('billing_reconcile_required', 409, 'Billing state changed; retry reconciliation.');
       }
@@ -274,8 +285,10 @@ export function createEntitlements({ db, now = Date.now, identityProofVerifier =
       if(event.commit!==undefined&&event.commit()!==true)throw failure('billing_reconcile_required',409,'Billing state changed; retry reconciliation.');
       // An ended subscription keeps the time it was paid through; its status alone denies access.
       updateSubscription.run(snapshot.status, snapshot.plan ?? null, snapshot.status === 'ended' ? 1 : 0, snapshot.paidThroughAt ?? null, subscriptionHash);
+      forgetBillingEvents.run(event.accountId, now() - 30 * DAY_MS);
       insertBillingEvent.run(eventHash, canonicalHash, event.accountId, subscriptionHash, reservation.version, now());
-      try{onAccessTransition({ownerId:event.accountId,event:'subscription_transition',key:eventHash,viewer:{access:accessForAccount(event.accountId)},outcome:snapshot.status});}catch{}
+      const updated = subscription.get(subscriptionHash);
+      if (updated.status !== current.status || updated.paid_through_at !== current.paid_through_at) try{onAccessTransition({ownerId:event.accountId,event:'subscription_transition',key:eventHash,viewer:{access:accessForAccount(event.accountId)},outcome:snapshot.status});}catch{}
       return { applied: true, access: accessForAccount(event.accountId) };
     });
   }

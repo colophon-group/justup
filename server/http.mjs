@@ -30,6 +30,7 @@ const SAFE_ERRORS = new Map([
   ['billing_pending','Your last request is still being processed. Please try again in a moment.'],
   ['billing_conflict','Your plan has changed. Reload the page and try again.'],
   ['billing_account_lifetime','This account cannot start a subscription.'],
+  ['billing_payment_due','Your last payment failed. Update your payment method to get full access back.'],
   ['billing_termination_pending','Your subscription is being stopped. Try deleting your account again in a moment.'],
   ['billing_termination_unavailable','Your subscription could not be stopped yet. Your account has not been deleted.'],
   ['billing_operator_reconciliation_required','We need to check your subscription first. Your account has not been deleted.'],
@@ -148,11 +149,16 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const path = url.pathname.slice('/api/v1'.length), method = req.method;
       if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) throw problem('not_found', 404);
       if(path==='/billing/stripe/webhook'){
-        category='mutation';limit(network,category);
-        if(method!=='POST'||[...url.searchParams].length)throw problem('not_found',404);
-        if(req.headers.origin!==undefined||(req.headersDistinct?.['stripe-signature']?.length??1)!==1)throw problem('invalid_provider_signature',400);
-        if(!billing)throw problem('billing_unavailable',503);
-        const result=await billing.handleWebhook({body:await readProviderBody(req),signature:req.headers['stripe-signature']});
+        // Stripe sends for every subscriber from a few addresses, so a signed event is never limited. Anything else
+        // counts against its network.
+        category='mutation';
+        const refuse=error=>{limit(network,category);throw error;};
+        if(method!=='POST'||[...url.searchParams].length)refuse(problem('not_found',404));
+        if(req.headers.origin!==undefined||(req.headersDistinct?.['stripe-signature']?.length??1)!==1)refuse(problem('invalid_provider_signature',400));
+        if(!billing)refuse(problem('billing_unavailable',503));
+        let body;try{body=await readProviderBody(req);}catch(error){refuse(error);}
+        let result;try{result=await billing.handleWebhook({body,signature:req.headers['stripe-signature']});}
+        catch(error){if(error.status<500)refuse(error);throw error;}
         return finish(result.status,result.body);
       }
       const explicitLocale=req.headers['x-justup-locale'];

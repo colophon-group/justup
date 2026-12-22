@@ -135,6 +135,9 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     async createPortal(fields,options){const result=await request('billing_portal/sessions',{...optionsFor(options,fields),method:'POST'});if(result.object!=='billing_portal.session'||!identifier(result.id,'bps'))throw failure();return result;},
     async expireCheckout(id,options){requireId(id,'cs_test');return owned(await request(`checkout/sessions/${id}/expire`,{...options,method:'POST'}),'checkout.session',id);},
     async cancelSubscription(id,options){requireId(id,'sub');return owned(await request(`subscriptions/${id}`,{...options,method:'DELETE',fields:{invoice_now:'false',prorate:'false'}}),'subscription',id);},
+    /** Lets the paid period run out without another charge, or (`renews`) takes that back. */
+    async setRenewal(id,renews,options){requireId(id,'sub');const result=owned(await request(`subscriptions/${id}`,{...optionsFor(options,{cancel_at_period_end:String(!renews)}),method:'POST'}),'subscription',id);
+      if(result.cancel_at_period_end!==!renews)throw failure();return result;},
     /** Subscriptions that can still charge. Stripe leaves cancelled ones out of this list, but not expired ones. */
     async listLiveSubscriptions(customerId,options){requireId(customerId,'cus');const value=await listAll(`subscriptions?customer=${customerId}`,options);return {...value,data:value.data.filter(item=>!['canceled','incomplete_expired'].includes(item.status))};},
     /** Checkout sessions that can still be paid. */
