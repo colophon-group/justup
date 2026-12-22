@@ -777,3 +777,20 @@ test('closing the question after a failed deletion reads the requests and follow
   await expect.poll(() => [count('GET /company-requests') > requests, count('GET /follows') > follows]).toEqual([true, true]);
   await open.click(); await expect(dialog).toBeVisible(); await expect(dialog.getByRole('status')).toBeEmpty();
 });
+
+test('returning to the browser tab keeps the followed companies that were loaded and the place among them', async ({ page }) => {
+  const many = Array.from({ length: 40 }, (_, index) => ({ ...northline, id: `company-${index}`, name: `Company ${String(index).padStart(2, '0')}` }));
+  const calls = await readerApi(page, { followed: many.map(item => item.id),
+    'GET /account/companies': call => ({ accountId: 'reader', view: 'followed', ...call.url.searchParams.get('cursor') ? { items: many.slice(20), nextCursor: null } : { items: many.slice(0, 20), nextCursor: 'next' } }) });
+  await page.goto('/companies'); await page.getByRole('button', { name: 'Followed', exact: true }).click(); await revealAll(page, 40);
+  const link = row(page, 'company-35').getByRole('link').first(); await link.focus();
+  const place = await page.evaluate(() => scrollY), count = key => calls.filter(call => call.key === key).length;
+  const follows = count('GET /follows'), pages = count('GET /account/companies');
+  await page.evaluate(() => {
+    window.fewest = 40; new MutationObserver(() => { window.fewest = Math.min(window.fewest, document.querySelectorAll('#company-list [data-company]').length); }).observe(document.querySelector('#companies-page'), { childList: true, subtree: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(() => count('GET /follows')).toBeGreaterThan(follows); await expect(page.locator('#session-private-surfaces')).not.toHaveAttribute('inert', '');
+  await expect(row(page, 'company-35').getByRole('button').first()).toBeEnabled(); await expect(link).toBeFocused();
+  expect(await page.evaluate(() => [window.fewest, scrollY])).toEqual([40, place]); expect(count('GET /account/companies')).toBe(pages);
+});
