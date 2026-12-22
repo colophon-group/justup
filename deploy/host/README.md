@@ -326,8 +326,9 @@ ssh justup-deploy@<host> restore <set> <set>
 room, all before it stops anything. The restore then checks signature, age and content, repeats the deletions from the
 live journal, ends all sessions and pauses paid access. When the live journal is missing, it takes the newest signed copy
 that covers the set and prints when that was made. A copy older than the database of the set, or one that lacks a deletion
-the present database knows, is refused, and so is a damaged live journal. When anything is refused, the old database runs again. Otherwise it moves to
-`backups/replaced-<UTC time>/`, which the backup deletes within seven days. The next backup takes a set of the restored
+the present database knows, is refused, and so is a live journal that is damaged. A live journal that lacks such a deletion is an
+older copy (`live_journal_lacks_known_deletions`) and refused too. When anything is refused, the old database runs again.
+Otherwise it moves to `backups/replaced-<UTC time>/`, which the backup deletes within seven days. The next backup takes a set of the restored
 database, also when there is one of that day.
 
 The same request sent again, after a lost answer for example, is refused: it would take away what was written since. To do
