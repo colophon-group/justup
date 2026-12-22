@@ -257,7 +257,10 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .plan-option small { display: block; font-size: 10px; line-height: 1.5; font-weight: 500; }
 .plan-option strong { margin-left: auto; font: 900 31px/1 var(--mono); white-space: nowrap; }
 .plan-option strong span { font: 600 10px/1.5 var(--mono); margin-left: 3px; }
+.current-plan { background: var(--cream); box-shadow: 3px 3px 0 var(--ink); margin-bottom: 18px; cursor: default; }
 .membership-submit { margin-bottom: 17px; }
+.cancel-renewal { display: block; font-size: 12px; margin-bottom: 17px; }
+.cancel-renewal[aria-disabled="true"] { cursor: not-allowed; opacity: .6; }
 .membership-choice > .settings-hint, .membership-choice > [role=status] { font-size: var(--text-meta); line-height: 1.7; }
 .request-lead { font-size: 25px; line-height: 1.2; font-weight: 700; letter-spacing: -.65px; margin: 0 0 32px; }
 .request-steps { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; font-size: 12px; }

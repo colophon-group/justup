@@ -15,10 +15,12 @@ email, return URL, account override or arbitrary Stripe fields.
 
 | Route | Body and result |
 | --- | --- |
-| `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from approved test configuration, in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. |
+| `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,cancelling,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from approved test configuration, in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. `cancelling` is true while an accepted cancellation has not reached Stripe. |
 | `POST /api/v1/account/billing/checkout` | Exactly `{plan:"weekly"|"monthly",requestKey}`; returns `202 {operation}`. The queue checks the actual approved test price before creating one hosted subscription checkout. |
 | `POST /api/v1/account/billing/manage` | Exactly `{requestKey}`; returns `202 {operation}` for the approved isolated hosted portal. The portal configuration must forbid subscription/price changes and allow cancellation at period end. |
-| `POST /api/v1/account/billing/reconcile` | Exactly `{requestKey}`; returns `202 {operation}`. Use after returning from hosted payment/management or when payment status needs a fresh check. Then reread `/session`. A redirect alone grants no access. |
+| `POST /api/v1/account/billing/cancel-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Stops the renewal; see [Cancel and resume](#cancel-and-resume). |
+| `POST /api/v1/account/billing/resume-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Takes a cancellation back while the subscription runs. |
+| `POST /api/v1/account/billing/reconcile` | Exactly `{requestKey}`; returns `202 {operation}`. Use after returning from hosted payment/management or when payment status needs a fresh check. For an account without a Stripe customer the operation is `ready` at once. Then reread `/session`. A redirect alone grants no access. |
 | `GET /api/v1/account/billing/operations/:id` | Only the current owner's operation. Unknown/other-owner IDs return 404. |
 
 The [membership page](product.md#accounts-and-access) starts a checkout (without Plus) or the portal (with
@@ -46,7 +48,7 @@ paid, the operation fails with `billing_reconcile_required`. From the moment the
 old URL is not given out again.
 
 An operation is `{id,kind,status,url,expiresAt,retryAfterMs,error}`. Kinds are
-`checkout`, `portal`, `reconcile` and `terminate`; status is `pending`, `ready` or
+`checkout`, `portal`, `reconcile`, `cancel_renewal`, `resume_renewal` and `terminate`; status is `pending`, `ready` or
 `failed`. Only a ready checkout/portal can disclose its approved HTTPS hosted URL.
 The URL is credential-like private state, never a generic task result or log
 field. Exact creation retries reuse the same operation. Use a new request key for
@@ -65,6 +67,52 @@ back `failed`, and the next request can start.
 configuration, current locale policy and a fresh exact-build queue heartbeat.
 Unavailable model capabilities do not disable a correctly configured billing
 queue. Authoritative access remains the existing entitlement ledger.
+
+## Cancel and resume
+
+`server/stripe-renewal.mjs` changes the renewal at Stripe inside an ordinary check of the subscription, so the operation
+becomes `ready` only once the access is recorded; the page then rereads `/session`. `access.plan` is the plan of the
+running subscription. While the payment for the next period is being taken, `access.billedUntil` is the
+end of that period (null until a check has seen it), and the page's dialog says before the reader cancels that this
+payment is still taken. `access.renewalStopped` says that no renewal follows the running or billed period; while a
+cancelled period is still being billed, `access.kind` stays `paid`. A plan cannot be changed: neither this API nor the portal offers it.
+
+| Request | State at Stripe | Result |
+| --- | --- | --- |
+| Cancel | Active | `cancel_at_period_end`: access to the end of the paid period |
+| Cancel | Active, with the next period already being billed | The same. That payment is still taken and access runs to the end of the period it pays for; until it settles, access goes on for at most 3 hours |
+| Cancel | The payment failed | The subscription ends at once, because no paid period is left |
+| Resume | Cancelled and still running | The renewal is back, also when the end was set as a date |
+| Resume | Ended, also because a payment failed after the cancellation | Refused: `billing_subscription_ended` |
+| Resume | A charge was refunded or disputed so that the renewal has to stop | Refused: `billing_renewal_refused` |
+
+A request for a state the subscription already has changes nothing and succeeds. While one change is under way, the same
+request from any device gets its operation, and a resume during a cancellation is answered `billing_pending`. A
+cancellation is accepted during a resume and runs after it; a resume that has not been sent to Stripe by then is not
+sent and fails with `billing_renewal_replaced`. When Stripe's answer to a change is lost, the queue reads the
+subscription to see whether it arrived.
+
+An accepted cancellation holds until Stripe has it. If the operation fails, `access.cancelling` is true, and every later check
+of the account tries again, also after the billing configuration has changed, on the schedule for [failed checks](#when-the-state-is-checked), until the renewal has stopped, the
+subscription has ended, the reader resumes, or the reader starts a new purchase. That includes a subscription whose first check has not succeeded yet. The page then says that the cancellation is not confirmed yet and offers to keep the subscription. A
+resume that fails is not repeated, because it leads to a charge. Signing out does not stop a change that was accepted; account deletion does. An account can start 10 changes
+in an hour. A cancellation is never refused by that limit, nor by a full queue: above the limit, another press gets the last
+cancellation and has the account checked at once.
+
+### When billing is closed
+
+Without current policy approval for the reader's language, or without a fresh signal from the queue, nothing that can lead to a
+charge is accepted. A cancellation is accepted and stored as long as billing is configured (`capabilities.cancelRenewal`), and the
+page goes on offering it. No checks run meanwhile, so cancellations Stripe does not have yet wait, while Stripe goes on charging. The
+operator then cancels by hand:
+
+1. Find who is waiting. `SELECT account_id,subscription_id,customer_id FROM justup_billing_accounts WHERE cancel_requested=1`
+   lists cancellations that have not reached Stripe. For a reader who writes instead, look up the account's `id` by `email` in `auth_accounts`,
+   after making sure that the message comes from the account's owner.
+2. Open that `subscription_id` in the Stripe Dashboard and choose **Cancel subscription**, at the end of the current period. If
+   its last payment failed, cancel it immediately.
+3. Change nothing in the database. The next check records what Stripe says once billing is open again, and clears
+   the request.
 
 ## Deliver only role-specific configuration
 
@@ -93,8 +141,9 @@ All provider requests use the fixed Stripe API origin, pinned API version,
 five-second request bounds, a 32 KiB response ceiling and rejected redirects.
 The client checks the exact sandbox account before resource access. Mutations
 use private idempotency keys, one per attempt of an operation and step, because Stripe repeats
-a stored failure for the same key. Hosted checkout expires after
-30–31 minutes, uses the membership page for both return paths and
+a stored failure for the same key. Hosted checkout expires
+30–31 minutes after the queue asks Stripe for it, however long the request waited (up to 31 minutes); a repeated attempt sends the
+same end and gets the same session. It uses the membership page for both return paths and
 explicitly disables Managed Payments.
 
 ## Receive and reconcile provider events

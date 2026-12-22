@@ -74,13 +74,17 @@ searches, drafts and viewed postings into the account.
   (amounts in `web/src/features/account/membership.ts`). Signed out, it offers the free week, which asks to
   sign in. An account whose session says it can start its free week (`access.canActivateFreePeriod`) starts
   it there. During a free week, welcome month or Plus it shows that access with its end or renewal date when
-  the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
+  the session carries one. While the server can bill (`capabilities.billing`) the page has one main button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
-  plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
-  of the paid period. When a payment failed and no paid period runs (`past_due`, or `paymentDue` in a free
-  period), it says so and offers "Manage plan ↗", which then opens the unpaid invoice's own Stripe page, where
-  the reader pays with another card. An account whose payment or deletion is being
-  settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
+  plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal for the card and invoices. With Plus the
+  page also shows the reader's plan and price, and "Cancel renewal", which a dialog confirms, or "Resume renewal"
+  after a cancellation. The plan itself cannot be changed. When a payment failed and no paid period runs
+  (`past_due`, or `paymentDue` in a free period), it says so and offers "Manage plan ↗", which then opens the
+  unpaid invoice's own Stripe page, where the reader pays with another card, and "Cancel renewal", which ends the
+  subscription at once. While the payment of an existing subscription is being checked (`pending` with
+  `subscribed`), it says so and offers "Manage plan ↗" and "Cancel renewal" instead of the plans; Settings then
+  says "Manage plan ↗" too. An account that is being deleted (`pending` without it) gets no button. "Cancel
+  renewal" stays while the server cannot bill (`capabilities.cancelRenewal`). The page waits for the server's operation and follows its URL. Coming
   back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
   when the server records the payment. While billing is off there is no button and no message
   about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗", or

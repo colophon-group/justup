@@ -38,6 +38,14 @@ export interface Session {
     legacy: boolean;
     billingEnabled: boolean;
     until?: string | null;
+    /** The plan of a running subscription. */
+    plan?: BillingPlan | null;
+    /** On a running subscription: no renewal follows the current period, or the one that is being billed. */
+    renewalStopped?: boolean;
+    /** True while a cancellation the reader asked for has not reached Stripe. The server keeps trying. */
+    cancelling?: boolean;
+    /** Present while the payment for the next period is being taken: the end of that period, null until it is known. */
+    billedUntil?: string | null;
     /** True in a free period when a subscription exists too and waits for a payment. */
     paymentDue?: boolean;
     /** On an `expired` account: the grant that ended last. */
@@ -370,10 +378,12 @@ export type HiringWire =
   | { state: "published"; edition: HiringWireEdition };
 
 export type BillingPlan = "weekly" | "monthly";
-/** A hosted billing operation (`docs/account-billing.md`). A ready checkout carries its hosted Checkout URL. */
+/** What a subscriber can do with the renewal. */
+export type RenewalChange = "cancel" | "resume";
+/** A billing operation (`docs/account-billing.md`). A ready checkout carries its hosted Checkout URL. */
 export interface BillingOperation {
   id: string;
-  kind: "checkout" | "portal" | "reconcile" | "terminate";
+  kind: "checkout" | "portal" | "reconcile" | "cancel_renewal" | "resume_renewal" | "terminate";
   status: "pending" | "ready" | "failed";
   url: string | null;
   retryAfterMs: number | null;

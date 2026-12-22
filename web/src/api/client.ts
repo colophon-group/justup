@@ -22,7 +22,7 @@ import {
   decodeWorkspace,
   record,
 } from "./decode.ts";
-import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
+import type { AccountCatalogueView, BillingPlan, RenewalChange, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
 import { decodeShownRows, liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sameReader } from './sessionOwner.ts';
 export class ApiError extends Error {
@@ -551,9 +551,13 @@ export class ApiClient {
   startCheckout(plan: BillingPlan, requestKey: string, signal?: AbortSignal) {
     return this.request("/account/billing/checkout", decodeBillingOperation, { method: "POST", body: { plan, requestKey }, signal });
   }
-  /** Asks for the hosted Stripe billing portal, where a subscriber cancels renewal at the end of the period. */
+  /** Asks for the hosted Stripe billing portal, where a subscriber updates the card and finds the invoices. */
   openBillingPortal(requestKey: string, signal?: AbortSignal) {
     return this.request("/account/billing/manage", decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
+  }
+  /** Stops the renewal of the subscription or takes that back. Once the operation is ready, re-read the session. */
+  changeRenewal(change: RenewalChange, requestKey: string, signal?: AbortSignal) {
+    return this.request(`/account/billing/${change}-renewal`, decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
   }
   /** Asks the server to compare its record of the subscription with Stripe's; then re-read the session. */
   reconcileBilling(requestKey: string, signal?: AbortSignal) {

@@ -57,6 +57,16 @@ test("an expired account's ending decodes as free_period or paid, and anything e
   assert.equal(decodeSession(session({ ended: "paid" })).access.ended, "paid");
   assert.equal("ended" in decodeSession(session({})).access, false);
   for (const value of [null, "trial", 1]) assert.throws(() => decodeSession(session({ ended: value })), /access ending/);
+  for (const plan of ["weekly", "monthly", null]) assert.equal(decodeSession(session({ plan })).access.plan, plan);
+  assert.throws(() => decodeSession(session({ plan: "yearly" })), /plan/);
+  assert.equal(decodeSession(session({ billedUntil: null })).access.billedUntil, null);
+  assert.equal("billedUntil" in decodeSession(session({})).access, false);
+  assert.equal(decodeSession(session({ renewalStopped: true })).access.renewalStopped, true);
+  assert.equal("renewalStopped" in decodeSession(session({})).access, false);
+  assert.throws(() => decodeSession(session({ renewalStopped: "yes" })), /renewal/);
+  assert.equal(decodeSession(session({ cancelling: true })).access.cancelling, true);
+  assert.equal("cancelling" in decodeSession(session({})).access, false);
+  assert.throws(() => decodeSession(session({ cancelling: 1 })), /cancellation/);
 });
 test("whether the free week can be started decodes as a boolean and is absent when the server omits it", () => {
   const session = (access: Record<string, unknown>) => ({

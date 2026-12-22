@@ -88,7 +88,7 @@ export async function checkRestoredBilling({ db, client, now = Date.now }) {
       if (before.state !== 'pending' && checkingOut.get(account.current_checkout_operation_id, now())) continue;
       if (account.subscription_id !== subscription.id) {
         // The earlier checkout and payment say nothing about this subscription.
-        db.prepare(`UPDATE justup_billing_accounts SET subscription_id=?,settled_invoice_id=NULL,
+        db.prepare(`UPDATE justup_billing_accounts SET subscription_id=?,settled_invoice_id=NULL,cancel_requested=0,renewal_stopped=0,period_ends_at=NULL,
           current_checkout_operation_id=NULL WHERE account_id=?`).run(subscription.id, account.account_id);
         subscriptionsLinked++;
       }

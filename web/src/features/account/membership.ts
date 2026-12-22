@@ -2,8 +2,8 @@
 // and what its button does. Dates appear only when the session carries them.
 import type { BillingPlan, Session } from '../../api/types.ts';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
-import type { MessageKey } from '../../i18n/messages.ts';
-import { accessState, accessText } from './accessState.ts';
+import { translate, type MessageKey } from '../../i18n/messages.ts';
+import { accessDate, accessState, accessText } from './accessState.ts';
 
 /**
  * Plus is sold at these amounts, weekly or monthly. The page shows them to visitors and while billing is off,
@@ -31,6 +31,8 @@ export interface MembershipView {
   box: MembershipBox | null;
   /** The plan radios with their prices, for everyone without Plus. */
   plans: boolean;
+  /** With Plus: the plan the reader has. */
+  current: BillingPlan | null;
   /**
    * The page's button, only while the server can bill: "Continue with Plus ↗" (sign-in for visitors, Stripe
    * Checkout for accounts without Plus) or, with Plus or a payment due, "Manage plan ↗" (the Stripe billing portal). Accounts
@@ -38,39 +40,92 @@ export interface MembershipView {
    * no button.
    */
   action: 'sign-in' | 'checkout' | 'manage' | null;
-  hint: MessageKey | null;
+  /**
+   * With Plus or a payment due: "Cancel renewal" or, while the server can bill, "Resume renewal". `confirm` is
+   * what the dialog says before cancelling. `unconfirmed`: the reader has cancelled, Stripe does not have it yet,
+   * and the reader can take it back.
+   */
+  renewal: { change: 'cancel'; confirm: string } | { change: 'resume'; unconfirmed?: true } | null;
+  hint: string | null;
 }
+
+/** Why the server did not change the renewal, by the code of the operation. */
+export const renewalRefusals: Partial<Record<string, MessageKey>> = {
+  billing_subscription_ended: 'Your subscription has ended. Choose a plan to continue.',
+  billing_renewal_refused: 'This subscription cannot be renewed because a payment was refunded or disputed. You can choose a plan again when it ends.',
+};
 
 /** Accounts whose checkout the server refuses: payment or deletion is being settled. */
 const cannotBuy = new Set(['pending']);
 
+/** What cancelling means for a subscriber whose payments are in order. */
+function cancelText(session: Session | null, locale: InterfaceLocale): string {
+  const billedUntil = session?.access.billedUntil;
+  if (billedUntil === undefined) return translate(locale, 'Your access stays open through the current paid period. Your searches and followed companies stay saved.');
+  return billedUntil
+    ? translate(locale, 'Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until {date}. Your searches and followed companies stay saved.', { date: accessDate(billedUntil, locale) })
+    : translate(locale, 'Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until it ends. Your searches and followed companies stay saved.');
+}
+
+/** What the reader can do about the renewal. Cancelling waits for Stripe on the server, so it is offered while billing is closed too. */
+function renewalChange(session: Session | null, stopped: boolean, confirm: string): MembershipView['renewal'] {
+  const open = session?.capabilities.billing === true;
+  if (session?.access.cancelling) return open ? { change: 'resume', unconfirmed: true } : null;
+  if (stopped) return open ? { change: 'resume' } : null;
+  return session?.capabilities.cancelRenewal === true ? { change: 'cancel', confirm } : null;
+}
+
+/** The renewal of a subscription that waits for a payment. */
+function unpaidRenewal(session: Session | null, locale: InterfaceLocale): MembershipView['renewal'] {
+  return renewalChange(session, false, translate(locale, 'Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.'));
+}
+
+/** The renewal of a subscription whose payment is being checked. */
+function checkedRenewal(session: Session | null, locale: InterfaceLocale): MembershipView['renewal'] {
+  return renewalChange(session, session?.access.renewalStopped === true, translate(locale, 'Your last payment is still being checked. If you cancel now, your subscription no longer renews, but a payment that has already started can still be taken. Your searches and followed companies stay saved.'));
+}
+
 export function membershipView(session: Session | null, locale: InterfaceLocale): MembershipView {
   const state = accessState(session), billing = session?.capabilities.billing === true;
-  const freeHint: MessageKey = 'No automatic charge at the end of your free period.';
+  const freeHint = translate(locale, 'No automatic charge at the end of your free period.');
   switch (state.kind) {
     case 'guest':
-      return { heading: 'Keep your edition coming.', box: { kind: 'free-week', action: 'sign-in' }, plans: true, action: billing ? 'sign-in' : null, hint: freeHint };
+      return { heading: 'Keep your edition coming.', box: { kind: 'free-week', action: 'sign-in' }, plans: true, current: null, action: billing ? 'sign-in' : null, renewal: null, hint: freeHint };
     case 'plus':
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line: accessText(state, locale).body },
-        plans: false, action: billing ? 'manage' : null, hint: 'Cancelling renewal keeps access open through your paid period.',
+        plans: false, current: session?.access.plan ?? null, action: billing ? 'manage' : null,
+        renewal: renewalChange(session, session?.access.renewalStopped === true, cancelText(session, locale)),
+        hint: translate(locale, 'Cancelling renewal keeps access open through your paid period.'),
       };
     case 'payment-due':
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: accessText(state, locale).body },
-        plans: false, action: billing ? 'manage' : null, hint: null,
+        plans: false, current: null, action: billing ? 'manage' : null, renewal: unpaidRenewal(session, locale), hint: null,
       };
-    case 'free-period':
+    case 'payment-check':
+      return {
+        heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: accessText(state, locale).body },
+        plans: false, current: null, action: billing ? 'manage' : null, renewal: checkedRenewal(session, locale), hint: null,
+      };
+    case 'free-period': {
+      const subscribed = state.paymentDue || session?.access.subscribed === true;
       return {
         heading: 'Keep your edition coming.',
         box: { kind: 'status', eyebrow: state.legacy ? 'Welcome month' : 'Free week active', line: accessText(state, locale).body },
-        plans: !state.paymentDue, action: !billing ? null : state.paymentDue ? 'manage' : 'checkout', hint: state.paymentDue ? null : freeHint,
+        plans: !subscribed, current: null, action: !billing ? null : subscribed ? 'manage' : 'checkout',
+        renewal: state.paymentDue ? unpaidRenewal(session, locale) : subscribed ? checkedRenewal(session, locale) : null,
+        // Beside the button, the sentence about the free period would read as if buying cost nothing yet.
+        hint: subscribed ? null : billing && state.until ? translate(locale, 'If you subscribe now, you pay today and your paid period starts today. Your free access until {date} is not added.', { date: accessDate(state.until, locale) }) : freeHint,
       };
+    }
     default:
       return {
         heading: 'Keep your edition coming.',
         box: session?.access.canActivateFreePeriod === true ? { kind: 'free-week', action: 'activate' } : null,
-        plans: true, action: billing && !cannotBuy.has(session?.access.kind ?? '') ? 'checkout' : null, hint: freeHint,
+        plans: true, current: null, action: billing && !cannotBuy.has(session?.access.kind ?? '') ? 'checkout' : null, renewal: null,
+        // True only while the free week is still ahead: any later purchase is charged at once.
+        hint: session?.access.canActivateFreePeriod === true ? freeHint : null,
       };
   }
 }

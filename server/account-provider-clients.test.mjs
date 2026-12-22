@@ -111,6 +111,17 @@ test('lists are read page by page, bounded, and hold only what can still charge'
   total=1000;assert.equal((await client.listOpenCheckouts('cus_Owner')).has_more,true);
 });
 
+test('a renewal is stopped or taken back with one field, which at Stripe also clears an end date',async()=>{
+  const bodies=[],subscription={id:'sub_Owner',object:'subscription',livemode:false,cancel_at_period_end:false,cancel_at:null};
+  const client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async(url,options)=>{
+    if(url.endsWith('/account'))return new Response(JSON.stringify({id:'acct_Sandbox',object:'account'}));
+    assert.equal(url,'https://api.stripe.com/v1/subscriptions/sub_Owner');assert.equal(options.method,'POST');bodies.push(options.body);
+    return new Response(JSON.stringify({...subscription,cancel_at_period_end:options.body==='cancel_at_period_end=true'}));
+  }}),options={idempotencyKey:'justup/synthetic-operation/renewal'};
+  await client.setRenewal('sub_Owner',false,options);await client.setRenewal('sub_Owner',true,options);
+  assert.deepEqual(bodies,['cancel_at_period_end=true','cancel_at_period_end=false']);
+});
+
 test('Stripe mutations preserve stable keys and fixed form fields while invoice evidence requests payments',async()=>{
   const requests=[],reference='b'.repeat(43),client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async(url,options)=>{
     requests.push({url,options});let result;
