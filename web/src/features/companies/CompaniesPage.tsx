@@ -210,8 +210,8 @@ export function CompaniesPage({ client, active, connected = true, session = null
 }
 /**
  * "Prioritize ↑" for a company being set up. With full access it asks the server for priority, and shows
- * "Requested ✓" only once the server has recorded it. Without full access it opens the membership page;
- * signed out, it opens sign-in. The report of such a company has it in its header and in its pending section.
+ * "Requested ✓" only once the server has recorded it. Without full access it opens the membership page
+ * while Plus is on sale; signed out, it opens sign-in. The report of such a company has it in its header and in its pending section.
  * Until the session is known it does nothing.
  */
 const priorityLook = {

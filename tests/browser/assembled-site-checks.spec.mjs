@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { assembledOrigin, startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
-import { PAGES, checkCompanyPages, checkVisitorSearch, checkWording } from './site-checks.mjs';
+import { PAGES, checkCompanyPages, checkOffer, checkVisitorSearch, checkWording } from './site-checks.mjs';
 
 const DAY = 86_400_000;
 test.use({ ignoreHTTPSErrors: true, baseURL: assembledOrigin });
@@ -28,6 +28,14 @@ test('every public page reads as a finished product', async ({ page }) => {
   importEngineer(3 * DAY);
   for (const path of PAGES) await checkWording(page, path);
   await checkCompanyPages(page);
+});
+
+test('Plus and its prices show only while it is on sale', async ({ page }) => {
+  await checkOffer(page);
+  const { plusOnSale } = await (await page.request.get('/api/v1/session')).json();
+  // A page that does not follow the session fails the check.
+  await page.route('**/api/v1/session', async route => { const response = await route.fetch(); await route.fulfill({ response, json: { ...await response.json(), plusOnSale: !plusOnSale } }); });
+  await expect(checkOffer(page)).rejects.toThrow();
 });
 
 test('unfinished wording on a page fails the check', async ({ page }) => {
