@@ -113,8 +113,14 @@ metadata, event creation time or a success redirect. Events about anyone else ar
 answered 200. When such an event can mean that someone is charged without an account,
 the API writes `stripe_customer_unknown` with the Stripe customer ID to stderr, for the
 same customer again only after 30 days. Repeated, late and unordered events therefore cost at
-most one more check, and none of them changes access by itself. Signed events are not
-counted against the network request limit; anything else sent to the route is.
+most one more check, and none of them changes access by itself.
+
+Signed events are never counted against a request limit. Anything else sent to the route
+is: after 30 such requests a minute from one IPv4 address or IPv6 /48, the API answers 429
+without reading more from there. A missing, malformed or more than five minutes old
+signature header is refused with 400 before the body is read. The API reads at most 16 bodies at once, each for at most 5 seconds, and answers 503 to the next.
+Stripe sends an event again after any such answer. Without configured billing the address
+does not exist: 404, before anything is read.
 
 ### When the state is checked
 

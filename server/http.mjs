@@ -10,6 +10,8 @@ import { createRateLimiter } from './rate-limit.mjs';
 import { TASK_ERROR_MESSAGES } from './tasks.mjs';
 
 const DISABLED = { sse: false };
+// Bodies read at once: for one account or site, and for all webhook requests together. Stripe sends a refused event again.
+const READER_BODIES = 32, WEBHOOK_BODIES = 16, WEBHOOK_BODY_MS = 5000;
 const GUEST_ACCESS = { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false, until: null };
 const SAFE_ERRORS = new Map([
   ['invalid_input', 'Invalid request.'], ['unauthenticated', 'Sign in to continue.'],
@@ -68,12 +70,26 @@ async function readBody(req, maxBytes) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw problem('invalid_json');
   return body;
 }
-async function readProviderBody(req) {
+async function readProviderBody(req,maxMs) {
   if(!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type']??'')
       ||Number(req.headers['content-length']??0)>262_144)throw problem('invalid_json');
-  const chunks=[];let bytes=0;
-  for await(const chunk of req){bytes+=chunk.length;if(bytes>262_144)throw problem('invalid_json');chunks.push(chunk);}
-  return Buffer.concat(chunks);
+  async function read(){
+    const chunks=[];let bytes=0;
+    for await(const chunk of req){bytes+=chunk.length;if(bytes>262_144)throw problem('invalid_json');chunks.push(chunk);}
+    return Buffer.concat(chunks);
+  }
+  let timer;const late=new Promise((_,reject)=>{timer=setTimeout(()=>reject(problem('invalid_json')),maxMs);});
+  const reading=read();reading.catch(()=>{ /* A late body ends with its connection. */ });
+  try{return await Promise.race([reading,late]);}finally{clearTimeout(timer);}
+}
+// Limits how many bodies are read at once for one key, so that whoever sends slowly takes only their own places.
+function createBodyPlaces() {
+  const places=new Map();
+  return async function read(key,most,refusal,work){
+    const taken=places.get(key)??0;if(taken>=most)throw refusal();
+    places.set(key,taken+1);
+    try{return await work();}finally{const left=places.get(key)-1;if(left)places.set(key,left);else places.delete(key);}
+  };
 }
 export function createHandler({ auth, feed, tasks, db, services = [], config = {}, policyConfig=config, now = Date.now, logger = () => {} }) {
   const ingressNetwork = createTrustedIngress(config);
@@ -106,6 +122,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const visitorHint = seed => digest(`visitor-owner:${seed}`);
   const csrf = (token, guestToken) => digest(token ? `session:${token}` : `guest:${guestToken}`);
   const cookie = (name, value, expiresAt) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${insecure ? '' : '; Secure'}; Max-Age=${Math.max(0, Math.floor((expiresAt - now()) / 1000))}`;
+  const readPlaced = createBodyPlaces();
   const limit = createRateLimiter({ ceilings: config.rateLimits, keyOf: digest, now });
   function capabilities(locale) {
     const result = { search: false, aiMatching: false, companyRequests: false, hiringWire: false };
@@ -131,6 +148,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     res.setHeader('X-Robots-Tag', 'noindex');
     const finish = (status, body) => {
       const serialized = boundedJson(body, 1_048_576);
+      // An answer before the end of the body ends the connection too. Otherwise a slow sender would keep it open.
+      if (!req.complete && (req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) > 0)) res.setHeader('Connection', 'close');
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(serialized);
     };
@@ -141,15 +160,19 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const path = url.pathname.slice('/api/v1'.length), method = req.method;
       if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) throw problem('not_found', 404);
       if(path==='/billing/stripe/webhook'){
-        // Stripe sends for every subscriber from a few addresses, so a signed event is never limited. Anything else
-        // counts against its network.
-        category='mutation';
-        const refuse=error=>{limit(network,category);throw error;};
+        // Without configured billing there is no such address. Closed sales leave it open: subscriptions still run.
+        if(!billing?.receivesWebhooks)throw problem('not_found',404);
+        // Everything that can be refused without the body is refused before it is read. A signed event is never counted.
+        // Stripe's addresses reach the limit only with wrong requests of their own, and Stripe sends a refused event again.
+        category='webhook';const site=clientSite(network);limit.check(site,category);
+        const refuse=error=>{limit(site,category);throw error;};
         if(method!=='POST'||[...url.searchParams].length)refuse(problem('not_found',404));
-        if(req.headers.origin!==undefined||(req.headersDistinct?.['stripe-signature']?.length??1)!==1)refuse(problem('invalid_provider_signature',400));
-        if(!billing)refuse(problem('billing_unavailable',503));
-        let body;try{body=await readProviderBody(req);}catch(error){refuse(error);}
-        let result;try{result=await billing.handleWebhook({body,signature:req.headers['stripe-signature']});}
+        const signature=req.headers['stripe-signature'];let body,result;
+        try{billing.checkWebhook(signature);}catch(error){refuse(error);}
+        if(req.headers.origin!==undefined||req.headersDistinct?.['stripe-signature']?.length!==1)refuse(problem('invalid_provider_signature',400));
+        try{body=await readPlaced('webhook',WEBHOOK_BODIES,()=>Object.assign(problem('billing_unavailable',503),{retryAfter:5}),()=>readProviderBody(req,config.webhookBodyMs??WEBHOOK_BODY_MS));}
+        catch(error){if(error.status<500)refuse(error);throw error;}
+        try{result=await billing.handleWebhook({body,signature});}
         catch(error){if(error.status<500)refuse(error);throw error;}
         return finish(result.status,result.body);
       }
@@ -181,7 +204,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           const state = authentication(interfaceLocale);
           if (!state.loginEnabled) throw problem(state.reason, 503);
         }
-        body = await readBody(req,method==='PATCH'&&['/workspace','/visitor/workspace'].includes(path)?65_536:maxBodyBytes);
+        body = await readPlaced(viewer?.account.id??clientSite(network),READER_BODIES,()=>Object.assign(problem('rate_limit',429),{retryAfter:5}),
+          ()=>readBody(req,method==='PATCH'&&['/workspace','/visitor/workspace'].includes(path)?65_536:maxBodyBytes));
         if(body.presentationLocale!==undefined&&body.presentationLocale!==interfaceLocale)throw problem('invalid_input');
       }
       if (method === 'GET' && path === '/session') {
