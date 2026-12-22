@@ -8,7 +8,8 @@ const tab = (page, name) => page.getByRole('tab', { name, exact: true });
 const status = page => page.locator('#search-status');
 const submitButton = page => page.locator('#job-search button[type=submit]');
 const EDITED = 'Library jobs with visa support';
-const submit = async page => { await page.locator('#query').fill(EDITED); await submitButton(page).click(); };
+// The stored searches are shown first: a text typed before that belongs to a new search.
+const submit = async page => { await expect(tab(page, 'Library desk')).toHaveAttribute('aria-selected', 'true'); await page.locator('#query').fill(EDITED); await submitButton(page).click(); };
 // Two saved searches. Editing the first one starts the check `check`, answered by `read`.
 const twoSearches = (page, read, overrides = {}) => mockApi(page, {
   'GET /searches': { items: [search(), garden] },
@@ -29,6 +30,26 @@ test('a check that ends while another tab is open shows its result on return', a
   await expect(status(page)).toContainText('Search saved.'); await expect(page.locator('#query')).toHaveValue(EDITED);
   await expect.poll(() => calls.some(call => call.key === 'GET /searches/search-1/results' && call.url.searchParams.get('revision') === '2')).toBe(true);
   expect(calls.filter(call => call.key === 'PATCH /searches/search-1')).toHaveLength(1);
+});
+
+test('text typed while the stored searches arrive never joins the stored text', async ({ page }) => {
+  await twoSearches(page, task('check'));
+  // Selects and focuses the field right after the page has taken over the stored workspace, before anything else can run.
+  await page.addInitScript(() => {
+    const send = window.fetch; let listed; const list = new Promise(resolve => { listed = resolve; });
+    window.fetch = async (...request) => {
+      const response = await send(...request), path = String(request[0]), json = response.json.bind(response);
+      if (path.endsWith('/searches')) response.json = async () => { const value = await json(); setTimeout(listed, 50); return value; };
+      if (path.endsWith('/workspace')) response.json = async () => {
+        const value = await json(); await list;
+        void (async () => { for (let turn = 0; turn < 500; turn++) await null; const field = document.querySelector('#query'); field.select(); field.focus(); window.focusedField = true; })();
+        return value;
+      };
+      return response;
+    };
+  });
+  await page.goto('/'); await page.waitForFunction(() => window.focusedField); await expect(tab(page, 'Library desk')).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.insertText(EDITED); await expect(page.locator('#query')).toHaveValue(EDITED);
 });
 
 test('a search that waits for a decision still asks after a tab change', async ({ page }) => {
