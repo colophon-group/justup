@@ -6,6 +6,7 @@ import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { type ApiClient, ApiError, errorText, isAbortError } from '../../api/client';
 import type { RegistrationAcceptance, Session } from '../../api/types';
+import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog';
 import { accountInitials, accountPlan, type AccountPlan } from '../../shared/account.ts';
 import type { MessageKey } from '../../i18n/messages.ts';
@@ -54,6 +55,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
   const state = accessState(session), access = accessText(state, locale);
   const browserLocale = resolveInterfaceLocale({ browserLanguages });
   const suspended = useDialogSuspended();
+  const confirm = useConfirmation();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [invitation, setInvitation] = useState('');
@@ -151,6 +153,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
       await client.logout(action.abort.signal);
       if (!action.valid()) return;
       onDialogChange(null);
+      confirm('You’re signed out.');
       await onSignedOut();
     } catch (error) { if (action.valid() && !isAbortError(error)) setAccountError(errorText(error)); }
     finally { if (action.valid()) setBusy(false); }
@@ -165,6 +168,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
       await client.deleteAccount(confirmation, deleteKey.current, action.abort.signal);
       if (!action.valid()) return;
       onDialogChange(null);
+      confirm('Your account has been deleted.');
       await onSignedOut();
     } catch (error) { if (action.valid() && !isAbortError(error)) setDeleteError(errorText(error)); }
     finally { if (action.valid()) setBusy(false); }

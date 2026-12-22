@@ -208,6 +208,15 @@ test('an HTTP authority rejection on reconnect clears private rows and rechecks 
   await expect(page.locator('[data-job]')).toHaveCount(0);
   expect(fixture.calls.filter(call => call.path === '/api/v1/session').length).toBeGreaterThanOrEqual(2);
 });
+test('a refused stream hides private content even when the session cannot be read afterwards', async ({ page }) => {
+  await open(page);
+  await expect(page.getByRole('tab', { name: 'Library desk' })).toBeVisible();
+  await page.route('**/api/v1/session', route => route.abort('internetdisconnected'));
+  fixture.rejectStreams(401); fixture.disconnect();
+  await expect(page.locator('#live-label')).toHaveText('SERVICE UNAVAILABLE');
+  await expect(page.locator('#session-private-surfaces')).toBeHidden();
+  await expect(page.locator('#query')).toBeHidden();
+});
 test('a policy rejection revalidates authority and pauses until explicit recovery without a fabricated empty search', async ({ page }) => {
   await open(page); fixture.rejectStreams(403); fixture.disconnect();
   await expect(page.locator('#live-status')).toContainText('Live results paused.');
