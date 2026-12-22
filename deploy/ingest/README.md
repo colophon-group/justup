@@ -38,7 +38,10 @@ when it finds 25% fewer than the last day leads to expect
 ([incomplete answers](../../docs/job-data.md#incomplete-answers)). First check that the source really holds that many
 fewer postings, for example after a long outage of the ingest or a planned removal of boards. Then run the ingest once
 with the unit's identity and limits and the flag, and in place of `<postings>` the number that may go: from the `refused` part of its log line
-the larger of `missing + redated` and `expected - distinct + redated`, plus `closedBefore`.
+the larger of `missing + redated` and `expected - distinct + redated`, plus `closedBefore`, which a run that ended early has already closed.
+
+No number helps when that part shows many `malformed` postings, or `distinct` far below the `found` of the line: then the answer itself was unusable or
+cut short. Wait for the next run, or see [when the source changes a field](#when-the-source-changes-a-field).
 
 ```sh
 sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=justup-preview.slice \

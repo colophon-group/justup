@@ -133,7 +133,7 @@ const DAY_LOSS_SHARE = 0.25;
 // A sweep is staged in this connection's temporary database: a file SQLite
 // deletes when the connection closes. It takes no lock on the application
 // database, adds nothing to its WAL, and keeps memory independent of the window.
-const DROP_STAGES = ['swept_jobs', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_off', 'sweep_expired', 'sweep_restamped', 'sweep_unused', 'sweep_closed_before', 'sweep_step']
+const DROP_STAGES = ['swept_jobs', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_off', 'sweep_expired', 'sweep_restamped', 'sweep_unused', 'sweep_step']
   .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join('');
 
 export function openStore(path = ':memory:', { sharedState = false } = {}) {
@@ -169,7 +169,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       drop_accepted INTEGER NOT NULL DEFAULT 0 CHECK (drop_accepted IN (0,1)),
       -- 1 for the run that filled an empty store: its postings were there from the start, not new that day.
       baseline INTEGER NOT NULL DEFAULT 0 CHECK (baseline IN (0,1)),
-      -- How many of its postings no longer count for the loss of a day: a later sweep deleted them by age, or one that ended early found them closed.
+      -- How many of its postings no longer count for the loss of a day: a later sweep deleted them by age.
       expired INTEGER NOT NULL DEFAULT 0,
       CHECK ((status = 'succeeded') = (generation IS NOT NULL AND error IS NULL))
     ) STRICT;
@@ -221,13 +221,14 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // A deferred transaction over temporary tables takes no lock on the application database.
     const stageAll = (work) => transaction(db, work, 'DEFERRED');
     // Stage open listings. A record staged before is ignored; a malformed one
-    // is withheld and counted, so it cannot reject the sweep.
+    // is withheld and named, so it cannot reject the sweep.
     function stage(records) {
-      let added = 0, rejected = 0;
+      const rejected = [];
+      let added = 0;
       stageAll(() => {
         for (const raw of records) {
           let job;
-          try { job = normalizedListing(raw, startedAt); } catch { rejected++; continue; }
+          try { job = normalizedListing(raw, startedAt); } catch { rejected.push(raw?.id); continue; }
           if (!addJob.run(job.id, job.companyId, job.first, job.sourceAt, job.json).changes) continue;
           observedThrough = Math.max(observedThrough, job.observedAt);
           added++;
@@ -255,7 +256,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // The listed postings of the window, and how many of them the sweep would
     // withdraw without a closure: `missing` are not staged, `redated` are staged
     // with another discovery time and therefore withheld. `expected` is the most that any accepted
-    // run of the 24 hours up to the last one listed, less those of its postings that have grown too old or
+    // run of the 24 hours up to the last one, or the run before that, listed, less those of its postings that have grown too old or
     // that a sweep since the last one found closed, before it ended early. It does
     // not fade while runs are refused. `large` tells whether a sweep needs an operator: against the last run, or
     // against `expected`, which a slow loss cannot lower. Closures staged by a lookup explain a loss, and so do the
@@ -265,20 +266,26 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // An accepted sweep that ended early has already closed what it lost. For the run record that loss still counts:
     // later sweeps are compared with runs that listed those postings, unless this one is marked.
     let dropNeeded = false;
+    // The accepted runs a loss is measured against: those of the 24 hours up to the last one, and always the one before
+    // it, so that a gap between two runs hides no loss.
+    function guarded() {
+      const [last = 0, before = last] = db.prepare("SELECT finished_at FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 2").all().map((run) => run.finished_at);
+      return { last, since: Math.min(last - DAY_MS, before) };
+    }
     function absence(accepted = 0) {
       const counts = db.prepare(`SELECT count(*) AS listed,
       count(*) FILTER (WHERE s.id IS NULL AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id)) AS missing,
       count(*) FILTER (WHERE s.first_seen_at<>j.first_seen_at) AS redated
       FROM justup_jobs j LEFT JOIN swept_jobs s ON s.id=j.id WHERE j.listed=1 AND j.first_seen_at>=?`).get(windowStart);
-      const last = latestSweep()?.finished_at ?? 0;
+      const { last, since } = guarded();
       const day = db.prepare(`SELECT max(kept-closed) AS expected, max(kept) AS before, max(closed) AS closed FROM (SELECT r.seen-r.expired
           -(SELECT count(*) FROM justup_jobs j WHERE j.first_seen_at>=r.started_at-${SOURCE_WINDOW_MS} AND j.first_seen_at<$windowStart
             AND j.active=1 AND j.reserved=0 AND j.first_listed_at<=r.finished_at)
           -(SELECT count(*) FROM justup_jobs j WHERE j.closed_observed_at>$last AND j.first_listed_at<=r.finished_at AND j.first_seen_at<$windowStart) AS kept,
           (SELECT count(*) FROM justup_jobs j WHERE j.closed_observed_at>$last AND j.first_listed_at<=r.finished_at AND j.first_seen_at>=$windowStart
             AND NOT EXISTS(SELECT 1 FROM swept_jobs s WHERE s.id=j.id)) AS closed
-        FROM justup_ingest_runs r WHERE r.status='succeeded' AND r.finished_at>=$last-${DAY_MS}
-        AND r.id>=(SELECT coalesce(max(id),0) FROM justup_ingest_runs WHERE drop_accepted=1))`).get({ windowStart, last });
+        FROM justup_ingest_runs r WHERE r.status='succeeded' AND r.finished_at>=$since
+        AND r.id>=(SELECT coalesce(max(id),0) FROM justup_ingest_runs WHERE drop_accepted=1))`).get({ windowStart, last, since });
       const expected = day.expected ?? 0, before = day.before ?? 0, closedBefore = day.closed ?? 0;
       const closed = db.prepare('SELECT count(*) AS n FROM swept_closures').get().n;
       const tooMany = (from, closedBefore, accepted) => largeShare(counts.missing + counts.redated + closedBefore - accepted, counts.listed + closedBefore - accepted)
@@ -306,7 +313,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       if (large) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
       checkCompanyIdentities(db, companyIdentities);
       // Taken before the comparison, so that nobody changes the stored window after it.
-      const token = randomUUID(), last = latestSweep()?.finished_at ?? 0;
+      const token = randomUUID(), { last, since } = guarded();
       const superseded = () => problem('stale_import', 409, 'A newer sweep is already present.');
       transaction(db, () => {
         if (latestSweep()?.finished_at > startedAt) throw superseded();
@@ -367,8 +374,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       // Deletions come first: they make room for the rest. A run that counted a deleted posting remembers it.
       const forget = db.prepare(`UPDATE justup_ingest_runs AS r SET expired=expired+(SELECT count(*) FROM sweep_step t CROSS JOIN justup_jobs j ON j.id=t.id
           WHERE j.first_seen_at>=r.started_at-${SOURCE_WINDOW_MS} AND j.first_listed_at<=r.finished_at AND ((j.active=1 AND j.reserved=0) OR j.closed_observed_at>$last))
-        WHERE r.status='succeeded' AND r.finished_at>=$last-${DAY_MS} AND r.started_at-${SOURCE_WINDOW_MS}<$cutoff`);
-      yield* eachPosting('sweep_expired', () => { forget.run({ last, cutoff }); dropStepRows(db); db.exec('DELETE FROM justup_jobs WHERE id IN (SELECT id FROM sweep_step)'); });
+        WHERE r.status='succeeded' AND r.finished_at>=$since AND r.started_at-${SOURCE_WINDOW_MS}<$cutoff`);
+      yield* eachPosting('sweep_expired', () => { forget.run({ last, since, cutoff }); dropStepRows(db); db.exec('DELETE FROM justup_jobs WHERE id IN (SELECT id FROM sweep_step)'); });
       yield* eachPosting('sweep_off', () => {
         dropStepRows(db);
         db.exec(`UPDATE justup_jobs SET listed=0 WHERE listed=1 AND id IN (SELECT id FROM sweep_step);
@@ -390,14 +397,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       db.exec(`CREATE TEMP TABLE sweep_unused AS ${UNUSED_SETS}`);
       const dropSets = db.prepare('DELETE FROM justup_value_sets WHERE id IN (SELECT id FROM sweep_unused WHERE rowid>? AND rowid<=?)');
       yield* inSteps(count('sweep_unused'), (from, to) => dropSets.run(from, to));
-      // What sweeps that ended early closed since the last run was no loss to this one. It stays none for the next if the
-      // whole loss since then is ordinary. Otherwise the next run counts it, and an operator has to decide.
-      db.exec(`CREATE TEMP TABLE sweep_closed_before AS SELECT first_listed_at,count(*) AS n FROM justup_jobs j WHERE closed_observed_at>${last}
-        AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id) GROUP BY 1`);
       const generation = randomUUID();
       step(() => {
-        if (!dropNeeded) db.prepare(`UPDATE justup_ingest_runs AS r SET expired=expired+coalesce((SELECT sum(n) FROM sweep_closed_before WHERE first_listed_at<=r.finished_at),0)
-          WHERE r.status='succeeded' AND r.finished_at>=?`).run(last - DAY_MS);
         db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,answer_ms_median,answer_ms_max,drop_accepted,baseline)
           VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
           newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, answerMs?.median ?? null, answerMs?.max ?? null, acceptedDrop && dropNeeded ? 1 : 0, baseline ? 1 : 0);

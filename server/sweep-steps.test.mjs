@@ -190,21 +190,26 @@ test('an accepted number lets the same postings go after a run that ended early,
   }
 });
 
-test('what runs closed before they ended early is ordinary for later runs only if the whole loss is', async (t) => {
-  const start = Date.parse('2026-11-01T12:00:00Z'), REFUSED = 'sweep_incomplete', cut = (ends = 2, acceptedDrop = 0) => ({ ends, acceptedDrop });
+test('small losses add up over a day and over a longer gap, whatever part of them a run that ended early closed', async (t) => {
+  const start = Date.parse('2026-11-01T12:00:00Z'), REFUSED = 'sweep_incomplete', CUT = { ends: 2 };
+  // Each run: the hours since the one before, the postings left, and the result or the options of a run that ends early.
   for (const [size, ...runs] of [
-    // 380 of 2,000 are ordinary, so the day counts on from 1,800, and 1,480 are enough.
-    [2000, [1800, cut(1)], [1620, 1620], [1480, 1480]],
-    // Each loss is under a fifth, but together they are 47%: the run after the accepted one asks.
-    [2000, [1620, cut()], [1313, cut()], [1064, 1064], [1064, REFUSED], [1064, 1064, { acceptedDrop: 936 }], [1050, 1050]],
-    // The hourly run completes an accepted one that was cut: the operator accepts once more.
-    [1000, [600, cut(2, 400)], [600, 600], [600, REFUSED], [600, 600, { acceptedDrop: 400 }], [590, 590]],
+    [2000, [1, 1800, { ends: 1 }], [1, 1620, 1620], [1, 1480, REFUSED]],
+    [2000, [1, 1620, CUT], [1, 1313, CUT], [1, 1064, 1064], [1, 1064, REFUSED], [1, 1064, 1064, { acceptedDrop: 936 }], [1, 1050, 1050]],
+    // A cut run and a complete one in turn.
+    [2000, [1, 1620, CUT], [1, 1620, 1620], [1, 1313, REFUSED], [1, 1064, REFUSED]],
+    // The run before the last one counts, however long ago it was.
+    [2000, [26, 1620, 1620], [1, 1313, REFUSED]],
+    [1900, [26, 1620, CUT], [1, 1313, CUT], [1, 1064, 1064], [1, 1064, REFUSED]],
+    // The hourly run completes an accepted one that ended early: the operator accepts once more.
+    [1000, [1, 600, { ends: 2, acceptedDrop: 400 }], [1, 600, 600], [1, 600, REFUSED], [1, 600, 600, { acceptedDrop: 400 }], [1, 590, 590]],
   ]) {
     const f = importer(t, Array.from({ length: size }, (_, index) => sourceDocument(`job-${index}`, start - DAY_MS - index * 1000)), start);
     assert.equal((await f.run()).result, size);
-    for (const [index, [left, result, options = result]] of runs.entries()) {
-      f.set(start + (index + 1) * HOUR); f.source.jobs.splice(left);
-      assert.equal((await f.run(typeof options === 'object' ? options : {})).result, typeof result === 'object' ? 'ended_early' : result, `run ${index + 2} of ${size}`);
+    let hours = 0;
+    for (const [index, [gap, left, result, options = result]] of runs.entries()) {
+      f.set(start + (hours += gap) * HOUR); f.source.jobs.splice(left);
+      assert.equal((await f.run(typeof options === 'object' ? options : {})).result, typeof result === 'object' ? 'ended_early' : result, `run ${index + 2} of ${JSON.stringify([size, ...runs])}`);
     }
   }
 });

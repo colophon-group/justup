@@ -215,7 +215,7 @@ test('staging a sweep takes no lock: another process writes and reads the previo
   const path = join(dir, 'store.sqlite'), s = openStore(path), api = openStore(path); t.after(() => { s.close(); api.close(); });
   api.db.exec('PRAGMA busy_timeout = 0; CREATE TABLE probe(value TEXT)');
   const sweep = s.beginSweep(AT), jobs = () => api.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE listed=1').get().n;
-  assert.deepEqual(sweep.stage([fixture('a'), fixture('a'), { ...fixture('b'), title: '' }, fixture('c')]), { added: 2, rejected: 1 });
+  assert.deepEqual(sweep.stage([fixture('a'), fixture('a'), { ...fixture('b'), title: '' }, fixture('c')]), { added: 2, rejected: ['b'] });
   api.db.prepare('INSERT INTO probe VALUES (?)').run('written while staging');
   assert.equal(jobs(), 0);
   assert.equal(sweep.commit({ verifiedAt: AT, found: 2 }).new, 2); sweep.discard();

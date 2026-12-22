@@ -544,7 +544,7 @@ test('posting-language tags pass to the store as strings, and the description ke
   const job = normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['de', '', ' ', 'a\u0001b'] }), iso(AT), ...window);
   assert.deepEqual(job.locales, ['de']);
   const store = openStore(); t.after(() => store.close());
-  assert.deepEqual(store.beginSweep(AT).stage([job]), { added: 1, rejected: 0 });
+  assert.deepEqual(store.beginSweep(AT).stage([job]), { added: 1, rejected: [] });
   // The description is still addressed with the source's own locale string.
   assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none', 'de_CH', 'en'] }), iso(AT), ...window).descriptionLocale, 'de_CH');
   assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none'] }), iso(AT), ...window).descriptionLocale, 'en');
@@ -663,6 +663,14 @@ test('ordinary closures all commit; a large drop is refused before any lookup un
   assert.deepEqual([over.lookups().length, over.openCount(), over.lines.at(-1).status], [0, 100, 'failed']);
   over.advance(60_000);
   assert.equal((await over.run({ acceptedDrop: 25 })).closed, 25);
+});
+
+test('a stored posting that comes back malformed counts once, in the sweep and in its lookup', async (t) => {
+  const f = await afterClosing(t, 2000, 0);
+  for (const job of f.source.jobs.slice(0, 30)) job.locales = 'en';
+  const summary = await f.run();
+  assert.equal(f.lookups().length, 1, 'they were asked for again');
+  assert.deepEqual([summary.withdrawn, summary.failed, summary.fields, sweepOk(f.store.latestSweep())], [30, 30, { locales: { type: 30 } }, true]);
 });
 
 test('a lookup keeps open what came back without content or against the contract', async (t) => {

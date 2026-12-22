@@ -221,30 +221,34 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
   const startedAt = now();
   // Requests stop at the cutoff, which leaves COMMIT_MARGIN_MS of the deadline for the commit.
   const until = startedAt + deadlineMs - COMMIT_MARGIN_MS;
-  let malformed = 0, found = null, sweep = null, refused = null;
+  // The postings the source sent and the run cannot use, each once: a stored one comes back in the lookups.
+  const unusable = new Set();
+  let unnamed = 0, found = null, sweep = null, refused = null;
   // Hits per contract problem of a field, and postings with an unusable value by field. Never a value.
   const fields = {}, unused = {};
+  const malformed = () => unusable.size + unnamed, known = (id) => unusable.has(id);
+  const leaveOut = (id) => { if (typeof id === 'string') unusable.add(id); else unnamed++; };
   const count = (field, problem, hits = 1) => { (fields[field] ??= {})[problem] = (fields[field][problem] ?? 0) + hits; };
   const findings = () => ({ ...(Object.keys(fields).length && { fields }), ...(Object.keys(unused).length && { unusedValues: unused }) });
   try {
     const windowStart = startedAt - SOURCE_WINDOW_MS;
     sweep = store.beginSweep(startedAt);
-    // Stages the usable postings and counts the documents that break the contract. Returns how
-    // many documents were not eligible, and how many postings are new to this sweep.
+    // Stages the usable postings and counts the documents that break the contract. Returns the IDs
+    // of the documents that were not eligible, and how many postings are new to this sweep.
     const stage = (docs, fetchedAt) => {
-      const jobs = [];
-      let ineligible = 0;
+      const jobs = [], ineligible = [];
       for (const raw of docs) {
         const problems = contractProblems(raw);
-        for (const [field, problem] of problems) count(field, problem);
-        if (problems.length) { malformed++; continue; }
+        if (!known(raw.id)) for (const [field, problem] of problems) count(field, problem);
+        if (problems.length) { leaveOut(raw.id); continue; }
         const job = normalizeDocument(raw, fetchedAt, windowStart, startedAt);
-        if (!job) { ineligible++; continue; }
+        if (!job) { ineligible.push(raw.id); continue; }
         jobs.push(job);
         for (const field of unusedValues(raw, job)) unused[field] = (unused[field] ?? 0) + 1;
       }
       const { added, rejected } = sweep.stage(jobs);
-      malformed += rejected;
+      for (const { id } of jobs) unusable.delete(id);
+      rejected.forEach(leaveOut);
       return { ineligible, added };
     };
     const base = { collection: 'job_posting', q: '*', query_by: 'title', include_fields: SOURCE_FIELDS.join(',') };
@@ -268,7 +272,7 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
       for (const raw of docs) for (const field of SOURCE_FIELDS) if (carries(raw, field)) carriers[field]++;
       // The filter admits only eligible postings, so any other hit is malformed.
       const { ineligible, added } = stage(docs, iso(now()));
-      malformed += ineligible + docs.received - docs.length;
+      ineligible.forEach(leaveOut); unnamed += docs.received - docs.length;
       received += docs.received; distinct += added;
     }
     // An incomplete answer would hide jobs. Postings closing mid-sweep shift
@@ -277,7 +281,7 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
     // missing posting.
     const { listed, missing, redated, expected, closedBefore, large } = sweep.absence(acceptedDrop);
     const refuse = (code) => {
-      refused = { stored: listed, expected, received, distinct, malformed, missing, redated, closedBefore };
+      refused = { stored: listed, expected, received, distinct, malformed: malformed(), missing, redated, closedBefore };
       throw new SourceFailure(code);
     };
     const dropped = received >= OPTIONAL_FIELD_HITS ? OPTIONAL_FIELDS.filter((field) => !carriers[field]) : [];
@@ -288,7 +292,7 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
     const problems = Object.entries(fields);
     if (problems.some(([, { missing = 0 }]) => largeShare(missing, received))) refuse('source_field_missing');
     if (problems.some(([field, { type = 0, length = 0 }]) => largeShare(type + length, carriers[field]))) refuse('source_field_changed');
-    if (found - distinct - malformed > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL) || largeShare(malformed, received)
+    if (found - distinct - malformed() > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL) || largeShare(malformed(), received)
         || large) refuse('sweep_incomplete');
     // The source deletes a closed posting, so one that a complete lookup does not return has
     // closed. The control IDs tell that from an index that answers with nothing.
@@ -340,7 +344,7 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
       companyLookupError = error.code;
     }
     const answerMs = client.answerMs();
-    const result = await paced(sweep.write({ verifiedAt: now(), found, answerMs, companyIdentities, companiesUnread, malformed, acceptedDrop }), sleep);
+    const result = await paced(sweep.write({ verifiedAt: now(), found, answerMs, companyIdentities, companiesUnread, malformed: malformed(), acceptedDrop }), sleep);
     // The sweep is stored: a title index left unmerged only slows searches.
     let compacted;
     try { compacted = await paced(store.compactSearch(), sleep); } catch { compacted = 'failed'; }

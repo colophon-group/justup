@@ -70,7 +70,7 @@ page, one of these is at least 25 and above its limit:
 - the listed postings of the window that the sweep did not return, or returned with another first observation (such a
   posting is withheld, see [Store](#store)), out of all listed ones: 20%;
 - how far the sweep stays below what the last day leads to expect: 25%. That is the most postings any accepted run listed in the 24 hours
-  up to the last accepted one, without those of them that have grown too old since or that a later, unfinished run found closed. Once a run succeeds, those closures stay left out only if the loss since the last accepted run is within both limits with them; otherwise the next run counts them, and an operator decides. Losses that each stay under 20% add up here. The limit
+  up to the last accepted one, or the run before it if that is longer ago, without those of them that have grown too old since or that a later, unfinished run found closed. Once a run succeeds, those closures count like any other loss. Losses that each stay under 20% add up here. The limit
   leaves room for one such loss and for the closures of a day. New postings make up for lost ones, so a loss of about 1% an hour, or
   a little more while postings arrive, is not noticed;
 - the hits that are malformed, out of all hits received: 20%. That is, against the [contract](#source-contract), or without a usable title, company name, address or
