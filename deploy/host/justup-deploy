@@ -67,6 +67,9 @@ RESTORING = ".restoring"
 BILLING_FAILURES = {"stripe_key_missing": "the runner has no Stripe key", "stripe_refused": "Stripe refused the request, so the key is wrong or lacks a right",
                     "provider_account_mismatch": "the key belongs to another Stripe account", "provider_mode_mismatch": "the key is of the wrong mode",
                     "stripe_unavailable": "Stripe did not answer", "checkouts_open": "open checkouts could not be expired"}
+# The number of an accepted drop holds for one run. Removing it afterwards needs root, because nobody else can write there.
+DROP_NUMBER = f"{VOLUME}/accepted-drop.env"
+DROP_ENDED = f"ExecStopPost=+/usr/bin/rm -f {DROP_NUMBER}"
 SLICES = ("justup-preview.slice", "justup-preview-background.slice")
 # The ingest and the backup take turns: each starts its program through this lock.
 TURN = re.compile(rf"^/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=[0-9]+ {VOLUME}/state (?=/)")
@@ -196,7 +199,7 @@ def check_unit(name: str, text: str) -> None:
     lines = [line for line in text.splitlines() if line and not line.startswith("#")]
     for line in lines:
         key, _, value = line.partition("=")
-        if key.startswith("Exec") and not (key == "ExecStart" and TURN.sub("", value).startswith(f"{VOLUME}/current/")):
+        if key.startswith("Exec") and not (name == ACCEPT_DROP and line == DROP_ENDED) and not (key == "ExecStart" and TURN.sub("", value).startswith(f"{VOLUME}/current/")):
             raise Refused(f"{name} runs something outside the release: {key}")
         for word in re.findall(r"[\w@.:-]+\.(?:service|socket|target|slice|timer|mount|path|scope)\b", line):
             if word not in UNITS | TARGETS:
@@ -934,7 +937,7 @@ class Host:
         if any(type(part) is not int or part < 0 for part in parts) or not sum(parts):
             raise Refused("The last ingest was not refused for listings that are missing from the source, so there is no drop to accept")
         # The unit reads the number from here. The request only repeats what the operator has read.
-        self.write(self.volume / "accepted-drop.env", f"JUSTUP_ACCEPTED_DROP={sum(parts)}\n".encode(), 0o600)
+        self.write(self.path(DROP_NUMBER), f"JUSTUP_ACCEPTED_DROP={sum(parts)}\n".encode(), 0o600)
         self.systemctl("start", ACCEPT_DROP, wait=False)
         return {"started": ACCEPT_DROP, "accepted": sum(parts), "found": last.get("found"), "refused": refused}
 
@@ -980,8 +983,11 @@ class Host:
             if stripe == "found":
                 raise Refused("The backup or the present database has customers of Stripe, but the runner has no Stripe key to find who paid after the backup. "
                               "Deploy a configuration with the key first; nothing was stopped")
-            # While a restore is open the present database can be a restored one, which knows nobody who paid since.
-            billing = "compare" if sells or mark.get("billing") == "compare" else "unknown" if mark or stripe == "unknown" else "none"
+            # While a restore is open the present database can be a restored one, which knows nobody who paid since. Then, and
+            # when it cannot be read, a release before this one that had a key means that people may have paid.
+            previous = self.link("previous")
+            sold = (mark or stripe == "unknown") and previous is not None and self.sells(previous)
+            billing = "compare" if sells or sold or mark.get("billing") == "compare" else "unknown" if mark or stripe == "unknown" else "none"
             try:
                 self.write(self.volume / RESTORING, json.dumps({"proven": mark.get("proven") or good.name, "billing": billing}).encode(), 0o600)
                 self.sync(self.volume)

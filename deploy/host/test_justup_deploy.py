@@ -730,6 +730,12 @@ class DeployTest(unittest.TestCase):
                 tool.check_unit("justup-preview-api.service", api.replace("[Service]", f"[Service]\n{change}"))
         with self.assertRaisesRegex(tool.Refused, "own Justup user"):
             tool.check_unit("justup-preview-api.service", api.replace("User=justup-preview-api", "User=root"))
+        accepting = (HERE / "../ingest" / tool.ACCEPT_DROP).read_text()
+        tool.check_unit(tool.ACCEPT_DROP, accepting)
+        with self.assertRaisesRegex(tool.Refused, "outside the release"):
+            tool.check_unit(tool.ACCEPT_DROP, accepting.replace("rm -f /srv/justup_preview/accepted-drop.env", "rm -rf /srv"))
+        with self.assertRaisesRegex(tool.Refused, "outside the release"):
+            tool.check_unit("justup-preview-api.service", api.replace("[Service]", f"[Service]\n{tool.DROP_ENDED}"))
         backup = (HERE / "justup-backup.service").read_text()
         tool.check_unit("justup-backup.service", backup)
         for change in (("/srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node", "/srv/justup_preview/state /bin/sh"), ("/srv/justup_preview/state /srv", "/run/lock /srv")):
@@ -1021,6 +1027,22 @@ class DeployTest(unittest.TestCase):
         self.deploy(1)
         self.ask("check-billing")
         self.assertIn(tool.SERVICES, self.started())
+
+    def test_a_release_without_the_key_over_one_that_sold_does_not_open_the_site_uncompared(self):
+        for stripe, message in (("unknown", "had a Stripe key when it was restored"), ("none", "No restored database waits")):
+            with self.subTest(stripe):
+                self.setUp()
+                self.with_backup()
+                self.deploy(1, config=NOT_SELLING)
+                self.stripe, self.billing = stripe, self.failure("stripe_key_missing") if stripe == "unknown" else {"restoredBilling": "skipped"}
+                if stripe == "unknown":
+                    with self.assertRaisesRegex(tool.Refused, "people may have paid while it had one, so Justup stays stopped"):
+                        self.ask(f"restore {SET} {SET}")
+                else:
+                    # The database can be read and has no customers, so nobody paid.
+                    self.ask(f"restore {SET} {SET}")
+                with self.assertRaisesRegex(tool.Refused, message):
+                    self.ask("skip-billing")
 
     def test_a_restore_without_customers_that_was_cut_off_ends_by_the_same_request(self):
         self.with_backup(sells=False)

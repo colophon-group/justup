@@ -23,6 +23,8 @@ EnvironmentFile=/srv/justup_preview/current/config/ingest.env
 EnvironmentFile=/srv/justup_preview/accepted-drop.env
 # Never beside a backup: justup-backup.service has the reason. A backup should end within 40 minutes, so a longer wait fails.
 ExecStart=/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=2700 /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop ${JUSTUP_ACCEPTED_DROP}
+# Also after a run that failed: a start by hand must not use the number again.
+ExecStopPost=+/usr/bin/rm -f /srv/justup_preview/accepted-drop.env
 # 45 minutes to wait and 60 to run. The run ends itself at JUSTUP_INGEST_DEADLINE_MS, counted from the end of the wait.
 TimeoutStartSec=105min
 # The first to be stopped when the slice is full: the next run repeats the work.
