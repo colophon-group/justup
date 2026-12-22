@@ -131,6 +131,35 @@ test('saved account override outranks visitor choice and null follows ordered br
   expect(calls.filter(call => /^(POST|PATCH) \/search/.test(call.key))).toEqual([]);
 });
 
+for (const saves of [true, false]) test(`a new account ${saves ? 'keeps and saves once' : 'keeps, when it cannot be saved yet,'} the language its visitor chose`, async ({page}) => {
+  let signedIn = false, saved = preferences();
+  const calls = await mockApi(page, {
+    'GET /session':() => signedIn ? preferenceSession() : session({user:null}),
+    'GET /preferences':() => saved,
+    'PATCH /preferences':call => {
+      expect(call.body).toEqual({expectedRevision:0,interfaceLocale:'de'});
+      if (!saves) return {status:503,body:{error:{code:'dependency_unavailable',message:'This feature is temporarily unavailable.'}}};
+      saved = preferences('de',1); return saved;
+    },
+  });
+  const writes = () => calls.filter(call => call.key==='PATCH /preferences').length;
+  await page.goto('/');
+  await page.locator('#account-open').click(); await page.locator('#interface-language').selectOption('de');
+  await expect(page.locator('html')).toHaveAttribute('lang','de');
+  // Return to an address without a language: only the choice itself can keep German.
+  signedIn = true; await page.goto('/');
+  await expect.poll(writes).toBeGreaterThan(0);
+  await expect(page.locator('#account-open .account-initials')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('lang','de');
+  await page.locator('#account-open').click();
+  await expect(page.locator('#interface-language')).toBeEnabled();
+  await expect(page.locator('#interface-language')).toHaveValue('de');
+  if (!saves) return;
+  await page.reload();
+  await expect(page.locator('#account-open .account-initials')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('lang','de');
+  expect(writes()).toBe(1);
+});
 test('failed preference writes keep the accepted language and user text', async ({page}) => {
   const calls = await mockApi(page, {'GET /session':preferenceSession(), 'GET /preferences':preferences('de'),
     'PATCH /preferences':{status:503,body:{error:{code:'dependency_unavailable',message:'This feature is temporarily unavailable.'}}}});
