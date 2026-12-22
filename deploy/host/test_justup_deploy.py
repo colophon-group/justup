@@ -195,9 +195,9 @@ class DeployTest(unittest.TestCase):
             "manifest does not match": lambda: tool.handle(self.host, [], f"deploy {'a' * 64}", request(archive.read_bytes())),
             "lacks configuration: tunnel.env": lambda: self.deploy(config={name: value for name, value in CONFIG.items() if name != "tunnel.env"}),
             "not a setting": lambda: self.deploy(config={**CONFIG, "api.env": f"JUSTUP_BUILD_ID={build}\n".encode()}),
-            "needs JUSTUP_ALERT_MAX_DAILY": lambda: self.deploy(config={**CONFIG, "alert.env": b"JUSTUP_ALERT_EMAIL=operator@example.org\n"}),
-            "must equal signInMail.alertReserveDaily": lambda: self.deploy(config={**CONFIG, "runner.json": b'{"signInMail":{"alertReserveDaily":6,"alertReserveMonthly":200}}'}),
-            "at least 31 times": lambda: self.deploy(config={**CONFIG, "runner.json": b'{"signInMail":{"alertReserveDaily":5,"alertReserveMonthly":154}}'}),
+            "one whole number of at least 2": lambda: self.deploy(config={**CONFIG, "alert.env": b"JUSTUP_ALERT_MAX_DAILY=1\n"}),
+            "alertReserveDaily of at least 8": lambda: self.deploy(config={**CONFIG, "runner.json": b'{"signInMail":{"alertReserveDaily":7,"alertReserveMonthly":300}}'}),
+            "alertReserveMonthly of at least 279": lambda: self.deploy(config={**CONFIG, "alert.env": b"# the default\n", "runner.json": b'{"signInMail":{"alertReserveDaily":10,"alertReserveMonthly":278}}'}),
             "not a configuration with signInMail": lambda: self.deploy(config={**CONFIG, "runner.json": b'{"signInMail":{}}'}),
             "Unexpected entry in the request: ../escape": lambda: self.deploy(extra=[("../escape", b"")]),
             "Unexpected entry in the request: config/other": lambda: self.deploy(extra=[("config/other", b"")]),
@@ -208,6 +208,11 @@ class DeployTest(unittest.TestCase):
                 act()
         self.assertEqual(self.slots(), [])
         self.assertEqual(self.commands, [])
+
+    def test_the_mail_reserve_holds_both_senders(self):
+        self.install()
+        self.deploy(config={**CONFIG, "alert.env": b"# the default\n", "runner.json": b'{"signInMail":{"alertReserveDaily":10,"alertReserveMonthly":300}}'})
+        self.assertIn(f"DEFAULT_MAX_DAILY = {tool.ALERT_MAX_DAILY};", (HERE / "alert.mjs").read_text())
 
     def test_changed_units_need_root(self):
         self.install()
