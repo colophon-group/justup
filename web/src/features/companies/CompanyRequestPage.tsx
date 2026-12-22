@@ -8,6 +8,7 @@ import { CompanyMark } from '../../shared/CompanyMark';
 import { canPrioritize, catalogueStatus, isBeingAdded, safeSourceUrl, useMonitoringClock, type MonitoringClock } from './presentation';
 import { useCompanyRequest } from './useCompanyRequest';
 import { CompanyRequestUpdates } from './CompanyRequestUpdates.tsx';
+import type { UnsentLead } from './unsentLead.ts';
 
 /** The longest lead the server accepts, with any details added to it. */
 const LEAD_LIMIT = 300;
@@ -22,29 +23,38 @@ export interface CompanyRequestPageProps {
   monitoringClock?: MonitoringClock | null;
   onSignIn: (reason?: string) => void;
   accountEpoch: number;
+  /** Outlives this page's content when the session changes. */
+  unsent: UnsentLead;
   prefill: CompanyRequestPrefill | null;
   onPrefillConsumed: () => void;
   /** Opens the catalogue's Requested view. */
   onTrackRequests: () => void;
 }
-export function CompanyRequestPage({ client, session, active, onSignIn, accountEpoch, prefill, onPrefillConsumed, onTrackRequests, onFollowsChanged, monitoringClock = null }: CompanyRequestPageProps) {
+export function CompanyRequestPage({ client, session, active, onSignIn, accountEpoch, unsent, prefill, onPrefillConsumed, onTrackRequests, onFollowsChanged, monitoringClock = null }: CompanyRequestPageProps) {
   const { t, locale, notice } = useInterfaceLocale();
+  const account = session?.user?.id ?? null;
   const [input, setInput] = useState('');
   const [scope, setScope] = useState('');
   // Details typed for one question; they stay until that question is answered.
   const [clarification, setClarification] = useState<{ requestId: string; text: string } | null>(null);
-  const previousUser = useRef(session?.user?.id ?? null);
   const content = useRef<HTMLDivElement>(null);
   // Set by each action: the step it leads to takes focus on its heading or field.
   const moveFocus = useRef(false);
   const [lastDeleted, setLastDeleted] = useState<string | null>(null);
   const flow = useCompanyRequest(client, active, accountEpoch, onFollowsChanged);
+  function editLead(input: string, scope: string) {
+    setInput(input); setScope(scope);
+    unsent.write(account, { input, scope });
+  }
+  useLayoutEffect(() => {
+    const lead = unsent.read(account);
+    setInput(lead?.input ?? ''); setScope(lead?.scope ?? ''); setClarification(null);
+  }, [account, unsent]);
   useLayoutEffect(() => {
     if (!prefill) return;
     moveFocus.current = true;
     flow.reset();
-    setInput(prefill.input);
-    setScope(prefill.scope ?? '');
+    editLead(prefill.input, prefill.scope ?? '');
     setClarification(null);
     onPrefillConsumed();
   }, [prefill, onPrefillConsumed, flow.reset]);
@@ -56,12 +66,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
     target.focus();
   }, [active, flow.request, flow.busy, prefill, lastDeleted]);
   // The form starts empty after a finished request.
-  useLayoutEffect(() => { if (flow.request?.status === 'accepted') { setInput(''); setScope(''); } }, [flow.request]);
-  useLayoutEffect(() => {
-    const user = session?.user?.id ?? null;
-    if (previousUser.current && previousUser.current !== user) { setInput(''); setScope(''); setClarification(null); }
-    previousUser.current = user;
-  }, [session?.user?.id, accountEpoch]);
+  useLayoutEffect(() => { if (flow.request?.status === 'accepted') editLead('', ''); }, [flow.request]);
   const request = flow.request;
   const details = clarification?.requestId === request?.id ? clarification?.text ?? '' : '';
   // A question about the link itself is answered with another one, which replaces the lead.
@@ -70,12 +75,19 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   const canSubmit = !session?.user || session.capabilities.companyRequests === true;
   function act(action: () => unknown) { moveFocus.current = true; void action(); }
   /** Back to the form with the lead as it was sent, details included. */
-  function startOver() { act(() => { if (request) setInput(request.input); flow.reset(); }); }
+  function startOver() { act(() => { if (request) editLead(request.input, scope); flow.reset(); }); }
   function requestDeleted(id: string, last: boolean) {
     // A deleted request's ending has nothing left to show.
     if (flow.request?.id === id) flow.reset();
     // The list is gone with its last request; the current step takes the focus once the dialog has closed.
     if (last) { moveFocus.current = true; setLastDeleted(id); }
+  }
+  /** The lead with these details, as it is looked up next. */
+  function withDetails(text: string) { return replacesLead || !request ? text : request.input + DETAILS_JOIN + text; }
+  function editDetails(text: string) {
+    if (!request) return;
+    setClarification({ requestId: request.id, text });
+    unsent.write(account, { input: text.trim() ? withDetails(text) : request.input, scope });
   }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -86,7 +98,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   function submitClarification(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!request || !details.trim() || flow.busy) return;
-    act(() => flow.resolveLookup(replacesLead ? details.trim() : request.input + DETAILS_JOIN + details.trim(), scope.trim() || null));
+    act(() => flow.resolveLookup(withDetails(details.trim()), scope.trim() || null));
   }
   const candidate = request?.candidate;
   const setup = request?.setup ?? candidate?.setup;
@@ -126,14 +138,14 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
             <label htmlFor="request-query">{t("Company name or website")}</label>
             <div className="query-field">
               <input data-step-focus id="request-query" type="text" required maxLength={LEAD_LIMIT} autoComplete="organization"
-                placeholder={t("Name or website")} value={input} onChange={event => setInput(event.target.value)} />
+                placeholder={t("Name or website")} value={input} onChange={event => editLead(event.target.value, scope)} />
               <button className="search-submit" type="submit" disabled={!canSubmit}>{t("Find company")}{" "}<span aria-hidden="true">↵</span></button>
             </div>
             <p className="helper">{t("We’ll find the company first. You confirm it before we add it.")}</p>
             <label htmlFor="request-scope">{t("What to include")}{" "}<span className="small-print">{t("(optional)")}</span></label>
             <div className="query-field">
               <input id="request-scope" type="text" maxLength={500}
-                value={scope} onChange={event => setScope(event.target.value)}
+                value={scope} onChange={event => editLead(input, event.target.value)}
                 placeholder={t("A particular division or career page")} />
             </div>
           </form>
@@ -160,7 +172,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
           <h2>{t("A little more to go on.")}</h2><p>{question}</p>
           {detailsLimit ? <form id="clarification-form" onSubmit={submitClarification}><label htmlFor="company-clarification">{t("More details")}</label>
             <div className="query-field"><input data-step-focus id="company-clarification" required maxLength={detailsLimit} placeholder={t("Website, industry, or the full name")}
-              value={details} onChange={event => setClarification({ requestId: request.id, text: event.target.value })} />
+              value={details} onChange={event => editDetails(event.target.value)} />
               <button className="search-submit" type="submit">{t("Continue ↗")}</button></div></form>
             : <button data-step-focus className="button outline" onClick={startOver}>{t("Try another lead")}</button>}
         </> : request.status === 'unresolved' ? <>

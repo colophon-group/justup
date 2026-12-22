@@ -65,7 +65,7 @@ Sign-in has two steps in one dialog: the email address, then the code sent to it
 
 The result refresh action reads the accepted search revision without submitting the current text for interpretation. Unsent edits remain in the search bar. A same-owner session reconciliation resumes only the selected search’s already-recorded task through GET polling after workspace reconciliation; it does not resubmit or reinterpret the query. Search warnings can offer an editable company-request lead. Opening it sends no request; only form submission starts discovery. Unverified imported results are cleared and paused with the source reason and a manual retry, rather than reported as a completed empty search.
 
-Company requests use stable request keys and server task identities. A network interruption or polling timeout can resume the same pending work. Clarification and exact candidate confirmation remain explicit; a recorded identity never claims that career-page collection has started.
+Company requests use stable request keys and server task identities. A network interruption or polling timeout can resume the same pending work. Text typed on the request form stays in the page's memory with the account it was typed under. After an expired session it returns when the same account signs in; text typed signed out goes to the account that signs in, here or in another tab. A sign-out, another account and a new visitor end it. Clarification and exact candidate confirmation remain explicit; a recorded identity never claims that career-page collection has started.
 
 ## Interface copy
 
