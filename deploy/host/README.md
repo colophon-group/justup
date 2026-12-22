@@ -346,6 +346,8 @@ order it, and the site stays closed until step 8. Work as root on the host:
 3. Place the set's database and start a journal for it. Nothing happens while a database is in `state/`:
 
    ```sh
+   cd /srv/justup_preview/current/app
+   state=/srv/justup_preview/state aside=/srv/justup_preview/restore
    as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
      JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
    [ ! -e $state/preview.sqlite ] &&
@@ -374,13 +376,15 @@ order it, and the site stays closed until step 8. Work as root on the host:
    the subscription in `justup_billing_accounts`. Other deletions cannot be found. The owner decides before the site opens how
    the people with an account are told that something they deleted may be back.
 
-5. Prepare a copy, which repeats these deletions, ends all sessions and pauses paid access, and put it in place:
+5. In the same shell, prepare a copy, which repeats these deletions, ends all sessions and pauses paid access, and put it in
+   place. When a command fails, the ones after it do not run:
 
    ```sh
-   install -o justup-preview-api -g justup-preview-state -m 660 $state/preview.sqlite $state/restored.sqlite
-   as_api --prepare-restored-db $state/restored.sqlite
-   rm -f $state/preview.sqlite-wal $state/preview.sqlite-shm
-   mv $state/restored.sqlite $state/preview.sqlite
+   rm -f $state/restored.sqlite $state/restored.sqlite-wal $state/restored.sqlite-shm &&
+     install -o justup-preview-api -g justup-preview-state -m 660 $state/preview.sqlite $state/restored.sqlite &&
+     as_api --prepare-restored-db $state/restored.sqlite &&
+     rm -f $state/preview.sqlite-wal $state/preview.sqlite-shm &&
+     mv $state/restored.sqlite $state/preview.sqlite
    ```
 
 6. Compare the database with Stripe, as the runner's user with its settings, and handle everything it lists. The API does
