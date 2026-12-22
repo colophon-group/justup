@@ -9,7 +9,7 @@ const accessKey = viewer => hash({ owner: ownerOf(viewer), access: viewer?.acces
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const fingerprintOf = ({ databaseKey, ...snapshot }) => hash({ ...snapshot, searches: snapshot.searches.map(({ asOf, ...search }) => search) });
 
-export function createLiveResultsService({ db, feed, intent, now = Date.now, config = {}, afterPrivateTransaction = () => {} } = {}) {
+export function createLiveResultsService({ db, feed, intent, now = Date.now, config = {} } = {}) {
   if (!db || typeof intent?.snapshot !== 'function' || typeof feed?.generation !== 'function') throw new TypeError('Canonical search snapshots are required.');
   const options = { pollMs: 1000, heartbeatMs: 15_000, lifetimeMs: 300_000, drainMs: 5000,
     maxConnections: 16, maxConnectionsPerOwner: 2, maxEventBytes: 1_048_576, ...config.liveResults };
@@ -70,10 +70,8 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
     }
     let saved = cache.get(cacheKey(connection));
     if (!saved || connection.fingerprint == null || saved.key !== key || saved.access !== access || saved.refreshAt <= at) {
-      let snapshot;
-      try { snapshot = await intent.snapshot({ ownerId: connection.ownerId, viewer,
-        activeSearchId: connection.searchId, activeRevision: connection.revision }); }
-      finally { afterPrivateTransaction(); }
+      const snapshot = await intent.snapshot({ ownerId: connection.ownerId, viewer,
+        activeSearchId: connection.searchId, activeRevision: connection.revision });
       if (!connections.has(connection) || closed) return;
       const current = authority(connection);
       if (accessKey(current) !== access || snapshot.revisionKey !== revisionKey(connection)

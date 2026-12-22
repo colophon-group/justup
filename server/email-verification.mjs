@@ -47,7 +47,7 @@ function leaseActive(tasks,task,now) {
   return current?.status==='running'&&current.leaseToken===task.leaseToken&&current.leaseUntil>now();
 }
 export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getAuth,availability=()=>false,
-  processingAvailability,beforePrivateDelete=()=>{},afterPrivateTransaction=()=>{},withPrivateTransaction=work=>transaction(db,work)}={}) {
+  processingAvailability}={}) {
   initialize(db);
   if(config.emailVerificationEnabled!==undefined&&typeof config.emailVerificationEnabled!=='boolean')throw problem('verification_unavailable',503);
   if(config.emailVerificationEnabled===true&&!validSecret(config.csrfSecret))throw problem('verification_unavailable',503);
@@ -71,8 +71,7 @@ export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getA
     const rows=db.prepare('SELECT * FROM justup_email_challenges').all();
     const remove=rows.filter(row=>config.emailVerificationEnabled!==true||!usableRow(db,row,now)),scrub=rows.filter(row=>config.emailVerificationEnabled===true&&usableRow(db,row,now)&&row.status!=='queued'&&row.email!==null);
     if(!remove.length&&!scrub.length)return;
-    withPrivateTransaction(()=>{
-      beforePrivateDelete();
+    transaction(db,()=>{
       for(const row of remove){tasks.cancel(row.account_id,row.task_id);db.prepare('DELETE FROM justup_email_challenges WHERE id=?').run(row.id);}
       for(const row of scrub)db.prepare('UPDATE justup_email_challenges SET email=NULL WHERE id=?').run(row.id);
     });
@@ -94,7 +93,6 @@ export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getA
       const latest=rowFor(row.account_id),latestPolicy=requireCurrent(ctx);
       if(!configured()||!usableRow(db,latest,now)||latest.id!==row.id||latest.session_hash!==row.session_hash||latest.code_hash!==row.code_hash
           ||latest.status!=='sent'||latestPolicy.key!==row.policy_key)throw problem('verification_invalid',400);
-      beforePrivateDelete();
       if(db.prepare('DELETE FROM justup_email_challenges WHERE id=?').run(row.id).changes!==1)throw problem('verification_invalid',400);
       return true;
     }};
@@ -112,9 +110,9 @@ export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getA
       if(previous?.request_key===ctx.body.requestKey){if(previous.session_hash!==ctx.sessionHash||previous.input_hash!==inputHash)throw problem('idempotency_conflict',409);return {status:202,body:{verification:state(ctx.accountId,ctx.sessionHash)}};}
       if(db.prepare('SELECT 1 FROM access_identities WHERE account_id=?').get(ctx.accountId))throw problem('verification_conflict',409);
       if(previous&&previous.created_at+COOLDOWN>now())throw problem('rate_limit',429);
-      withPrivateTransaction(()=>{
+      transaction(db,()=>{
         requireCurrent(ctx);
-        if(previous){beforePrivateDelete();tasks.cancel(ctx.accountId,previous.task_id);db.prepare('DELETE FROM justup_email_challenges WHERE account_id=?').run(ctx.accountId);}
+        if(previous){tasks.cancel(ctx.accountId,previous.task_id);db.prepare('DELETE FROM justup_email_challenges WHERE account_id=?').run(ctx.accountId);}
         if(db.prepare('SELECT count(*) n FROM justup_email_challenges').get().n>=100)throw problem('rate_limit',429);
         const id=randomUUID(),task=tasks.enqueue({ownerId:ctx.accountId,kind:'email_verification',requestKey:ctx.body.requestKey,payload:{challengeId:id,locale:ctx.interfaceLocale,policyKey:current.key}});
         db.prepare('INSERT INTO justup_email_challenges(id,account_id,session_hash,email,status,created_at,expires_at,locale,policy_key,task_id,request_key,input_hash) VALUES(?,?,?,?,\'queued\',?,?,?,?,?,?,?)')
@@ -124,8 +122,7 @@ export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getA
     }
     if(ctx.method==='POST'&&ctx.path==='/account/verification/confirm') {
       if(!exact(ctx.body,['challengeId','code']))throw problem('invalid_input');
-      try{await getAuth().recordIdentityProof({...ctx.body,accountId:ctx.accountId,sessionHash:ctx.sessionHash,interfaceLocale:ctx.interfaceLocale,policyKey:current.key});}
-      finally{afterPrivateTransaction();}
+      await getAuth().recordIdentityProof({...ctx.body,accountId:ctx.accountId,sessionHash:ctx.sessionHash,interfaceLocale:ctx.interfaceLocale,policyKey:current.key});
       return {status:200,body:{verification:state(ctx.accountId,ctx.sessionHash)}};
     }
     throw problem('not_found',404);
