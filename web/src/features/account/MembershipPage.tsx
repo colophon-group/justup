@@ -1,6 +1,7 @@
 // The membership page: what Plus gives, the free week or the current access, and the plan choice. Buying
 // asks the server for a hosted Stripe Checkout, and "Manage plan ↗" for the Stripe billing portal, and follows
-// the URL it returns; access changes only when the server confirms the payment.
+// the URL it returns. Coming back from Stripe it has the server check the payment; access changes only when the
+// server confirms it.
 import { useEffect, useRef, useState } from 'react';
 import { type ApiClient, errorText, isAbortError } from '../../api/client.ts';
 import type { BillingOperation, BillingPlan, Session } from '../../api/types.ts';
@@ -9,12 +10,14 @@ import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { messages } from '../../i18n/messages.ts';
 import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice } from './membership.ts';
 
-/** How long the page waits for the server to prepare a hosted page before reporting a timeout. */
-const HOSTED_WAIT_MS = 60_000;
+/** How long the page waits for a billing operation before reporting a timeout. */
+const OPERATION_WAIT_MS = 60_000;
+/** Stripe returns the reader to `?billing=return#membership`. It asks for a check and proves nothing. */
+const returnedFromStripe = () => new URLSearchParams(location.search).get('billing') === 'return';
 
 /**
  * An error as this page shows it: the message when the catalogue can show it in every language (with its retry
- * time and reference), otherwise the generic one. Billing problem messages are not in the catalogue.
+ * time and reference), otherwise the generic one.
  */
 function pageError(error: unknown): string {
   return error instanceof Error && Object.hasOwn(messages, error.message) ? errorText(error) : 'The service is unavailable. Please try again.';
@@ -32,17 +35,17 @@ export interface MembershipPageProps {
   session: Session | null;
   onSignIn: () => void;
   onSettings: () => void;
-  onSessionRefresh: () => Promise<void>;
+  onSessionRefresh: () => Promise<unknown>;
 }
 export function MembershipPage({ client, session, onSignIn, onSettings, onSessionRefresh }: MembershipPageProps) {
   const { t, notice, locale } = useInterfaceLocale();
   const view = membershipView(session, locale);
   const [plan, setPlan] = useState<BillingPlan>(DEFAULT_PLAN);
-  const [busy, setBusy] = useState<'checkout' | 'portal' | 'activate' | null>(null);
+  const [busy, setBusy] = useState<'checkout' | 'portal' | 'activate' | 'payment' | null>(null);
   const [status, setStatus] = useState('');
-  // One key per plan and one for the portal, kept until their operation fails or expires: a retry, or a
-  // press after coming back from Stripe, gets the same operation (and its URL) instead of a second one.
-  const requestKeys = useRef<Record<BillingPlan | 'portal', string>>({ weekly: crypto.randomUUID(), monthly: crypto.randomUUID(), portal: crypto.randomUUID() });
+  // One key per plan, one for the portal and one for the payment check, kept until their operation is spent: a
+  // retry, or a press after coming back from Stripe, gets the same operation (and its URL) instead of a second one.
+  const requestKeys = useRef<Record<BillingPlan | 'portal' | 'payment', string>>({ weekly: crypto.randomUUID(), monthly: crypto.randomUUID(), portal: crypto.randomUUID(), payment: crypto.randomUUID() });
   const controller = useRef<AbortController | null>(null);
   const owner = session?.user?.id ?? null;
   useEffect(() => {
@@ -56,11 +59,48 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
     return () => window.removeEventListener('pageshow', restored);
   }, []);
 
+  const billing = session?.capabilities.billing === true;
+  // The session is a dependency because re-reading it drops the check in flight; the same key resumes it.
+  useEffect(() => {
+    if (owner && billing && returnedFromStripe()) void checkPayment();
+  }, [session, owner, billing]);
+
   function begin() {
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
     return abort.signal;
+  }
+  /** Reads an operation until the server has finished it, one way or the other. */
+  async function finished(operation: BillingOperation, signal: AbortSignal): Promise<BillingOperation> {
+    const deadline = Date.now() + OPERATION_WAIT_MS;
+    while (operation.status === 'pending' && operation.error?.retryable !== false && operation.retryAfterMs !== null) {
+      if (Date.now() > deadline) throw new Error('The request timed out. Please try again.');
+      await pause(operation.retryAfterMs, signal);
+      operation = await client.getBillingOperation(operation.id, signal);
+    }
+    return operation;
+  }
+  function operationError(operation: BillingOperation): Error {
+    return new Error(operation.error?.retryable === false ? 'The service could not complete this request.' : 'The service is unavailable. Please try again.');
+  }
+  /** Has the server compare its record with Stripe's, then shows the access the session has. */
+  async function checkPayment() {
+    const signal = begin();
+    setBusy('payment'); setStatus('Payment status is being checked.');
+    let result = '';
+    try {
+      const operation = await finished(await client.reconcileBilling(requestKeys.current.payment, signal), signal);
+      if (operation.status !== 'ready') throw operationError(operation);
+    } catch (error) {
+      // The session is being re-read, or the page has gone: the marker stays for the next check.
+      if (signal.aborted || isAbortError(error)) return;
+      result = pageError(error);
+    }
+    requestKeys.current.payment = crypto.randomUUID();
+    if (returnedFromStripe()) history.replaceState(history.state, '', `${location.pathname}${location.hash}`);
+    await onSessionRefresh();
+    if (!signal.aborted) { setStatus(result); setBusy(null); }
   }
   /** Starts a hosted Stripe page (Checkout or the billing portal), waits until it is ready and follows it. */
   async function openHosted(kind: 'checkout' | 'portal') {
@@ -68,18 +108,18 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
     const signal = begin(), slot = kind === 'checkout' ? plan : 'portal';
     setBusy(kind); setStatus('');
     try {
-      let operation: BillingOperation = kind === 'checkout'
-        ? await client.startCheckout(plan, requestKeys.current[slot], signal) : await client.openBillingPortal(requestKeys.current[slot], signal);
-      const deadline = Date.now() + HOSTED_WAIT_MS;
-      while (operation.status === 'pending' && operation.error?.retryable !== false && operation.retryAfterMs !== null) {
-        if (Date.now() > deadline) throw new Error('The request timed out. Please try again.');
-        await pause(operation.retryAfterMs, signal);
-        operation = await client.getBillingOperation(operation.id, signal);
-      }
+      const request = () => kind === 'checkout'
+        ? client.startCheckout(plan, requestKeys.current[slot], signal) : client.openBillingPortal(requestKeys.current[slot], signal);
+      let started = await request();
+      // The key's earlier operation is spent: its page expired, or a checkout for the other plan replaced it.
+      if (started.status === 'failed') { requestKeys.current[slot] = crypto.randomUUID(); started = await request(); }
+      const operation = await finished(started, signal);
       if (operation.kind === kind && operation.status === 'ready' && operation.url) { window.location.assign(operation.url); return; }
       // A failed or expired operation is spent; the next press asks for a new one.
       if (operation.status === 'failed') requestKeys.current[slot] = crypto.randomUUID();
-      throw new Error(operation.error?.retryable === false ? 'The service could not complete this request.' : 'The service is unavailable. Please try again.');
+      // The reader has already paid in the checkout this one would replace.
+      if (operation.error?.code === 'billing_reconcile_required') { await checkPayment(); return; }
+      throw operationError(operation);
     } catch (error) {
       if (!signal.aborted && !isAbortError(error)) { setStatus(pageError(error)); setBusy(null); }
     }

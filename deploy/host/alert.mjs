@@ -7,7 +7,7 @@ import { closeSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync,
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { sendAlert } from '../../server/alert-mail.mjs';
+import { sendAlert, validAccount } from '../../server/alert-mail.mjs';
 import { readHealth, readSignInCodes } from '../frontend/health.mjs';
 
 const VOLUME = '/srv/justup_preview';
@@ -30,6 +30,8 @@ const DISKS = { 'the volume': { least: 512 * 1024 ** 2, of: volume => volume }, 
 export const BILLING_EVENTS = {
   payment_during_deletion: { id: 'subscriptionId', form: /^sub_[A-Za-z0-9]{1,128}$/u,
     todo: 'A reader paid while the account was being deleted. Refund the payment of each subscription in Stripe. The account is gone, so nothing else shows this' },
+  stripe_customer_unknown: { id: 'customerId', form: /^cus_[A-Za-z0-9]{1,128}$/u,
+    todo: 'Stripe reports customers that no account here knows, after a restore. Cancel their subscriptions, refund what was paid and ask them to subscribe again' },
   restored_subscription_unresolved: { todo: 'After a restore, paid access stays paused for readers whose subscription could not be checked. Look them up in Stripe', where: 'the log of the API and the table justup_billing_restored' },
 };
 const IDS_A_MAIL = 50;
@@ -294,13 +296,19 @@ async function patiently(read, settled, wait = () => sleep(30_000)) {
 export const patientHealth = (origin, { request = fetch, wait } = {}) => patiently(() => readHealth(origin, request), () => true, wait);
 export const patientSignIn = (origin, { request = fetch, wait } = {}) => patiently(() => readSignInCodes(origin, request), ({ enabled }) => enabled, wait);
 
+// The account and the limit from the unit's environment.
+export function alertConfigFromEnv(env) {
+  const { JUSTUP_ALERT_EMAIL: email, JUSTUP_ALERT_RESEND_API_KEY: apiKey } = env, maxDaily = Number(env.JUSTUP_ALERT_MAX_DAILY ?? DEFAULT_MAX_DAILY);
+  if (!validAccount({ apiKey, email }) || !Number.isSafeInteger(maxDaily) || maxDaily < 2) throw new Error('Set JUSTUP_ALERT_EMAIL, JUSTUP_ALERT_RESEND_API_KEY and, if at all, JUSTUP_ALERT_MAX_DAILY to at least 2');
+  return { apiKey, email, maxDaily };
+}
+
 // The host starts this through the link to the active release.
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
-    const { JUSTUP_ALERT_EMAIL: email, JUSTUP_ALERT_RESEND_API_KEY: apiKey } = process.env, maxDaily = Number(process.env.JUSTUP_ALERT_MAX_DAILY ?? DEFAULT_MAX_DAILY);
-    if (!email || !apiKey || !Number.isSafeInteger(maxDaily) || maxDaily < 2) throw new Error('Set JUSTUP_ALERT_EMAIL, JUSTUP_ALERT_RESEND_API_KEY and, if at all, JUSTUP_ALERT_MAX_DAILY to at least 2');
+    const { maxDaily, ...account } = alertConfigFromEnv(process.env);
     const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8'));
-    await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send: mail => sendAlert({ apiKey, email, ...mail }) });
+    await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send: mail => sendAlert({ ...account, ...mail }) });
   } catch (error) {
     console.error(JSON.stringify({ event: 'alert', status: 'failed', error: error.code ?? 'internal_error' }));
     process.exitCode = 1;

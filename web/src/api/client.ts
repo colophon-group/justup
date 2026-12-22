@@ -24,7 +24,7 @@ import {
 } from "./decode.ts";
 import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
 import { liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
-import { sessionOwner } from './sessionOwner.ts';
+import { sameReader } from './sessionOwner.ts';
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -75,6 +75,10 @@ interface ClientOptions {
   onVisitorExpired?: () => void;
   timeoutMs?: number;
   onAuthenticationChanged?: () => void;
+  /** A signed-out reader's request token ran out and was replaced. The reader is the same. */
+  onGuestTokenRenewed?: (renewed: Pick<Session, "csrfToken" | "visitor">) => void;
+  /** The browser now belongs to another account or visitor than this page. */
+  onReaderChanged?: () => void;
 }
 const ignored = (value: unknown): void => {
   if (value !== undefined) record(value, "acknowledgement");
@@ -86,7 +90,8 @@ export class ApiClient {
   private csrfToken: string | null = null;
   private sessionVersion = 0;
   private suspended = false;
-  private owner: string | null = null;
+  private session: Session | null = null;
+  private renewal: Promise<void> | null = null;
   private readonly privateRequests = new Set<AbortController>();
   private readonly resumed = new Set<() => void>();
   private readonly suspending = new Set<() => void>();
@@ -95,33 +100,36 @@ export class ApiClient {
   private readonly onVisitorExpired: (() => void) | undefined;
   private readonly timeoutMs: number;
   private readonly onAuthenticationChanged: (() => void) | undefined;
+  private readonly onGuestTokenRenewed: ClientOptions["onGuestTokenRenewed"];
+  private readonly onReaderChanged: (() => void) | undefined;
   constructor(options: ClientOptions = {}) {
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.onSessionExpired = options.onSessionExpired;
     this.onVisitorExpired = options.onVisitorExpired;
     this.timeoutMs = options.timeoutMs ?? 20_000;
     this.onAuthenticationChanged = options.onAuthenticationChanged;
+    this.onGuestTokenRenewed = options.onGuestTokenRenewed;
+    this.onReaderChanged = options.onReaderChanged;
   }
   // Request-only route presentation; never persists a preference or changes a query.
   setExplicitRequestLocale(locale: InterfaceLocale | null): void {
     if (locale !== null && parseInterfaceLocale(locale) === null) throw new TypeError('Invalid explicit interface locale.');
     this.explicitRequestLocale = locale;
   }
-  setSession(session: Session | null, preserveVisitor = false): void {
-    const wasSuspended = this.suspended, previousOwner = this.owner, previousCsrf = this.csrfToken;
+  /** `keepsReader`: requests in flight go on, and content the page kept resumes. */
+  setSession(session: Session | null, keepsReader = session !== null && sameReader(this.session, session)): void {
+    const wasSuspended = this.suspended;
     this.sessionVersion++;
+    this.session = session;
     this.csrfToken = session?.csrfToken || null;
-    this.owner = sessionOwner(session);
     this.suspended = false;
-    if (!session || previousOwner !== this.owner) {
+    if (!keepsReader) {
       for (const controller of this.privateRequests) controller.abort(new DOMException('Session owner changed', 'AbortError'));
       this.privateRequests.clear();
     }
     const version = this.sessionVersion;
-    const owner = this.owner;
-    const sameGuest = preserveVisitor && previousOwner !== null && !previousOwner.startsWith('account:') && !owner?.startsWith('account:') && previousCsrf === this.csrfToken;
-    if (wasSuspended && session && (previousOwner === owner || sameGuest)) {
-      queueMicrotask(() => { if (!this.suspended && this.owner === owner && this.sessionVersion === version) for (const listener of this.resumed) listener(); });
+    if (wasSuspended && keepsReader) {
+      queueMicrotask(() => { if (!this.suspended && this.sessionVersion === version) for (const listener of this.resumed) listener(); });
     }
   }
   suspendSession(): void {
@@ -145,6 +153,37 @@ export class ApiClient {
     decode: (value: unknown) => T,
     options: Options = {},
   ): Promise<T> {
+    const token = this.csrfToken, guest = this.session !== null && !this.session.user;
+    try {
+      return await this.send(path, decode, options);
+    } catch (error) {
+      // The cookie behind a signed-out reader's token lasts an hour. The server refuses
+      // the token before it reads the request, so nothing was done and one repeat is safe.
+      if (!guest || (options.method ?? "GET") === "GET" || !(error instanceof ApiError && error.status === 403 && error.code === "forbidden")) throw error;
+    }
+    // Requests refused together share one read; a second one would replace the first one's cookie.
+    if (this.csrfToken === token) await (this.renewal ??= this.renewGuestToken().finally(() => { this.renewal = null; }));
+    if (options.signal?.aborted || this.session === null || this.session.user) throw new DOMException("Request cancelled", "AbortError");
+    return this.send(path, decode, options);
+  }
+  private async renewGuestToken(): Promise<void> {
+    const version = this.sessionVersion, next = await this.getSession(), current = this.session;
+    if (version !== this.sessionVersion || current === null) throw new DOMException("Session is being checked", "AbortError");
+    if (!sameReader(current, next)) {
+      this.onReaderChanged?.();
+      throw new DOMException("Session owner changed", "AbortError");
+    }
+    // A workspace that started in the meantime names the reader from here on.
+    const renewed = { csrfToken: next.csrfToken, visitor: next.visitor };
+    this.session = { ...current, ...renewed };
+    this.csrfToken = next.csrfToken;
+    this.onGuestTokenRenewed?.(renewed);
+  }
+  private async send<T>(
+    path: string,
+    decode: (value: unknown) => T,
+    options: Options,
+  ): Promise<T> {
     if (!path.startsWith("/") || path.startsWith("//"))
       throw new Error("Invalid API path.");
     const method = options.method ?? "GET",
@@ -152,7 +191,7 @@ export class ApiClient {
       sessionVersion = this.sessionVersion;
     const companyPositions = /^\/companies\/[^/?]+\/positions(?:\?|$)/u.test(path);
     const publicRead = !mutation && !companyPositions && (path === '/session' || path === '/hiring-wire' || path === '/companies' || path.startsWith('/companies?') || path.startsWith('/companies/'));
-    if ((this.suspended && !publicRead) || (companyPositions && this.owner === null))
+    if ((this.suspended && !publicRead) || (companyPositions && this.session === null))
       throw new DOMException('Session is being checked', 'AbortError');
     if (mutation && !this.csrfToken)
       throw new ApiError(
@@ -422,13 +461,14 @@ export class ApiClient {
       method: 'POST', body: { requestKey }, signal,
     });
   }
+  /** The company at this ID. An earlier ID of it answers with the current one, which the caller goes on to. */
   getCompany(companyId: string, signal?: AbortSignal) {
     return this.request(
       `/companies/${id(companyId)}`,
       (value) => {
         const o = record(value);
         const company = decodeCompany(o.company ?? o);
-        if (company.id !== companyId) throw new TypeError('The company directory could not be verified. Please try again shortly.');
+        if (company.id !== companyId && o.movedFrom !== companyId) throw new TypeError('The company directory could not be verified. Please try again shortly.');
         return company;
       },
       { signal },
@@ -487,23 +527,13 @@ export class ApiClient {
       method: "POST", body: { jobId }, signal,
     });
   }
-  async login(body: { username: string; password: string }, signal?: AbortSignal) {
-    await this.request("/auth/login", ignored, {
-      method: "POST",
-      body: { username: body.username, password: body.password },
-      signal,
-    });
-    this.onAuthenticationChanged?.();
+  /** Asks for a sign-in code by mail. The reply never says whether the address has an account. */
+  requestSignInCode(body: { email: string; acceptance: RegistrationAcceptance }, signal?: AbortSignal) {
+    return this.request("/auth/code", ignored, { method: "POST", body, signal });
   }
-  async register(
-    body: { username: string; password: string; inviteCode?: string; acceptance: RegistrationAcceptance },
-    signal?: AbortSignal,
-  ) {
-    await this.request("/auth/register", ignored, {
-      method: "POST",
-      body,
-      signal,
-    });
+  /** Signs in with the code last requested by this browser, creating the account on first use. */
+  async signIn(code: string, signal?: AbortSignal) {
+    await this.request("/auth/session", ignored, { method: "POST", body: { code }, signal });
     this.onAuthenticationChanged?.();
   }
   /** Starts the free week for an account whose session says it can (`access.canActivateFreePeriod`). */
@@ -518,6 +548,10 @@ export class ApiClient {
   openBillingPortal(requestKey: string, signal?: AbortSignal) {
     return this.request("/account/billing/manage", decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
   }
+  /** Asks the server to compare its record of the subscription with Stripe's; then re-read the session. */
+  reconcileBilling(requestKey: string, signal?: AbortSignal) {
+    return this.request("/account/billing/reconcile", decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
+  }
   getBillingOperation(operationId: string, signal?: AbortSignal) {
     return this.request(`/account/billing/operations/${id(operationId)}`, decodeBillingOperation, { signal });
   }
@@ -530,10 +564,13 @@ export class ApiClient {
     }
     this.onAuthenticationChanged?.();
   }
-  async deleteAccount(password: string, key?: string, signal?: AbortSignal) {
+  requestDeletionCode(signal?: AbortSignal) {
+    return this.request("/account/deletion-code", ignored, { method: "POST", body: {}, signal });
+  }
+  async deleteAccount(code: string, key?: string, signal?: AbortSignal) {
     await this.request("/account", ignored, {
       method: "DELETE",
-      body: { password },
+      body: { code },
       key,
       signal,
     });

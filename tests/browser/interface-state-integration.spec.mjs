@@ -1,13 +1,14 @@
 // Reviewed visitor and news contracts share public paths and presentation locales without rewriting user/source text.
 import { expect, test } from '@playwright/test';
 import { completed, job, mockApi, search, session } from './api-fixture.mjs';
+import { wireEdition } from './hiring-wire-fixture.mjs';
 
 const cases = [
-  ['en', '1 saved draft', 'Use this draft', 'Viewed', 'Company updates', '6 newly observed listings, compared with 4 the previous week'],
-  ['de', '1 gespeicherter Entwurf', 'Diesen Entwurf verwenden', 'Angesehen', 'Unternehmensmeldungen', '6 neu erfasste Stellenanzeigen, gegenüber 4 in der Vorwoche'],
-  ['fr', '1 brouillon enregistré', 'Utiliser ce brouillon', 'Consulté', 'Actualités des entreprises', '6 nouvelles offres repérées, contre 4 la semaine précédente'],
-  ['it', '1 bozza salvata', 'Usa questa bozza', 'Visualizzato', 'Aggiornamenti dalle aziende', '6 nuovi annunci rilevati, rispetto a 4 la settimana precedente'],
-  ['es', '1 borrador guardado', 'Usar este borrador', 'Visto', 'Noticias de empresas', '6 nuevas ofertas detectadas, frente a 4 la semana anterior'],
+  ['en', '1 saved draft', 'Use this draft', 'Viewed', 'Company updates', 'More roles on the board'],
+  ['de', '1 gespeicherter Entwurf', 'Diesen Entwurf verwenden', 'Angesehen', 'Unternehmensmeldungen', 'Mehr neue Stellen'],
+  ['fr', '1 brouillon enregistré', 'Utiliser ce brouillon', 'Consulté', 'Actualités des entreprises', 'Davantage de nouveaux postes'],
+  ['it', '1 bozza salvata', 'Usa questa bozza', 'Visualizzato', 'Aggiornamenti dalle aziende', 'Più nuove posizioni'],
+  ['es', '1 borrador guardado', 'Usar este borrador', 'Visto', 'Noticias de empresas', 'Más puestos nuevos'],
 ];
 for (const [locale, summary, useDraft, viewed, wireLabel, visibleHeadline] of cases) {
   test(`${locale} visitor recovery and Wire controls preserve original content and native company navigation`, async ({ browser }) => {
@@ -16,17 +17,12 @@ for (const [locale, summary, useDraft, viewed, wireLabel, visibleHeadline] of ca
     await page.clock.install({ time: new Date('2026-10-27T12:00:00.000Z') });
     const draft = 'Exact user text: musée, Python, no night shifts';
     const record = { ...search(), draft: { query: draft, taskId: null, status: 'interrupted' } };
-    const headline = '6 newly observed listings, compared with 4 the previous week';
     const calls = await mockApi(page, {
       'GET /session': session({ user: null, capabilities: { search: true, visitorSearch: true, viewed: true } }),
       'GET /visitor/searches': { items: [record] },
       'GET /visitor/workspace': { revision: 1, state: { activeSearchId: 'search-1', drafts: { 'search-1': draft } }, viewed: [{ jobId: 'job-1', firstViewedAt: '2026-10-27T10:00:00.000Z' }], recoveredDrafts: [{ id: 'recovered', text: 'An exact recovered draft', createdAt: '2026-10-27T10:00:00.000Z' }] },
       'GET /visitor/searches/search-1/results': completed([{ ...job(1), firstObserved: '2026-10-24T08:00:00.000Z' }]),
-      'GET /hiring-wire': { state: 'published', edition: {
-        id: '2026-10-26', title: 'Hiring Wire', period: { start: '2026-10-19T00:00:00.000Z', end: '2026-10-26T00:00:00.000Z', previousStart: '2026-10-12T00:00:00.000Z' },
-        snapshotAt: '2026-10-26T00:00:00.000Z', publishedAt: '2026-10-26T08:00:00.000Z', expiresAt: '2026-11-02T00:00:00.000Z', methodology: 'Distinct newly observed listings on comparable career pages, not hires.',
-        items: [{ company: { id: 'library', name: 'Test Library', url: 'https://example.com/about/' }, headline: `Test Library: ${headline}`, activity: { current: 6, previous: 4, change: 2, percentageChange: 50 }, scope: 'Comparable career pages' }],
-      } },
+      'GET /hiring-wire': wireEdition(),
     });
     await page.goto('/');
     await expect(page.locator('html')).toHaveAttribute('lang', locale);

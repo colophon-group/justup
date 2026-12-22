@@ -476,8 +476,11 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
       sweep.describe(job.id, outcome.record);
     });
     const result = sweep.commit({ verifiedAt: now(), found, companyIdentities, acceptDrop });
+    // The sweep is committed: a title index left unmerged only slows searches.
+    let compacted;
+    try { compacted = store.compactSearch(); } catch { compacted = 'failed'; }
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
-      closed: result.closed, withdrawn: result.withdrawn, failed: result.failed + rejected, deferred, durationMs: now() - startedAt,
+      closed: result.closed, withdrawn: result.withdrawn, failed: result.failed + rejected, deferred, compacted, durationMs: now() - startedAt,
       hosts: client.stats() };
     log(summary);
     return summary;

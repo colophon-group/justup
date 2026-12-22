@@ -4,7 +4,7 @@ import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore } from './store.mjs';
-import { createTasks } from './tasks.mjs';
+import { createTasks, WIRE_PAUSE_MS } from './tasks.mjs';
 function setup(t, config = {}) {
   const s = openStore(); t.after(() => s.close()); let at = 100_000;
   return { db: s.db, tasks: createTasks({ db: s.db, now: () => at, ...config }), advance: (v) => { at += v; } };
@@ -223,11 +223,13 @@ test('a background pause compares the live lease, never resurrects a task and is
   assert.equal(tasks.pauseBackground(wire.id,first.leaseToken),false);
   let latest=first;
   for(let i=0;i<4;i++){
+    advance(WIRE_PAUSE_MS-1);assert.equal(tasks.claim({workerId:'worker'}),null,'a preempted edition waits');
+    assert.equal(tasks.claim({workerId:'worker',kinds:['hiring_wire']}),null);advance(1);
     const next=tasks.claim({workerId:'worker'});
     assert.notEqual(next.leaseToken,latest.leaseToken);latest=next;
     assert.equal(tasks.pauseBackground(wire.id,next.leaseToken),true);
     const paused=tasks.get(wire.ownerId,wire.id);
-    assert.equal(paused.status,'pending');assert.equal(paused.attempts,0);assert.equal(paused.errorCode,null);
+    assert.equal(paused.status,'pending');assert.equal(paused.attempts,0);assert.equal(paused.errorCode,'task_preempted');
   }
   assert.equal(tasks.pauseBackground(wire.id,latest.leaseToken),false);
   const cancelled=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'cancelled'}));
