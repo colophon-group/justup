@@ -21,6 +21,10 @@ export const BODY_ERRORS = Object.freeze(['body_unavailable', 'body_missing', 'b
 export function problem(code, status = 400, message = 'Invalid request.') {
   return Object.assign(new Error(message), { code, status });
 }
+/** A cap that no wait lifts, only deleting something or a new session: the HTTP layer sends no Retry-After for it. */
+export function lastingLimit(message) {
+  return Object.assign(problem('task_limit', 429, message), { retryAfter: null });
+}
 export function transaction(db, work, mode = 'IMMEDIATE') {
   db.exec(`BEGIN ${mode}`);
   try {
