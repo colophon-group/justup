@@ -3,7 +3,7 @@
 import { POLICY_LOCALES, policyScopes } from './policies.mjs';
 import { problem } from './store.mjs';
 
-
+// Statements are prepared at use: billing is composed before auth creates auth_accounts.
 export function createTermsAcceptance({ db, config = {}, now = Date.now }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS auth_terms_acceptances (
@@ -17,15 +17,6 @@ export function createTermsAcceptance({ db, config = {}, now = Date.now }) {
       PRIMARY KEY (account_id, usage_version)
     ) STRICT;
   `);
-  const insert = db.prepare(`
-    INSERT INTO auth_terms_acceptances
-      (account_id, accepted_at, usage_version, locale, reviewed_locale, adult_and_capable, policy_scope_json)
-    VALUES (?, ?, ?, ?, ?, 1, ?)
-    ON CONFLICT (account_id, usage_version) DO NOTHING
-  `);
-  const versions = db.prepare('SELECT usage_version FROM auth_terms_acceptances WHERE account_id = ?');
-  const remove = db.prepare('DELETE FROM auth_terms_acceptances WHERE account_id = ?');
-
   /** Checks a browser's declaration. Returns the exact notices it refers to, or null when it names another version than the current one. */
   function declared(declaration) {
     if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration)
@@ -43,12 +34,15 @@ export function createTermsAcceptance({ db, config = {}, now = Date.now }) {
   /** Records an acceptance inside the caller's transaction. The first one of a version stays as it is. */
   function record(accountId, notices) {
     const scope = JSON.parse(notices);
-    insert.run(accountId, now(), scope.version, scope.locale, scope.reviewedLocale, notices);
+    db.prepare(`INSERT INTO auth_terms_acceptances
+      (account_id, accepted_at, usage_version, locale, reviewed_locale, adult_and_capable, policy_scope_json)
+      VALUES (?, ?, ?, ?, ?, 1, ?) ON CONFLICT (account_id, usage_version) DO NOTHING`).run(accountId, now(), scope.version, scope.locale, scope.reviewedLocale, notices);
   }
   /** Whether the account has accepted a version that is current, in any language. */
   function accepted(accountId) {
     const valid = new Set(Object.values(policyScopes(config)).filter(scope => scope.reviewed).map(scope => scope.version));
-    return versions.all(accountId).some(row => valid.has(row.usage_version));
+    return db.prepare('SELECT usage_version FROM auth_terms_acceptances WHERE account_id = ?').all(accountId).some(row => valid.has(row.usage_version));
   }
-  return { declared, current, record, accepted, remove: accountId => remove.run(accountId) };
+  const remove = accountId => db.prepare('DELETE FROM auth_terms_acceptances WHERE account_id = ?').run(accountId);
+  return { declared, current, record, accepted, remove };
 }
