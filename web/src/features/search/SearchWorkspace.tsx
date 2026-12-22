@@ -310,7 +310,7 @@ export function SearchWorkspace({
             {notice(state.status) ||
               (search?.draft?.status === "interrupted" ? t("Your earlier check was interrupted. Submit this text when you want to try again.")
                 : session && (!session.capabilities.search || (!session.user && !session.capabilities.visitorSearch))
-                ? t(state.searches.length ? "Search interpretation is unavailable right now. Your accepted searches remain available." : "Search is unavailable right now. Try again later.")
+                ? t(session.user && state.searches.length ? "Search interpretation is unavailable right now. Your accepted searches remain available." : "Search is unavailable right now. Try again later.")
                 : "")}
             {workspace.accountSuggested ? <button id="visitor-sign-in" className="text-link" onClick={() => onSignIn("Sign in to keep your searches and continue.")}>{t('Sign in to continue')}</button> : null}
             {workspace.proposal ? (

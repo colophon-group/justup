@@ -57,9 +57,9 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
     const row=db.prepare('SELECT id FROM justup_visitors WHERE token_hash=? AND handed_to IS NULL AND expires_at>?').get(hash(token),now());
     return row?principal(row.id,options):null;
   }
-  // A cookie whose visitor signed in or was deleted never becomes a visitor
+  // A cookie whose visitor signed in, expired or was deleted never becomes a visitor
   // again. Its hash outlives every cookie issued before the deletion.
-  const tokenRetired=token=>TOKEN.test(token??'')&&Boolean(db.prepare('SELECT 1 FROM justup_visitors WHERE token_hash=? AND handed_to IS NOT NULL').get(hash(token))
+  const tokenRetired=token=>TOKEN.test(token??'')&&Boolean(db.prepare('SELECT 1 FROM justup_visitors WHERE token_hash=? AND (handed_to IS NOT NULL OR expires_at<=?)').get(hash(token),now())
     ??db.prepare('SELECT 1 FROM justup_retired_visitor_tokens WHERE token_hash=?').get(hash(token)));
   function remove(id) {
     const row=db.prepare('DELETE FROM justup_visitors WHERE id=? RETURNING token_hash').get(id);if(!row)return false;
@@ -350,8 +350,8 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
   return {name:'visitors',identity,publicVisitor,cleanup,handoff,visitorRoute,route:stateRoute,deleteAccountData,
     replayDeletion:{recovered_draft(id){db.prepare('DELETE FROM justup_recovered_drafts WHERE id=?').run(id);}},emptyWorkspace,bootstrapWorkspace,searchCreated,searchDeleted,
     currentSession(token,options){tidy(cleanup);return identity.fromToken(token,options);},
-    // Who the cookie belongs to, also while processing is closed. It names the visitor and admits nothing.
-    liveSession(token){tidy(cleanup);return identity.fromToken(token,{allowUnavailable:true});},
+    // Who the cookie belongs to, also while processing is closed. It names the visitor, admits nothing and writes nothing.
+    liveSession:token=>identity.fromToken(token,{allowUnavailable:true}),
     tokenRetired:token=>identity.tokenRetired(token),admitCreation:body=>intent.admitVisitorCreation(body),refreshAvailability:()=>identity.refreshAvailability(),
     discardEmptySession(token){const current=identity.fromToken(token,{allowUnavailable:true});if(current)reclaimEmptyVisitor(current.visitor.id);},
     openSession(token,options){tidy(cleanup);return identity.open(token,allocating(options));},
