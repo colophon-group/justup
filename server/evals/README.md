@@ -83,7 +83,7 @@ at most 5 USD), so the adapter refuses the first request that would cross it and
 `interrupted`. A live run needs `--save-to`, an absolute directory outside
 this checkout, checked with links followed. It writes a file there before its first request and replaces it with the output at the end, passed or
 failed, so every run leaves a trace. The output is JSON, also on stdout: the verdict, each case's outcome, repeat consistency, p50 and p95
-latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. `modelCalls`
+latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. Each `company` case also records its own cost (`costNanodollars`) and every official page the fetcher refused, with its reason (`fetchFailures`). `modelCalls`
 counts calls to the model client: one per search interpretation attempt, one per Wire editorial, and one per
 company resolution that reached the model, whatever its stages and searches; the tokens cover every request. It holds no key,
 request or header. The exit code is 0 only for `pass`, and for `measured` development runs.

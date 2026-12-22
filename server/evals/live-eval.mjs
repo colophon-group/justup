@@ -201,14 +201,21 @@ export function scoreCompany(entry, outcome) {
 
 // Counts the model calls of company resolutions from the resolver's execution
 // metrics: one per resolution that reached the model, with its usage and cost.
+// Also records, per case, its cost and each official page the fetcher refused with
+// the fetcher's internal reason: watchFetch wraps the fetcher, takeCase reads and resets.
 export function companyMeter() {
   const usage = Object.fromEntries(USAGE_KEYS.map((key) => [key, 0]));
-  let calls = 0, costNanodollars = 0;
+  let calls = 0, costNanodollars = 0, caseCost = 0, fetchFailures = [];
   return {
     onMetric(metric) {
-      calls++; costNanodollars += metric.costNanodollars ?? 0;
+      calls++; costNanodollars += metric.costNanodollars ?? 0; caseCost += metric.costNanodollars ?? 0;
       for (const key of USAGE_KEYS) usage[key] += metric.usage?.[key] ?? 0;
     },
+    watchFetch: (fetchPage) => async (url, options) => {
+      try { return await fetchPage(url, options); }
+      catch (error) { fetchFailures.push({ url, code: error?.code ?? null, reason: error?.reason ?? null }); throw error; }
+    },
+    takeCase() { const taken = { costNanodollars: caseCost, fetchFailures }; caseCost = 0; fetchFailures = []; return taken; },
     totals: () => ({ calls, usage: { ...usage }, costNanodollars }),
   };
 }
@@ -221,7 +228,7 @@ export async function evaluateCompanies({ model, db, meter = null, modelName, to
     let outcome;
     try { outcome = await model.resolveCompany({ input: entry.input, domain: entry.domain ?? null, careerUrl: null, scope: null }, { signal }); }
     catch (error) { outcome = { errorCode: typeof error?.code === 'string' ? error.code : 'provider_unavailable' }; }
-    return { ...scoreCompany(entry, outcome), ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}) };
+    return { ...scoreCompany(entry, outcome), ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}), ...(meter?.takeCase() ?? {}) };
   });
   const first = observations.filter((row) => row.run === 1);
   const accuracy = first.length ? first.filter((row) => row.passed).length / manifest.cases.length : 0;

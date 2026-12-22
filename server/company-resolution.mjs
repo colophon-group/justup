@@ -7,6 +7,7 @@ import { request as httpsRequest } from 'node:https';
 import { Resolver } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import { createHash } from 'node:crypto';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { validateModelData } from './model-output.mjs';
@@ -166,11 +167,11 @@ function pageData(page,url){
   if(!plain(page)||page.url!==url||page.status!==200||!htmlTypes.has(page.contentType)||typeof page.text!=='string'||!page.text.trim()
     ||!Number.isInteger(page.bytes)||page.bytes<1||page.bytes>COMPANY_EVIDENCE_MAX_BYTES
     ||Buffer.byteLength(page.text)!==page.bytes
-    ||page.sha256!==createHash('sha256').update(page.text).digest('hex'))throw problem('invalid_output');
+    ||page.sha256!==createHash('sha256').update(page.text).digest('hex')||(page.cut!==undefined&&typeof page.cut!=='boolean'))throw problem('invalid_output');
   const finalUrl=validateCompanyUrl(page.finalUrl,{official:true});
   if(!sameOfficialHost(new URL(finalUrl).hostname,new URL(url).hostname))throw problem('invalid_output');
-  const {text,...proof}=page;
-  return {...proof,finalUrl,markup:evidenceMarkup(text)};
+  const {text,cut=false,...proof}=page;
+  return {...proof,cut,finalUrl,markup:evidenceMarkup(text)};
 }
 function identityMarkers(markup){
   const markers=[];
@@ -249,8 +250,14 @@ export async function resolveCompanyIdentity(task,{harness,fetchPage=fetchCompan
       return noIdentity(discovery.clarification,discovery.status);
     }
     if(discovery.clarification!==null||toolCalls<1||discovery.sourceUrls.length<1)throw problem('invalid_output');
-    try{root=officialDomain(discovery.domain);for(const source of discovery.sourceUrls){const host=new URL(validateCompanyUrl(source,{official:true})).hostname;if(!sameOfficialHost(host,root)&&!host.endsWith(`.${root}`))throw problem('invalid_output');}urls=discovery.sourceUrls.map(source=>validateCompanyUrl(source,{official:true}));}catch{return noIdentity('Please provide the official company website so its identity can be verified.','unresolved');}
-    return null;
+    // Source URLs off the proposed domain, or unsafe, are dropped; at least one must remain.
+    const unverifiable=()=>finish(noIdentity('Please provide the official company website so its identity can be verified.','unresolved'));
+    try{root=officialDomain(discovery.domain);}catch{return unverifiable();}
+    const sources=discovery.sourceUrls.flatMap(source=>{
+      try{const valid=validateCompanyUrl(source,{official:true}),host=new URL(valid).hostname;return sameOfficialHost(host,root)||host.endsWith(`.${root}`)?[valid]:[];}catch{return [];}
+    });
+    if(!sources.length)return unverifiable();
+    urls.push(...sources);
   }
   async function readPages(){
     const pages=[];urls=[...new Set([...urls,`https://${root}/`])].slice(0,2);
@@ -279,7 +286,7 @@ export async function resolveCompanyIdentity(task,{harness,fetchPage=fetchCompan
   const textBudget=Math.min(12_288,HARNESS_INPUT_MAX_BYTES-Buffer.byteLength(systemFor('grounded_decision'))-Buffer.byteLength(JSON.stringify(payload))-256);
   if(textBudget<512)return finish(noIdentity('The supplied URLs leave too little bounded evidence to verify this company. Please provide a shorter official website URL.','unresolved'));
   const perPage=Math.floor(textBudget/pages.length);
-  excerpts.forEach((excerpt,index)=>{const markup=pages[index].markup,{text,cut}=visibleParts(markup.replace(/<title>[^<]*<\/title>/gu,' ')),markerBudget=Math.min(1024,Math.floor(perPage/4));excerpt.identityText=jsonTextPrefix(identityMarkers(markup),markerBudget);excerpt.text=jsonTextPrefix(text,perPage-markerBudget);excerpt.truncated=cut||excerpt.text.length<text.length;});
+  excerpts.forEach((excerpt,index)=>{const markup=pages[index].markup,{text,cut}=visibleParts(markup.replace(/<title>[^<]*<\/title>/gu,' ')),markerBudget=Math.min(1024,Math.floor(perPage/4));excerpt.identityText=jsonTextPrefix(identityMarkers(markup),markerBudget);excerpt.text=jsonTextPrefix(text,perPage-markerBudget);excerpt.truncated=pages[index].cut||cut||excerpt.text.length<text.length;});
   const result=await infer('grounded_decision',payload);
   if(result.status!=='candidate'){
     if(result.candidate!==null||typeof result.clarification!=='string'||!result.clarification.trim())throw problem('invalid_output');
@@ -305,45 +312,87 @@ const denied=new BlockList();
 for(const [net,prefix] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.168.0.0',16],['198.18.0.0',15],['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',4],['240.0.0.0',4]])denied.addSubnet(net,prefix,'ipv4');
 export const publicIpv4=(address)=>isIP(address)===4&&!denied.check(address,'ipv4');
 async function addresses(host){const resolver=new Resolver({timeout:1500,tries:1});try{return await resolver.resolve4(host);}finally{resolver.cancel();}}
+// One logical page: at most MAX_REDIRECTS redirects and PAGE_MS for all hops. The
+// body is read up to COMPANY_EVIDENCE_MAX_BYTES after content decoding; a longer
+// body is cut there and marked cut, since the excerpt the model sees is far
+// smaller. A rejection carries an internal reason for diagnostics.
+const PAGE_MS=10_000,MAX_REDIRECTS=4;
+const CONTENT_DECODERS={gzip:createGunzip,'x-gzip':createGunzip,deflate:createInflate,br:createBrotliDecompress};
+const fetchFailure=(code,reason)=>Object.assign(problem(code),{reason});
+// The declared charset: the Content-Type parameter, else a meta tag in the first 1,024 bytes, else UTF-8.
+function charsetOf(contentType,raw){
+  const declared=/;\s*charset\s*=\s*"?([A-Za-z0-9_.:-]{1,40})/iu.exec(contentType)?.[1]
+    ??/<meta\b[^<>]{0,512}?charset\s*=\s*["']?([A-Za-z0-9_.:-]{1,40})/iu.exec(raw.subarray(0,1024).toString('latin1'))?.[1];
+  return declared?.toLowerCase()??'utf-8';
+}
+// The page as text, kept to COMPANY_EVIDENCE_MAX_BYTES of UTF-8; bytes and sha256 describe that UTF-8 text.
+function pageText(raw,cut,contentType){
+  let decoder;try{decoder=new TextDecoder(charsetOf(contentType,raw),{fatal:true,ignoreBOM:true});}catch{throw fetchFailure('invalid_output','charset');}
+  let text;try{text=decoder.decode(raw,{stream:cut});}catch{throw fetchFailure('invalid_output','charset');}
+  let encoded=Buffer.from(text,'utf8');
+  if(encoded.length>COMPANY_EVIDENCE_MAX_BYTES){
+    text=new TextDecoder('utf-8',{ignoreBOM:true}).decode(encoded.subarray(0,COMPANY_EVIDENCE_MAX_BYTES),{stream:true});
+    encoded=Buffer.from(text,'utf8');cut=true;
+  }
+  return {text,bytes:encoded.length,sha256:createHash('sha256').update(encoded).digest('hex'),cut};
+}
+function readBody(res,mime,signal){
+  return new Promise((resolveBody,reject)=>{
+    const encoding=(res.headers['content-encoding']??'identity').trim().toLowerCase(),decode=CONTENT_DECODERS[encoding];
+    if(encoding!=='identity'&&!decode){res.destroy();reject(fetchFailure('invalid_output','encoding'));return;}
+    const decoder=decode?.(),body=decoder?res.pipe(decoder):res,chunks=[];
+    let bytes=0,received=0,done=false;
+    const settle=(error,cut=false)=>{
+      if(done)return;done=true;res.destroy();decoder?.destroy();
+      if(error){reject(error);return;}
+      try{resolveBody(pageText(Buffer.concat(chunks,bytes),cut,res.headers['content-type']??mime));}catch(failure){reject(failure);}
+    };
+    const broken=(reason)=>()=>settle(signal.aborted?fetchFailure('task_timeout','timeout'):fetchFailure(reason==='encoding'?'invalid_output':'provider_unavailable',reason));
+    // Compressed input is bounded too, so a stream that never decodes cannot run on.
+    if(decoder)res.on('data',chunk=>{received+=chunk.length;if(received>COMPANY_EVIDENCE_MAX_BYTES)settle(null,true);});
+    body.on('data',chunk=>{
+      if(done)return;
+      const room=COMPANY_EVIDENCE_MAX_BYTES-bytes;
+      if(chunk.length>room){chunks.push(chunk.subarray(0,room));bytes+=room;settle(null,true);return;}
+      chunks.push(chunk);bytes+=chunk.length;
+    });
+    body.once('end',()=>settle(null));
+    res.once('error',broken('connection'));res.once('aborted',broken('connection'));
+    if(decoder)decoder.once('error',broken('encoding'));
+    body.once('close',broken('connection'));
+  });
+}
 export async function fetchCompanyEvidence(url,{signal,resolveAddresses=addresses,request=httpsRequest}={}) {
-  const initial=new URL(validateCompanyUrl(url,{official:true})),deadline=AbortSignal.timeout(5000),combined=signal?AbortSignal.any([signal,deadline]):deadline;
+  const initial=new URL(validateCompanyUrl(url,{official:true})),deadline=AbortSignal.timeout(PAGE_MS),combined=signal?AbortSignal.any([signal,deadline]):deadline;
   let current=initial;
-  for(let redirects=0;redirects<=2;redirects++){
+  for(let redirects=0;redirects<=MAX_REDIRECTS;redirects++){
     const found=await abortable(resolveAddresses(current.hostname),combined);
-    if(!Array.isArray(found)||!found.length||found.length>32||found.some(ip=>!publicIpv4(ip)))throw problem('invalid_output');
+    if(!Array.isArray(found)||!found.length||found.length>32||found.some(ip=>!publicIpv4(ip)))throw fetchFailure('invalid_output','address');
     const response=await new Promise((resolveResponse,reject)=>{
       const req=request(current,{method:'GET',agent:false,family:4,servername:current.hostname,rejectUnauthorized:true,signal:combined,
         lookup:(_hostname,_options,callback)=>callback(null,found[0],4),
-        headers:{'user-agent':'JustupEvidence/1','accept':'text/html,application/xhtml+xml','accept-encoding':'identity'}},res=>{
+        headers:{'user-agent':'JustupEvidence/1','accept':'text/html,application/xhtml+xml','accept-language':'en','accept-encoding':'gzip, deflate, br'}},res=>{
         const status=res.statusCode;
         if([301,302,303,307,308].includes(status)){res.destroy();resolveResponse({status,location:res.headers.location});return;}
         const mime=(res.headers['content-type']??'').split(';')[0].trim().toLowerCase();
-        const encoding=(res.headers['content-encoding']??'identity').trim().toLowerCase();
-        if(status!==200||!htmlTypes.has(mime)||encoding!=='identity'){res.destroy();reject(problem('invalid_output'));return;}
-        if(Number(res.headers['content-length']??0)>COMPANY_EVIDENCE_MAX_BYTES){res.destroy();reject(problem('output_limit'));return;}
-        const chunks=[];let bytes=0;
-        res.on('data',chunk=>{bytes+=chunk.length;if(bytes>COMPANY_EVIDENCE_MAX_BYTES){res.destroy();reject(problem('output_limit'));}else chunks.push(chunk);});
-        res.once('error',()=>reject(problem('provider_unavailable')));
-        res.once('end',()=>{
-          const raw=Buffer.concat(chunks,bytes);
-          try{
-            const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw);
-            resolveResponse({status,contentType:mime,text,bytes,sha256:createHash('sha256').update(raw).digest('hex')});
-          }catch{reject(problem('invalid_output'));}
-        });
+        if(status!==200){res.destroy();reject(fetchFailure('invalid_output',`status ${status}`));return;}
+        if(!htmlTypes.has(mime)){res.destroy();reject(fetchFailure('invalid_output','type'));return;}
+        readBody(res,mime,combined).then(page=>resolveResponse({status,contentType:mime,...page}),reject);
       });
-      req.once('error',()=>reject(problem(combined.aborted?'task_timeout':'provider_unavailable')));req.end();
+      req.once('error',()=>reject(combined.aborted?fetchFailure('task_timeout','timeout'):fetchFailure('provider_unavailable','connection')));req.end();
     });
-    if(response.location){
-      const next=new URL(validateCompanyUrl(new URL(response.location,current).href,{official:true}));
-      if(!sameOfficialHost(next.hostname,initial.hostname)||redirects===2)throw problem('invalid_output');
+    if(response.location!==undefined){
+      let next;
+      try{next=new URL(validateCompanyUrl(new URL(response.location,current).href,{official:true}));}catch{throw fetchFailure('invalid_output','redirect');}
+      if(!sameOfficialHost(next.hostname,initial.hostname))throw fetchFailure('invalid_output','redirect');
+      if(redirects===MAX_REDIRECTS)throw fetchFailure('invalid_output','redirects');
       current=next;
       continue;
     }
-    if(typeof response.text!=='string'||!response.text.trim())throw problem('invalid_output');
+    if(!response.text.trim())throw fetchFailure('invalid_output','empty');
     return {url:initial.href,finalUrl:current.href,...response};
   }
-  throw problem('invalid_output');
+  throw fetchFailure('invalid_output','redirects');
 }
 
 // The queue's company resolution: {available, resolveCompany}. harness is the
