@@ -11,7 +11,7 @@ import {
   selectedSearch,
   workspaceReducer,
 } from "./workspace.ts";
-import type { Action } from "./workspace.ts";
+import type { Action, Workspace } from "./workspace.ts";
 import { useWorkspacePersistence } from "./useWorkspacePersistence.ts";
 interface Mutation {
   key: string;
@@ -27,15 +27,20 @@ export function useWorkspace(
   client: ApiClient,
   session: Session | null,
   onVisitorRebootstrap: () => Promise<void>,
+  ended: { text: string; status: string } | null = null,
 ) {
   const [state, dispatch] = useReducer(
     workspaceReducer,
-    undefined,
-    emptyWorkspace,
+    ended,
+    (kept): Workspace => kept ? { ...emptyWorkspace(), drafts: kept.text ? { new: kept.text } : {}, status: kept.status } : emptyWorkspace(),
   );
   const current = useRef(state);
   current.current = state;
   const serial = useRef(0);
+  const typedText = useCallback(() => {
+    const { drafts, selectedId, searches } = current.current, text = drafts[draftKey(selectedId)] ?? "";
+    return text.trim() && text !== searches.find(search => search.id === selectedId)?.query ? text : drafts.new ?? "";
+  }, []);
   const [newOptions, setNewOptions] = useState<SearchOptions>({ followedOnly: false, postingLanguages: [] });
   const [optionsSaving, setOptionsSaving] = useState(false);
   const optionsOperation = useRef<AbortController | null>(null);
@@ -77,7 +82,7 @@ export function useWorkspace(
   }, []);
   const userId = session?.user?.id;
   const scope: SearchScope | null = session?.user ? "account" : session?.capabilities.visitorSearch ? "visitor" : null;
-  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, state, current, serial, apply });
+  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, keptText: ended?.text, state, current, serial, apply });
   useEffect(() => {
     const stop = client.onSessionSuspended(() => {
       // Cancel the poll's wait as well as any current GET. Its recorded task
@@ -420,6 +425,7 @@ export function useWorkspace(
   }, [client, selected?.id, selected?.revision, selected?.draft?.taskId, selected?.proposal, persistence.loading, resume, resumption, optionsSaving]);
   return {
     ...persistence,
+    typedText,
     flush: flushForAuthentication,
     recover: async (draftId: string, action: "use" | "discard") => {
       leaveTab(); apply({ type: "busy", value: false });

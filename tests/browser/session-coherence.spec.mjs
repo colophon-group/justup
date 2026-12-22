@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import { CODE, enterDeletionCode, requestDeletionCode, signInWithCode } from './sign-in.mjs';
 import { access, completed, job, search, session, task } from './api-fixture.mjs';
 
+const SIGNED_OUT_ELSEWHERE = 'You’re no longer signed in on this device.';
 const START = Date.parse('2026-11-01T12:00:00.000Z');
 const names = { alpha: 'Alpha', beta: 'Beta', visitor: 'Visitor' };
 const privateSearch = owner => ({ ...search(1, `${names[owner]} accepted search`), id: `${owner}-search`, title: `${names[owner]} edition` });
@@ -235,8 +236,9 @@ test('failed deletion keeps both tabs signed in, and confirmed deletion clears t
   await expect(reader.locator('[data-job="alpha-job"]')).toHaveCount(0);
   await expect(reader.locator('#query')).toHaveValue('');
   await expect(reader.locator('#confirmation')).toBeEmpty();
-  // An account ended in another tab did not expire: nothing asks this reader to sign in again.
-  await expect(reader.locator('#sign-in-dialog')).toBeHidden();
+  // An account ended in another tab did not expire: the page says it, and nothing asks this reader to sign in again.
+  await expect(reader.locator('#service-notice')).toHaveText(SIGNED_OUT_ELSEWHERE);
+  await expect(reader.locator('#sign-in-dialog')).toBeHidden(); await expect(account.locator('#service-notice')).toBeHidden();
   expect(fixture.calls.filter(call => call.key === 'DELETE /account')).toHaveLength(2);
   noInterpretation(fixture.calls);
 });
@@ -454,7 +456,7 @@ test('logging out of a session that is already over counts as signed out', async
   await expect(reader.locator('#service-notice')).toBeHidden();
 });
 
-for (const reachable of [true, false]) test(`an action refused for an expired session leads to a working sign-in ${reachable ? 'at once' : 'after reconnecting'}`, async ({ context, baseURL }) => {
+for (const reachable of [true, false]) test(`an action refused after a sign-out elsewhere leads to a working sign-in ${reachable ? 'at once' : 'after reconnecting'}`, async ({ context, baseURL }) => {
   const fixture = await sharedAccounts(context, baseURL);
   const [reader] = await openPages(context, baseURL, fixture);
   const dialog = reader.locator('#sign-in-dialog');
@@ -469,7 +471,7 @@ for (const reachable of [true, false]) test(`an action refused for an expired se
     await reader.locator('#retry-session').click();
   }
   await expect(dialog).toBeVisible();
-  await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+  await expect(reader.locator('#sign-in-reason')).toHaveText(SIGNED_OUT_ELSEWHERE);
   await expect(reader.locator('#service-notice')).toBeHidden();
   await fillSignIn(reader, 'alpha');
   await expect(dialog).toBeHidden();
@@ -537,7 +539,7 @@ for (const ending of ['deadline', 'refusal']) for (const account of ['alpha', 'b
       await context.clearCookies({ name: 'fixture_owner' });
       await reader.locator('#refresh-results').click();
     }
-    await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+    await expect(reader.locator('#sign-in-reason')).toHaveText(ending === 'deadline' ? 'Your session expired. Sign in again.' : SIGNED_OUT_ELSEWHERE);
     await expectLead(reader, false);
     // The ended session's cookie must not name its account again once the deadline moves.
     await context.clearCookies({ name: 'fixture_owner' });
@@ -561,4 +563,33 @@ test('a company request typed signed out stays when another tab signs in and goe
   await signIn(other, 'alpha');
   await expect(reader.locator('#account-open .account-initials')).toBeVisible();
   await expectLead(reader, false);
+});
+
+test('a page whose account ended on another device says so when the reader returns, until somebody signs in', async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader] = await openPages(context, baseURL, fixture);
+  await context.clearCookies({ name: 'fixture_owner' });
+  await returnToTab(reader);
+  const notice = reader.locator('#service-notice');
+  await expect(notice).toHaveText(SIGNED_OUT_ELSEWHERE); await expect(reader.locator('[data-job]')).toHaveCount(0);
+  await expect(reader.locator('#sign-in-dialog')).toBeHidden(); await expect(reader.locator('#retry-session')).toHaveCount(0);
+  const reads = () => fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length, before = reads();
+  await returnToTab(reader); await expect.poll(reads).toBeGreaterThan(before);
+  await expect(reader.locator('#session-private-surfaces')).toHaveAttribute('aria-busy', 'false');
+  await expect(notice).toHaveText(SIGNED_OUT_ELSEWHERE);
+  await signIn(reader, 'alpha');
+  await expect(reader.locator('#account-open .account-initials')).toBeVisible(); await expect(notice).toBeHidden();
+});
+
+for (const inDoubt of [false, true]) test(`text typed before a visitor's searches end ${inDoubt ? 'goes when another tab may have changed the reader' : 'stays on the open page, which says that they ended'}`, async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL, { owner: null, deadlineKind: 'visitor' });
+  const [reader, other] = await openPages(context, baseURL, fixture);
+  await reader.locator('#query').fill('Typed before the end');
+  fixture.state.now = fixture.state.deadline;
+  if (inDoubt) await other.evaluate(() => new BroadcastChannel('justup-session').postMessage('invalidate'));
+  else await returnToTab(reader);
+  await expect(reader.locator('[data-job]')).toHaveCount(0);
+  await expect(reader.locator('#query')).toHaveValue(inDoubt ? '' : 'Typed before the end');
+  const said = expect(reader.locator('#search-status'));
+  await (inDoubt ? said.not : said).toContainText('Your searches without an account have ended.');
 });

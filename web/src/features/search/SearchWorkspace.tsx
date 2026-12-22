@@ -20,7 +20,11 @@ export interface WorkspaceBridge {
   mayRetireVisitor: () => boolean;
   visitorRefused: () => boolean;
   visitorRetired: () => void;
+  /** Text in the search field that no search has yet. */
+  typedText: () => string;
 }
+/** What stays on the page when a visitor's searches end. */
+export interface EndedSearches { text: string; status: string }
 interface Props {
   followInvalidation: FollowControl["invalidation"];
   followsNothing: boolean;
@@ -32,6 +36,8 @@ interface Props {
   dialogOpen: boolean;
   onCompanyRequest: (prefill: CompanyRequestPrefill) => void;
   onPersistenceReady: (bridge: WorkspaceBridge | null) => void;
+  /** Read once, when the workspace starts. */
+  ended?: EndedSearches | null;
   onVisitorRebootstrap: () => Promise<void>;
   onLiveInvalidated: (reason: LiveUnavailable) => void;
 }
@@ -46,11 +52,12 @@ export function SearchWorkspace({
   dialogOpen,
   onCompanyRequest,
   onPersistenceReady,
+  ended = null,
   onVisitorRebootstrap,
   onLiveInvalidated,
 }: Props) {
   const { t, notice, locale } = useInterfaceLocale();
-  const workspace = useWorkspace(client, session, onVisitorRebootstrap);
+  const workspace = useWorkspace(client, session, onVisitorRebootstrap, ended);
   const { state, search, query } = workspace;
   const keepFocus = useFocusAfterRemoval();
   const followedOnlyBox = useRef<HTMLInputElement>(null);
@@ -62,9 +69,9 @@ export function SearchWorkspace({
     return () => controller.abort();
   }, [followInvalidation, followRefresh, workspace.refreshFollowedSearches]);
   useLayoutEffect(() => {
-    onPersistenceReady({ flush: workspace.flush, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired });
+    onPersistenceReady({ flush: workspace.flush, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired, typedText: workspace.typedText });
     return () => onPersistenceReady(null);
-  }, [onPersistenceReady, workspace.flush, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired]);
+  }, [onPersistenceReady, workspace.flush, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired, workspace.typedText]);
   const [focused, setFocused] = useState(false),
     [pendingDelete, setPendingDelete] = useState<string | null>(null),
     [pendingDiscard, setPendingDiscard] = useState<string | null>(null),
@@ -324,6 +331,10 @@ export function SearchWorkspace({
               </>
             ) : null}
           </div>
+          {session && !session.user && state.searches.length && !workspace.accountSuggested ? <p className="helper" id="visitor-retention">
+            {t("Without an account, your searches are kept for 24 hours.")}{" "}
+            <button type="button" className="text-link" onClick={() => onSignIn("Sign in to keep your searches and continue.")}>{t("Sign in to keep them")}</button>
+          </p> : null}
           <div className="helper" id="workspace-sync-status" role="status">
             {workspace.syncError ? <>{notice(workspace.syncError)}{" "}<button className="text-link" id="retry-workspace" disabled={workspace.loading || !!workspace.conflict} onClick={workspace.retry}>{t('Retry saving')}</button></> : null}
           </div>

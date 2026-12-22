@@ -65,6 +65,8 @@ For a new search, the API atomically enqueues its task, inserts the search/submi
 
 `recoveredDrafts` is a top-level array of `{id,text,createdAt}` retained separately from autosaved state. PATCH cannot alter or remove it. `POST /workspace/recovered-drafts/:id` (or `/visitor/workspace/recovered-drafts/:id`) accepts `{expectedRevision,action:"use"|"discard"}` and returns a full workspace with an advanced revision. `use` puts that text in `drafts.new`, selects the new-search field, and swaps a different nonempty existing `drafts.new` into the recovery list under a new ID. If the existing field is empty or identical, it consumes the selected recovery record. `discard` explicitly deletes it. Both actions enforce ownership, compare-and-set, and an account's `discard` is recorded in the deletion journal. A concurrent autosave must refetch after an action conflict.
 
+The page tells a signed-out reader beside their saved searches that they are kept for 24 hours, with sign-in as the way to keep them. When a visitor's searches end on an open page, at the deadline or through a refused request, the page removes them, says so and keeps the text the reader was typing in the search field. It holds that text in memory only and saves it once the reader changes it, submits it or signs in, so an open page does not start a new visitor by itself. The text goes when another tab may have changed the reader.
+
 Before sending the sign-in code, await the latest debounced workspace save (including the active search and unsent field text). Resolve a compare-and-set conflict before signing in. Keep the in-memory draft while doing so. A draft still only in browser memory cannot be transferred by the server.
 
 ## Confirmed hidden matches

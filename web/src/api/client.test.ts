@@ -92,6 +92,14 @@ test('a code request carries the address and acceptance; confirming carries the 
   }
 });
 
+test('a sign-in tells whether the server created the account', async () => {
+  for (const status of [200, 201]) {
+    const client = new ApiClient({ fetch: async () => json({}, status) });
+    client.setSession(session());
+    assert.equal(await client.signIn('12345678'), status === 201);
+  }
+});
+
 test('suspension cancels a recorded task poll while it is between GET requests', async () => {
   let reads = 0;
   const client = new ApiClient({ fetch: async () => {

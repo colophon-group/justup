@@ -151,7 +151,7 @@ export class ApiClient {
   }
   async request<T>(
     path: string,
-    decode: (value: unknown) => T,
+    decode: (value: unknown, status: number) => T,
     options: Options = {},
   ): Promise<T> {
     const token = this.csrfToken, guest = this.session !== null && !this.session.user;
@@ -182,7 +182,7 @@ export class ApiClient {
   }
   private async send<T>(
     path: string,
-    decode: (value: unknown) => T,
+    decode: (value: unknown, status: number) => T,
     options: Options,
   ): Promise<T> {
     if (!path.startsWith("/") || path.startsWith("//"))
@@ -319,7 +319,7 @@ export class ApiClient {
         }
         throw error;
       }
-      return decode(value);
+      return decode(value, response.status);
     } finally {
       this.privateRequests.delete(controller);
       controller.signal.removeEventListener('abort', cancel);
@@ -542,10 +542,11 @@ export class ApiClient {
   requestSignInCode(body: { email: string; acceptance: RegistrationAcceptance }, signal?: AbortSignal) {
     return this.request("/auth/code", ignored, { method: "POST", body, signal });
   }
-  /** Signs in with the code last requested by this browser, creating the account on first use. */
-  async signIn(code: string, signal?: AbortSignal) {
-    await this.request("/auth/session", ignored, { method: "POST", body: { code }, signal });
+  /** Signs in with the code last requested by this browser, creating the account on first use. Resolves with whether it was created now. */
+  async signIn(code: string, signal?: AbortSignal): Promise<boolean> {
+    const created = await this.request("/auth/session", (value, status) => { ignored(value); return status === 201; }, { method: "POST", body: { code }, signal });
     this.onAuthenticationChanged?.();
+    return created;
   }
   /** Starts the free week for an account whose session says it can (`access.canActivateFreePeriod`). */
   activateFreePeriod(signal?: AbortSignal) {

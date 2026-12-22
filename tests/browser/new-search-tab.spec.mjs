@@ -324,7 +324,7 @@ test('a visitor the server keeps refusing after a lost deletion is checked once,
   await page.getByRole('button', { name: 'Keep search' }).click();
   const before = sessions();
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
-  await expect(page.locator('#service-notice')).toContainText('Your visitor search session expired.');
+  await expect(page.locator('#service-notice')).toContainText('Your searches without an account have ended.');
   // The check of the network event, and one after the first refusal.
   expect(sessions()).toBe(before + 2);
   await expect(page.locator('#retry-session')).toBeVisible();

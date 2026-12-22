@@ -108,6 +108,7 @@ for (const done of [true, false]) test(`a deletion whose answer is lost ${done ?
   if (done) {
     await expect(page.locator('#confirmation')).toHaveText('Your account has been deleted.'); await expect(page.locator('#header-sign-in')).toBeVisible();
     await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#sign-in-dialog')).toBeHidden(); await expect(page.locator('#delete-account-dialog')).toBeHidden();
+    await expect(page.locator('#service-notice')).toBeHidden();
   } else {
     await expect(page.locator('#delete-account-status')).not.toBeEmpty(); await expect(page.locator('#delete-code')).toHaveValue(CODE); await expect(page.locator('#confirmation')).toBeEmpty();
   }
