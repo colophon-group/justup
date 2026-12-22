@@ -1,6 +1,6 @@
 // Poll one server-owned task while it is pending: quickly for the first minute of waiting,
 // then every ten seconds, never while the page is hidden, until its patience is used up.
-// Waits are cancellable.
+// Waits are cancellable. Also waits out request limits.
 import { ApiError } from "./client.ts";
 import type { ApiClient } from "./client.ts";
 import type { SearchScope, Task, TaskResult } from "./types.ts";
@@ -46,6 +46,13 @@ function visible(signal: AbortSignal): Promise<void> {
   });
 }
 const FAST_POLLING_MS = 60_000, SLOW_POLL_MS = 10_000;
+/** Asks again as soon as a request limit allows it. A wait of more than two minutes is passed on as the error it is. */
+export async function whenAllowed<T>(ask: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  for (;;) try { return await ask(); } catch (error) {
+    if (!(error instanceof ApiError && error.code === "rate_limit" && error.retryAfter && error.retryAfter <= 120)) throw error;
+    await wait(error.retryAfter * 1000, signal);
+  }
+}
 /** How long a pending task is read, and how many failed reads in a row are repeated. */
 interface Patience { waitMs: number; repeats: number }
 const ONE_MINUTE: Patience = { waitMs: 64_000, repeats: 0 };

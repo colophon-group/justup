@@ -32,7 +32,7 @@ An event has `event: snapshot`, an opaque 43-character `id`, and JSON data:
     "searchId": "saved-search",
     "revision": 1,
     "items": [],
-    "continuation": {"cursor": null, "state": "pending", "retryAfterMs": 1000},
+    "continuation": {"cursor": null, "state": "pending", "retryAfterMs": 2000},
     "ai": {"status": "matching", "newerUnchecked": false},
     "coverage": {"kind": "imported_snapshot", "verifiedAt": "2026-11-01T12:00:00.000Z", "current": true, "stale": false, "changesAt": "2026-11-01T15:00:00.000Z"},
     "hiddenMatches": {"status": "pending", "count": null}
