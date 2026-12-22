@@ -1435,6 +1435,7 @@ class DeployTest(unittest.TestCase):
         self.with_backup()
         (self.volume / "journal/deletion-journal.jsonl").write_text('{"journal":"one","since":1767225600000}\n')
         for code, message in (("live_journal_damaged", "is damaged.*When the journal is lost everywhere"), ("live_journal_does_not_cover_set", "older than the backup"),
+                              ("live_journal_lacks_known_deletions", "an older copy.*latest signed copy"),
                               ("live_journal_of_another_database", "another database.*began, at 2026-01-01 00:00 UTC.*the owner decides")):
             self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output=json.dumps({"error": code}))
             with self.subTest(code), self.assertRaisesRegex(tool.Refused, f"^restore failed: {code}. .*{message}"):

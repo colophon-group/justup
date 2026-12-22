@@ -606,7 +606,7 @@ test('in a new shell without the functions, no step of the restore without a jou
   const { run, site, accounts } = await restorable(t, ['stays']), text = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
   const part = text.slice(text.indexOf('\n### When the journal is lost everywhere\n'), text.indexOf('\n## justup-deploy\n'));
   const steps = [...part.matchAll(/^ *```sh\n([^]*?)^ *```$/gmu)].map(([, script]) => script).filter(script => /\$\{?(?:state|aside)\b/u.test(script));
-  assert.equal(steps.length, 10);
+  assert.equal(steps.length, 11);
   for (const step of steps) {
     assert.notEqual(run(step, '').status, 0, step);
     assert.deepEqual([accounts(), readdirSync(join(site.volume, 'restore')), readdirSync(join(site.volume, 'journal'))], [['stays'], [], []]);
@@ -657,12 +657,18 @@ test('an unfinished restore without any journal is undone without deleting a dat
   chmodSync(site.journalPath, 0o400); assert.notEqual(run(again).status, 0); chmodSync(site.journalPath, 0o640);
   assert.equal(works(again).trim(), '1');
   assert.equal(works(again).trim(), '0', 'what the journal has is not added again');
-  // The same for a damaged journal that a restore from the bucket has replaced.
-  const [entry] = readFileSync(site.journalPath, 'utf8').trim().split('\n').slice(-1);
-  writeFileSync(join(site.volume, 'restore/journal-20260101T000000Z.jsonl'), `damaged\n${entry}\n{"at":2,"kind":"account","id":"later"}\n`);
-  const text = readFileSync(new URL('./README.md', import.meta.url), 'utf8'), [makeUp] = /^: .* add_deletions \$aside\/journal-.*$/mu.exec(text);
-  assert.equal(works(makeUp).trim(), '1');
-  assert.match(readFileSync(site.journalPath, 'utf8'), /"id":"later"\}\n$/u);
+  // The same for a damaged journal that a restore from the bucket has replaced. A power cut leaves NUL bytes.
+  const [entry] = readFileSync(site.journalPath, 'utf8').trim().split('\n').slice(-1), line = (at, id) => JSON.stringify({ at, kind: 'account', id }), kept = id => JSON.stringify({ kept: id });
+  writeFileSync(site.journalPath, `${line(5, 'undone-meanwhile')}\n`, { flag: 'a' });
+  const written = readFileSync(site.journalPath, 'utf8');
+  // Undone and then deleted, undone twice, and undone after the copy in use was made.
+  const moved = [entry, line(1, 'before'), '\0'.repeat(64), line(2, 'later'), line(100, 'again'), kept('again'), line(200, 'again'), line(100, 'twice'), kept('twice'), line(200, 'twice'), kept('twice'), line(5, 'undone-meanwhile'), kept('undone-meanwhile')];
+  writeFileSync(join(site.volume, 'restore/journal-20260101T000000Z.jsonl'), `${moved.join('\n')}\n${line(9, 'cut-off')}`);
+  const text = readFileSync(new URL('./README.md', import.meta.url), 'utf8'), [makeUp, inStep3, ...more] = text.match(/^ *: .* add_deletions \$aside\/journal-.*$/gmu);
+  assert.deepEqual([inStep3.trim(), more], [makeUp, []]);
+  assert.equal(works(makeUp).trim(), '4');
+  assert.equal(readFileSync(site.journalPath, 'utf8'), `${written}${[line(1, 'before'), line(2, 'later'), line(200, 'again'), kept('undone-meanwhile')].join('\n')}\n`);
+  assert.equal(works(makeUp).trim(), '0');
   assert.match(works(prepare), /"deletionsRepeated":1/u);
   works(finish);
   assert.deepEqual([accounts(), aside('old'), aside('replaced-').length], [['stays'], [], 1]);

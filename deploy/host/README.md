@@ -234,13 +234,19 @@ hand_over() {   # copies for the API's user, which as_api shows it as /var/tmp
     cp -RP "$@" $aside/work/ && chown -RP justup-preview-api: $aside/work
 }
 add_deletions() {   # add_deletions <moved journal>...: adds what the journal in use lacks, and prints how many lines
-  hand_over "$@" && as_api /bin/sh -euc '
-    cd /var/tmp; name="[A-Za-z0-9_.:-]{1,128}"
-    grep -hE "^\{(\"at\":[0-9]+,\"kind\":\"(account|search|company_request|recovered_draft)\",\"id\"|\"kept\"):\"$name\"\}$" ./*.jsonl > found || [ $? = 1 ]
-    sort -u found > sorted
-    grep -vxFf "$JUSTUP_DELETION_JOURNAL_PATH" sorted > added || [ $? = 1 ]
-    cat added >> "$JUSTUP_DELETION_JOURNAL_PATH"
-    wc -l < added'
+  hand_over "$@" && as_api $node -e '
+    const fs = require("node:fs"), live = process.env.JUSTUP_DELETION_JOURNAL_PATH;
+    const form = /^\{(?:"at":\d+,"kind":"(?:account|search|company_request|recovered_draft)","id"|"kept"):"([\w.:-]{1,128})"\}$/u;
+    const read = path => fs.readFileSync(path, "latin1").split("\n").slice(0, -1).filter(line => form.test(line));
+    const id = line => form.exec(line)[1], kept = line => line.startsWith("{\"kept\"");
+    const here = read(live), moved = fs.readdirSync("/var/tmp").filter(name => name.endsWith(".jsonl")).sort().flatMap(name => read("/var/tmp/" + name));
+    // {"kept"} undoes the deletions of that record before it, and no later one.
+    const added = new Set(moved.filter((line, at) => {
+      const later = moved.slice(at + 1).filter(other => id(other) === id(line)), last = here.findLast(other => id(other) === id(line));
+      return kept(line) ? !later.length && last && !kept(last) : !later.some(kept) && !here.includes(line);
+    }));
+    fs.appendFileSync(live, [...added].map(line => line + "\n").join(""));
+    console.log(added.size);'
 }
 ```
 
@@ -389,7 +395,7 @@ A refused restore ends with one of these words:
 | `too_old_or_from_the_future` | It is older than the deletions that a journal keeps | Restore a newer set |
 | `database_other_release` | It has the schema of another release | [Deploy](#deploy) a release with that schema, then restore |
 | `journal_missing`, `journal_older_than_database`, `journal_does_not_cover_set` | This host has no journal, and no signed copy of it covers the set | Put the latest copy from the bucket into `backups/journal`, or restore another set |
-| `journal_copy_lacks_known_deletions` | The present database knows a deletion that the copy lacks | Bring a later copy of the journal. Without one, move a damaged journal that you took out back into `journal/` and follow [this section](#when-the-journal-is-lost-everywhere): its step 3 takes over every deletion that can still be read |
+| `journal_copy_lacks_known_deletions` | The present database knows a deletion that the copy lacks | Bring a later copy of the journal. Without one, [move the damaged journal back](#without-a-later-copy-of-the-journal) and follow [this section](#when-the-journal-is-lost-everywhere) |
 | `live_journal_lacks_known_deletions` | The journal on this host lacks a deletion that its database knows, because it is an older copy | Move it out and bring a later copy. Without one, follow [this section](#when-the-journal-is-lost-everywhere) |
 | `live_journal_damaged` | The journal on this host cannot be read, so every set is refused | Move it out and bring its latest copy, or follow [this section](#when-the-journal-is-lost-everywhere) |
 | `live_journal_does_not_cover_set` | The journal on this host is older than the set | Move it out and bring its latest copy, or restore an earlier set |
@@ -410,6 +416,15 @@ rm -rf /srv/justup_preview/backups/journal && cp -RPT <opened copy> /srv/justup_
 The restore refuses a copy that lacks the newest deletion the present database knows. When that database cannot be read, nothing
 compares them. Then only `journalCopiedAt` in the answer shows how old the copy is: what was deleted after that time is back
 until you [repeat it](#make-up-for-what-came-after-the-last-copies).
+
+#### Without a later copy of the journal
+
+This is the one exception to the rule above: the damaged journal that you moved out may go back, because step 3 of
+[When the journal is lost everywhere](#when-the-journal-is-lost-everywhere) takes over every deletion that can still be read in it. While Justup is stopped:
+
+```sh
+mv -T /srv/justup_preview/restore/journal-<UTC time>.jsonl /srv/justup_preview/journal/deletion-journal.jsonl
+```
 
 When the database file is gone while the API or the runner still runs, the first request stops nothing and says so. The same
 request again gives the deleted file up.
@@ -491,7 +506,7 @@ After losing the host:
 
 After losing the host, or with a journal from the bucket, what happened after the last copies is missing. When you moved a damaged
 journal out of this host, begin with the deletions that can still be read in it. While nothing runs, this adds those that the
-journal in use lacks, and the steps for deletions below repeat them:
+journal in use lacks, and the steps for deletions below repeat them. It is the same command as in step 3 of the [next section](#when-the-journal-is-lost-everywhere), so give it only once:
 
 ```sh
 : ${aside:?} && stopped && add_deletions $aside/journal-*.jsonl
@@ -574,6 +589,12 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    `unreadableLines` above 0, it waits up to three days and a mail reminds you daily: look at those lines in
    `/srv/justup_preview/journal/deletion-journal.jsonl.*.old` with `cat -v`, then delete that file.
 
+   When you moved a journal out, add its deletions now:
+
+   ```sh
+   : ${aside:?} && stopped && add_deletions $aside/journal-*.jsonl
+   ```
+
 4. Find the deletions again. Only a proven one counts, because step 5 deletes the account and everything in it:
 
    - a written request in the support mailbox, or
@@ -626,8 +647,8 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
      as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite
    ```
 
-   `deletionsRepeated` in the answer must be at least the number of lines added in step 4. It is higher only when step 3 took over
-   deletions from a damaged journal. **With a lower number do not go on:** an ID is wrong. The database in `state/` is unchanged, so
+   `deletionsRepeated` in the answer must be at least the number of lines you added by hand in step 4. It is higher only when step 3
+   took over deletions from a damaged journal, or `add_deletions` those of a moved one. **With a lower number do not go on:** an ID is wrong. The database in `state/` is unchanged, so
    correct the line and prepare again. With the right number, put the copy in place:
 
    ```sh
