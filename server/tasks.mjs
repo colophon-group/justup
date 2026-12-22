@@ -27,26 +27,27 @@ const RETRYABLE_TASK_ERRORS = new Set(['dependency_unavailable', 'provider_unava
 const TERMINAL = new Set(['succeeded', 'warning', 'failed', 'cancelled']);
 const KIND = /^[a-z][a-z0-9_.-]{0,63}$/;
 const WIRE_KIND = 'hiring_wire', WIRE_OWNER = '__hiring_wire__';
-// The runner works two tasks side by side, one in each place, so a lookup never
-// holds up a search: the background place runs company research and the Wire,
-// the reader place every other kind. Only Hiring Wire yields once started; a
-// started company lookup runs to completion.
-export const BACKGROUND_KINDS = Object.freeze(['company_resolution', WIRE_KIND]);
+// The runner works three tasks side by side, one in each place: the background
+// place runs company research and the Wire, the billing place every `billing_*` kind, which only call Stripe,
+// and the reader place every other kind. So neither a lookup nor a search holds up a payment or a termination.
+// Only Hiring Wire yields once started; a started company lookup runs to completion.
+const BACKGROUND_KINDS = Object.freeze(['company_resolution', WIRE_KIND]);
 export const PREEMPTABLE_KINDS = Object.freeze([WIRE_KIND]);
 const RANK = "CASE kind WHEN 'company_resolution' THEN 1 WHEN 'hiring_wire' THEN 2 ELSE 0 END";
 // A preempted edition waits this long, so interruptions in quick succession do not each start a paid model call.
 export const WIRE_PAUSE_MS = 10 * 60_000;
-export const PLACES = Object.freeze(['reader', 'background']);
+export const PLACES = Object.freeze(['reader', 'background', 'billing']);
+export const placeOf = (kind) => kind.startsWith('billing_') ? 'billing' : BACKGROUND_KINDS.includes(kind) ? 'background' : 'reader';
 const BACKGROUND_SQL = `kind IN ('company_resolution','${WIRE_KIND}')`;
-const PLACE_SQL = { reader: `NOT ${BACKGROUND_SQL}`, background: BACKGROUND_SQL };
-const CLEANUP_KIND = 'billing_terminate';
 // Billing receipts are evidence until billing absorbs them, so an owner's receipt
 // limit never removes them; the 30-day sweep still does, except for termination.
 const EVIDENCE = "kind LIKE 'billing\\_%' ESCAPE '\\'";
+const PLACE_SQL = { reader: `NOT ${BACKGROUND_SQL} AND NOT ${EVIDENCE}`, background: BACKGROUND_SQL, billing: EVIDENCE };
+const CLEANUP_KIND = 'billing_terminate';
 const ACTIVE = "status IN ('pending','running')";
 // Active places are split into lanes, so no kind of work takes another's places:
-// system work (account termination, the Hiring Wire, reconciliation that no
-// reader asked for; SYSTEM_KEPT places only for termination and the Wire),
+// system work (account termination, the Hiring Wire, scheduled billing checks;
+// SYSTEM_KEPT places only for termination and the Wire),
 // billing work readers ask for (checkout, portal, reconciliation), reader
 // background work (company research, AI filter batches; backgroundPaid more places
 // in that lane only paid access uses), and other reader work by access: paid,
@@ -67,16 +68,21 @@ const KEPT_KINDS = new Set([CLEANUP_KIND, WIRE_KIND]);
 // four of five slots are a paid reader's company research. The other lanes take
 // turns in TURNS order, oldest task first within a lane, skipping empty lanes;
 // the Wire has its own turn. Each place keeps its position in the cycle and in
-// TURNS in its own stored row.
+// TURNS in its own stored row. The billing place alternates between work no reader asked for (termination,
+// scheduled checks) and the billing lane (checkout, portal, a reader's check).
 const CYCLES = Object.freeze({
   reader: Object.freeze(['paid', 'paid', 'batch', 'paid', 'paid', 'other']),
   background: Object.freeze(['paid', 'paid', 'paid', 'paid', 'other']),
+  billing: Object.freeze(['system', 'asked']),
 });
 const SLOT_SQL = {
   reader: { paid: "lane='paid'", batch: "lane='background' AND access='paid'" },
   background: { paid: "lane='background' AND access='paid'" },
+  billing: { system: "lane='system'", asked: "lane='billing'" },
 };
-const TURNS = Object.freeze(['system', 'billing', 'trial', 'open', 'background', 'wire']);
+// In the reader place the system turn serves work no reader asked for outside billing and the Wire; no
+// feature queues such work today.
+const TURNS = Object.freeze(['system', 'trial', 'open', 'background', 'wire']);
 const TURN_FILTER = { system: "lane='system' AND kind<>'hiring_wire'", background: "lane='background' AND access IS NOT 'paid'", wire: "kind='hiring_wire'" };
 const ownLimit = () => Object.assign(problem('task_limit', 429, 'The task limit has been reached.'), { retryAfter: 60 });
 const queueBusy = (kind) => { const code = busyCode(kind); return Object.assign(problem(code, 429, QUEUE_BUSY_MESSAGES[code]), { retryAfter: 60 }); };
@@ -102,17 +108,14 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, request_key TEXT NOT NULL,
     payload_json TEXT NOT NULL, output_json TEXT, status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','warning','failed','cancelled')),
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, lease_until INTEGER, lease_token TEXT, worker_id TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0, error_code TEXT, lane TEXT NOT NULL DEFAULT 'system', network_key TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0, error_code TEXT, lane TEXT NOT NULL, network_key TEXT,
     access TEXT, UNIQUE(owner_id,kind,request_key)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS justup_tasks_owner ON justup_tasks(owner_id);
   CREATE INDEX IF NOT EXISTS justup_tasks_queue ON justup_tasks(status,created_at);`);
-  const columns = new Set(db.prepare('PRAGMA table_info(justup_tasks)').all().map((column) => column.name));
-  for (const [column, definition] of [['lane', "TEXT NOT NULL DEFAULT 'system'"], ['network_key', 'TEXT'], ['access', 'TEXT']])
-    if (!columns.has(column)) db.exec(`ALTER TABLE justup_tasks ADD COLUMN ${column} ${definition}`);
   // Per place: the next slot of its cycle and the next other-lane turn. Kept
   // apart from task rows, which owners can delete.
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_task_turn (place TEXT PRIMARY KEY CHECK(place IN ('reader','background')),
+  db.exec(`CREATE TABLE IF NOT EXISTS justup_task_turn (place TEXT PRIMARY KEY CHECK(place IN ('reader','background','billing')),
     slot INTEGER NOT NULL CHECK(slot >= 0), position INTEGER NOT NULL CHECK(position >= 0)) STRICT`);
   // Called in the same transaction as each terminal failure of their kind, with
   // {id, ownerId, kind, errorCode}, however the task failed: by its handler, by
@@ -219,9 +222,9 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
   }
   function recover() { return transaction(db, recoverWithinTransaction); }
   // Claims the next task of a place, or null while that place already runs one.
-  // Without a place, kinds that are all background kinds name the background place.
+  // Without a place, kinds that all belong to one place name it.
   function claim({ workerId, kinds = null, leaseMs = 60_000,
-    place = kinds?.length && kinds.every((kind) => BACKGROUND_KINDS.includes(kind)) ? 'background' : 'reader' } = {}) {
+    place = kinds?.length && new Set(kinds.map(placeOf)).size === 1 ? placeOf(kinds[0]) : 'reader' } = {}) {
     if (typeof workerId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(workerId) || !PLACES.includes(place)
         || !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 300_000
         || (kinds != null && (!Array.isArray(kinds) || kinds.length > 32 || kinds.some((k) => !KIND.test(k))))) throw problem('invalid_input');

@@ -4,7 +4,7 @@ import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore } from './store.mjs';
-import { createTasks, WIRE_PAUSE_MS } from './tasks.mjs';
+import { createTasks, DEFAULT_LANES, WIRE_PAUSE_MS } from './tasks.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
 function setup(t, config = {}) {
   const s = openStore(); t.after(() => s.close()); let at = 100_000;
@@ -153,8 +153,9 @@ test('paid work is claimed first, other lanes take turns from a stored position,
   add('b1','open',{kind:'billing_checkout'});
   add('p1','paid');add('p2','paid');
   // AI filter batches are reader work; company research and the Wire take turns in the background place.
-  assert.deepEqual(claimAll(),['p1','p2','s1','b1','t1','o1','m1','t2','o2','o3']);
+  assert.deepEqual(claimAll(),['p1','p2','s1','t1','o1','m1','t2','o2','o3']);
   assert.deepEqual(claimAll('background'),['c3','c1','__hiring_wire__','c2']);
+  assert.deepEqual(claimAll('billing'),['b1']);
   for (let i=0;i<6;i++) add(`q${i}`,'paid');
   add('o4','open');add('o5','open');
   assert.deepEqual(claimAll(),['q0','q1','q2','q3','o4','q4','q5','o5']);
@@ -162,7 +163,7 @@ test('paid work is claimed first, other lanes take turns from a stored position,
   add('t3','trial');add('m2','open',{kind:'ai_match'});
   db.prepare("DELETE FROM justup_tasks WHERE status<>'pending'").run();
   assert.equal(tasks.claim({workerId:'worker'}).ownerId,'m2','after the open lane comes the background lane');
-  assert.equal(db.prepare("SELECT position FROM justup_task_turn WHERE place='reader'").get().position,5);
+  assert.equal(db.prepare("SELECT position FROM justup_task_turn WHERE place='reader'").get().position,4);
 });
 test('paid searches go before paid AI filter batches, which still get one claim in every six', (t) => {
   const {tasks,advance}=setup(t,{maxPendingPerOwner:16});
@@ -256,8 +257,8 @@ test('other owners\' history never refuses new work or termination, and only a p
     catch(error) { db.exec('ROLLBACK'); throw error; }
   };
   const seed=db.prepare(`INSERT INTO justup_tasks
-    (id,owner_id,kind,request_key,payload_json,status,created_at,updated_at)
-    VALUES (?,?, 'search_intent', ?,?,'succeeded',100000,100000)`);
+    (id,owner_id,kind,request_key,payload_json,status,created_at,updated_at,lane)
+    VALUES (?,?, 'search_intent', ?,?,'succeeded',100000,100000,'system')`);
   for(let i=0;i<2048;i++) seed.run(`ordinary-${i}`,`owner-${i}`,`request-${i}`,JSON.stringify({query:'Engineer'}));
   const ordinaryRetry=tasks.enqueue(input({ownerId:'owner-0',requestKey:'request-0'}));
   assert.equal(ordinaryRetry.id,'ordinary-0');
@@ -265,7 +266,7 @@ test('other owners\' history never refuses new work or termination, and only a p
   assert.equal(termination.status,'pending');
   assert.equal(tasks.delete('closing-owner',termination.id),false);
   assert.equal(release('closing-owner',termination.id,()=>true),false);
-  const lease=tasks.claim({workerId:'worker'});
+  const lease=tasks.claim({workerId:'worker',place:'billing'});
   assert.equal(lease.id,termination.id);
   db.exec('CREATE TABLE billing_proof (task_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, operation_id TEXT NOT NULL, result TEXT NOT NULL) STRICT');
   const absorbed=receipt=>{
@@ -301,7 +302,7 @@ test('the cleanup reserve does not bypass active work and recycles only after pr
   const firstLease=tasks.claim({workerId:'worker'});
   assert.equal(tasks.complete(ordinary.id,firstLease.leaseToken,{status:'succeeded'}),true);
   const first=tasks.enqueue(input({ownerId:'closing',kind:'billing_terminate',requestKey:'one',payload:{operationId:'one'}}));
-  const cleanupLease=tasks.claim({workerId:'worker'});
+  const cleanupLease=tasks.claim({workerId:'worker',place:'billing'});
   assert.equal(cleanupLease.id,first.id);
   assert.equal(tasks.complete(first.id,cleanupLease.leaseToken,{status:'failed'}),true);
   assert.throws(()=>tasks.enqueue(input({ownerId:'next',kind:'billing_terminate',requestKey:'two',payload:{operationId:'two'}})),{code:'task_limit'});
@@ -320,7 +321,7 @@ test('ordinary receipt expiry cannot erase an unproved termination receipt', t =
   let lease=tasks.claim({workerId:'worker'});
   assert.equal(tasks.complete(ordinary.id,lease.leaseToken,{status:'succeeded'}),true);
   const termination=tasks.enqueue(input({ownerId:'closing',kind:'billing_terminate',requestKey:'termination',payload:{operationId:'operation'}}));
-  lease=tasks.claim({workerId:'worker'});
+  lease=tasks.claim({workerId:'worker',place:'billing'});
   assert.equal(tasks.complete(termination.id,lease.leaseToken,{status:'failed'}),true);
   advance(31*24*60*60*1000);
   const next=tasks.enqueue(input({requestKey:'new-ordinary'}));
@@ -433,4 +434,23 @@ test('every terminal failure reaches the listeners of its kind, whether the hand
   const succeeded=tasks.enqueue(input({kind:'company_resolution',requestKey:'fine'}));lease=tasks.claim({workerId:'worker',place:'background'});
   tasks.complete(succeeded.id,lease.leaseToken,{status:'succeeded'});
   assert.deepEqual(seen,[[handled.id,'a','task_timeout'],[expired.id,'a','task_interrupted']]);
+});
+test('billing work has its own place: with every reader lane full and a reader task running, a termination, a check and a checkout are each claimed at once', (t) => {
+  const { tasks, advance } = setup(t);
+  for (const [access, size] of [['paid', DEFAULT_LANES.paid], ['trial', DEFAULT_LANES.trial], ['open', DEFAULT_LANES.open]])
+    for (let i = 0; i < size; i++) { advance(1); tasks.enqueue(input({ ownerId: `${access}-${i}`, requestKey: `r${i}`, admission: { networkKey: `${access}-net-${i % 3}`, access } })); }
+  const running = tasks.claim({ workerId: 'worker' }); assert.equal(running.kind, 'search_intent');
+  const billing = [
+    tasks.enqueue(input({ ownerId: 'closing', kind: 'billing_terminate', requestKey: 'termination:1', payload: { operationId: 'a' } })),
+    tasks.enqueue(input({ ownerId: 'checked', kind: 'billing_reconcile', requestKey: 'scheduled', payload: { operationId: 'b' }, ownerLimit: false })),
+    tasks.enqueue(input({ ownerId: 'buyer', kind: 'billing_checkout', requestKey: 'buy', payload: { operationId: 'c' }, admission: { networkKey: 'shop', access: 'open' } })),
+  ];
+  const claimed = [];
+  for (let i = 0; i < 3; i++) {
+    const lease = tasks.claim({ workerId: 'worker', place: 'billing' }); claimed.push(lease.id);
+    assert.equal(tasks.claim({ workerId: 'worker', place: 'billing' }), null, 'one billing task at a time');
+    tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded', output: {} });
+  }
+  assert.deepEqual(claimed.sort(), billing.map((task) => task.id).sort());
+  assert.equal(tasks.get(running.ownerId, running.id).status, 'running');
 });

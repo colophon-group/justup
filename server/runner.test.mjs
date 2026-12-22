@@ -121,19 +121,19 @@ test('a lookup and a paid search run side by side, and the lookup is not interru
   finish();await lookup;
   assert.deepEqual(order,['search','company']);assert.equal(tasks.get('owner',company.id).status,'succeeded');
 });
-test('a timed-out background task holds its place until its cancelled request settles',async t=>{
+for(const [place,kind,ownerId] of [['background','hiring_wire','__hiring_wire__'],['billing','billing_checkout','buyer']])test(`a timed-out ${place} task holds its place until its cancelled request settles`,async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=Date.now();const tasks=createTasks({db,now:()=>at++});
-  const wire=tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
-  tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'next',payload:{}});
+  const first=tasks.enqueue({ownerId,kind,requestKey:'week',payload:{}});
+  tasks.enqueue({ownerId,kind,requestKey:'next',payload:{}});
   let cleaning,releaseCleanup;const cancelling=new Promise(resolve=>cleaning=resolve);
-  const runner=createRunner({tasks,taskTimeoutMs:20,handlers:{hiring_wire:async(_,{signal})=>{
+  const runner=createRunner({tasks,taskTimeoutMs:20,handlers:{[kind]:async(_,{signal})=>{
     await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));cleaning();
     await new Promise(resolve=>releaseCleanup=resolve);return {status:'failed',errorCode:'task_timeout'};
   }}});
-  const running=runner.runPlace('background');await cancelling;
-  assert.equal(await runner.runPlace('background'),false);assert.equal(tasks.claim({workerId:'other',place:'background'}),null);
+  const running=runner.runPlace(place);await cancelling;
+  assert.equal(await runner.runPlace(place),false);assert.equal(tasks.claim({workerId:'other',place}),null);
   releaseCleanup();assert.equal(await running,true);
-  assert.equal(tasks.get(wire.ownerId,wire.id).status,'failed');assert.equal(tasks.get(wire.ownerId,wire.id).errorCode,'task_timeout');
+  assert.equal(tasks.get(ownerId,first.id).status,'failed');assert.equal(tasks.get(ownerId,first.id).errorCode,'task_timeout');
 });
 test('AI filter batches run in the reader place; company research and the Wire take turns in the background place',async t=>{
   let at=1_000;const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db,now:()=>at++}),order=[];
@@ -163,4 +163,20 @@ test('the entry point tells the operator why the AI filter keeps it from startin
   assert.equal(start('{"schemaVersion":1,"pass":null}'),'Runner could not start. The live AI filter has no recorded evaluation pass.\n');
   assert.equal(start('{"schemaVersion":1,"pass":{"classifierVersion":"private-canary"}}'),'Runner could not start. The recorded evaluation pass of the AI filter is invalid or for another version.\n');
   assert.equal(start('{"schemaVersion":1,"pass":null}',{JUSTUP_BUILD_ID:'private-canary'}),'Runner could not start.\n');
+});
+test('billing work runs in its own place while a search and a lookup are running',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db});
+  const hold=()=>{let finish;const done=new Promise(resolve=>finish=resolve);return {finish,done};},search=hold(),lookup=hold();let started=0,ready;const both=new Promise(resolve=>ready=resolve);
+  const runner=createRunner({tasks,pollMs:10,handlers:{
+    search_intent:async()=>{if(++started===2)ready();await search.done;return {status:'succeeded'};},
+    company_resolution:async()=>{if(++started===2)ready();await lookup.done;return {status:'succeeded'};},
+    billing_checkout:()=>({status:'succeeded',output:{}}),
+  }});
+  tasks.enqueue({ownerId:'reader',kind:'search_intent',requestKey:'search',admission:{networkKey:'k',access:'paid'},payload:{}});
+  tasks.enqueue({ownerId:'reader',kind:'company_resolution',requestKey:'company',admission:{networkKey:'k',access:'paid'},payload:{}});
+  const running=[runner.runPlace('reader'),runner.runPlace('background')];await both;
+  const checkout=tasks.enqueue({ownerId:'buyer',kind:'billing_checkout',requestKey:'buy',admission:{networkKey:'b',access:'open'},payload:{}});
+  assert.equal(await runner.runOnce(),true,'the billing place is free');
+  assert.equal(tasks.get('buyer',checkout.id).status,'succeeded');
+  search.finish();lookup.finish();await Promise.all(running);
 });

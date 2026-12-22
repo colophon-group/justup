@@ -288,12 +288,14 @@ termination operation, with new provider idempotency keys, after an exhausted or
 task, with a five-second cooldown. One owner-bound termination reservation is
 separate from ordinary operation history limits. A full system lane leaves
 billing durably closed with that pending reservation; the scheduled attempts enqueue it
-when capacity returns. Termination, webhook reconciliation and the scheduled checks use
-the queue's 8-place system lane, where reconciliation takes at most 6 places so that 2
-stay for termination and the Wire; the tasks an account has waiting do not hold up its
+when capacity returns. A webhook only makes the account's scheduled check due. Termination
+and the scheduled checks use the queue's 8-place system lane, where checks take at most 6
+places so that 2 stay for termination and the Wire; the tasks an account has waiting do not hold up its
 termination or its scheduled check. Checkout, portal and reconciliation a reader asks for
 use the 4-place billing lane, where one client network holds at most two places, and a full
 billing lane refuses with 429 `billing_queue_busy` ("Many billing requests are waiting.").
+All billing tasks run one at a time in the runner's own billing place, so no search or
+company lookup delays a checkout, a portal page or a termination.
 The queue keeps at most 64 retained receipts per owner and a default reserve of 16 billing
 termination receipts (hard maximum 96). Completed history does not spend active
 capacity, and an owner's receipt limit never removes billing receipts.
