@@ -205,15 +205,23 @@ first, and drops older texts when it stores the next one. A posting whose title 
 
 ## Freshness
 
-Results are shown only while both hold:
+The age of the listings counts from the source's last change, the coverage's `verifiedAt`: the newest `first_seen_at` or
+`last_seen_at` among the postings of the last successful run, and never later than the end of that run. The source moves
+`last_seen_at` only when a field of the posting changes, so that is its newest discovery or change of a posting that is
+still open. A failed or refused run leaves the age running, and so does a run that succeeds while the source stands
+still. `sweepCoverage` in `server/feed.mjs` is the only place that judges it:
 
-- the last successful run finished less than 3 hours ago (`JUSTUP_SWEEP_TTL_MS`), and
-- the newest `first_seen_at` or `last_seen_at` among the postings of that run is less than 12 hours old
-  (`JUSTUP_SOURCE_TTL_MS`). This catches a source whose synchronisation has stalled while runs still succeed.
+| Age | `current` | `stale` | Reader |
+| --- | --- | --- | --- |
+| under 3 hours (`JUSTUP_CURRENT_TTL_MS`) | true | false | Results as usual |
+| 3 to 24 hours | false | false | Results as usual. The page says when the listings were updated and calls nothing live or new. |
+| from 24 hours (`JUSTUP_SWEEP_TTL_MS`), or no successful run | false | true | The feed, searches and company reports pause with state `import_unavailable`. |
 
-Otherwise the feed and searches pause with coverage `stale:true` and state `import_unavailable`. Coverage
-`verifiedAt` is the end of the last successful run. Fresh coverage has state `limited_coverage` when the run
-stored fewer postings than the source found, or did not record the source count ([API](api.md)).
+`changesAt` is when the next of these states begins unless a run reads a newer change first. That run makes the listings
+current again; nothing else has to be done.
+
+`GET /health` has the same coverage. `current:false` there means that sweeps fail or the source stands still;
+`ingest.lastSuccess` tells which: `finishedAt` is old in the first case, only `newestSourceAt` in the second.
 
 A job is eligible while it is listed and was first observed within 14 days. It is listed when it is active,
 unreserved and returned by the last successful run. A job missing from that run loses visibility without a closure date; it returns when a later run
