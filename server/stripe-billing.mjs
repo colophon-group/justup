@@ -527,6 +527,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
         }else if(session.status!=='complete')fail('billing_evidence_invalid');
       }
     }
+    else if(binding.subscription_id){/* The recorded subscription decides access, whichever one the event names. */}
     else if(operation.resource_kind==='subscription')subscriptionId=operation.resource_id;
     else if(operation.resource_kind==='invoice'){const invoice=await client.retrieveInvoice(operation.resource_id,{signal});if(ref(invoice.customer)!==binding.customer_id)fail('billing_evidence_invalid');subscriptionId=ref(invoice.parent?.subscription_details?.subscription);}
     else if(operation.resource_kind==='checkout'){const session=await client.retrieveCheckout(operation.resource_id,{signal});if(ref(session.customer)!==binding.customer_id||session.client_reference_id!==binding.billing_reference)fail('billing_evidence_invalid');subscriptionId=ref(session.subscription);if(!subscriptionId)return {status:'succeeded',output:null};}

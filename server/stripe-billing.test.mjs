@@ -645,6 +645,19 @@ test('customers and subscriptions without exactly one account are listed and sta
   assert.deepEqual(billingRow(f),{customer_id:'cus_Owner',subscription_id:null});
 });
 
+test('a repeated event of the subscription the operator cancelled leaves access with the linked one',async t=>{
+  const f=await fixture(t),db=f.app.store.db,check=()=>checkRestoredBilling({db,client:f.client,now:f.now}),access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;
+  const work=async()=>{while(db.prepare("SELECT count(*) n FROM justup_tasks WHERE status='pending'").get().n)assert.equal((await f.work()).result.status,'succeeded');};
+  f.start();await f.work();f.paid();f.api.pauseRestoredSubscriptions();
+  const extra={...structuredClone(f.state.subscription),id:'sub_Extra'};f.state.subscriptions=[f.state.subscription,extra];
+  assert.equal((await check()).unmatchedSubscriptions.length,2);
+  // The backup's checkout has to be over before the second comparison can link past it.
+  f.advance(32*60_000);f.api.refreshAvailability();extra.status='canceled';f.state.previousSubscription=extra;f.state.subscriptions=[f.state.subscription];
+  assert.equal((await check()).subscriptionsLinked,1);f.api.cleanup();await work();assert.equal(access(),'paid');
+  f.api.handleWebhook(f.notification('evt_Cancelled',extra,'customer.subscription.deleted'));await work();
+  assert.equal(access(),'paid');assert.equal(billingRow(f).subscription_id,'sub_Owner');
+});
+
 test('the comparison ends every open checkout of ours first and stays pending while one is open',async t=>{
   let refuse=true;const f=await fixture(t,{hooks:{expire:()=>{if(refuse)throw new Error('synthetic refusal');}}}),db=f.app.store.db,state=()=>db.prepare('SELECT state FROM justup_billing_restore').get().state;
   f.start();await f.work();f.api.pauseRestoredSubscriptions();
