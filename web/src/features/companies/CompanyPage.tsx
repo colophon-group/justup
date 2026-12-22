@@ -8,7 +8,7 @@ import { ApiError, type ApiClient, errorText, isAbortError } from '../../api/cli
 import type { PublicDocumentState } from '../../public/metadata.ts';
 import type { Company, CompanyReport } from '../../api/types';
 import { CompanyMark } from '../../shared/CompanyMark';
-import { companyCoverageLabel, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
+import { companyCoverageLabel, listingsUpdated, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
 import { HiringOverTime } from './HiringOverTime.tsx';
 import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, hasMetrics } from './ReportFigures.tsx';
 import { CompanyGlobe } from './CompanyGlobe';
@@ -87,6 +87,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   if (!company) return <section id="company-page" className="page empty-state"><p role="status">{t("Opening the company report…")}</p></section>;
   const companyReport = report?.companyId === id ? report : null;
   const pending = companyReport?.reportState === 'pending';
+  const updated = listingsUpdated(company, locale);
   const coveredFrom = companyReport?.listingActivity?.coveredFrom;
   return <section id="company-page" className="page">
     <a className="back" href={pageHref("jobs", locale)}>{t("← Back to search")}</a>
@@ -97,6 +98,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         <div className="company-subtitle"><CompanyMark company={company} />{company.industry ? <span>{company.industry}</span> : null}</div>
         {company.description ? <p className="report-description">{company.description}</p> : null}
         <div className="report-facts"><p>{companyCoverageLabel(company, locale, monitoringTime)}</p>
+          {updated ? <p>{updated}</p> : null}
           {company.setup?.updatedAt ? <p>{monitoringLabel(company.setup, locale, monitoringTime)}</p> : null}</div>
       </div>
       <div className="report-identity-aside">

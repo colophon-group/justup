@@ -17,6 +17,10 @@ export function publicJob(job) {
 const HOUR_MS = 3_600_000;
 export const SWEEP_TTL_MS = 3 * HOUR_MS;
 export const SOURCE_TTL_MS = 12 * HOUR_MS;
+// Whether the source itself was still moving when the sweep finished. A sweep of
+// a stalled source succeeds, but its listings are older than the sweep.
+export const sourceWasCurrent = (run, sourceTtlMs = SOURCE_TTL_MS) =>
+  run.newest_source_at != null && run.finished_at - run.newest_source_at < sourceTtlMs;
 // Results are current while the last successful sweep is recent and the source
 // itself still moves: a sweep of a stalled source "succeeds" with old data.
 export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS } = {}) {
@@ -104,19 +108,24 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       state: more ? 'open' : 'exhausted', retryAfterMs: null,
     }, ai: { status: 'not_required' }, coverage: currentCoverage };
   }
-  function companyDto(source,readSetup=setup.publicSnapshot) {
+  // When the imported listings were last brought up to date; null when the last sweep read a stalled source.
+  function listingsUpdatedAt() {
+    const run=latest();
+    return run&&sourceWasCurrent(run,sourceTtlMs)?new Date(run.finished_at).toISOString():null;
+  }
+  function companyDto(source,readSetup=setup.publicSnapshot,verifiedAt=listingsUpdatedAt()) {
     const id=canonicalId(source.id),requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
     const known=requested?JSON.parse(requested.data_json):null;
     return { id, name:known?.name??source.name, slug: source.slug, logoUrl: null,
-      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot' }, setup:readSetup(id), history: null,
+      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot', verifiedAt }, setup:readSetup(id), history: null,
       evidence: [...(known?.evidence??[]),{ source: 'jobseek_public', url: typeof source.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.slug)
         ? `https://jseek.co/en/company/${source.slug}` : 'https://jseek.co/' }] };
   }
   function catalogue() {
-    const found = new Map(),readSetup=setup.publicReader();
+    const found = new Map(),readSetup=setup.publicReader(),verifiedAt=listingsUpdatedAt();
     for (const source of db.prepare('SELECT * FROM justup_companies ORDER BY newest_posting_at DESC, id').all()) {
       const id=canonicalId(source.id);
-      if (!found.has(id)) found.set(id,companyDto(source,readSetup));
+      if (!found.has(id)) found.set(id,companyDto(source,readSetup,verifiedAt));
     }
     for(const row of db.prepare('SELECT data_json FROM justup_requested_companies').all()) {
       const company=JSON.parse(row.data_json);

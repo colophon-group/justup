@@ -76,6 +76,8 @@ uses "vous". Where the approved design has a string, German, French and Spanish 
 `node scripts/mockup-translations.mjs <i18n.js>`. `src/i18n/messages.test.ts` checks that:
 
 - every string has non-empty German, French, Italian and Spanish translations;
+- every string appears as a whole quoted literal in the source of the web application, the server or the edge Worker
+  (tests do not count; a short string that some unrelated code also quotes passes);
 - no French string contains the word tu, te, toi, ton, ta or tes, or t’ before a letter; has a word before a
   hyphenated pronoun (-le, -la, -les, -moi, -toi, -nous, -en, -y) that does not end in -ez; or opens a sentence or
   clause with one of the singular imperatives the catalogue used before it moved to "vous" (the list is in the
