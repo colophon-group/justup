@@ -91,7 +91,10 @@ Other mutations retain their normal checks.
 A signed event selects a minimal resource reference for a locally known billing
 customer or settled charge. It never establishes ownership or access from
 metadata, event creation time or a success redirect. Unknown late events after
-deletion create no owner, operation or provider binding. Each newly accepted event
+deletion create no owner, operation or provider binding. The API writes
+`stripe_customer_unknown` with the Stripe customer ID to stderr when such an event
+can mean that someone is charged without an account. It repeats this for the same
+customer only after 30 days. Each newly accepted event
 atomically advances existing entitlement versions and pauses the paid projection,
 so a provider snapshot already in flight cannot clear that pause. Exact pending
 duplicates reuse their operation; failed or lost tasks can retry after a short
@@ -121,8 +124,12 @@ operation history at once. A temporary failure or an interrupted task is checked
 again after five minutes; invalid evidence, such as a refunded charge, is reported
 to the operator and not retried. An account stays in `justup_billing_restored`
 until its check succeeds or nothing of it is paused any more. An account that is closing or has no customer is not
-checked. A subscription bought after the backup is unknown to the restored
-database; the [operator](../server/README.md#operate-backups) ends it in Stripe.
+checked. Customers and
+subscriptions created after the backup are missing from the restored database.
+`restored-billing.mjs` compares it with Stripe before the API opens: it links those
+whose `metadata.justup_reference` belongs to exactly one account and adds them to
+the same list, and prints the others for the
+[operator](../server/README.md#operate-backups).
 
 ## Delete only after provider termination
 

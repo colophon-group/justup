@@ -97,3 +97,16 @@ test('Stripe mutations preserve stable keys and fixed form fields while invoice 
   const controller=new AbortController();controller.abort();
   await assert.rejects(client.retrieveInvoice('in_Owner',{signal:controller.signal}));assert.equal(requests.length,before);
 });
+
+test('complete customer and live subscription lists follow every page and refuse a broken one',async()=>{
+  const requests=[],pages={customers:[['cus_A','cus_B'],['cus_C']],subscriptions:[['sub_A'],['sub_B']]};let stuck=false;
+  const client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>{
+    if(url.endsWith('/account'))return new Response('{"id":"acct_Sandbox","object":"account"}');
+    requests.push(url.slice('https://api.stripe.com/v1/'.length));const kind=new URL(url).pathname.split('/').at(-1),page=url.includes('starting_after')&&!stuck?1:0;
+    return new Response(JSON.stringify({object:'list',has_more:page===0,data:pages[kind][page].map(id=>({id,livemode:false,status:id==='sub_B'?'incomplete_expired':'active',padding:'x'.repeat(20_000)}))}));
+  }});
+  assert.deepEqual((await client.everyCustomer()).map(value=>value.id),['cus_A','cus_B','cus_C']);
+  assert.deepEqual(requests,['customers?limit=100','customers?limit=100&starting_after=cus_B']);
+  assert.deepEqual((await client.everyLiveSubscription()).map(value=>value.id),['sub_A']);
+  stuck=true;await assert.rejects(client.everyCustomer(),{code:'provider_unavailable'});
+});
