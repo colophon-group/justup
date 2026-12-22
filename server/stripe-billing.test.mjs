@@ -9,6 +9,7 @@ import {join} from 'node:path';
 import {createApplication} from './main.mjs';
 import {createAuth} from './auth.mjs';
 import {createRunner} from './runner.mjs';
+import {DEFAULT_LANES} from './tasks.mjs';
 import {createBillingRunnerHooks} from './runner-adapter.mjs';
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
@@ -379,12 +380,12 @@ test('2048 fresh terminal receipts retain evidence while first deletion gets bou
   assert.equal((await f.work()).result.status,'succeeded');assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
 });
 
-test('96 active tasks keep billing closed and its single termination reservation retryable',async t=>{
+test('a full system lane keeps billing closed and its single termination reservation retryable',async t=>{
   const f=await fixture(t);f.start();await f.work();
   const active=f.app.tasks.enqueue({ownerId:f.owner.account.id,kind:'synthetic_foreground',requestKey:'active',payload:{}});
   const claim=f.app.tasks.claim({workerId:'active-worker',kinds:['synthetic_foreground'],leaseMs:90_000});assert.equal(claim.id,active.id);
-  for(let index=0;index<95;index++)f.app.tasks.enqueue({ownerId:`synthetic-owner-${index}`,kind:'synthetic_foreground',requestKey:`capacity-${index}`,payload:{}});
-  assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM justup_tasks WHERE status IN ('pending','running')").get().n,96);
+  for(let index=0;index<DEFAULT_LANES.system-1;index++)f.app.tasks.enqueue({ownerId:`synthetic-owner-${index}`,kind:'synthetic_foreground',requestKey:`capacity-${index}`,payload:{}});
+  assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM justup_tasks WHERE status IN ('pending','running')").get().n,DEFAULT_LANES.system);
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
   const reserved=f.app.store.db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get();assert.equal(reserved.task_id,null);
   assert.equal(f.app.store.db.prepare('SELECT closing_revision FROM justup_billing_accounts').get().closing_revision,1);

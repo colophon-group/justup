@@ -471,15 +471,19 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
       let task;
       tx(db,()=>{
         const current=authority(ownerOf(ctx),false,presentationLocale);if(!current)throw err('unauthenticated',401);
+        // The replaced task gives up its place first, so a full lane never blocks an edit.
+        if(editing&&r.task_id) tasks.cancel(ownerOf(ctx),r.task_id);
         task=tasks.enqueue({ownerId:ownerOf(ctx),kind:'search_intent',requestKey,admission:readerAdmission(ctx),payload:{searchId,query,expectedRevision:expected,...(presentationLocale?{presentationLocale}:{}),...(current.processingPolicy?{policyKey:current.processingPolicy.key}:{})}});
         if(ctx.viewer.visitor)visitorIdentity?.recordSubmission(ownerOf(ctx));
         if(creating) db.prepare('INSERT INTO justup_searches VALUES(?,?,0,NULL,?,?,?,?)').run(searchId,ownerOf(ctx),JSON.stringify({query,taskId:task.id}),task.id,now(),now());
         else {
-          if(r.task_id) tasks.cancel(ownerOf(ctx),r.task_id);
           db.prepare('UPDATE justup_searches SET draft_json=?,task_id=?,updated_at=? WHERE id=? AND owner_id=? AND revision=?').run(JSON.stringify({query,taskId:task.id}),task.id,now(),id,ownerOf(ctx),expected);
           db.prepare('DELETE FROM justup_search_proposals WHERE search_id=? AND owner_id=?').run(id,ownerOf(ctx));
         }
         db.prepare('INSERT INTO justup_search_submissions VALUES(?,?,?,?,?)').run(ownerOf(ctx),requestKey,searchId,fingerprint,task.id);
+        // A submission lives as long as its task receipt, which the queue bounds per owner.
+        for(const old of db.prepare('SELECT task_id FROM justup_search_submissions WHERE owner_id=?').all(ownerOf(ctx)))
+          if(!tasks.get(ownerOf(ctx),old.task_id))db.prepare('DELETE FROM justup_search_submissions WHERE owner_id=? AND task_id=?').run(ownerOf(ctx),old.task_id);
         if(value)readingPreferences.saveOptions(ownerOf(ctx),searchId,value);
         if(creating){const result=onSearchCreated?.({ownerId:ownerOf(ctx),searchId,query,rawQuery:ctx.body.query});if(result&&typeof result.then==='function')throw new TypeError('Search creation hooks must be synchronous.');}
       });

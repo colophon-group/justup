@@ -83,6 +83,8 @@ function unresolvedCheckout(db,binding){
   const anchor=operationRow(db,binding.account_id,binding.current_checkout_operation_id);
   return !anchor||anchor.error_code==='billing_operator_reconciliation_required'||anchor.resource_kind==='checkout'&&Boolean(anchor.resource_id);
 }
+// The queue refuses with task_limit for its own limits and queue_busy for a full lane.
+const QUEUE_FULL=['task_limit','queue_busy'];
 function taskActive(tasks,task,now){const current=tasks.get(task.ownerId,task.id);return current?.status==='running'&&current.leaseToken===task.leaseToken&&current.leaseUntil>now();}
 function terminationReceipt(db,receipt){
   if(!receipt||receipt.kind!=='billing_terminate'||!['succeeded','failed'].includes(receipt.status)||receipt.output!==null
@@ -133,7 +135,7 @@ function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,pol
     configuration_hash,created_at,updated_at,expires_at,status,resource_kind,resource_id,event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)`)
     .run(identifier,owner,kind,key,inputHash,plan,locale,policyKey,sessionHash,configHash,now(),now(),expiresAt,resourceKind,resourceId,eventId);
   const operation=operationRow(db,owner,identifier);
-  try{enqueue(db,tasks,operation,now);}catch(error){if(kind!=='terminate'||error.code!=='task_limit')throw error;}
+  try{enqueue(db,tasks,operation,now);}catch(error){if(kind!=='terminate'||!QUEUE_FULL.includes(error.code))throw error;}
   return operationRow(db,owner,identifier);
 }
 
@@ -221,7 +223,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
         const task=operation.task_id?tasks.get(accountId,operation.task_id):null;
         const active=task&&['pending','running'].includes(task.status);
         if(!active&&Math.max(operation.updated_at,task?Date.parse(task.updatedAt):0)+5000<=now()){
-          beforePrivateDelete();try{enqueue(db,tasks,operation,now);}catch(error){if(error.code!=='task_limit')throw error;}
+          beforePrivateDelete();try{enqueue(db,tasks,operation,now);}catch(error){if(!QUEUE_FULL.includes(error.code))throw error;}
         }return;}
       insertOperation(db,tasks,{owner:accountId,kind:'terminate',key:`termination:${binding.closing_revision}`,inputHash:hash(`termination:${binding.closing_revision}`),
         locale:binding.locale,policyKey:binding.policy_key,configHash:configurationHash(settings)},now);

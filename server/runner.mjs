@@ -27,7 +27,7 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
       // Background work yields to anything queued ahead of it, so a search never waits on company research or Wire.
       const background=BACKGROUND_KINDS.includes(task.kind)&&typeof tasks.waitingAhead==='function'&&typeof tasks.pauseBackground==='function';
       if(background) {
-        const check=()=>{try{if(!controller.signal.aborted&&tasks.waitingAhead(task.kind))stop('task_preempted');}catch{stop('task_interrupted');}};
+        const check=()=>{try{if(!controller.signal.aborted&&tasks.waitingAhead(task))stop('task_preempted');}catch{stop('task_interrupted');}};
         preemption=setInterval(check,Math.min(pollMs,250));check();
       }
       let result;

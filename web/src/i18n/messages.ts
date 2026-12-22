@@ -296,6 +296,18 @@ export const messages = {
     "Troppe richieste. Riprova più tardi.",
     "Demasiadas solicitudes. Inténtalo más tarde."
   ],
+  "Many searches are waiting.": [
+    "Viele Suchen warten gerade.",
+    "De nombreuses recherches sont en attente.",
+    "Molte ricerche sono in attesa.",
+    "Hay muchas búsquedas en espera."
+  ],
+  "Many searches are waiting. Try again in a minute.": [
+    "Viele Suchen warten gerade. Versuche es in einer Minute erneut.",
+    "De nombreuses recherches sont en attente. Réessayez dans une minute.",
+    "Molte ricerche sono in attesa. Riprova tra un minuto.",
+    "Hay muchas búsquedas en espera. Inténtalo de nuevo en un minuto."
+  ],
   "The task limit has been reached.": [
     "Die Aufgabengrenze ist erreicht.",
     "La limite de tâches a été atteinte.",

@@ -186,7 +186,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       db.prepare("UPDATE justup_match_scans SET task_id=?,round=?,state='pending',pause_code=NULL,retry_at=NULL,updated_at=? WHERE id=?")
         .run(task.id, round, now(), scan.id);
     } catch (e) {
-      if (e.code !== 'task_limit') throw e;
+      if (e.code !== 'task_limit' && e.code !== 'queue_busy') throw e;
       db.prepare("UPDATE justup_match_scans SET state='paused',pause_code='task_limit',retry_at=?,updated_at=? WHERE id=?").run(now() + 60_000, now(), scan.id);
     }
   }

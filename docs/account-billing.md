@@ -122,10 +122,10 @@ termination operation, then retry the ordinary password-confirmed account delete
 Retries inspect the actual queue task, preserve a live lease and reuse the same
 termination operation and provider idempotency keys after an exhausted or missing
 task, with a five-second cooldown. One owner-bound termination reservation is
-separate from ordinary operation history limits. A full shared task queue leaves
+separate from ordinary operation history limits. A full system lane leaves
 billing durably closed with that pending reservation; a later password-confirmed
-retry can enqueue it when capacity returns. The queue keeps 96 active tasks,
-at most 64 retained receipts per owner and a default reserve of 16 billing
+retry can enqueue it when capacity returns. Billing tasks share the queue's
+8-place system lane. The queue keeps at most 64 retained receipts per owner and a default reserve of 16 billing
 termination receipts (hard maximum 96). Completed history does not spend active
 capacity, and an owner's receipt limit never removes billing receipts.
 
