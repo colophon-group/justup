@@ -19,17 +19,17 @@ A protected API origin requires private frontend authentication before every rou
 
 After ingress authentication, [`server/rate-limit.mjs`](../server/rate-limit.mjs) counts requests by the minute and new visitors by the hour:
 
-| Counted for | Reads a minute | Mutations a minute | New visitors an hour |
-| --- | --- | --- | --- |
-| One reader: a live account session or a live visitor, at any address | 120 | 30 | |
-| All accounts of one site | 6,000 | 600 | |
-| All visitors of one site | 6,000 | 600 | 200 |
-| Requests that name no reader, one network | 3,000 | 300 | 20 for an IPv6 /64 |
-| Requests that name no reader, one site | 6,000 | 600 | |
+| Counted for | Reads a minute | Result pages a minute | Mutations a minute | New visitors an hour |
+| --- | --- | --- | --- | --- |
+| One reader: a live account session or a live visitor, at any address | 120 | 30 | 30 | |
+| All accounts of one site | 6,000 | 600 | 600 | |
+| All visitors of one site | 6,000 | 600 | 600 | 200 |
+| Requests that name no reader, one network | 3,000 | none | 300 | 20 for an IPv6 /64 |
+| Requests that name no reader, one site | 6,000 | none | 600 | |
 
 A network is an IPv4 address (IPv4-mapped spellings included) or the /64 of an IPv6 address. A site is an IPv4 address or an IPv6 /48. Accounts, visitors and requests without a reader are counted apart, so none of the three can use up another's part. Sign-in requests are mutations like any other.
 
-The numbers follow from what the page sends: loading it takes about 8 reads, and an AI search with unfinished hidden matches up to 30 a minute. So 120 reads serve one reader with several tabs. 6,000 are 50 readers at that ceiling, 200 readers who each watch an AI search, or 750 page loads a minute; 3,000 are 375 page loads. The API answers at least 25,000 session reads a minute from one process on a laptop, so 6,000 of them are about a quarter. A page of search results costs about 300 ms of processor time, 200 times as much, so these limits do not bound what search results can take. 200 new visitors an hour are 4,800 in the visitor lifetime of 24 hours, below the table's 5,000.
+The numbers follow from what the page sends: loading it takes about 8 reads. So 120 reads serve one reader with several tabs. 6,000 are 50 readers at that ceiling, or 750 page loads a minute; 3,000 are 375 page loads. The API answers at least 25,000 session reads a minute from one process on a laptop, so 6,000 of them are about a quarter. A page of search results costs more, up to about 300 ms of processor time, so it is counted apart from other reads; `JUSTUP_RESULTS_PER_MINUTE` and `JUSTUP_RESULTS_SITE_PER_MINUTE` change its limits. An open AI search that is still being checked asks for up to 30 a minute. Over the limit the page keeps its rows, waits as long as `Retry-After` says and asks for the same results again. Asking which shown rows still match and opening a live stream count as other reads. 200 new visitors an hour are 4,800 in the visitor lifetime of 24 hours, below the table's 5,000.
 
 A network gets 10 new accounts an hour. A refused request does not count against the site.
 

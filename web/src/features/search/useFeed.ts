@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
+import { whenAllowed } from "../../api/tasks.ts";
 import { jobOrder, NO_MEMORY, reconcileLive } from "./liveFeed.ts";
 import { SHOWN_ROWS_LIMIT, type LiveSnapshot } from "../../api/liveResults.ts";
 import type { Job, ResultPage, Search, SearchScope } from "../../api/types.ts";
@@ -129,14 +130,15 @@ export function useFeed(
           : { ...emptyFeed(key), loading: true },
       );
       try {
-        const page = await client.getResults(
+        // Over the limit the rows and the place stay, and the page goes on looking after the wait.
+        const page = await whenAllowed(() => client.getResults(
           search.id,
           search.revision,
           cursor,
           request.signal,
           scope,
           (cursor ? skipping.current : !replace && feedRef.current.jobs.length > 0) ? 50 : 12,
-        );
+        ), request.signal);
         if (epoch !== generation.current || request.signal.aborted) return;
         if (page.searchId !== search.id || page.revision !== search.revision)
           throw new Error("The service returned an unreadable response. Please retry.");

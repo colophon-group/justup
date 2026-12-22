@@ -189,6 +189,21 @@ test('the first page appears at once; later rows wait offscreen until scrolling,
   await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(550); const stopped = await page.locator('[data-job]').count(); await page.waitForTimeout(700); expect(await page.locator('[data-job]').count()).toBe(stopped); expect(stopped).toBeLessThan(16);
 });
 
+test('a page over the limit is asked for again after the wait, and the reader loses neither rows nor place', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 550 });
+  const first = { ...completed(Array.from({ length: 6 }, (_, index) => job(index))), continuation: { state: 'open', cursor: 'next', retryAfterMs: null } }; let asked = 0;
+  await mockApi(page, { ...saved, 'GET /searches/search-1/results': call => {
+    if (!call.url.searchParams.get('cursor')) return first;
+    return ++asked === 1 ? { status: 429, headers: { 'Retry-After': '3' }, body: { error: { code: 'rate_limit', message: 'Too many requests. Try again later.' } } } : completed([job(6), job(7)]);
+  } });
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(6); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect.poll(() => asked).toBe(1); const started = Date.now();
+  await expect(page.locator('#feed-status')).toContainText('Looking for more matches'); await expect(page.locator('#retry-results')).toHaveCount(0); await expect(page.locator('[data-job]')).toHaveCount(6);
+  await expect.poll(() => asked).toBe(2); expect(Date.now() - started).toBeGreaterThan(2000);
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('[data-job="job-6"]')).toBeVisible();
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('[data-job]')).toHaveCount(8); await expect(page.locator('#feed-status')).toContainText('back page');
+});
+
 test('stale result requests cannot overwrite a newer accepted revision', async ({ page }) => {
   let release; const wait = new Promise(resolve => { release = resolve; });
   await mockApi(page, { ...saved, 'PATCH /searches/search-1': { search: search(2, 'Garden jobs') }, 'GET /searches/search-1/results': async call => { if (call.url.searchParams.get('revision') === '1') { await wait; return completed([job(1)]); } return completed([{ ...job(2), title: 'Gardener' }], 2); } }); await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Remote library jobs'); await submit(page, 'Garden jobs'); await expect(page.locator('#feed')).toContainText('Gardener'); release(); await expect(page.locator('#feed')).not.toContainText('Librarian 1');

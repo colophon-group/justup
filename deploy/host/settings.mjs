@@ -77,6 +77,9 @@ export const SETTINGS = [
   jev('DAILY', '500000000', 'JEV, a day.'),
   jev('VISITOR_DAILY', '50000000', 'JEV, a day for one visitor.'),
   jev('ACCOUNT_DAILY', '250000000', 'JEV, a day for one account.'),
+  // Request limits
+  { name: 'JUSTUP_RESULTS_PER_MINUTE', in: ['api.env'], type: 'integer', fallback: '30', about: 'The pages of search results one account or visitor gets a minute ([limits](../../docs/api.md)).' },
+  { name: 'JUSTUP_RESULTS_SITE_PER_MINUTE', in: ['api.env'], type: 'integer', fallback: '600', about: 'The pages of search results a minute for all accounts of one IPv4 address or IPv6 /48, and as many for its visitors.' },
   // Jobs
   { name: 'JUSTUP_SWEEP_TTL_MS', in: ['api.env', 'runner.json:sweepTtlMs'], type: 'integer', fallback: '10800000', about: 'The age of the last ingest at which listings pause, in milliseconds, up to a day.' },
   { name: 'JUSTUP_SOURCE_TTL_MS', in: ['api.env', 'runner.json:sourceTtlMs'], type: 'integer', fallback: '43200000', about: 'The age of the newest source observation at which listings pause, in milliseconds, up to seven days.' },

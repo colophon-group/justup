@@ -296,11 +296,11 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (coverage.stale) { state = 'paused'; status = 'import_unavailable'; retryAfterMs = 5000; }
     else if (!remaining.length && !outside) { state = 'exhausted'; status = settledStatus(); }
     // Every candidate in the scan is settled, and the next read adds more.
-    else if (!remaining.length) { state = 'pending'; status = 'matching'; retryAfterMs = 1000; }
+    else if (!remaining.length) { state = 'pending'; status = 'matching'; retryAfterMs = 2000; }
     else if (!pending || remaining[0].decision != null) { state = 'open'; status = snapshot && !pending ? settledStatus() : 'matching'; }
     else if (!available()) { state = 'paused'; status = 'dependency_unavailable'; retryAfterMs = 5000; }
     else if (scan.state === 'paused' && scan.retry_at > now()) { state = 'paused'; status = scan.pause_code; retryAfterMs = scan.retry_at - now(); }
-    else { state = 'pending'; status = 'matching'; retryAfterMs = 1000; }
+    else { state = 'pending'; status = 'matching'; retryAfterMs = 2000; }
     return { searchId, revision, asOf: new Date(now()).toISOString(), items,
       continuation: { cursor: snapshot||state === 'exhausted' ? null : cursorFor(scan.id, next), state, retryAfterMs }, ai: { status }, coverage };
   }

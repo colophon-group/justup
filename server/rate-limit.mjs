@@ -1,5 +1,6 @@
 // In-memory request limits per reader, network and site. Read when adding a limited
 // request category or changing a ceiling. Counts belong to one API process and reset with it.
+import { integerEnv } from './config.mjs';
 import { problem } from './store.mjs';
 
 const MINUTE = 60_000;
@@ -7,9 +8,12 @@ const CATEGORIES = Object.freeze({
   // One account or visitor.
   read: { ceiling: 120, windowMs: MINUTE },
   mutation: { ceiling: 30, windowMs: MINUTE },
+  // Pages of search results, which cost far more than other reads.
+  results: { ceiling: 30, windowMs: MINUTE },
   // All accounts of one site together, and as much again for all its visitors.
   readSite: { ceiling: 6000, windowMs: MINUTE },
   mutationSite: { ceiling: 600, windowMs: MINUTE },
+  resultsSite: { ceiling: 600, windowMs: MINUTE },
   // Requests that name no reader: one network, and all networks of one site.
   readGuest: { ceiling: 3000, windowMs: MINUTE },
   readGuestSite: { ceiling: 6000, windowMs: MINUTE },
@@ -30,6 +34,12 @@ const CATEGORIES = Object.freeze({
   visitor: { ceiling: 20, windowMs: 60 * MINUTE },
   visitorSite: { ceiling: 200, windowMs: 60 * MINUTE },
   signup: { ceiling: 10, windowMs: 60 * MINUTE },
+});
+
+// The ceilings an operator can change.
+export const readRateLimits = env => ({
+  results: integerEnv(env, 'RESULTS_PER_MINUTE') ?? CATEGORIES.results.ceiling,
+  resultsSite: integerEnv(env, 'RESULTS_SITE_PER_MINUTE') ?? CATEGORIES.resultsSite.ceiling,
 });
 
 export function createRateLimiter({ ceilings = {}, maxEntries = 10_000, keyOf = String, now = Date.now } = {}) {

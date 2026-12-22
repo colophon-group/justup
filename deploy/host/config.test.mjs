@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readAnthropicApiKey, readModelChoice, readModelLimits, WORKLOADS } from '../../server/anthropic.mjs';
 import { SOURCE_TTL_MS, SWEEP_TTL_MS } from '../../server/feed.mjs';
+import { readRateLimits } from '../../server/rate-limit.mjs';
 import { ingestConfigFromEnv } from '../../server/ingest.mjs';
 import { readJevApiKey, readJevLimits } from '../../server/jev.mjs';
 import { configFromEnv } from '../../server/main.mjs';
@@ -100,7 +101,7 @@ test('the printed guide comes from the list', async () => {
 
 test('the fallbacks in the list are the ones the code uses', () => {
   const given = Object.fromEntries(SETTINGS.filter(({ fallback }) => fallback !== undefined).map(({ name, fallback }) => [name, fallback]));
-  for (const read of [readModelLimits, readJevLimits, ingestConfigFromEnv]) assert.deepEqual(read(given), read({}));
+  for (const read of [readModelLimits, readJevLimits, ingestConfigFromEnv, readRateLimits]) assert.deepEqual(read(given), read({}));
   assert.deepEqual(readModelChoice(given), Object.fromEntries(Object.entries(WORKLOADS).map(([name, { model }]) => [name, model])));
   assert.deepEqual(alertConfigFromEnv({ ...FULL, ...given }), alertConfigFromEnv(FULL));
   assert.deepEqual([Number(given.JUSTUP_SWEEP_TTL_MS), Number(given.JUSTUP_SOURCE_TTL_MS)], [SWEEP_TTL_MS, SOURCE_TTL_MS]);

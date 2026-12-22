@@ -12,6 +12,7 @@ import { createHandler } from './http.mjs';
 import { validatePolicyConfig,policyJson,policyScopes } from './policies.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { validateTrustedIngressConfig } from './ingress.mjs';
+import { readRateLimits } from './rate-limit.mjs';
 import { createMaintenance } from './maintenance.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
@@ -137,7 +138,7 @@ export function configFromEnv(env = process.env) {
     sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'), sourceTtlMs: integerEnv(env, 'SOURCE_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
     trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
-    stripeBilling:stripeBillingFromEnv(env),
+    stripeBilling:stripeBillingFromEnv(env), rateLimits: readRateLimits(env),
     // The same limits the runner enforces, so a search it would refuse fails at submission.
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),
   }, { secretRequired: true }));

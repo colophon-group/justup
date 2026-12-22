@@ -1,4 +1,4 @@
-// Poll one server-owned task with a bounded schedule and cancellable waits.
+// Poll one server-owned task with a bounded schedule and cancellable waits, and wait out request limits.
 import { ApiError } from "./client.ts";
 import type { ApiClient } from "./client.ts";
 import type { SearchScope, Task, TaskResult } from "./types.ts";
@@ -23,6 +23,13 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
   });
+}
+/** Asks again as soon as a request limit allows it. A wait of more than two minutes is passed on as the error it is. */
+export async function whenAllowed<T>(ask: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  for (;;) try { return await ask(); } catch (error) {
+    if (!(error instanceof ApiError && error.code === "rate_limit" && error.retryAfter && error.retryAfter <= 120)) throw error;
+    await wait(error.retryAfter * 1000, signal);
+  }
 }
 /** How long a pending task is read, and how many failed reads in a row are repeated. */
 interface Patience { waitMs: number; repeats: number }

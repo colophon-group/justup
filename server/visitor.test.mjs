@@ -585,6 +585,20 @@ test('visitors at one address have their own allowance, which others there canno
   await third.session();assert.equal((await save(third,0,'Engineer')).status,200);
 });
 
+test('result pages have a limit of their own, for each visitor and for the site, beside other reads',async t=>{
+  const s=await setup(t,{runtime:{rateLimits:{results:2,resultsSite:3}}}),[one,two]=[s.client(),s.client()];
+  await one.session();await two.session();const first=await s.create(one),second=await s.create(two);
+  const status=async(c,id)=>(await s.results(c,id)).status;
+  assert.deepEqual([await status(one,first),await status(one,first),await status(one,first)],[200,200,429]);
+  const refused=await s.results(one,first);assert.equal(refused.body.error.code,'rate_limit');assert.equal(refused.res.headers.get('retry-after'),'60');
+  assert.equal((await one.request('/visitor/searches')).status,200);
+  // The other visitor has pages left, the site has one.
+  assert.deepEqual([await status(two,second),await status(two,second)],[200,429]);
+  s.advance(60_000);assert.equal(await status(one,first),200);
+  // Without a reader there is nothing to compute: refused, and counted with the other reads.
+  assert.equal((await s.results(s.client(),first)).status,401);
+});
+
 test('a visitor who sends 32 slow bodies keeps nobody else at the address from sending',async t=>{
   const s=await setup(t,{runtime:{rateLimits:{mutation:1000}}}),[one,two]=Array.from({length:2},()=>s.client());
   const save=(c,revision)=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:revision,activeSearchId:null,drafts:{new:'Engineer'}}});

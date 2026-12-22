@@ -55,6 +55,8 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 500000000 |  | JEV, a day. |
 | `JUSTUP_JEV_VISITOR_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 50000000 |  | JEV, a day for one visitor. |
 | `JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 250000000 |  | JEV, a day for one account. |
+| `JUSTUP_RESULTS_PER_MINUTE` | api.env | No: 30 |  | The pages of search results one account or visitor gets a minute ([limits](../../docs/api.md)). |
+| `JUSTUP_RESULTS_SITE_PER_MINUTE` | api.env | No: 600 |  | The pages of search results a minute for all accounts of one IPv4 address or IPv6 /48, and as many for its visitors. |
 | `JUSTUP_SWEEP_TTL_MS` | api.env, runner.json | No: 10800000 |  | The age of the last ingest at which listings pause, in milliseconds, up to a day. |
 | `JUSTUP_SOURCE_TTL_MS` | api.env, runner.json | No: 43200000 |  | The age of the newest source observation at which listings pause, in milliseconds, up to seven days. |
 | `JUSTUP_INGEST_KEY_URL` | ingest.env | No: https://jseek.co/api/typesense-key |  | Where the ingest gets its public search key. |
