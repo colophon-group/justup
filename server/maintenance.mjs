@@ -52,6 +52,8 @@ export function createMaintenance({ auth, services, journal, db = null, halts = 
       }
       for (const service of services) attempt(service.name ?? 'unnamed', () => service.refreshAvailability?.());
       attempt('spend_ledger', tellHalts);
+      // An unusable journal is shown by /health on its own; it stops only deletions while the API runs.
+      attempt('deletion_journal', () => journal.maintain());
     } catch (error) {
       // Everything else would wait for the same lock, and block the process meanwhile.
       lockedSince ??= now();
@@ -60,8 +62,6 @@ export function createMaintenance({ auth, services, journal, db = null, halts = 
     }
     lockedSince = null;
     show(errors);
-    // An unusable journal is shown by /health on its own; it stops only deletions while the API runs.
-    journal.maintain();
     return INTERVAL_MS;
   }
   function start() { timer = setTimeout(start, run()); timer.unref(); }

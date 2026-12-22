@@ -597,7 +597,7 @@ for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['re
   f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();
   const access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;assert.equal(access(),'paid');
   f.app.store.db.prepare('VACUUM INTO ?').run(restored);if(outcome==='refunded')f.state.charge.amount_refunded=1;else f.state.subscription.status=outcome;
-  assert.equal((await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).subscriptionsPaused,1);
+  const prepared=await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});assert.equal(prepared.subscriptionsPaused,1);
   f.config.dbPath=restored;await f.reopen();assert.equal(access(),'pending');
   f.api.cleanup();f.api.cleanup();const waiting=()=>f.app.store.db.prepare("SELECT count(*) n FROM justup_billing_operations WHERE request_key LIKE 'restored:%'").get().n;assert.equal(waiting(),1);
   assert.equal((await f.work()).result.status,outcome==='refunded'?'failed':'succeeded');assert.equal(access(),expected);
@@ -605,7 +605,10 @@ for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['re
   // A refunded charge fails every time: it is reported once and left to the operator.
   f.advance(10*60_000);f.api.cleanup();assert.equal(waiting(),0);
   assert.deepEqual(f.app.store.db.prepare('SELECT failures,failure FROM justup_billing_restored').all().map(row=>({...row})),outcome==='refunded'?[{failures:1,failure:'billing_evidence_invalid'}]:[]);
-  assert.deepEqual(f.events,outcome==='refunded'?[{event:'restored_subscription_unresolved',accountId:f.owner.account.id,reason:'billing_evidence_invalid'}]:[]);
+  // The restored database also keeps the paid model providers off, which the log says once each.
+  const halts=f.events.filter(event=>event.event==='provider_halted');
+  assert.deepEqual(halts.map(({provider,reason})=>[provider,reason]).sort(),prepared.spendHalted.map(provider=>[provider,'restored_database']).sort());
+  assert.deepEqual(f.events.filter(event=>!halts.includes(event)),outcome==='refunded'?[{event:'restored_subscription_unresolved',accountId:f.owner.account.id,reason:'billing_evidence_invalid'}]:[]);
 });
 
 test('a restored subscription is checked again after a temporary failure and an interrupted task',async t=>{
