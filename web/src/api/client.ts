@@ -1,4 +1,5 @@
 import { parseInterfaceLocale, type InterfaceLocale } from "../i18n/locales.ts";
+import { DAILY_RESET } from "../i18n/messages.ts";
 // Same-origin transport owns credentials, timeouts and response validation, not UI state.
 import {
   decodeAccountCompanyPage,
@@ -54,7 +55,7 @@ function retryText(seconds: number | undefined): string {
 }
 export function errorText(error: unknown): string {
   if (error instanceof ApiError)
-    return `${error.message}${retryText(error.retryAfter)}${error.requestId ? ` Reference: ${error.requestId}.` : ""}`;
+    return `${error.message}${error.message.includes(DAILY_RESET) ? "" : retryText(error.retryAfter)}${error.requestId ? ` Reference: ${error.requestId}.` : ""}`;
   return error instanceof Error
     ? error.message
     : "The service is unavailable. Please try again.";

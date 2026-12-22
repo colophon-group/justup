@@ -180,7 +180,12 @@ test('provider failure pauses and retains the condition, cursor, scan position a
   assert.deepEqual(paused.ai, { status: 'provider_unavailable' });
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE decision IS NULL').get().n, 2);
   assert.equal(s.db.prepare('SELECT condition FROM justup_match_scans').get().condition, configuration.residualAi.condition);
-  failing = false; s.advance(5001); s.page({ cursor: paused.continuation.cursor }); await s.run();
+  // Each further failure in a row doubles the wait, up to two minutes.
+  for (const wait of [10_000, 20_000, 40_000, 80_000, 120_000, 120_000]) {
+    assert.equal(s.page({ cursor: paused.continuation.cursor }).continuation.retryAfterMs, wait);
+    s.advance(wait); s.page({ cursor: paused.continuation.cursor }); await s.run();
+  }
+  failing = false; s.advance(120_000); s.page({ cursor: paused.continuation.cursor }); await s.run();
   assert.equal(s.page({ cursor: paused.continuation.cursor }).items.length, 2);
 });
 
@@ -244,7 +249,7 @@ test('API role prohibits execution even if a provider is accidentally injected a
   assert.equal(result.output.pause, 'dependency_unavailable'); assert.equal(executed, 0);
   s.db.exec('BEGIN IMMEDIATE'); api.deleteAccountData(owner); s.db.exec('COMMIT');
   s.ledger.settle(inFlight.id, 200);
-  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope<>'app'").get().n, 0);
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope_key<>''").get().n, 0);
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_model_spend_reservations WHERE scope_key IS NOT NULL').get().n, 0);
   assert.deepEqual({ ...s.db.prepare("SELECT calls, settled_nano FROM justup_model_spend WHERE scope='app'").get() }, { calls: 2, settled_nano: 300 });
 });
@@ -441,6 +446,27 @@ test('a spent limit pauses the AI filter with the existing paused state and neve
   const halted = s.page({ ownerId: 'owner-2', viewer: other, searchId: 'new', configuration: { ...configuration, residualAi: { condition: 'Halted condition.' } } });
   assert.equal(halted.continuation.state, 'paused'); assert.equal(halted.ai.status, 'dependency_unavailable');
   assert.equal(s.service.readiness().reason, 'dependency_unavailable');
+});
+
+test('a used-up share pauses only readers without paid access, and the month pauses with its own status', async (t) => {
+  const s = setup(t, { count: 30, matching: { batchSize: 5 }, decisions: () => 'rejected' });
+  for (const id of ['a', 'b']) s.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id, tier: 'trial' }, amountNanodollars: 175_000_000 });
+  let page = s.page(); // the default reader is in a free week
+  assert.equal((await s.run()).output.pause, 'free_checks_used'); assert.equal(s.calls(), 0);
+  page = s.page({ cursor: page.continuation.cursor });
+  assert.equal(page.continuation.state, 'paused'); assert.equal(page.ai.status, 'free_checks_used');
+  const access = { kind: 'paid', fullAccess: true }; s.setAccess(access);
+  s.page({ viewer: { ...viewer, access } }); assert.equal((await s.run()).output.pause, null); assert.equal(s.calls(), 1);
+
+  const m = setup(t, { count: 5, limits: { ...readJevLimits({}), monthlyNanodollars: 500_000_000 } });
+  m.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: null, amountNanodollars: 499_999_999 });
+  m.page(); assert.equal((await m.run()).output.pause, 'budget_exhausted_month');
+
+  // The 32-day part of readers without paid access is used up on earlier days; today's part is not.
+  const small = { ...readJevLimits({}), monthlyNanodollars: 500_000_000 }, f = setup(t, { count: 5, limits: small });
+  const earlier = createSpendLedger({ db: f.db, limits: { [JEV_PROVIDER]: small }, now: () => START - 2 * 86_400_000 });
+  for (const id of ['a', 'b']) earlier.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id, tier: 'trial' }, amountNanodollars: 175_000_000 });
+  f.page(); assert.equal((await f.run()).output.pause, 'free_checks_used_month');
 });
 
 test('a visitor is held to the visitor cap', async (t) => {

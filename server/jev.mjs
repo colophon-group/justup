@@ -3,6 +3,7 @@
 // Every attempt reserves its upper bound in the shared spend ledger first.
 import { createHash } from 'node:crypto';
 import { integerEnv } from './config.mjs';
+import { readerShare } from './spend-ledger.mjs';
 
 export const JEV_PROVIDER = 'typesafe';
 export const JEV_WORKLOAD = 'ai_filter';
@@ -16,6 +17,11 @@ const MAX_REQUEST_BYTES = 28_000;
 const MAX_QUESTION_BYTES = 14_000;
 const MAX_INPUT_TOKENS = 60_000;
 const MAX_CANDIDATES = 24;
+// UTF-8 bytes times two plus framing is deliberately more conservative than an
+// ordinary token estimate. It is a reservation, not measured tokenizer output.
+const reservedTokens = (requestBytes) => requestBytes * 2 + 1024;
+// What the largest batch reserves.
+export const JEV_MAX_RESERVATION_NANODOLLARS = reservedTokens(MAX_REQUEST_BYTES) * JEV_INPUT_NANODOLLARS_PER_TOKEN;
 // TypeSafe's context window bounds what one request can be billed, whatever its
 // reservation. A request admitted just under the monthly limit can overrun it by
 // at most this before the halt stops JEV.
@@ -45,9 +51,10 @@ const probability = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0
 const bytes = (v) => Buffer.byteLength(JSON.stringify(v));
 
 export class JevError extends Error {
-  constructor(code, { attempts = 0, ambiguousAttempts = 0 } = {}) {
+  constructor(code, { attempts = 0, ambiguousAttempts = 0, scope } = {}) {
     super(`Matching provider: ${code}`); this.name = 'JevError'; this.code = code;
     this.attempts = attempts; this.ambiguousAttempts = ambiguousAttempts;
+    if (scope) this.scope = scope; // the ledger limit that refused
   }
 }
 
@@ -61,6 +68,10 @@ export function readJevLimits(env = process.env) {
     accountDailyNanodollars: integerEnv(env, 'JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS') ?? DEFAULT_LIMITS.accountDailyNanodollars,
   };
   if (limits.monthlyNanodollars > JEV_MAX_MONTHLY_LIMIT_NANODOLLARS) throw new Error('The JEV monthly limit must stay one full-context request below 5 USD.');
+  // A share or a per-reader limit below one batch would shut readers out all day.
+  if (Math.min(readerShare(limits.dailyNanodollars, 'open'), limits.visitorDailyNanodollars, limits.accountDailyNanodollars) < JEV_MAX_RESERVATION_NANODOLLARS) {
+    throw new Error('The JEV daily limits are too small: some readers could not check one batch.');
+  }
   return limits;
 }
 
@@ -98,8 +109,6 @@ function question(job) {
   }, criteria: CRITERIA };
 }
 
-// UTF-8 bytes times two plus framing is deliberately more conservative than an
-// ordinary token estimate. It is a reservation, not measured tokenizer output.
 export function planJevBatch(condition, jobs, { maxCandidates = MAX_CANDIDATES, maxRequestBytes = MAX_REQUEST_BYTES,
   maxQuestionBytes = MAX_QUESTION_BYTES, maxInputTokens = MAX_INPUT_TOKENS } = {}) {
   const state = sharedState(canonicalCondition(condition));
@@ -117,14 +126,14 @@ export function planJevBatch(condition, jobs, { maxCandidates = MAX_CANDIDATES, 
     const key = `j_${selected.length.toString(16).padStart(4, '0')}`;
     questions[key] = q;
     const request = { model: JEV_MODEL, state, questions };
-    if (bytes(request) > maxRequestBytes || bytes(request) * 2 + 1024 > maxInputTokens) {
+    if (bytes(request) > maxRequestBytes || reservedTokens(bytes(request)) > maxInputTokens) {
       delete questions[key]; break;
     }
     selected.push({ key, id: job.id, job });
     if (selected.length >= maxCandidates) break;
   }
   const request = { model: JEV_MODEL, state, questions };
-  return { request, selected, skipped, requestBytes: bytes(request), reservation: { inputTokens: bytes(request) * 2 + 1024 } };
+  return { request, selected, skipped, requestBytes: bytes(request), reservation: { inputTokens: reservedTokens(bytes(request)) } };
 }
 
 // Identifies the prompt and the settings that decide a verdict: the hash of sample
@@ -206,7 +215,7 @@ export function createJevClient({ ledger, apiKey, fetch: fetchImpl = globalThis.
       return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
     } catch { await reader.cancel().catch(() => {}); throw new JevError('invalid_response'); }
   }
-  // subject: {scope:'visitor'|'account', id} whose daily cap this spend counts against, or null.
+  // subject: the ledger subject (spendSubject) this spend counts against, or null.
   async function classify({ subject = null, condition, jobs, signal } = {}) {
     const plan = planJevBatch(condition, jobs);
     if (!plan.selected.length || plan.selected.length !== jobs.length || plan.skipped.length) throw new JevError('invalid_request');
@@ -220,7 +229,7 @@ export function createJevClient({ ledger, apiKey, fetch: fetchImpl = globalThis.
         reservation = ledger.reserve({ provider: JEV_PROVIDER, workload: JEV_WORKLOAD, subject, amountNanodollars: reservationNanodollars });
       } catch (e) {
         throw new JevError(SPEND_CODES.has(e?.code) ? e.code : e?.code === 'invalid_request' ? 'invalid_request' : 'budget_unavailable',
-          { attempts, ambiguousAttempts });
+          { attempts, ambiguousAttempts, scope: e?.scope });
       }
       attempts++; reservedNanodollars += reservationNanodollars;
       let settled = false;
@@ -241,7 +250,9 @@ export function createJevClient({ ledger, apiKey, fetch: fetchImpl = globalThis.
               if (Number.isFinite(delay)) backoffMs = Math.max(backoffMs, delay);
             }
             await response.body?.cancel().catch(() => {});
-            // A rejected key stays rejected: halt instead of retrying and paying each time.
+            // An error status answers no question and reports no billable tokens, so it costs nothing.
+            settle(0);
+            // A rejected key stays rejected: halt instead of retrying on every task.
             if ([401, 403].includes(response.status)) ledger.halt(JEV_PROVIDER, 'provider_auth');
             throw new JevError([401, 403].includes(response.status) ? 'provider_auth'
               : RETRYABLE.has(response.status) && backoffMs <= 5000 ? 'provider_unavailable' : 'provider_rejected');
@@ -261,7 +272,7 @@ export function createJevClient({ ledger, apiKey, fetch: fetchImpl = globalThis.
           latencyMs: Math.max(0, now() - started), requestBytes: plan.requestBytes,
           reservedInputTokens: plan.reservation.inputTokens, reservedNanodollars, costNanodollars };
       } catch (error) {
-        // No usable reply: the provider may have billed it, so the reservation is spent.
+        // No reply, or one that cannot be read: the provider may have billed it, so the reservation is spent.
         if (!settled) { settle(null); ambiguousAttempts++; }
         const code = signal?.aborted ? 'cancelled' : error instanceof JevError ? error.code : 'provider_unavailable';
         if (retry >= maxRetries || !['provider_unavailable', 'provider_timeout'].includes(code)) throw new JevError(code, { attempts, ambiguousAttempts });

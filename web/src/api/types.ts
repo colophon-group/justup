@@ -286,7 +286,7 @@ export interface ResultPage {
   hiddenMatches: HiddenMatches;
   coverage?: Coverage;
 }
-export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable";
+export type CompanyRequestReason = "research_limit_free" | "research_limit_free_month" | "research_limit_day" | "research_limit_month" | "research_unavailable";
 export interface CompanyRequest {
   id: string;
   input: string;

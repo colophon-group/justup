@@ -4,7 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_BILL_NANODOLLARS, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_BILL_NANODOLLARS, JEV_MAX_RESERVATION_NANODOLLARS, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
 import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 
@@ -32,7 +34,7 @@ test('limits default to 4.50 USD a month, 0.50 a day, 0.05 per visitor and 0.25 
   assert.deepEqual(readJevLimits({}), { monthlyNanodollars: 4_500_000_000, dailyNanodollars: 500_000_000,
     visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000 });
   assert.equal(readJevLimits({ JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: String(JEV_MAX_MONTHLY_LIMIT_NANODOLLARS) }).monthlyNanodollars, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS);
-  assert.equal(readJevLimits({ JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS: '100' }).accountDailyNanodollars, 100);
+  assert.equal(readJevLimits({ JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS: '3000000' }).accountDailyNanodollars, 3_000_000);
 });
 
 test('startup refuses a monthly limit that leaves less than the largest bill below 5 USD', () => {
@@ -47,6 +49,16 @@ test('startup refuses a monthly limit that leaves less than the largest bill bel
   const db = new DatabaseSync(':memory:');
   assert.throws(() => createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({ JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS: '4600000000' }) } }), /Invalid spend limits/);
   db.close();
+});
+
+test('startup refuses a daily limit whose share for readers without full access is below the largest batch', () => {
+  assert.equal(JEV_MAX_RESERVATION_NANODOLLARS, (28_000 * 2 + 1024) * 42);
+  const day = (value) => readJevLimits({ JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS: String(value) });
+  const smallest = JEV_MAX_RESERVATION_NANODOLLARS * 100 / 40;
+  assert.equal(day(smallest).dailyNanodollars, smallest);
+  // The smallest daily limit still needs per-reader limits within it, which the ledger checks.
+  assert.throws(() => day(smallest - 1), /could not check one batch/);
+  for (const reader of ['VISITOR', 'ACCOUNT']) assert.throws(() => readJevLimits({ [`JUSTUP_JEV_${reader}_DAILY_LIMIT_NANODOLLARS`]: String(JEV_MAX_RESERVATION_NANODOLLARS - 1) }), /could not check one batch/);
 });
 
 test('the key is read only from the supplied environment and must be present', () => {
@@ -97,8 +109,7 @@ test('a timeout, a lost connection, a bad reply or an abort settles at the full 
   const modes = { provider_timeout: async () => new Promise(() => {}),
     invalid_response: async () => new Response('{broken', { headers: { 'Content-Type': 'application/json' } }),
     oversized: async () => new Response('x'.repeat(70_000), { headers: { 'Content-Type': 'application/json' } }),
-    provider_unavailable: async () => { throw new Error('fake network interruption'); },
-    provider_rejected: async () => new Response('{}', { status: 400 }) };
+    provider_unavailable: async () => { throw new Error('fake network interruption'); } };
   for (const [code, fetch] of Object.entries(modes)) {
     const f = fixture(t, fetch, { timeoutMs: 5 });
     await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs }),
@@ -111,13 +122,21 @@ test('a timeout, a lost connection, a bad reply or an abort settles at the full 
   assert.deepEqual(f.spend(), { calls: 1, reserved: 0, settled: bound });
 });
 
+test('a reply with an error status costs nothing, on every attempt', async (t) => {
+  for (const [status, code] of [[400, 'provider_rejected'], [429, 'provider_unavailable'], [500, 'provider_unavailable'], [502, 'provider_unavailable'], [503, 'provider_unavailable'], [504, 'provider_unavailable'], [529, 'provider_unavailable']]) {
+    const f = fixture(t, async () => new Response('{}', { status }), { maxRetries: 1 }), calls = status === 400 ? 1 : 2;
+    await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs: [job()] }), { code, attempts: calls, ambiguousAttempts: 0 });
+    assert.deepEqual(f.spend(), { calls, reserved: 0, settled: 0 }, String(status));
+  }
+});
+
 test('a rejected key halts the provider instead of retrying and paying each time', async (t) => {
   for (const status of [401, 403]) {
     let calls = 0;
     const f = fixture(t, async () => { calls++; return new Response('{}', { status }); }, { maxRetries: 1 });
-    await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs: [job()] }), { code: 'provider_auth', ambiguousAttempts: 1 });
+    await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs: [job()] }), { code: 'provider_auth', ambiguousAttempts: 0 });
     assert.equal(calls, 1, 'no retry');
-    assert.deepEqual(f.spend(), { calls: 1, reserved: 0, settled: reservationFor([job()]) });
+    assert.deepEqual(f.spend(), { calls: 1, reserved: 0, settled: 0 });
     assert.equal(f.db.prepare('SELECT reason FROM justup_model_spend_halts').get().reason, 'provider_auth');
     assert.equal(f.client.readiness().reason, 'budget_halted');
     await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs: [job()] }), { code: 'budget_halted' });
@@ -134,8 +153,8 @@ test('a retry is a new request with its own reservation, and respects Retry-Afte
     fetch: async (url, options) => { calls++; return calls === 1 ? new Response('{}', { status: 429, headers: { 'Retry-After': '2' } }) : reply(url, options); } });
   const result = await client.classify({ subject: account, condition: 'Four day week', jobs });
   assert.equal(calls, 2); assert.deepEqual(delays, [2000]);
-  assert.equal(result.attempts, 2); assert.equal(result.ambiguousAttempts, 1); assert.equal(result.reservedNanodollars, 2 * bound);
-  assert.equal(db.prepare("SELECT settled_nano AS n FROM justup_model_spend WHERE scope='app'").get().n, bound + 300 * 42);
+  assert.equal(result.attempts, 2); assert.equal(result.ambiguousAttempts, 0); assert.equal(result.reservedNanodollars, 2 * bound);
+  assert.equal(db.prepare("SELECT settled_nano AS n FROM justup_model_spend WHERE scope='app'").get().n, 300 * 42);
 });
 
 test('usage above the reservation is charged, halts the provider and returns no decision', async (t) => {
@@ -153,7 +172,7 @@ test('usage above the reservation is charged, halts the provider and returns no 
 
 test('an exhausted limit or subject cap refuses before any network access', async (t) => {
   const jobs = [job()], bound = reservationFor(jobs);
-  const tight = { monthlyNanodollars: bound * 3, dailyNanodollars: bound * 2, visitorDailyNanodollars: bound, accountDailyNanodollars: bound * 2 };
+  const tight = { monthlyNanodollars: bound * 8, dailyNanodollars: bound * 3, visitorDailyNanodollars: bound, accountDailyNanodollars: bound * 2 };
   let calls = 0;
   // Each reply uses the whole reservation, so every call settles exactly at the bound.
   const g = fixture(t, async (_url, options) => { calls++; return Response.json({ ...response(JSON.parse(options.body)),
@@ -161,10 +180,13 @@ test('an exhausted limit or subject cap refuses before any network access', asyn
   const visitor = { scope: 'visitor', id: 'visitor:one' };
   await g.client.classify({ subject: visitor, condition: 'Four day week', jobs });
   await assert.rejects(g.client.classify({ subject: visitor, condition: 'Four day week', jobs }), { code: 'budget_exhausted' });
-  await g.client.classify({ subject: account, condition: 'Four day week', jobs });
+  await assert.rejects(g.client.classify({ subject: { scope: 'account', id: 'free' }, condition: 'Four day week', jobs }), { code: 'budget_exhausted', scope: 'share' });
+  const paid = { ...account, tier: 'paid' };
+  await g.client.classify({ subject: paid, condition: 'Four day week', jobs });
+  await g.client.classify({ subject: paid, condition: 'Four day week', jobs });
   assert.equal(g.client.available(), false);
-  await assert.rejects(g.client.classify({ subject: { scope: 'account', id: 'other' }, condition: 'Four day week', jobs }), { code: 'budget_exhausted' });
-  assert.equal(calls, 2);
+  await assert.rejects(g.client.classify({ subject: { scope: 'account', id: 'other', tier: 'paid' }, condition: 'Four day week', jobs }), { code: 'budget_exhausted', scope: 'day' });
+  assert.equal(calls, 3);
 });
 
 test('adaptive plans obey candidate/byte/token bounds and never truncate weak evidence', () => {

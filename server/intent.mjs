@@ -8,6 +8,7 @@ import { transaction } from './store.mjs';
 import { validateModelData } from './model-output.mjs';
 import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
 import { lastingLimit } from './store.mjs';
+import { spendSubject } from './spend-ledger.mjs';
 import { languageMatcher, languageRanges, postingLanguageTag } from './language-tags.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
@@ -207,8 +208,9 @@ export function primaryFilter({filters:f}) {
 }
 
 // Ledger refusals keep their meaning on the task: the day's or month's search
-// budget, or this owner's own daily share.
-const budgetCode=refusal=>refusal.scope==='visitor'?'task_limit':refusal.scope==='account'?'search_limit':'model_budget_exhausted';
+// budget, what the day or month leaves readers without paid access, or this owner's own daily limit.
+const BUDGET_CODES={share:'free_searches_used',share_month:'free_searches_used_month',visitor:'task_limit',account:'search_limit'};
+const budgetCode=refusal=>BUDGET_CODES[refusal.scope]??'model_budget_exhausted';
 
 // One interpretation of a query: the model call, the compiler and at most one
 // repair. cache: {get(input), set(input, output)} or null. proceed() returns a
@@ -221,13 +223,12 @@ export async function interpretQuery({client,query,prior=null,capabilities,expli
     if(signal?.aborted) return {errorCode:'task_timeout'};
     const stop=proceed();if(stop) return {errorCode:stop};
     const input=intentModelInput({query,prior,capabilities,explicitSearchOptions,presentationLocale,...(attempt?{repair:{diagnostics:result.diagnostics,previous}}:{})});
-    let raw=cache?.get(input)??null;
+    const known=cache?.get(input)??null;let raw=known;
     if(!raw){
       try {
         const answer=await client.call({workload:'search_intent',system:INTENT_INSTRUCTIONS,input,schema,subject,signal});
         try{records?.onModelMetric({kind:'search_intent',model:answer.model,promptVersion:INTENT_PROMPT_VERSION,usage:answer.usage,costNanodollars:answer.costNanodollars});}catch{}
         raw=answer.data;
-        cache?.set(input,raw);
       }
       catch(error) {
         // A failed call that was billed still counts in the execution record.
@@ -244,7 +245,8 @@ export async function interpretQuery({client,query,prior=null,capabilities,expli
     }
     result=compileIntent(raw,capabilities,{query});
     try{records?.compilation(result.ok);}catch{}
-    if(result.ok) break;
+    // Only an accepted answer is kept: a rejected one would fail the same text again for everyone.
+    if(result.ok){if(!known)cache?.set(input,raw);break;}
     // Valid bounded model data can accompany field diagnostics in the one new invocation.
     previous=raw;
   }
@@ -275,7 +277,6 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
   const searchOptions=(owner,id)=>readingPreferences?.options(owner,id)??structuredClone(DEFAULT_SEARCH_OPTIONS);
   const configurationFor=(owner,search)=>readingPreferences?.configurationForSearch(owner,search)??search.configuration;
   const executionAvailable=()=>typeof client?.call==='function'&&client.available('search_intent');
-  const subjectOf=(owner,viewer)=>({scope:viewer?.visitor?'visitor':'account',id:owner});
   // The model input holds no owner identity, so identical input is shared across owners.
   // A hit is compiled again against the current catalogue like a fresh answer.
   const cacheKey=input=>hash({input,model:client.modelFor('search_intent'),prompt:INTENT_PROMPT_VERSION});
@@ -366,7 +367,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     if(!executionAvailable()) return {status:'failed',errorCode:'dependency_unavailable'};
     const accepted=r.accepted_json?JSON.parse(r.accepted_json):null;
     const caps=catalogueCapabilities();
-    const subject=subjectOf(task.ownerId,taskAuthority(task));
+    const subject=spendSubject(task.ownerId,taskAuthority(task),()=>live(task));
     const result=await interpretQuery({client,query:task.payload.query,prior:accepted,capabilities:caps,explicitSearchOptions:searchOptions(task.ownerId,r.id),
       presentationLocale:task.payload.presentationLocale??readingPreferences?.preferences(task.ownerId).resolvedInterfaceLocale,subject,signal,records,
       cache:{get:input=>cached(cacheKey(input)),set:(input,raw)=>remember(cacheKey(input),raw,task.ownerId,r.id)},
@@ -542,13 +543,13 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     return null;
   }
   function admitBudget(owner,viewer){
-    const refusal=budget?.({subject:subjectOf(owner,viewer)});
+    const refusal=budget?.({subject:spendSubject(owner,viewer)});
     if(!refusal)return;
     if(refusal.code!=='budget_exhausted')throw err('dependency_unavailable',503);
     const code=budgetCode(refusal);
     const error=err(code,code==='model_budget_exhausted'?503:429);
     // The rolling month has no reopening time worth a retry hint.
-    if(refusal.scope==='month')throw Object.assign(error,{retryAfter:null});
+    if(refusal.scope==='month'||refusal.scope==='share_month')throw Object.assign(error,{retryAfter:null});
     // Daily limits open again at 00:00 UTC.
     throw Object.assign(error,{retryAfter:Math.max(1,Math.ceil((86_400_000-now()%86_400_000)/1000))});
   }
@@ -569,7 +570,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     if(body.options!==undefined){const value=readingPreferences?.validateOptions(body.options);if(!value)throw err('invalid_input');if(value.followedOnly)throw err('unauthenticated',401);}
     if(body.presentationLocale!==undefined&&!SUPPORTED_INTERFACE_LOCALES.includes(body.presentationLocale))throw err('invalid_input');
     if(!available())throw err('dependency_unavailable',503);
-    // No visitor exists yet: this checks the app's limits and the shared visitor pool.
+    // No visitor exists yet: this checks the app's limits and the share of readers without full access.
     admitBudget('new-visitor',{visitor:{}});
   }
   return {cleanup,transferOwner,admitVisitorCreation,snapshot,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,deleteAccountData,replayDeletion,runTask};

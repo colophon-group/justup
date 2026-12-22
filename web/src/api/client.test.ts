@@ -331,4 +331,6 @@ test("an error states a wait of up to an hour in seconds and a longer one in hou
   assert.equal(wait(3600), "Limit reached. Try again after 3600 seconds.");
   assert.equal(wait(3601), "Limit reached. Try again after 2 hours.");
   assert.equal(wait(86_400), "Limit reached. Try again after 24 hours.");
+  const used = "Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.";
+  assert.equal(errorText(new ApiError(429, "free_searches_used", used, undefined, 7200)), used, "a message that names the time needs no wait");
 });

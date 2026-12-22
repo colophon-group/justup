@@ -1,8 +1,17 @@
 // Residual-only matching over an already authorized, primary-filtered candidate
 // list. Read when changing durable scans, chronological delivery or private cleanup.
+import { spendSubject } from './spend-ledger.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { canonicalCondition, CLASSIFIER_VERSION, evidenceEligible, planJevBatch } from './jev.mjs';
 
+// Why spend paused a scan, by the ledger scope that refused: the part of the day or of
+// the rolling month for readers without paid access, or the whole month. Every other
+// scope is a daily limit. The browser words all but the whole month.
+const SPEND_PAUSES = { share: 'free_checks_used', share_month: 'free_checks_used_month', month: 'budget_exhausted_month' };
+const spendPause = (scope) => SPEND_PAUSES[scope] ?? 'budget_exhausted';
+// The wait after the provider refuses or fails doubles with each failure in a row, over all scans.
+const OUTAGE_PAUSE_MS = 10_000, MAX_OUTAGE_PAUSE_MS = 120_000;
+const isSpendPause = (code) => code === 'budget_exhausted' || Object.values(SPEND_PAUSES).includes(code);
 const DAY = 86_400_000, CURSOR_TTL = 600_000, RETENTION = 7 * DAY;
 const sha = (v) => createHash('sha256').update(typeof v === 'string' ? v : canonical(v)).digest('hex');
 function canonical(v) { return JSON.stringify(v && typeof v === 'object' && !Array.isArray(v)
@@ -39,7 +48,9 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   // a live scan. The API takes the version its runner publishes and keeps the last
   // one seen while the runner is away, so a missed heartbeat replaces no scan.
   if (provider && !validVersion(provider.classifierVersion)) throw new TypeError('Invalid matching role configuration.');
-  let lastRunnerVersion = CLASSIFIER_VERSION;
+  let lastRunnerVersion = CLASSIFIER_VERSION, outagesInARow = 0;
+  const pauseMs = (pause) => isSpendPause(pause) ? 60_000
+    : pause === 'provider_unavailable' ? Math.min(MAX_OUTAGE_PAUSE_MS, OUTAGE_PAUSE_MS * 2 ** (outagesInARow - 1)) : 5000;
   function runnerVersion() {
     let value = null;
     try { value = runnerClassifier?.() ?? null; } catch { return null; }
@@ -313,12 +324,12 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const interrupted=()=>({status:'failed',errorCode:admitted()?'task_interrupted':'processing_unavailable',output:null});
     const alive = () => { const viewer=authority(scan.owner_id,task.payload.presentationLocale);return admitted()&& !signal?.aborted&&(feed.generation()??'unavailable')===scan.generation&&!feed.coverage().stale&&viewer&&accessHashFor(scan.owner_id,viewer)===scan.access_hash&&searchLive(scan)&&taskLive(task)&&scanById(scan.id)?.task_id===task.id; };
     const viewer = authority(scan.owner_id, task.payload.presentationLocale);
-    const subject = viewer?.visitor ? { scope: 'visitor', id: scan.owner_id } : { scope: 'account', id: scan.owner_id };
+    const subject = spendSubject(scan.owner_id, viewer, () => taskLive(task));
     while (alive() && now() - started < workMs && batches < 1 && watched(scanById(scan.id))) {
       if ((feed.generation() ?? 'unavailable') !== scan.generation || feed.coverage().stale) { pause = 'import_unavailable'; break; }
       if (!ownVersion || !executionAvailable()) {
         const reason = readOnlyProvider ? null : provider?.readiness?.().reason;
-        pause = ['budget_exhausted', 'budget_halted'].includes(reason) ? reason : 'dependency_unavailable'; break;
+        pause = reason === 'budget_halted' ? reason : 'dependency_unavailable'; break;
       }
       const pending = rows(scan.id).filter((r) => r.decision == null);
       if (!pending.length || scan.cohort==='visible'&&readyCount(scanById(scan.id)) >= lookahead) break;
@@ -365,8 +376,11 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
             || result.decisions.some((d) => !expected.delete(d.id) || !['accepted', 'rejected', 'insufficient_evidence'].includes(d.decision)) || expected.size) throw err('invalid_response');
       } catch (e) {
         usage.attempts += e.attempts ?? 0; usage.ambiguousAttempts += e.ambiguousAttempts ?? 0;
-        pause = ['budget_exhausted', 'budget_halted', 'budget_unavailable', 'usage_overrun', 'dependency_unavailable'].includes(e.code) ? e.code : 'provider_unavailable'; break;
+        pause = e.code === 'budget_exhausted' ? spendPause(e.scope) : ['budget_halted', 'budget_unavailable', 'usage_overrun', 'dependency_unavailable'].includes(e.code) ? e.code : 'provider_unavailable';
+        if (pause === 'provider_unavailable') outagesInARow++;
+        break;
       }
+      outagesInARow = 0;
       if (!alive()) return interrupted();
       tx(db, () => {
         if (!alive()) return;
@@ -387,7 +401,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       if (!alive()) return interrupted();
       const status = pause ? 'warning' : 'succeeded';
       db.prepare('UPDATE justup_match_scans SET state=?,pause_code=?,retry_at=?,updated_at=? WHERE id=?')
-        .run(pause ? 'paused' : 'pending', pause, pause ? now() + (pause === 'budget_exhausted' ? 60_000 : 5000) : null, now(), scan.id);
+        .run(pause ? 'paused' : 'pending', pause, pause ? now() + pauseMs(pause) : null, now(), scan.id);
       // Bound persistent decisions independently of queue and snapshot sizes.
       db.prepare('DELETE FROM justup_match_verdicts WHERE cache_key NOT IN (SELECT cache_key FROM justup_match_verdicts ORDER BY created_at DESC,rowid DESC LIMIT 32768)').run();
       if (!tasks.complete(task.id, task.leaseToken, { status, output })) throw err('revision_conflict', 409);

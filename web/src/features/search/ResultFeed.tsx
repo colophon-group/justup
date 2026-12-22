@@ -1,5 +1,6 @@
 import { translateCount } from "../../i18n/messages.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
+import { dailyResetTime } from "../../i18n/locales.ts";
 import { sessionOwner } from "../../api/sessionOwner.ts";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
 import { useLiveResults } from "./useLiveResults.ts";
@@ -101,7 +102,13 @@ export function ResultFeed({
           ? (feed.coverage.description ? notice(feed.coverage.description) : "") || t("Listings are out of date. Results return with the next update.")
           : feed.continuation.state === "failed"
             ? t("Requirement checks failed. These positions are not included.")
-            : t("Search paused. There may be more matches.")}{" "}
+            : feed.ai.status === "free_checks_used"
+              ? t("Today’s free AI filter checks are used up. They are back at {time}.", { time: dailyResetTime(locale) })
+              : feed.ai.status === "free_checks_used_month"
+              ? t("Free AI filter checks have reached their limit for the last 32 days. Try again later.")
+              : feed.ai.status === "budget_exhausted"
+                ? t("The AI filter has reached today’s limit. It is back at {time}.", { time: dailyResetTime(locale) })
+                : t("Search paused. There may be more matches.")}{" "}
         <button className="text-link" id="resume-results" onClick={retry}>{t("Check again")}</button>
       </>
     );

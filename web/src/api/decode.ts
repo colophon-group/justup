@@ -85,7 +85,7 @@ function list<T>(
 }
 // An unknown reason from a newer server reads as no reason: the page then shows the general text.
 function requestReason(value: unknown): { reason?: CompanyRequestReason } {
-  return value === "research_limit_day" || value === "research_limit_month" || value === "research_unavailable" ? { reason: value } : {};
+  return value === "research_limit_free" || value === "research_limit_free_month" || value === "research_limit_day" || value === "research_limit_month" || value === "research_unavailable" ? { reason: value } : {};
 }
 function optionalText(
   object: Record<string, unknown>,

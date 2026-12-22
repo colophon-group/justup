@@ -48,6 +48,15 @@ function tableExists(db, name) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 }
 
+// How a reader's access counts for shared limits: 'paid', 'trial' (a free week)
+// or 'open' (everyone else, and any access that cannot be read). While a payment
+// is being checked, a reader whose last confirmed paid time still runs, or ended
+// within a day (a renewal), stays 'paid' here.
+export function accessTier(access) {
+  if (access?.fullAccess !== true) return access?.lastConfirmed === 'paid' ? 'paid' : 'open';
+  return access.kind === 'free' && access.legacy !== true ? 'trial' : 'paid';
+}
+
 // Read-only callers, including background workers, must re-read this projection
 // at use time. Missing tables or an expired/deleted account never imply access.
 export function createAccessReader({ db, now = Date.now } = {}) {
@@ -83,7 +92,9 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     if (trial?.ends_at > at) return { kind: 'free', fullAccess: true, legacy: trial.kind === 'legacy',
       premium: false, billingEnabled: false, until: new Date(Math.min(trial.ends_at, ceiling)).toISOString(),
       canActivateFreePeriod: false, description: 'Free access is active.' };
-    if (paymentRows.some((row) => row.reconcile_pending)) return limited('pending', 'Payment status is being checked.');
+    if (paymentRows.some((row) => row.reconcile_pending)) return { ...limited('pending', 'Payment status is being checked.'),
+      ...(paymentRows.some((row) => row.reconcile_pending && row.status !== 'ended' && row.paid_through_at != null
+        && row.paid_through_at > at - DAY_MS) ? { lastConfirmed: 'paid' } : {}) };
     // A subscription without a paid-through time was never paid, so it granted nothing that could end.
     const paidEnds = paymentRows.filter((row) => row.paid_through_at != null).map((row) => row.paid_through_at);
     if (trial || paidEnds.length) {

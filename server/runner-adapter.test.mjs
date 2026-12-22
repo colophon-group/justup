@@ -6,8 +6,10 @@ import { mkdtempSync,readFileSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider,createModelProvider,createHarnessProvider } from './runner-adapter.mjs';
+import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider,createModelProvider,createHarnessProvider,readRunnerModelLimits } from './runner-adapter.mjs';
 import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
+import { largestCompanyReservation } from './company-resolution.mjs';
+import { claudeCodeReservation,WORKLOADS as CLAUDE_CODE_WORKLOADS } from './harness-claude-code.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { CLASSIFIER_VERSION,JEV_PROVIDER,readJevLimits } from './jev.mjs';
 import { LANGUAGES,REQUIRED_CALLS } from './jev-qualification.mjs';
@@ -65,6 +67,14 @@ test('the Claude client is off or live as configured, and only live reads the ke
     assert.throws(()=>createModelProvider({config:{client:'live'},ledger,env:{}}),/ANTHROPIC_API_KEY/);
     assert.throws(()=>createModelProvider({config:{client:'fake'},ledger,env:watched}),/configuration is unavailable/);
   }finally{db.close();}
+});
+
+test('the runner refuses limits under which a reader could not run one company lookup',()=>{
+  assert.deepEqual(readRunnerModelLimits({}),readModelLimits({}));
+  const lookup=largestCompanyReservation({reservation:claudeCodeReservation,model:CLAUDE_CODE_WORKLOADS.company_resolution.model});
+  assert.throws(()=>readRunnerModelLimits({JUSTUP_ANTHROPIC_COMPANY_DAILY_LIMIT_NANODOLLARS:String(2*lookup)}),/could not run company_resolution once/u);
+  assert.throws(()=>readRunnerModelLimits({JUSTUP_ANTHROPIC_ACCOUNT_DAILY_LIMIT_NANODOLLARS:String(lookup-1)}),/could not run company_resolution once/u);
+  assert.equal(readRunnerModelLimits({JUSTUP_ANTHROPIC_ACCOUNT_DAILY_LIMIT_NANODOLLARS:String(lookup)}).accountDailyNanodollars,lookup);
 });
 
 test('company research is off without a harness and fails closed with a clear error without a binary',()=>{

@@ -221,6 +221,12 @@ test('through the harness, cost comes from tokens at our prices and settles the 
   assert.deepEqual({ ...spent(db) }, { settled: answer.costNanodollars, reserved: 0 });
 });
 
+test('the company share of readers without full access has room for one discovery', async (t) => {
+  const { harness, db } = harnessFor(t, { events: success() });
+  assert.deepEqual((await harness.run(task({ subject: { scope: 'account', id: 'free-reader' } }))).data, discovered);
+  assert.equal(db.prepare("SELECT calls FROM justup_model_spend WHERE scope='open' AND workload='company_resolution'").get().calls, 1);
+});
+
 test('through the harness, a ledger refusal starts no process and a run without usage keeps its reservation', async (t) => {
   const limits = readModelLimits({});
   const refused = harnessFor(t, { events: success() }, { ...limits, workloadDailyNanodollars: { ...limits.workloadDailyNanodollars, company_resolution: 1000 } });
@@ -235,7 +241,7 @@ test('through the harness, a ledger refusal starts no process and a run without 
   assert.ok(spent(early.db).settled > 0 && spent(early.db).settled < 10_000_000, 'without a WebSearch call, only the main requests count');
 });
 
-const account = { scope: 'account', id: 'reader' };
+const account = { scope: 'account', id: 'reader', tier: 'paid' };
 const status = (ledger) => ledger.status('anthropic', 'company_resolution');
 
 test('with default limits, a discovery stopped mid-search leaves company research open to others; its account waits for the next day', async (t) => {
@@ -251,7 +257,7 @@ test('with default limits, a discovery stopped mid-search leaves company researc
   await assert.rejects(() => again.harness.run(task({ subject: account })), { code: 'budget_exhausted', scope: 'account' });
   assert.equal(again.call(), null);
   const other = harnessFor(t, { events: success() }, undefined, first);
-  assert.deepEqual((await other.harness.run(task({ subject: { scope: 'account', id: 'another-reader' } }))).data, discovered);
+  assert.deepEqual((await other.harness.run(task({ subject: { scope: 'account', id: 'another-reader', tier: 'paid' } }))).data, discovered);
   assert.equal(status(first.ledger).available, true);
 });
 

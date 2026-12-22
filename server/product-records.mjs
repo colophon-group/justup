@@ -5,13 +5,14 @@ import { createHash } from 'node:crypto';
 import { JEV_MODEL, CLASSIFIER_VERSION, PROMPT_VERSION } from './jev.mjs';
 import { createEvaluationRecords } from './evaluation-records.mjs';
 import { DAY_MS, transaction } from './store.mjs';
+import { TASK_ERROR_CODES } from './tasks.mjs';
 
 export const RECORD_RETENTION_MS = 7 * DAY_MS;
 export const JOURNEY_EVENTS = Object.freeze(['search_submitted','search_completed','results_served','source_open_reported','account_registered','free_activated','subscription_transition','company_accepted','company_progress','report_served','coverage_served','search_use']);
 const EVENTS = new Set(JOURNEY_EVENTS);
 const OUTCOMES = new Set(['accepted','succeeded','warning','failed','usable','no_results','paused','pending','candidate','clarification','unresolved','active','cancelled','past_due','ended','unknown']);
 const TASKS = new Set(['search_intent','ai_match','company_resolution']);
-const CODES = new Set(['succeeded','warning','failed','invalid_output','processing_unavailable','dependency_unavailable','provider_unavailable','task_timeout','task_interrupted','revision_conflict','preview_conflict','budget_exhausted','budget_unavailable','budget_halted','usage_overrun']);
+const CODES = new Set(['succeeded','warning','failed',...TASK_ERROR_CODES]);
 const LOCALES = new Set(['en','de','fr','it','es']);
 const token = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
 const number = value => Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000_000;

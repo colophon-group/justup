@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { createHandler } from './http.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
+import { createTasks } from './tasks.mjs';
 const ORIGIN = 'https://preview.example.org';
 async function setup(t, options = {}) {
   const token = 'a'.repeat(43), account = { id: 'account-a', username: 'tester', expiresAt: null };
@@ -132,6 +134,21 @@ test('a spent monthly budget answers 503 without Retry-After', async (t) => {
   const login = await s.login();
   const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
   assert.equal(r.res.status, 503); assert.equal(r.body.error.code, 'model_budget_exhausted'); assert.equal(r.res.headers.has('retry-after'), false);
+});
+test('used-up free searches answer 429 with their own text, at submission and on a failed task', async (t) => {
+  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('share'), { code: 'free_searches_used', status: 429, retryAfter: 3600 }); } }] });
+  const login = await s.login();
+  const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
+  assert.equal(r.res.status, 429); assert.equal(r.res.headers.get('retry-after'), '3600');
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const failed = createTasks({ db }).publicView({ id: 'task', ownerId: 'reader', kind: 'search_intent', status: 'failed', errorCode: 'free_searches_used' }).error;
+  for (const error of [r.body.error, failed]) {
+    assert.equal(error.code, 'free_searches_used');
+    assert.equal(error.message, 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.');
+  }
+  assert.equal(failed.retryable, false);
+  const month = createTasks({ db }).publicView({ id: 'task', ownerId: 'reader', kind: 'search_intent', status: 'failed', errorCode: 'free_searches_used_month' }).error;
+  assert.deepEqual([month.code, month.retryable], ['free_searches_used_month', false]); assert.doesNotMatch(month.message, /00:00/);
 });
 test('logout and confirmed account deletion clear cookie and invalidate viewer', async (t) => {
   const s = await setup(t); let login = await s.login();
