@@ -766,7 +766,7 @@ test('measurement does not consume the visitor cap after repeated last-search de
 });
 
 test('a viewed mark answers a withheld posting exactly like an unknown one',async t=>{
-  const s=await setup(t),c=s.client();await c.session();const mark=jobId=>c.request('/visitor/viewed',{method:'POST',body:{jobId}});
+  const s=await setup(t),c=s.client();await c.session();await s.create(c);const mark=jobId=>c.request('/visitor/viewed',{method:'POST',body:{jobId}});
   const withheld=await mark('hidden-accepted'),unknown=await mark('no-such-job');
   assert.equal(withheld.status,404);assert.equal(unknown.status,404);assert.deepEqual(withheld.body.error?.code,unknown.body.error?.code);assert.equal(withheld.body.error?.message,unknown.body.error?.message);
   assert.equal((await mark('visible-accepted')).status,200);
