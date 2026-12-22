@@ -41,11 +41,12 @@ IMPACT = {
 TEST_FILE = re.compile(r"\.(?:test|spec)\.\w+$")
 FOUND_TEST = re.compile(r"(?:(?:server|deploy)/.+\.test\.mjs|web/src/.+\.test\.ts|tests/browser/.+\.spec\.mjs)")
 # Each job runs on its own machine. The browser jobs divide the spec files that Playwright runs by default:
-# the assembled journeys, the slowest other specs listed here, and every remaining spec.
+# the assembled journeys, the specs listed here, and every remaining spec, so a new file always runs.
 NODE_JOB = "node"
 SPECS = "tests/browser"
-SLOW_SPECS = ("company-catalogue", "flows", "hiring-wire", "live-results", "membership")
-BROWSER_JOBS = ("browser-assembled", "browser-slow", "browser-rest")
+BROWSER_ONE_SPECS = ("company-globe", "display-face", "flows", "hiring-wire", "hydration", "interface-locales", "live-results",
+                     "new-search-tab", "policies", "public-documents", "public-locale-precedence", "results-access", "settings")
+BROWSER_JOBS = ("browser-assembled", "browser-one", "browser-two")
 # What a draft runs of its selection, in about a minute.
 DRAFT_SUITES = ("typecheck",)
 # In ci.yml, the event of a label that must not start, cancel or decide anything.
@@ -248,8 +249,8 @@ def check_test_locations(paths: list[str]) -> None:
 
 def browser_jobs(specs: set[str]) -> dict[str, tuple[str, ...]]:
     assembled = {path for path in specs if path.startswith(f"{SPECS}/assembled-")}
-    slow = {f"{SPECS}/{name}.spec.mjs" for name in SLOW_SPECS}
-    return {name: tuple(sorted(files)) for name, files in zip(BROWSER_JOBS, (assembled, slow, specs - assembled - slow))}
+    one = {f"{SPECS}/{name}.spec.mjs" for name in BROWSER_ONE_SPECS}
+    return {name: tuple(sorted(files)) for name, files in zip(BROWSER_JOBS, (assembled, one, specs - assembled - one))}
 
 
 def check_browser_jobs(specs: set[str], jobs: dict[str, tuple[str, ...]]) -> None:
@@ -372,7 +373,7 @@ def install(browser: bool) -> None:
     append_summary([f"- Dependency installation: {time.monotonic() - started:.2f}s."])
     if browser:
         started = time.monotonic()
-        run(str(ROOT / "node_modules/.bin/playwright"), "install", "--with-deps", "chromium")
+        run(str(ROOT / "node_modules/.bin/playwright"), "install", "--with-deps", "--only-shell", "chromium")
         append_summary([f"- Browser installation: {time.monotonic() - started:.2f}s."])
 
 
@@ -427,10 +428,10 @@ def selftest_browser_jobs() -> None:
     jobs = browser_jobs(specs)
     check_browser_jobs(specs, jobs)
     new = f"{SPECS}/brand-new.spec.mjs"
-    assert new in browser_jobs(specs | {new})["browser-rest"]
-    listed = f"{SPECS}/{SLOW_SPECS[0]}.spec.mjs"
+    assert new in browser_jobs(specs | {new})["browser-two"]
+    listed = f"{SPECS}/{BROWSER_ONE_SPECS[0]}.spec.mjs"
     assert new in rejects(check_browser_jobs, specs | {new}, jobs)
-    assert listed in rejects(check_browser_jobs, specs, {**jobs, "browser-rest": (*jobs["browser-rest"], listed)})
+    assert listed in rejects(check_browser_jobs, specs, {**jobs, "browser-two": (*jobs["browser-two"], listed)})
     assert listed in rejects(check_browser_jobs, specs - {listed}, browser_jobs(specs - {listed}))
     assert "no specs" in rejects(check_browser_jobs, specs - set(jobs["browser-assembled"]), browser_jobs(specs - set(jobs["browser-assembled"])))
     assert plan_jobs(select(["docs/product.md"], False)[0]) == []
@@ -438,7 +439,7 @@ def selftest_browser_jobs() -> None:
     assert plan_jobs(select(["web/src/app/App.tsx"], False)[0]) == [NODE_JOB, *BROWSER_JOBS]
     assert plan_jobs(FULL_SUITES) == [NODE_JOB, *BROWSER_JOBS]
     rejects(plan_jobs, ("unregistered",))
-    rejects(run_job, "browser-rest", select(["server/auth.mjs"], False)[0])
+    rejects(run_job, "browser-two", select(["server/auth.mjs"], False)[0])
 
 
 def selftest_test_locations() -> None:
