@@ -61,24 +61,37 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
   const browserLocale = resolveInterfaceLocale({ browserLanguages });
   const suspended = useDialogSuspended();
   const confirm = useConfirmation();
-  const [accountError, setAccountError] = useState('');
+  const [accountStatus, setAccountStatus] = useState('');
   const { busy, begin, cancel } = useLatestAction();
   const policyLinks = reviewedPolicyLinks(session?.policies, locale, window.location.origin);
   useLayoutEffect(() => { if (suspended) cancel(); }, [suspended, cancel]);
-  useLayoutEffect(() => { cancel(); setAccountError(''); }, [dialog, session?.user?.id, cancel]);
+  useLayoutEffect(() => { cancel(); setAccountStatus(''); }, [dialog, session?.user?.id, cancel]);
 
-  async function logout() {
+  // One account request at a time. The status says what is happening, then what went wrong or what `work` returns.
+  async function run(inProgress: MessageKey, work: (signal: AbortSignal, valid: () => boolean) => Promise<MessageKey | ''>) {
     if (busy) return;
-    const action = begin(); setAccountError('Signing out…');
+    const action = begin(); setAccountStatus(inProgress);
     try {
-      await client.logout(action.signal);
-      if (!action.valid()) return;
-      onDialogChange(null);
-      confirm('You’re signed out.');
-      await onSignedOut();
-    } catch (error) { if (action.valid() && !isAbortError(error)) setAccountError(errorText(error)); }
-    finally { action.finish(); }
+      const done = await work(action.signal, action.valid);
+      if (action.valid()) setAccountStatus(done);
+    } catch (error) {
+      if (action.valid() && !isAbortError(error)) setAccountStatus(errorText(error));
+      // Cancelled: nobody knows here how it ended, so the status must not go on saying that it runs.
+      else setAccountStatus(current => current === inProgress ? '' : current);
+    } finally { action.finish(); }
   }
+  const logout = () => run('Signing out…', async (signal, valid) => {
+    await client.logout(signal);
+    if (!valid()) return '';
+    onDialogChange(null);
+    confirm('You’re signed out.');
+    await onSignedOut();
+    return '';
+  });
+  const logoutOthers = () => run('Signing out other devices…', async signal => {
+    return await client.logoutOthers(signal) ? 'Other devices are signed out.'
+      : 'A more recent sign-in is active on another device. Log out and sign in again here, then sign out other devices.';
+  });
 
   return <>
     <Dialog id="settings-dialog" open={dialog === 'settings'} onClose={() => onDialogChange(null)} labelledBy="settings-title">
@@ -93,13 +106,14 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
               {session?.user ? <>
                 <h2 id="account-name">{accountName(session.user.email)}</h2>
                 <p id="account-email">{session.user.email}</p>
-                <div className="account-actions"><button id="logout" className="button outline" disabled={busy} onClick={() => void logout()}>{t("Log out ↗")}</button><button id="delete-account" className="text-link" disabled={busy} onClick={() => onDialogChange('delete-account')}>{t("Delete account")}</button></div>
+                <div className="account-actions"><button id="logout" className="button outline" disabled={busy} onClick={() => void logout()}>{t("Log out ↗")}</button><button id="logout-others" className="text-link" aria-disabled={busy} onClick={() => void logoutOthers()}>{t("Sign out other devices")}</button><button id="delete-account" className="text-link" disabled={busy} onClick={() => onDialogChange('delete-account')}>{t("Delete account")}</button></div>
+                <p className="settings-hint">{t("If you think this browser’s own sign-in was copied, log out here too.")}</p>
               </> : <>
                 <h2>{t("Your edition starts here.")}</h2>
                 <p>{t("Keep your searches, follow companies and see the latest matches.")}</p>
                 <button className="button dark" data-sign-in onClick={() => onSignIn()}>{t("Sign in ↗")}</button>
               </>}
-              <p id="account-status" role="status" className={accountError ? undefined : "sr-only"}>{notice(accountError)}</p>
+              <p id="account-status" role="status" className={accountStatus ? undefined : "sr-only"}>{notice(accountStatus)}</p>
             </section>
             <section className="settings-section" id="settings-access" aria-labelledby="settings-access-title">
               <span className="eyebrow" id="settings-access-title">{t("Your access")}</span>

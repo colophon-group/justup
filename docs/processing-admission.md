@@ -37,7 +37,7 @@ Before each dispatch and again after waits/before transaction commit, account an
 
 An expired/wrong-build proof, unreviewed locale or changed exact policy metadata prevents inference and new private processing effects. HTTP reports `policy_unavailable` or, during a maintenance failure, `dependency_unavailable`; queued work reports non-retryable `processing_unavailable` separately from provider/network failures. A queued search or company lookup whose key is outdated while processing is allowed, for example after a release, reports `task_interrupted`: it can be sent again at once, and the page says so. Refresh the session before offering a new submission.
 
-Safe logout and deletion remain available during a policy pause, subject to their own session, CSRF, code and deletion protections. Stored account reads remain owner-bound; result pagination and SSE are processing paths because they can update cursors or enqueue matching. Visitor processing reads retain their policy gate. An account deletion also needs a writable deletion journal.
+Safe logout, here or on other devices, and deletion remain available during a policy pause, subject to their own session, CSRF, code and deletion protections. Stored account reads remain owner-bound; result pagination and SSE are processing paths because they can update cursors or enqueue matching. Visitor processing reads retain their policy gate. An account deletion also needs a writable deletion journal.
 
 ## Tests
 

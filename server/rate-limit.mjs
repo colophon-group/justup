@@ -23,13 +23,12 @@ const CATEGORIES = Object.freeze({
   webhook: { ceiling: 30, windowMs: MINUTE },
   // Requests for a code that only lacked the person check. They do not count as mutations: the page repeats them with it.
   unchecked: { ceiling: 12, windowMs: MINUTE },
-  // Sign-in codes: requests per network, per address and network, networks with
-  // the full allowance per address, and codes entered per address and network.
-  // The daily limit per network is durable (sign-in-codes.mjs).
+  // Code mails. After a person check: for one network, and for signing in from one site to one mailbox and from all to it.
+  // To the owner of a mailbox: for known browsers without a check, and for deleting an account. The days are in sign-in-codes.mjs.
   code: { ceiling: 30, windowMs: 60 * MINUTE },
-  codeAddress: { ceiling: 5, windowMs: 60 * MINUTE },
-  codeAddressNetworks: { ceiling: 20, windowMs: 60 * MINUTE },
-  codeAttempt: { ceiling: 15, windowMs: 60 * MINUTE },
+  codeSite: { ceiling: 5, windowMs: 60 * MINUTE },
+  codeMailbox: { ceiling: 10, windowMs: 60 * MINUTE },
+  codeOwner: { ceiling: 5, windowMs: 60 * MINUTE },
   // New visitors of one IPv6 /64, and of one site. The site's stays below 5,000 in the
   // visitor lifetime of 24 hours, so one site alone cannot fill the table. A full one keeps visitors with a search
   // longest (visitor.mjs).
@@ -49,7 +48,7 @@ export function createRateLimiter({ ceilings = {}, maxEntries = 10_000, keyOf = 
   // Renewed windows move to the end: the first entry is always the next to expire.
   const tables = new Map(Object.keys(CATEGORIES).map(category => [category, new Map()]));
 
-  // The key is a reader, a network or a site, or for code limits an address with or without a network.
+  // The key is a reader, a network or a site, or for code limits a mailbox, address or account.
   function bucketFor(subject, category) {
     const table = tables.get(category), key = keyOf(`${category}:${subject}`), at = now();
     let bucket = table.get(key);
@@ -70,11 +69,8 @@ export function createRateLimiter({ ceilings = {}, maxEntries = 10_000, keyOf = 
     }
     return bucket;
   }
-  // Counts one use, or all that are left, and returns the count so far. Throws 429 above the ceiling.
-  function limit(subject, category, { all = false } = {}) {
-    const bucket = check(subject, category);
-    return bucket.count += all ? Infinity : 1;
-  }
+  // Counts one use. Throws 429 above the ceiling.
+  function limit(subject, category) { check(subject, category).count++; }
   // Counts one request: against its account or visitor, who share an address with others, or against the
   // network when it names neither. Then against the site, where accounts, visitors and requests without a reader
   // are counted apart, so that none of the three can use up another's part. A refused request does not use up

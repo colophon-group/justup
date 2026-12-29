@@ -414,7 +414,7 @@ test('a set from the future counts as expired, and the set just taken is the one
 
 test('the drill of the guide starts the API on an opened backup that knows a buyer, and never on an unprepared copy', async t => {
   const site = host(t), { block } = guide(site), port = 20_000 + process.pid % 20_000, opened = join(site.volume, 'opened'), drill = join(opened, 'drill');
-  site.store.db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL,browser_secret BLOB NOT NULL DEFAULT (randomblob(16))) STRICT; INSERT INTO auth_accounts(id,email,created_at) VALUES('buyer','buyer@example.test',1)");
+  site.store.db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL,browser_secret BLOB NOT NULL DEFAULT (randomblob(16)),browsers_known_from INTEGER NOT NULL DEFAULT 0) STRICT; INSERT INTO auth_accounts(id,email,created_at) VALUES('buyer','buyer@example.test',1)");
   createStripeBillingApi({ db: site.store.db });
   site.store.db.exec("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('buyer','reference','en','policy')");
   site.now = Date.now(); await site.run();
@@ -658,7 +658,7 @@ test('the guide finds and removes a posting as the API\'s user, with what to fin
 // A host with a set of a database with these accounts, whose journal is lost everywhere.
 async function restorable(t, ids) {
   const site = host(t), { block, run, works } = guide(site), heading = 'When the journal is lost everywhere';
-  site.store.db.exec('CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL,browser_secret BLOB NOT NULL DEFAULT (randomblob(16))) STRICT');
+  site.store.db.exec('CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL,browser_secret BLOB NOT NULL DEFAULT (randomblob(16)),browsers_known_from INTEGER NOT NULL DEFAULT 0) STRICT');
   // The table of server/stripe-billing.mjs in which the guide looks a customer up.
   site.store.db.exec(`CREATE TABLE justup_billing_accounts(account_id TEXT PRIMARY KEY,billing_reference TEXT NOT NULL UNIQUE,customer_id TEXT UNIQUE,subscription_id TEXT UNIQUE,
     settled_invoice_id TEXT,locale TEXT NOT NULL,policy_key TEXT NOT NULL,closing_revision INTEGER NOT NULL DEFAULT 0,termination_revision INTEGER,termination_verified_at INTEGER,

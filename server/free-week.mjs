@@ -1,7 +1,7 @@
 // The record of used free weeks: a keyed hash of an address and the date its week ends, without a link to the
 // account. Read when changing who gets a free week, its key or how long a use is remembered.
 import { createHash, createHmac } from 'node:crypto';
-import { freeWeekAddress } from './account-provider-clients.mjs';
+import { mailboxOf } from './account-provider-clients.mjs';
 
 const DAY_MS = 86_400_000;
 // How long a used week counts after its end. The privacy notice states the same number.
@@ -34,7 +34,7 @@ export function createFreeWeekRecords({ db, config = {}, now = Date.now, report 
   const use = db.prepare('SELECT ends_at FROM access_free_week_uses WHERE address_hash=? AND ends_at>?');
   const record = db.prepare('INSERT INTO access_free_week_uses VALUES(?,?,?) ON CONFLICT(address_hash) DO UPDATE SET key_id=excluded.key_id,ends_at=excluded.ends_at');
   const remove = db.prepare('DELETE FROM access_free_week_uses WHERE ends_at<=?');
-  const hashes = email => keys.map(({ key }) => createHmac('sha256', key).update(`free-week:${freeWeekAddress(email)}`).digest());
+  const hashes = email => keys.map(({ key }) => createHmac('sha256', key).update(`free-week:${mailboxOf(email)}`).digest());
 
   if (report) {
     // Rows of a lost key cost some free weeks. They never stop the server.

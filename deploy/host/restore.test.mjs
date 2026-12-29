@@ -164,7 +164,7 @@ test('a present database with an unreadable table says nothing against a complet
     site.running(start, () => {});
     await site.backUp(start);
     site.running(start + HOUR, ({ db, remove }) => {
-      db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL,browser_secret BLOB NOT NULL DEFAULT (randomblob(16))) STRICT; INSERT INTO auth_accounts(id,email,created_at) VALUES('account-stays','stays@example.test',1)");
+      db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL,browser_secret BLOB NOT NULL DEFAULT (randomblob(16)),browsers_known_from INTEGER NOT NULL DEFAULT 0) STRICT; INSERT INTO auth_accounts(id,email,created_at) VALUES('account-stays','stays@example.test',1)");
       remove('account-gone');
     });
     await site.backUp(start + HOUR);

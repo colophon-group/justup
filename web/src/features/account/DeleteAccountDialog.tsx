@@ -9,9 +9,10 @@ import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { deletionEndsSubscription } from './accessState.ts';
 import { CodeField } from './CodeField.tsx';
-import { codeStatus, maybeDeleted, NO_STATUS, progress } from './codeStatus.ts';
+import { codeStatus, requestStatus, maybeDeleted, NO_STATUS, progress } from './codeStatus.ts';
 import { useCodeStep } from './useCodeStep.ts';
 import { useLatestAction } from './useLatestAction.ts';
+import { usePersonCheck } from './usePersonCheck.ts';
 
 export interface DeleteAccountDialogProps {
   client: ApiClient;
@@ -30,15 +31,17 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
   const [code, setCode] = useState('');
   const [status, setStatus] = useState(NO_STATUS);
   const { busy, begin, cancel } = useLatestAction();
+  const { area, sendChecked, checkUnderWay } = usePersonCheck(client, session, setStatus);
   const requestKey = useRef(crypto.randomUUID());
   const email = session?.user?.email ?? '';
-  const step = useCodeStep(session, 'delete_account', () => { setCode(''); setStatus(progress('That code has expired. Send a new one to continue.')); });
+  const step = useCodeStep(session, 'delete_account', () => { setCode(''); if (!busy) setStatus(progress('That code has expired. Send a new one to continue.')); });
   const codeSent = step.address !== null, ending = deletionEndsSubscription(session, locale);
   const keepButton = useRef<HTMLButtonElement>(null), sendButton = useRef<HTMLButtonElement>(null);
 
-  useLayoutEffect(() => { if (suspended) { cancel(); setStatus(NO_STATUS); } }, [suspended, cancel]);
+  useLayoutEffect(() => { if (suspended && !checkUnderWay()) { cancel(); setStatus(NO_STATUS); } }, [suspended, cancel, checkUnderWay]);
   useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); }, [open, cancel]);
-  useLayoutEffect(() => { requestKey.current = crypto.randomUUID(); step.reset(); setCode(''); }, [session?.user?.id]);
+  // A check that is still open must not ask for a code for another account.
+  useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); requestKey.current = crypto.randomUUID(); step.reset(); setCode(''); }, [session?.user?.id, cancel]);
 
   // A button loses focus while it is disabled: give it back after a failed request.
   useEffect(() => { if (open && !suspended && !busy && !codeSent && status.text) sendButton.current?.focus(); }, [open, suspended, busy, codeSent, status.text]);
@@ -47,10 +50,10 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
     if (busy || !session?.user) return;
     const action = begin(); setStatus(progress('Sending the code…'));
     try {
-      await client.requestDeletionCode(action.signal);
+      await sendChecked(body => client.requestDeletionCode(body, action.signal), action.signal);
       if (!action.valid()) return;
       step.start(email); setCode(''); setStatus(progress(sent));
-    } catch (error) { if (action.valid() && !isAbortError(error)) setStatus(codeStatus(error)); }
+    } catch (error) { if (action.valid() && !isAbortError(error)) setStatus(requestStatus(error)); }
     finally { action.finish(); }
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -93,6 +96,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
       <div className="dialog-actions"><button ref={keepButton} type="button" className="button outline" disabled={busy} onClick={onClose}>{t("Keep account")}</button><button ref={sendButton} className="button dark" id="confirm-delete-account" type="submit" disabled={busy}>{codeSent ? t("Delete account") : t("Send the code")}</button></div>
       {codeSent ? <button type="button" id="delete-resend" className="text-link" disabled={busy} onClick={() => void requestCode('New code sent.')}>{t("Send a new code")}</button> : null}
     </form>
+    <div ref={area} className="person-check" />
     <p id="delete-account-status" role="status">{notice(status.text)}</p>
   </Dialog>;
 }

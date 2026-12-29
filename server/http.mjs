@@ -119,9 +119,9 @@ function createBodyPlaces() {
   };
 }
 // The fixed words of the API's paths. Anything else in a path is written as ':id' to the log.
-const PATH_WORDS = new Set(['access', 'activate', 'account', 'billing', 'checkout', 'manage', 'reconcile', 'cancel-renewal', 'resume-renewal', 'operations', 'companies', 'priority', 'deletion-code', 'confirm',
+const PATH_WORDS = new Set(['account', 'billing', 'checkout', 'manage', 'reconcile', 'cancel-renewal', 'resume-renewal', 'operations', 'companies', 'priority', 'deletion-code', 'confirm',
   'auth', 'code', 'stripe', 'webhook', 'positions', 'report', 'company-requests', 'accept', 'follows', 'health', 'version', 'hiring-wire', 'editions', 'jobs',
-  'preferences', 'search-options', 'searches', 'results', 'shown', 'options', 'session', 'logout', 'tasks', 'viewed', 'visitor', 'workspace', 'events', 'recovered-drafts']);
+  'preferences', 'search-options', 'searches', 'results', 'shown', 'options', 'session', 'logout', 'logout-others', 'tasks', 'viewed', 'visitor', 'workspace', 'events', 'recovered-drafts']);
 const routePattern = (method, path) => `${method} /${path.split('/').slice(1, 7).map((part) => PATH_WORDS.has(part) ? part : ':id').join('/')}`;
 
 export function createHandler({ auth, feed, tasks, db, services = [], config = {}, policyConfig=config, now = Date.now, logger = () => {} }) {
@@ -150,9 +150,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   function authentication(locale, browser = {}, accountId = null) {
     const reason = !policies(locale).reviewed ? 'policy_unavailable'
       : typeof auth.cleanup !== 'function' || config.authMaintenanceReady?.() === false ? 'dependency_unavailable' : null;
-    const resumesAt = reason == null ? signInCodes?.resumesAt() ?? null : null;
-    const check = personCheck?.page(browser.check ?? null, browser.known) ?? null, checkable = check !== null || personCheck?.known.remembered(browser.known) === true;
-    return { loginEnabled: reason == null, codesEnabled: reason == null && checkable && signInCodes?.available() === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
+    const known = personCheck?.known.remembered(browser.known) === true, resumesAt = reason == null ? signInCodes?.resumesAt({ known }) ?? null : null;
+    const check = personCheck?.page(browser.check ?? null, browser.known) ?? null, checkable = check !== null || known;
+    return { loginEnabled: reason == null, codesEnabled: reason == null && checkable && signInCodes?.available({ known }) === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
       method: 'email_code', reason, personCheck: check, pendingCode: signInCodes?.pending({ token: browser.code, accountId }) ?? null };
   }
   const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -162,8 +162,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const cookie = (name, value, expiresAt) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${insecure ? '' : '; Secure'}; Max-Age=${Math.max(0, Math.floor((expiresAt - now()) / 1000))}`;
   const readPlaced = createBodyPlaces(), readWebhook = createWebhookReader(config.webhookBodyMs ?? WEBHOOK_BODY_MS);
   // Makes this browser known for the account: `cookies` for the reply. An account that is being deleted leaves no trace.
-  function rememberBrowser(account) {
-    const known = billing?.deletionConfirmed(account.id) ? null : personCheck?.known.issue(account.email) ?? null;
+  function rememberBrowser({ account, createdAt }) {
+    const known = billing?.deletionConfirmed(account.id) ? null : personCheck?.known.issue(account.email, createdAt) ?? null;
     return { token: known?.token, cookies: known ? [cookie(knownCookie, known.token, known.expiresAt)] : [] };
   }
   const limit = createRateLimiter({ ceilings: config.rateLimits, keyOf: digest, now });
@@ -257,6 +257,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         body = await readPlaced(viewer?.account.id??visitorId??site,READER_BODIES,()=>Object.assign(problem('rate_limit',429),{retryAfter:5}),
           ()=>readBody(req,method==='PATCH'&&['/workspace','/visitor/workspace'].includes(path)?65_536:maxBodyBytes));
         if(body.presentationLocale!==undefined&&body.presentationLocale!==interfaceLocale)throw problem('invalid_input');
+        // Reading the body takes as long as the sender likes. A session that ended meanwhile changes nothing any more.
+        if(viewer&&!authRoute&&!auth.session(sessionToken))throw problem('unauthenticated',401);
       }
       if (method === 'GET' && path === '/session') {
         let visitor=null;
@@ -280,24 +282,25 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         }
         return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale,browser));
       }
-      const requestCode = options => {
-        if (!signInCodes) throw problem('dependency_unavailable', 503);
-        const { token: codeToken, expiresAt } = signInCodes.request({ ...options, locale: interfaceLocale, previousToken: parsedCookies[codeCookie], network, limit });
-        res.setHeader('Set-Cookie', cookie(codeCookie, codeToken, expiresAt));
-        return finish(202, { requested: true });
-      };
-      const confirmCode = options => signInCodes.confirm({ ...options, token: parsedCookies[codeCookie], code: body.code, network, limit });
-      if (path === '/auth/code' && authRoute) {
-        const { personCheck: checkToken, ...asked } = body;
-        if (Object.keys(asked).sort().join(',') !== 'acceptance,email' || asked.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
-        const acceptance = auth.acceptPolicy(asked.acceptance);
-        if (!personCheck) throw problem('dependency_unavailable', 503);
-        try { personCheck.admit({ check: browser.check, knownToken: browser.known, email: asked.email, token: checkToken }); } catch (error) {
+      const requestCode = ({ checkToken, signedIn, ...options }) => {
+        if (!personCheck || !signInCodes) throw problem('dependency_unavailable', 503);
+        let admitted;
+        try { admitted = personCheck.admit({ check: browser.check, knownToken: browser.known, email: options.email, token: checkToken, signedIn,
+          codesLeft: () => signInCodes.uncheckedCodesLeft({ ...options, network }, limit) }); } catch (error) {
           // The page repeats this one with a check, so it has a limit of its own.
           if (checkToken === undefined && error.code === 'person_check_required') { limit.releaseRequest('mutation', { network, site: networkKey, accountId: viewer?.account.id, visitorId }); limit(network, 'unchecked'); }
           throw error;
         }
-        return requestCode({ purpose: 'sign_in', email: asked.email, acceptance });
+        const { token: codeToken, expiresAt } = signInCodes.request({ ...options, ...admitted, locale: interfaceLocale, previousToken: parsedCookies[codeCookie], network, limit });
+        res.setHeader('Set-Cookie', cookie(codeCookie, codeToken, expiresAt));
+        return finish(202, { requested: true });
+      };
+      const confirmCode = options => signInCodes.confirm({ ...options, token: parsedCookies[codeCookie], code: body.code });
+      if (path === '/auth/code' && authRoute) {
+        const { personCheck: checkToken, ...asked } = body;
+        if (Object.keys(asked).sort().join(',') !== 'acceptance,email' || asked.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
+        const acceptance = auth.acceptPolicy(asked.acceptance);
+        return requestCode({ purpose: 'sign_in', email: asked.email, acceptance, checkToken });
       }
       if (authRoute) {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
@@ -311,22 +314,21 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const result = auth.signIn(proof, { consume: proof.consume, beforeCreate: () => limit(network, 'signup'), previousToken: sessionToken, afterAuthenticated });
         const signedIn=auth.session(result.token);
         if(result.created)try{productRecords?.observe({ownerId:signedIn.account.id,event:'account_registered',key:'registration',viewer:signedIn,locale:interfaceLocale,outcome:'accepted'});}catch{}
-        const known = rememberBrowser(signedIn.account);
+        const known = rememberBrowser(result);
         res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known.cookies,
           ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
         return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known.token,check:browser.check}),visitorHandoff});
       }
       // Signing out, deleting the account and cancelling a renewal stay possible while processing is closed.
-      if(viewer&&mutation&&method!=='DELETE'&&!(method==='POST'&&['/session/logout','/account/deletion-code','/account/billing/cancel-renewal'].includes(path))){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
+      if(viewer&&mutation&&method!=='DELETE'&&!(method==='POST'&&['/session/logout','/session/logout-others','/account/deletion-code','/account/billing/cancel-renewal'].includes(path))){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
       if(billing&&path.startsWith('/account/billing')){
         if(!viewer)throw problem('unauthenticated',401);
         const result=await billing.handleBilling({method,path,url,body,viewer,networkKey,accountId:viewer.account.id,sessionHash:sessionHash(sessionToken),interfaceLocale});
         return finish(result.status,result.body);
       }
       if (method === 'POST' && path === '/session/logout') {
-        // Body consumption yields: a competing logout may already have revoked
-        // this session. Only its first live transition may publish cookies.
-        if(!auth.session(sessionToken))throw problem('unauthenticated',401);
+        // Another process may have revoked this session since it was checked.
+        // Only its first live transition may publish cookies.
         if(auth.logout(sessionToken)===false)throw problem('unauthenticated',401);
         const seed=randomBytes(32).toString('base64url');
         const hint=visitorService?visitorHint(seed):null;
@@ -335,9 +337,14 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         res.setHeader('Set-Cookie',[cookie(cookieName,'',now()),cookie(csrfCookie,seed,now()+3_600_000),cookie(visitorCookie,hint??'',hint==null?now():now()+86_400_000)]);
         return finish(200, { loggedOut: true });
       }
-      if (method === 'POST' && path === '/account/deletion-code') {
+      if (method === 'POST' && path === '/session/logout-others') {
         if (Object.keys(body).length) throw problem('invalid_input');
-        return requestCode({ purpose: 'delete_account', email: viewer.account.email, accountId: viewer.account.id });
+        return finish(200, { othersLoggedOut: auth.logoutOthers(sessionToken, parsedCookies[codeCookie]) });
+      }
+      if (method === 'POST' && path === '/account/deletion-code') {
+        const { personCheck: checkToken, ...rest } = body;
+        if (Object.keys(rest).length) throw problem('invalid_input');
+        return requestCode({ purpose: 'delete_account', email: viewer.account.email, accountId: viewer.account.id, signedIn: true, checkToken });
       }
       if (method === 'DELETE' && path === '/account') {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');

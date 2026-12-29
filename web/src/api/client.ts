@@ -11,6 +11,7 @@ import {
   decodeCompanyCataloguePage,
   decodeCompanyRequest,
   decodeHiringWire,
+  decodeOthersLoggedOut,
   decodeRequestList,
   decodeRequestSubmission,
   decodeResults,
@@ -566,7 +567,8 @@ export class ApiClient {
   }
   /**
    * Asks for a sign-in code by mail. The reply never says whether the address has an account. Without `personCheck`, the
-   * token of a finished check, the server refuses with `person_check_required` where nobody has signed in with this address.
+   * token of a finished check, the server refuses with `person_check_required` where nobody has signed in with this address
+   * or the codes without a check are used up.
    */
   requestSignInCode(body: { email: string; acceptance: TermsAcceptance; personCheck?: string }, signal?: AbortSignal) {
     return this.request("/auth/code", ignored, { method: "POST", body, signal });
@@ -608,8 +610,13 @@ export class ApiClient {
     }
     this.onAuthenticationChanged?.();
   }
-  requestDeletionCode(signal?: AbortSignal) {
-    return this.request("/account/deletion-code", ignored, { method: "POST", body: {}, signal });
+  /** Ends the sessions of this account from before this one. False: a later one is left, and only a new sign-in here can end it. */
+  logoutOthers(signal?: AbortSignal) {
+    return this.request("/session/logout-others", decodeOthersLoggedOut, { method: "POST", signal });
+  }
+  /** Mails a deletion code to the reader's address. `personCheck` is needed once the codes without a check are used up. */
+  requestDeletionCode(body: { personCheck?: string } = {}, signal?: AbortSignal) {
+    return this.request("/account/deletion-code", ignored, { method: "POST", body, signal });
   }
   async deleteAccount(code: string, key?: string, signal?: AbortSignal) {
     await this.request("/account", ignored, {

@@ -19,10 +19,10 @@ const refused = { code: 'person_check_required', status: 403 }, unavailable = { 
 const digest = token => createHash('sha256').update(token).digest('base64url');
 const good = { success: true, hostname: 'justup.example', action: 'sign_in_code' };
 
-const secretOf = () => Buffer.alloc(16, 1);
+const browsersOf = () => ({ secret: Buffer.alloc(16, 1), knownFrom: 0 });
 function rules() {
   let time = START; const events = [];
-  const check = createPersonCheck({ now: () => time, report: event => events.push(event), browserSecret: secretOf, config: { allowedOrigin: ORIGIN, signInCodeKey: CODE_KEY, trustedIngressSecret: SECRET } });
+  const check = createPersonCheck({ now: () => time, report: event => events.push(event), browsersOf, config: { allowedOrigin: ORIGIN, signInCodeKey: CODE_KEY, trustedIngressSecret: SECRET } });
   // What the Worker passes on for this token, unless told otherwise.
   const admit = (token, result = { token: digest(String(token)), ...good }, more = {}) => check.admit({ check: check.read(JSON.stringify({ siteKey: SITE_KEY, result })), email: 'reader@example.test', token, ...more });
   return { check, events, admit, advance: ms => { time += ms; } };
@@ -73,7 +73,9 @@ test('without keys at the Worker nobody new passes, and health says so while sig
   assert.equal(s.check.page(null, undefined), null); assert.throws(() => s.check.admit({ check: null, email: 'reader@example.test', token: 'token' }), unavailable);
   assert.deepEqual(s.events, [{ event: 'person_check_unavailable', reason: 'not_configured' }]);
   assert.deepEqual(s.check.health(null, true), { ok: false, reason: 'not_configured' }); assert.deepEqual(s.check.health(null, false), { ok: true, reason: 'not_configured' });
-  s.check.admit({ check: null, email: 'reader@example.test', knownToken: s.check.known.issue('reader@example.test').token });
+  const knownToken = s.check.known.issue('reader@example.test').token, owner = more => s.check.admit({ check: null, email: 'reader@example.test', codesLeft: () => true, ...more });
+  assert.deepEqual(owner({ knownToken }), { known: true, unchecked: true }); assert.deepEqual(owner({ signedIn: true }), { known: false, unchecked: true });
+  for (const more of [{ knownToken }, { signedIn: true }]) assert.throws(() => owner({ ...more, codesLeft: () => false }), unavailable);
 });
 
 test('an API without an ingress secret believes no header', () => {
@@ -82,25 +84,27 @@ test('an API without an ingress secret believes no header', () => {
 });
 
 test('a known browser is recognised for its own address until its time is over, and its cookie names nobody', () => {
-  let time = START; const now = () => time, browsers = createKnownBrowsers({ key: CODE_KEY, now, secretOf }), { token, expiresAt } = browsers.issue('Reader@example.test');
+  let time = START; const now = () => time, browsers = createKnownBrowsers({ key: CODE_KEY, now, browsersOf }), { token, expiresAt } = browsers.issue('Reader@example.test');
   assert.match(token, /^[A-Za-z0-9_-]{43}$/); assert.equal(expiresAt, START + KNOWN_BROWSER_TTL_MS);
   assert.ok(!Buffer.from(token, 'base64url').toString('latin1').includes('reader'));
   assert.equal(browsers.recognises(token, 'reader@example.test'), true);
   for (const email of ['other@example.test', 'not an address', undefined]) assert.equal(browsers.recognises(token, email), false);
-  assert.equal(createKnownBrowsers({ key: 'another-key-of-thirty-two-characters', now, secretOf }).recognises(token, 'reader@example.test'), false);
+  assert.equal(createKnownBrowsers({ key: 'another-key-of-thirty-two-characters', now, browsersOf }).recognises(token, 'reader@example.test'), false);
   const later = Buffer.from(token, 'base64url'); later.writeUInt32BE(later.readUInt32BE(0) - 1); assert.equal(browsers.recognises(later.toString('base64url'), 'reader@example.test'), false);
-  for (const value of [undefined, null, '', 'x'.repeat(43), 'A'.repeat(43)]) { assert.equal(browsers.remembered(value), false); assert.equal(browsers.recognises(value, 'reader@example.test'), false); }
+  for (const value of [undefined, null, '', 'x'.repeat(42), 'A'.repeat(43)]) { assert.equal(browsers.remembered(value), false); assert.equal(browsers.recognises(value, 'reader@example.test'), false); }
+  assert.equal(browsers.recognises('x'.repeat(43), 'reader@example.test'), false, 'an invented end proves nothing');
+  time = START - HOUR_MS; assert.equal(browsers.recognises(token, 'reader@example.test'), true, 'also after the clock was set back');
   time = expiresAt; assert.equal(browsers.remembered(token), false); assert.equal(browsers.recognises(token, 'reader@example.test'), false);
-  const none = createKnownBrowsers({ key: undefined, now, secretOf }); assert.equal(none.issue('reader@example.test'), null); assert.equal(none.recognises(token, 'reader@example.test'), false);
+  const none = createKnownBrowsers({ key: undefined, now, browsersOf }); assert.equal(none.issue('reader@example.test'), null); assert.equal(none.recognises(token, 'reader@example.test'), false);
 });
 
 // A browser, the Worker and the API. `cloudflare(token)` answers like Cloudflare; `asked` holds what it was asked.
-async function site(t, { keys = true, cloudflare = () => ({ ...good, 'error-codes': [] }), rateLimits = { mutation: 100, mutationGuest: 100, unchecked: 100 } } = {}) {
+async function site(t, { keys = true, cloudflare = () => ({ ...good, 'error-codes': [] }), rateLimits = { mutation: 100, mutationGuest: 100, unchecked: 100 }, plan = {} } = {}) {
   const app = await createApplication({ config: { dbPath: ':memory:', allowedOrigin: ORIGIN, sourceCommit: 'a'.repeat(40), buildIdentity: 'b'.repeat(64), policiesReviewed: true, policyVersion: 'v1',
     privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit: 'a'.repeat(40), version: 'v1' }), ...SIGN_IN_CONFIG, trustedIngressSecret: SECRET, rateLimits } });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   t.after(() => { app.server.closeAllConnections(); return app.close(); });
-  const { port } = app.server.address(), mailbox = createCodeMailbox({ db: app.store.db }), asked = [], jar = new Map(); let csrf;
+  const { port } = app.server.address(), mailbox = createCodeMailbox({ db: app.store.db, ...plan }), asked = [], jar = new Map(); let csrf;
   const upstream = async (url, { method, headers, body }) => {
     if (new URL(url).hostname === 'challenges.cloudflare.com') { const sent = JSON.parse(body); asked.push(sent); return Response.json(cloudflare(sent.response)); }
     const content = Buffer.from(await new Response(body).arrayBuffer());
@@ -154,7 +158,8 @@ test('a browser cannot bring its own answer', async t => {
 });
 
 test('after a sign-in the browser needs no check for that address, also signed out; deleting the account ends it', async t => {
-  const s = await site(t); await s.session();
+  // One site gets nine codes a day without a check.
+  const s = await site(t, { plan: { maxDaily: 44, maxMonthly: 620, alertReserveDaily: 4, alertReserveMonthly: 124 } }); await s.session();
   const signedIn = await s.signIn('reader@example.test', 'token-1');
   const cookie = signedIn.cookies.find(value => value.startsWith('__Host-justup_known='));
   for (const flag of ['HttpOnly', 'Secure', 'SameSite=Lax', 'Path=/']) assert.ok(cookie.includes(flag));
@@ -164,23 +169,30 @@ test('after a sign-in the browser needs no check for that address, also signed o
   // One sign-in does not open the way to other people's addresses.
   assert.equal((await s.request('stranger@example.test')).code, 'person_check_required'); assert.equal(s.waiting(), 0);
   await s.signIn('reader@example.test'); await s.session();
-  // Deleting the account asks for no check, and its browser is unknown afterwards.
-  assert.equal((await s.call('POST', '/account/deletion-code', {})).status, 202);
+  // Deleting the account asks for no check while the site has codes without one left, and the browser is unknown afterwards.
+  const deletion = async body => { const { status, code } = await s.call('POST', '/account/deletion-code', body); return code ?? status; };
+  for (let i = 0; i < 4; i++) { assert.equal((await s.request('reader@example.test')).status, 202); assert.equal(await deletion({}), 202); }
+  assert.equal(await deletion({}), 'person_check_required'); assert.equal(s.asked.length, 1);
+  assert.equal(await deletion({ personCheck: 'token-2' }), 202); assert.equal(await deletion({ personCheck: 'token-2', email: 'other@example.test' }), 'invalid_input');
   assert.equal((await s.call('DELETE', '/account', { code: await s.mailbox.codeFor() })).status, 200);
-  assert.equal(s.jar.has('__Host-justup_known'), false); assert.equal((await s.session()).personCheck.required, true); assert.equal(s.asked.length, 1);
+  assert.equal(s.jar.has('__Host-justup_known'), false); assert.equal((await s.session()).personCheck.required, true);
 });
 
-test('once an account forgets its browsers, each needs the check again until it signs in anew; other accounts keep theirs', async t => {
+test('a known-browser cookie counts from a time of its account, in whole seconds', () => {
+  let knownFrom = 0, time = START + 400; const email = 'reader@example.test', browsers = createKnownBrowsers({ key: CODE_KEY, now: () => time, browsersOf: () => ({ ...browsersOf(), knownFrom }) });
+  const { token } = browsers.issue(email); time += HOUR_MS;
+  for (const [from, expected] of [[START - 1, true], [START + 400, true], [START + 999, true], [START + 1000, false]]) { knownFrom = from; assert.equal(browsers.recognises(token, email), expected, String(from - START)); }
+  // It counts from the start of the session it came with.
+  assert.equal(browsers.recognises(browsers.issue(email, START + 400).token, email), false); assert.equal(browsers.recognises(browsers.issue(email).token, email), true);
+});
+
+test('the cookies of an account count neither for another one nor after its deletion or a restore', async t => {
   const s = await site(t), { auth } = s.app; await s.session();
-  const signedIn = await s.signIn('reader@example.test', 'token-1'), old = s.jar.get('__Host-justup_known'); await s.session();
-  const other = auth.signIn({ email: 'other@example.test' }); auth.forgetKnownBrowsers(other.account.id);
+  const signedIn = await s.signIn('reader@example.test', 'token-1'); await s.session();
+  auth.logoutOthers(auth.signIn({ email: 'other@example.test' }).token);
   await s.call('POST', '/session/logout', {}); await s.session(); assert.equal((await s.request('reader@example.test')).status, 202);
-  auth.forgetKnownBrowsers(signedIn.body.user.id);
-  assert.equal((await s.request('reader@example.test')).code, 'person_check_required');
-  await s.signIn('reader@example.test', 'token-2'); await s.session(); assert.notEqual(s.jar.get('__Host-justup_known'), old);
-  assert.equal((await s.request('reader@example.test')).status, 202);
   // An old cookie counts neither for a deleted account nor for a later one with the same address, nor after a restore.
-  const known = createKnownBrowsers({ key: CODE_KEY, secretOf: auth.browserSecret }), cookie = known.issue('reader@example.test').token, email = 'reader@example.test';
+  const known = createKnownBrowsers({ key: CODE_KEY, browsersOf: auth.browsersOf }), cookie = known.issue('reader@example.test').token, email = 'reader@example.test';
   assert.equal(known.recognises(cookie, 'Reader@Example.test'), true);
   auth.finishDeletion(signedIn.body.user.id); assert.equal(known.recognises(cookie, email), false); assert.equal(known.issue(email), null);
   auth.signIn({ email }); assert.equal(known.recognises(cookie, email), false);
@@ -193,7 +205,7 @@ test('without keys sign-in is closed for unknown browsers and open for known one
   assert.deepEqual((await s.call('GET', '/health')).body.personCheck, { ok: false, reason: 'not_configured' });
   assert.equal((await s.request('reader@example.test', 'token')).code, 'person_check_unavailable'); assert.equal(s.waiting(), 0);
   const { auth } = s.app; auth.signIn({ email: 'reader@example.test' });
-  s.jar.set('__Host-justup_known', createKnownBrowsers({ key: CODE_KEY, secretOf: auth.browserSecret }).issue('reader@example.test').token);
+  s.jar.set('__Host-justup_known', createKnownBrowsers({ key: CODE_KEY, browsersOf: auth.browsersOf }).issue('reader@example.test').token);
   assert.equal((await s.session()).codesEnabled, true); assert.equal((await s.request('reader@example.test')).status, 202);
 });
 

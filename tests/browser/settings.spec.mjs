@@ -30,9 +30,9 @@ const offSale = {
 // D38: the product never reads as unfinished or gated.
 const unfinished = /payments are not enabled|preview|beta|coming soon|not open yet|invite|invitation/i;
 
-const openSettings = async (page, current) => {
+const openSettings = async (page, current, handlers = {}) => {
   await page.clock.setFixedTime(now);
-  await mockApi(page, { 'GET /session': current });
+  await mockApi(page, { 'GET /session': current, ...handlers });
   await page.goto('/');
   await page.locator('#account-open').click();
   const dialog = page.locator('#settings-dialog');
@@ -121,6 +121,36 @@ for (const width of [1411, 390]) {
       await expect(dialog.locator('.settings-legal a')).toHaveText(['Datenschutz', 'Nutzungsbedingungen']);
       await dialog.getByRole('combobox', { name: 'Sprache der Oberfläche' }).selectOption('');
       await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    });
+
+    test('signing out other devices names a failure and a later sign-in, then succeeds, and fits in every language', async ({ page }) => {
+      let revision = 0, interfaceLocale = null;
+      const preferences = () => ({ accountId: 'reader', revision, interfaceLocale, supportedInterfaceLocales: ['en', 'de', 'fr', 'it', 'es'], defaultInterfaceLocale: 'en', resolvedInterfaceLocale: interfaceLocale ?? 'en' });
+      const dialog = await openSettings(page, session({ access: access.plus, capabilities: { ...session().capabilities, preferences: true } }), {
+        'GET /preferences': preferences,
+        'PATCH /preferences': call => { revision++; interfaceLocale = call.body.interfaceLocale; return preferences(); },
+      }), refused = Promise.withResolvers();
+      let calls = 0;
+      await page.route('**/api/v1/session/logout-others', async route => {
+        if (++calls > 1) { await route.fulfill({ json: { othersLoggedOut: calls > 2 } }); return; }
+        await refused.promise;
+        await route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: 'The service is unavailable. Please try again.' } } });
+      });
+      const button = dialog.locator('#logout-others'), status = dialog.locator('#account-status');
+      await expect(button).toHaveText('Sign out other devices');
+      await expect(dialog.getByText('If you think this browser’s own sign-in was copied, log out here too.')).toBeVisible();
+      await button.focus(); await page.keyboard.press('Enter');
+      await expect(status).toHaveText('Signing out other devices…'); await expect(button).toHaveAttribute('aria-disabled', 'true');
+      await page.keyboard.press('Enter'); refused.resolve();
+      await expect(status).toHaveText('The service is unavailable. Please try again.'); expect(calls).toBe(1);
+      await expect(button).toBeFocused(); await page.keyboard.press('Enter');
+      await expect(status).toHaveText('A more recent sign-in is active on another device. Log out and sign in again here, then sign out other devices.');
+      await expect(button).toBeFocused(); await page.keyboard.press('Enter');
+      await expect(status).toHaveText('Other devices are signed out.'); await expect(button).toBeFocused();
+      for (const [language, label] of [['de', 'Andere Geräte abmelden'], ['fr', 'Déconnecter les autres appareils'], ['it', 'Disconnetti gli altri dispositivi'], ['es', 'Cerrar sesión en otros dispositivos']]) {
+        await dialog.locator('#interface-language').selectOption(language); await expect(button).toHaveText(label);
+        expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      }
     });
 
     test('sign-in takes an email address, then a code, inside the edition frame', async ({ page }) => {
