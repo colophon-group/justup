@@ -3,6 +3,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join } from 'node:path';
@@ -26,7 +27,8 @@ before(async () => {
   await writeFile(join(copy, FILE), JSON.stringify(SECOND));
   git(copy, 'init', '-q'); git(copy, 'add', '-A', '-f'); git(copy, 'commit', '-q', '-m', 'Another address');
   const { prepare } = await import(pathToFileURL(join(copy, 'scripts/frontend-prepare.mjs')).href);
-  await prepare(git(copy, 'rev-parse', 'HEAD').trim(), web, copy);
+  const installed = join(CHECKOUT, 'node_modules');
+  await prepare(git(copy, 'rev-parse', 'HEAD').trim(), web, copy, existsSync(installed) ? { installed } : {});
 });
 after(() => rm(temporary, { recursive: true, force: true }));
 
