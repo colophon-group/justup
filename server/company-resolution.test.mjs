@@ -294,6 +294,14 @@ test('candidate URLs/domain/name must be grounded in the exact retained official
     {evidenceUrls:['https://unrelated.com/']}, {name:'Unrelated Company'}, {evidenceUrls:['https://acme.com/','https://acme.com/']}
   ])await assert.rejects(()=>resolveCompanyIdentity(companyTask(),{fetchPage:async url=>page(url),executeStage:async()=>({data:companyCandidate(change),usage,toolCalls:0})}),{code:'invalid_output'});
 });
+test('a stopped lookup ends only when its model call has ended and its spend is settled',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const stop=new AbortController();let ended=false;
+  const harness=createFakeHarness({db,answers:{web_discovery:(_,{signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>setTimeout(()=>{ended=true;reject(new Error('killed'));},600),{once:true}))}});
+  const lookup=resolveIdentity({input:'Example Company',domain:null,careerUrl:null,scope:null},{harness,signal:stop.signal});
+  await new Promise(resolve=>setImmediate(resolve));stop.abort();
+  await assert.rejects(lookup,{code:'task_timeout'});assert.equal(ended,true);
+  assert.deepEqual({...db.prepare("SELECT count(*) calls,sum(settled_nano IS NULL) open FROM justup_model_spend WHERE scope='app'").get()},{calls:1,open:0});
+});
 test('mere mentions, hidden instructions and identities outside retained content cannot establish identity',async()=>{
   for(const body of [
     '<title>Different Company</title><h1>Different Company</h1>We mention Acme as a customer.',
@@ -423,7 +431,7 @@ test('a typed directory that is also an employer is looked up on its home page, 
 test('one shared deadline applies across both stages and the page fetches',async()=>{
   let time=0,calls=0;
   await assert.rejects(()=>resolveCompanyIdentity(companyTask({domain:null}),{now:()=>time,timeoutMs:1000,fetchPage:async url=>{time=1001;return page(url);},executeStage:async()=>{calls++;return {data:{status:'discovered_domain',domain:'acme.com',sourceUrls:['https://acme.com/'],clarification:null},usage,toolCalls:1};}}),{code:'task_timeout'});assert.equal(calls,1);
-  await assert.rejects(()=>resolveCompanyIdentity(companyTask(),{timeoutMs:20,fetchPage:async url=>page(url),executeStage:()=>new Promise(()=>{})}),{code:'task_timeout'});
+  await assert.rejects(()=>resolveCompanyIdentity(companyTask(),{timeoutMs:20,fetchPage:async url=>page(url),executeStage:({signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))}),{code:'task_timeout'});
 });
 
 test('discovery may make one WebSearch call and the grounded decision none, without widening on failure',async()=>{

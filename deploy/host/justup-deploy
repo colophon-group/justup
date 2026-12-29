@@ -157,7 +157,7 @@ _UNIT, _INSTALL = "After ConditionPathExists Description OnFailure RequiresMount
 UNIT_SETTINGS = {kind: {section: frozenset(names.split()) for section, names in sections.items()} for kind, sections in {
     "service": {"Unit": _UNIT, "Install": _INSTALL, "Service": """
         AmbientCapabilities BindPaths CapabilityBoundingSet Environment EnvironmentFile ExecStart Group IPAddressAllow
-        IPAddressDeny InaccessiblePaths LimitCORE LimitNOFILE LoadCredential LockPersonality LogNamespace MemoryDenyWriteExecute
+        IPAddressDeny InaccessiblePaths KillMode LimitCORE LimitNOFILE LoadCredential LockPersonality LogNamespace MemoryDenyWriteExecute
         MemoryMax NoNewPrivileges OOMScoreAdjust PrivateDevices ProcSubset ProtectClock ProtectControlGroups ProtectHome
         ProtectHostname ProtectKernelLogs ProtectKernelModules ProtectKernelTunables ProtectProc ProtectSystem ReadOnlyPaths
         ReadWritePaths Restart RestartMaxDelaySec RestartSec RestartSteps RestrictAddressFamilies RestrictNamespaces RestrictRealtime
@@ -189,7 +189,7 @@ HIDDEN_OF = {SERVICES[2]: {"-/run/dbus"}}
 # The settings that can open more of the host.
 INSIDE = rf"{VOLUME}(?:/(?!\.\.?(?:[/: ]|$))[A-Za-z0-9._-]+)+"
 GRANTS = {
-    "Group": "justup-[a-z-]+", "Options": "loop,nodev,nosuid,noatime",
+    "Group": "justup-[a-z-]+", "KillMode": "control-group|mixed", "Options": "loop,nodev,nosuid,noatime",
     "SupplementaryGroups": "justup-preview-state|systemd-journal", "LoadCredential": "signing-key:/etc/justup/backup-signing[.]pem",
     "BindPaths": f"{INSIDE}:/var/tmp", "EnvironmentFile": INSIDE, "ReadWritePaths": f"{INSIDE}(?: {INSIDE})*",
     "What": "/var/lib/justup-preview[.]disk", "Where": VOLUME,

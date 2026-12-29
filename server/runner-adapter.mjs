@@ -157,6 +157,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     mailTimer=setInterval(()=>{signInMail.sendPending().catch(()=>{ /* the next tick continues with what is still queued */ });},500);
     return {tasks,handlers:{search_intent:(task,options)=>records.runTask(task,intent.runTask,options),company_resolution:(task,options)=>records.runTask(task,companies.runTask,options),ai_match:(task,options)=>records.runTask(task,matching.runTask,options),hiring_wire:wire.runTask,
       ...Object.fromEntries(billing.kinds.map(kind=>[kind,billing.runTask]))},...createBillingRunnerHooks({billing,onTaskFinished:records.taskFinished,beforeClaim:wire.beforeClaim}),workerId,signInMail,
-      close(){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);clearInterval(mailTimer);try{writeRunnerStatus({path:statusPath,identity:workerId,config,capabilities:{search:false,companyRequests:false,aiMatching:false},ready:false});}finally{store.close();}}};
+      // The API hears first that nothing works here any more; mails on their way still need the store.
+      async close(){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);clearInterval(mailTimer);try{writeRunnerStatus({path:statusPath,identity:workerId,config,capabilities:{search:false,companyRequests:false,aiMatching:false},ready:false});}finally{await signInMail.finish();store.close();}}};
   }catch(error){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);clearInterval(mailTimer);store.close();throw error;}
 }

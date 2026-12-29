@@ -275,7 +275,9 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
   // Each claimed row is delivered at once on its own worker, so neither a slow
   // address nor a failing claim holds back or loses another code.
   const active = new Set();
+  let finishing = false;
   function fill() {
+    if (finishing) return;
     report();
     while (active.size < WORKERS) {
       const row = claim(); if (!row) return;
@@ -287,6 +289,13 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
   }
   return {
     available: () => config !== undefined,
+    // Claims nothing more and waits for the mails on their way. A row left `sending` gets a new code at the
+    // next start, and its reader a second mail that ends the first code.
+    async finish(waitMs = 5_000) {
+      finishing = true;
+      let timer; const late = new Promise(resolve => { timer = setTimeout(resolve, waitMs); });
+      await Promise.race([Promise.all(active), late]); clearTimeout(timer);
+    },
     // Starts what is queued. Settles when everything claimed so far, and what followed it, is done.
     async sendPending() { if (!config) return; try { fill(); } finally { while (active.size) await Promise.all(active); } },
   };
