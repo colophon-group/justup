@@ -8,7 +8,7 @@ import { problem, boundedJson, storageOk, sweepOk } from './store.mjs';
 import { sessionHash } from './auth.mjs';
 import { clientSite, createTrustedIngress } from './ingress.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
-import { TASK_ERROR_MESSAGES } from './tasks.mjs';
+import { TASK_ERROR_MESSAGES, QUEUE_BUSY_MESSAGES } from './tasks.mjs';
 
 const DISABLED = { sse: false };
 // Bodies read at once: for one account or site, and for all webhook requests together.
@@ -38,6 +38,7 @@ const SAFE_ERRORS = new Map([
   ['provider_mode_mismatch','Invalid provider notification.'],
   ['not_found', 'Not found.'], ['rate_limit', 'Too many requests. Try again later.'],
   ['task_limit', TASK_ERROR_MESSAGES.task_limit], ['search_limit', TASK_ERROR_MESSAGES.search_limit],
+  ...Object.entries(QUEUE_BUSY_MESSAGES),
   ['model_budget_exhausted', TASK_ERROR_MESSAGES.model_budget_exhausted], ['idempotency_conflict', 'This request key was already used.'],
   ['stale_cursor', 'This list changed. Reload it and try again.'], ['invalid_cursor', 'Invalid cursor.'],
   ['invalid_limit', 'Invalid page size.'], ['invalid_query', 'Invalid query.'],
@@ -177,6 +178,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     };
     try {
       const network = ingressNetwork(req);
+      // Task admission and live-result places compare networks (an IPv4 address or an IPv6 /48) only for equality,
+      // so they get a keyed hash, never the address.
+      const networkKey = digest(`task-network:${clientSite(network)}`);
       const url = new URL(req.url, origin.origin);
       if (!url.pathname.startsWith('/api/v1/')) throw problem('not_found', 404);
       const path = url.pathname.slice('/api/v1'.length), method = req.method;
@@ -280,7 +284,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if(viewer&&mutation&&method!=='DELETE'&&!['/session/logout','/account/deletion-code'].includes(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
       if(billing&&path.startsWith('/account/billing')){
         if(!viewer)throw problem('unauthenticated',401);
-        const result=await billing.handleBilling({method,path,url,body,accountId:viewer.account.id,sessionHash:sessionHash(sessionToken),interfaceLocale});
+        const result=await billing.handleBilling({method,path,url,body,viewer,networkKey,accountId:viewer.account.id,sessionHash:sessionHash(sessionToken),interfaceLocale});
         return finish(result.status,result.body);
       }
       if (method === 'POST' && path === '/session/logout') {
@@ -367,7 +371,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           return principal;
         };
         readAuthority();
-        liveResults.openStream({req,res,readAuthority,searchId,revision,networkKey:digest(clientSite(network)),authorityKey:digest(`${anonymous?'visitor':'session'}:${anonymous?visitorToken:token}:${admittedPolicy}`),
+        liveResults.openStream({req,res,readAuthority,searchId,revision,networkKey,authorityKey:digest(`${anonymous?'visitor':'session'}:${anonymous?visitorToken:token}:${admittedPolicy}`),
           lastEventId:req.headers['last-event-id']??null});
         return;
       }
@@ -400,7 +404,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           opened=visitorService.openSession(ownerToken,allocation);ownerToken=opened.token;
         }
         let result;
-        try{result=await visitorService.visitorRoute({method,path,url,body,viewer,visitorToken:ownerToken,interfaceLocale,requestId,db});}
+        try{result=await visitorService.visitorRoute({method,path,url,body,viewer,visitorToken:ownerToken,interfaceLocale,requestId,db,networkKey});}
         catch(error){if(opened)visitorService.discardEmptySession(ownerToken);throw error;}
         if(opened)res.setHeader('Set-Cookie',cookie(visitorCookie,ownerToken,opened.principal.expiresAt));
         if(result!=null)return finish(result.status??200,result.body);
@@ -410,7 +414,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if(method==='GET'&&/^\/searches\/[^/]+\/results$/.test(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
       const idempotencyKey = req.headers['idempotency-key'] ?? null;
       if (idempotencyKey !== null && (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(idempotencyKey))) throw problem('invalid_input');
-      const ctx = { method, path, url, body, viewer, accountId: viewer.account.id, requestId, db, idempotencyKey,interfaceLocale };
+      const ctx = { method, path, url, body, viewer, accountId: viewer.account.id, requestId, db, idempotencyKey,interfaceLocale,networkKey };
       if (method === 'GET' && /^\/tasks\/[^/]+$/.test(path)) {
         const task = tasks.get(viewer.account.id, decodePath(path.split('/')[2]));
         if (!task) throw problem('not_found', 404);

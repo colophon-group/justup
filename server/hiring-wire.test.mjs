@@ -101,7 +101,7 @@ test('a preempted edition stops paying after five calls, and an answer that beat
   for(const answered of [false,true])await t.test(String(answered),async t=>{
     let abort;
     const {service,tasks,calls}=await setup(t,{decide:context=>{if(!answered){abort.abort(preempt());throw preempt();}return first(context);}});
-    service.enqueuePeriod(END);const task=tasks.claim({workerId:'preempted'});
+    service.enqueuePeriod(END);const task=tasks.claim({workerId:'preempted',place:'background'});
     const complete=tasks.complete;let outcome;
     if(answered)tasks.complete=()=>{throw Object.assign(new Error('late'),{code:'revision_conflict'});};
     for(let i=0;i<8;i++){abort=new AbortController();outcome=await service.runTask(task,{signal:abort.signal});}

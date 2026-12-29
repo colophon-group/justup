@@ -374,14 +374,14 @@ test('a research task that fails outside its handler leaves the request unresolv
   const ctx = (method, path = '/company-requests', payload) => ({ method, path, body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
   const first = await service.route(ctx('POST', '/company-requests', body('first')));
   // The runner fails the task itself (a deadline), then a later lease expires during recovery.
-  let lease = tasks.claim({ workerId: 'runner' });
+  let lease = tasks.claim({ workerId: 'runner', place: 'background' });
   tasks.complete(lease.id, lease.leaseToken, { status: 'failed', errorCode: 'task_timeout' });
   let [item] = (await service.route(ctx('GET'))).body.items;
   assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_unavailable');
   const retry = await service.route(ctx('POST', '/company-requests', body('retry')));
   assert.equal(retry.status, 202); assert.equal(retry.body.request.id, first.body.request.id); assert.equal(retry.body.request.status, 'pending');
   assert.equal(retry.body.request.reason, undefined);
-  lease = tasks.claim({ workerId: 'runner', leaseMs: 1000 }); clock += 1001; tasks.recover();
+  lease = tasks.claim({ workerId: 'runner', leaseMs: 1000, place: 'background' }); clock += 1001; tasks.recover();
   [item] = (await service.route(ctx('GET'))).body.items;
   assert.equal(tasks.get('owner-a', lease.id).status, 'failed'); assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_interrupted');
 });
@@ -394,7 +394,7 @@ test('a lookup that waited while a release changed is told as interrupted, one w
   const ctx = (method, payload) => ({ method, path: '/company-requests', body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
   const lookup = async (requestKey, next) => {
     assert.equal((await service.route(ctx('POST', body(requestKey)))).status, 202); key = next;
-    const lease = tasks.claim({ workerId: 'runner' }), result = await service.runTask(lease); tasks.complete(lease.id, lease.leaseToken, result);
+    const lease = tasks.claim({ workerId: 'runner', place: 'background' }), result = await service.runTask(lease); tasks.complete(lease.id, lease.leaseToken, result);
     return [result.errorCode, (await service.route(ctx('GET'))).body.items[0].reason];
   };
   assert.deepEqual(await lookup('waited', 'release-2'), ['task_interrupted', 'research_interrupted']);
