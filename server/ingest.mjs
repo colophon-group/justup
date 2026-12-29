@@ -350,7 +350,7 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
     let compacted;
     try { compacted = await paced(store.compactSearch(), sleep); } catch { compacted = 'failed'; }
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
-      closed: result.closed, withdrawn: result.withdrawn, failed: result.failed, companiesUnread, companyLookupError, compacted, ...findings(), answerMs, durationMs: now() - startedAt,
+      closed: result.closed, withdrawn: result.withdrawn, ...(result.removed && { removed: result.removed }), failed: result.failed, companiesUnread, companyLookupError, compacted, ...findings(), answerMs, durationMs: now() - startedAt,
       hosts: client.stats() };
     log(summary);
     return summary;

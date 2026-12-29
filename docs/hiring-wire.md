@@ -37,6 +37,8 @@ The injected adapter is `{authoritative:true, version, readSnapshot({periodEnd,s
 }
 ```
 
+The service leaves out companies that were [removed on request](job-data.md#removal-on-request), with their scopes and postings, before it compiles the snapshot and again before it publishes.
+
 All objects reject unknown keys. Timestamps use UTC with three fractional digits. Company links are canonical public HTTPS homepages without credentials, ports, queries or fragments. The producer owns official identity verification and must not use model-proposed company links as evidence. Company IDs are catalogue identities; posting and scope identities stay internal. The projection has no posting text, crawler configuration, account data or queries. It covers every distinct newly observed posting in the interval, including postings that later closed. Filtering to currently active listings would produce false counts and is forbidden.
 
 The explicit `jobseek-coverage-v2` source uses `schemaVersion:2` and adds required

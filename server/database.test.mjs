@@ -42,6 +42,7 @@ const PROGRAMS = {
   'company list': ['scripts/company-requests/setup.mjs', 'pending'],
   'company update': ['scripts/company-requests/setup.mjs', 'update', '--company', 'one', '--revision', '1', '--state', 'configuring', '--reason', 'none'],
   report: ['server/product-records-cli.mjs', '--db', 'PATH', 'report'], 'cases import': ['server/product-records-cli.mjs', '--db', 'PATH', 'cases-import', '/nonexistent.json'],
+  'remove find': ['server/remove-posting.mjs', '--find'], 'remove keep-out': ['server/remove-posting.mjs', '--keep-out', 'posting', 'job-1', 'job-1'],
 };
 async function run(args, dbPath, side) {
   const runner = join(side, 'runner.json'), preload = join(side, 'preload.mjs');
