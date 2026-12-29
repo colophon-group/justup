@@ -1046,7 +1046,7 @@ class DeployTest(unittest.TestCase):
     def test_what_is_off_needs_no_settings(self):
         self.install()
         off = "\n".join(line.replace("=true", "=false") if not line.startswith("JUSTUP_POLICIES") else line for line in CONFIG["api.env"].decode().splitlines()
-                        if not line.startswith(("JUSTUP_STRIPE_TEST_A", "JUSTUP_STRIPE_TEST_O", "JUSTUP_STRIPE_TEST_P", "JUSTUP_STRIPE_TEST_W")))
+                        if not line.startswith(("JUSTUP_STRIPE_TEST_A", "JUSTUP_STRIPE_TEST_P", "JUSTUP_STRIPE_TEST_W")))
         runner = json.loads(CONFIG["runner.json"])
         self.deploy(0, config={**CONFIG, "api.env": f"{off}\n".encode(), "runner.env": b"", "runner.json": json.dumps({key: runner[key] for key in ("dbPath", "sharedState", "signInMail")}).encode()})
 

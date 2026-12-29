@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PRICES, STATEMENT_TEXT, WEBHOOK_EVENTS, currentPrices, endpointDiffers, endpointFields, portalDiffers, portalFields, portalMark, priceDiffers, priceFields, productDiffers, productFields } from './plus-catalogue.mjs';
+import { PRICES, STATEMENT_TEXT, WEBHOOK_EVENTS, currentPrice, currentPrices, endpointDiffers, endpointFields, portalDiffers, portalFields, portalMark, priceDiffers, priceFields, productDiffers, productFields, recognised, sellable } from './plus-catalogue.mjs';
 import { stripeEventReference } from './stripe-billing-protocol.mjs';
 
 const origin = 'https://site.example';
@@ -65,4 +65,64 @@ test('the order of events and of allowed updates does not matter, and another si
   assert.deepEqual(portalDiffers(portal, origin), []);
   assert.notEqual(portalMark(origin), portalMark('https://other.example'));
   assert.match(portalMark(origin), /^[a-f0-9]{16}$/u);
+});
+
+test('sellable accepts only the active current line for the plan and mode, with its lookup key', () => {
+  const weekly = currentPrice('weekly'), monthly = currentPrice('monthly');
+  assert.equal(weekly.amount, 300);
+  assert.equal(monthly.amount, 1000);
+  assert.equal(currentPrice('yearly'), null);
+  const price = (line, mode = 'test', extra = {}) => ({
+    id: 'price_Current', object: 'price', livemode: mode === 'live', active: true, type: 'recurring', billing_scheme: 'per_unit',
+    currency: line.currency, unit_amount: line.amount, lookup_key: line.lookupKey, custom_unit_amount: null, transform_quantity: null,
+    recurring: { interval: line.interval, interval_count: 1, usage_type: 'licensed', trial_period_days: null }, ...extra,
+  });
+  for (const mode of ['test', 'live']) {
+    assert.equal(sellable(price(weekly, mode), 'weekly', mode), true);
+    assert.equal(sellable(price(monthly, mode), 'monthly', mode), true);
+    assert.equal(sellable(price(weekly, mode), 'monthly', mode), false);
+    assert.equal(sellable(price(weekly, mode), 'weekly', mode === 'test' ? 'live' : 'test'), false);
+  }
+  assert.equal(sellable(price(weekly), 'weekly', undefined), false);
+  for (const mutate of [
+    p => { p.active = false; }, p => { p.lookup_key = null; }, p => { p.lookup_key = 'other_key'; },
+    p => { p.unit_amount = 299; }, p => { p.currency = 'eur'; }, p => { p.recurring.interval = 'month'; },
+    p => { p.recurring.interval_count = 2; }, p => { p.recurring.usage_type = 'metered'; },
+    p => { p.recurring.trial_period_days = 7; }, p => { p.custom_unit_amount = { minimum: 1 }; },
+    p => { p.transform_quantity = { divide_by: 2, round: 'up' }; }, p => { p.currency_options = { eur: { unit_amount: 300 } }; },
+    p => { p.id = 'prod_NotAPrice'; }, p => { p.type = 'one_time'; }, p => { p.billing_scheme = 'tiered'; },
+  ]) {
+    const mutated = price(weekly); mutate(mutated);
+    assert.equal(sellable(mutated, 'weekly', 'test'), false);
+  }
+  // An older non-current line is never sellable for a new checkout.
+  const older = { plan: 'weekly', currency: 'usd', amount: 200, interval: 'week', lookupKey: 'justup_plus_weekly_usd_200', current: false };
+  const history = [...PRICES, older];
+  assert.equal(sellable(price(older), 'weekly', 'test', history), false);
+  assert.equal(sellable(price(weekly), 'weekly', 'test', history), true);
+});
+
+test('recognised accepts any sold line by currency, amount and interval, also archived or without lookup key', () => {
+  const older = { plan: 'weekly', currency: 'usd', amount: 200, interval: 'week', lookupKey: 'justup_plus_weekly_usd_200', current: false };
+  const history = [...PRICES, older];
+  const base = {
+    id: 'price_OldId', object: 'price', livemode: false, active: false, type: 'recurring', billing_scheme: 'per_unit',
+    currency: 'usd', unit_amount: 300, lookup_key: null, custom_unit_amount: null, transform_quantity: null,
+    recurring: { interval: 'week', interval_count: 1, usage_type: 'licensed', trial_period_days: null },
+  };
+  assert.equal(recognised(base, 'test')?.plan, 'weekly');
+  assert.equal(recognised({ ...base, livemode: true }, 'live')?.plan, 'weekly');
+  assert.equal(recognised(base, 'live'), null);
+  assert.equal(recognised(base, undefined), null);
+  assert.equal(recognised({ ...base, unit_amount: 200 }, 'test', history), older);
+  assert.equal(recognised({ ...base, unit_amount: 200 }, 'test'), null);
+  for (const mutate of [
+    p => { p.unit_amount = 500; }, p => { p.currency = 'eur'; }, p => { p.recurring.interval = 'year'; },
+    p => { p.recurring.interval_count = 2; }, p => { p.recurring.trial_period_days = 7; },
+    p => { p.recurring.usage_type = 'metered'; }, p => { p.type = 'one_time'; }, p => { p.billing_scheme = 'tiered'; },
+    p => { p.custom_unit_amount = { minimum: 1 }; }, p => { p.transform_quantity = { divide_by: 2, round: 'up' }; },
+  ]) {
+    const mutated = structuredClone(base); mutate(mutated);
+    assert.equal(recognised(mutated, 'test', history), null);
+  }
 });

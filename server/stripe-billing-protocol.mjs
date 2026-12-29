@@ -21,26 +21,6 @@ function oneItem(value) {
       || !Array.isArray(value.data) || value.data.length !== 1) fail();
   return value.data[0];
 }
-function priceIds(prices) {
-  if (!plain(prices) || Object.keys(prices).sort().join(',') !== 'monthly,weekly'
-      || !id(prices.weekly, 'price') || !id(prices.monthly, 'price')
-      || prices.weekly === prices.monthly) fail('billing_unavailable', 503);
-  return prices;
-}
-
-export function stripeOffer(price, {plan, prices} = {}) {
-  priceIds(prices);
-  if (!['weekly', 'monthly'].includes(plan)) fail();
-  testObject(price, 'price', prices[plan]);
-  if (price.active !== true || price.type !== 'recurring' || price.billing_scheme !== 'per_unit'
-      || !Number.isSafeInteger(price.unit_amount) || price.unit_amount < 1 || price.unit_amount > 1_000_000_000
-      || !/^[a-z]{3}$/.test(price.currency ?? '') || price.custom_unit_amount != null
-      || price.transform_quantity != null || !plain(price.recurring)
-      || price.recurring.interval !== (plan === 'weekly' ? 'week' : 'month')
-      || price.recurring.interval_count !== 1 || price.recurring.usage_type !== 'licensed'
-      || price.recurring.trial_period_days != null) fail();
-  return {plan, currency:price.currency, amount:price.unit_amount, interval:price.recurring.interval};
-}
 
 // Whom an already signature-verified event is about: a customer, or for a dispute the charge, since a dispute names no
 // customer. A dispute without a charge ID this file knows has neither: asking Stripe to send it again would not help.
@@ -120,16 +100,15 @@ function returnUrl(value) {
   return url.href;
 }
 
-export function stripeCheckoutFields({plan, prices, customerId, billingReference, returnTo, locale, expiresAt, now = Date.now()} = {}) {
-  priceIds(prices);
-  if (!['weekly','monthly'].includes(plan) || !id(customerId,'cus') || !ref(billingReference) || !LOCALES.includes(locale)
+export function stripeCheckoutFields({priceId, customerId, billingReference, returnTo, locale, expiresAt, now = Date.now()} = {}) {
+  if (!id(priceId,'price') || !id(customerId,'cus') || !ref(billingReference) || !LOCALES.includes(locale)
       || !Number.isSafeInteger(now) || !timestamp(expiresAt)
       || expiresAt * 1000 < now + 30 * 60_000 || expiresAt * 1000 > now + 31 * 60_000) fail();
   return {
     mode:'subscription', locale, customer:customerId, client_reference_id:billingReference,
     'metadata[justup_reference]':billingReference,
     'subscription_data[metadata][justup_reference]':billingReference,
-    'line_items[0][price]':prices[plan], 'line_items[0][quantity]':'1',
+    'line_items[0][price]':priceId, 'line_items[0][quantity]':'1',
     'allowed_payment_method_types[0]':'card', allow_promotion_codes:'false',
     'managed_payments[enabled]':'false',
     // The price is charged in its own currency, never converted to the reader's.
@@ -144,8 +123,10 @@ export function stripePortalFields({customerId, configurationId, returnTo, local
   return {customer:customerId, locale, configuration:configurationId, return_url:returnUrl(returnTo)};
 }
 
-function subscriptionEvidence(subscription, binding, prices) {
-  priceIds(prices);
+function subscriptionEvidence(subscription, binding, offer) {
+  if (!plain(offer) || !['weekly','monthly'].includes(offer.plan) || !/^[a-z]{3}$/.test(offer.currency ?? '')
+      || !Number.isSafeInteger(offer.amount) || offer.amount < 1 || offer.amount > 1_000_000_000
+      || offer.interval !== (offer.plan === 'weekly' ? 'week' : 'month')) fail();
   if (!plain(binding) || !id(binding.customerId,'cus') || !id(binding.subscriptionId,'sub')
       || !ref(binding.billingReference) || typeof binding.accountId !== 'string' || !binding.accountId) fail();
   testObject(subscription,'subscription',binding.subscriptionId);
@@ -158,12 +139,16 @@ function subscriptionEvidence(subscription, binding, prices) {
   const item = oneItem(subscription.items);
   if (!plain(item) || item.object !== 'subscription_item' || !id(item.id,'si')
       || item.subscription !== binding.subscriptionId || item.quantity !== 1) fail();
-  const plan = Object.keys(prices).find(key => prices[key] === item.price?.id);
-  if (!plan) fail();
-  const offer = stripeOffer(item.price,{plan,prices});
+  const price = item.price;
+  if (!plain(price) || !id(price.id,'price') || price.object !== 'price' || price.livemode !== false
+      || price.type !== 'recurring' || price.billing_scheme !== 'per_unit'
+      || price.currency !== offer.currency || price.unit_amount !== offer.amount
+      || price.custom_unit_amount != null || price.transform_quantity != null || !plain(price.recurring)
+      || price.recurring.interval !== offer.interval || price.recurring.interval_count !== 1
+      || price.recurring.usage_type !== 'licensed' || price.recurring.trial_period_days != null) fail();
   if (!timestamp(item.current_period_start) || !timestamp(item.current_period_end)
       || item.current_period_start >= item.current_period_end) fail();
-  return {item,plan,offer};
+  return {item,plan:offer.plan,offer};
 }
 
 // Invoice aggregate dates do not define service. Exactly one non-prorated line,
@@ -171,8 +156,8 @@ function subscriptionEvidence(subscription, binding, prices) {
 // given back; a partial refund leaves the period paid. `disputed` stays true after the bank has decided.
 // Every amount here is in the currency of our price. When Stripe has let the reader pay in another one, only
 // `presentment_details` says so (`localCurrency`), and nothing is ever compared with it.
-export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,binding,prices,now=Date.now()} = {}) {
-  const {item,offer} = subscriptionEvidence(subscription,binding,prices);
+export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,binding,offer,now=Date.now()} = {}) {
+  const {item} = subscriptionEvidence(subscription,binding,offer);
   if (!Number.isSafeInteger(now) || now <= 0) fail();
   if (!id(invoice?.id,'in')) fail();
   testObject(invoice,'invoice',invoice.id);
@@ -251,8 +236,8 @@ export function stripeRequiredStop({subscription,settledPeriods=[],earlierDisput
   return stripeRenewalStopped(subscription) ? null : 'at_period_end';
 }
 
-export function stripeEntitlementSnapshot({subscription,settledPeriods=[],newestInvoice=null,binding,prices,observedAt} = {}) {
-  const {plan} = subscriptionEvidence(subscription,binding,prices);
+export function stripeEntitlementSnapshot({subscription,settledPeriods=[],newestInvoice=null,binding,offer,observedAt} = {}) {
+  const {plan} = subscriptionEvidence(subscription,binding,offer);
   if (!Number.isSafeInteger(observedAt) || observedAt <= 0 || !Array.isArray(settledPeriods)
       || settledPeriods.length > 2) fail();
   const allowed = new Set([objectId(subscription.latest_invoice),binding.settledInvoiceId].filter(Boolean));

@@ -15,9 +15,9 @@ email, return URL, account override or arbitrary Stripe fields.
 
 | Route | Body and result |
 | --- | --- |
-| `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,cancelling,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from approved test configuration, in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. `cancelling` is true while an accepted cancellation has not reached Stripe. |
-| `POST /api/v1/account/billing/checkout` | `{plan:"weekly"|"monthly",requestKey}` and optionally `acceptance`, the [declaration known from sign-in](auth.md); returns `202 {operation}`, or 409 `plus_not_on_sale` while [Plus is not on sale](#open-and-close-the-sale). The queue checks the actual approved test price before creating one hosted subscription checkout. |
-| `POST /api/v1/account/billing/manage` | Exactly `{requestKey}`; returns `202 {operation}` for the approved isolated hosted portal. The portal configuration must forbid subscription/price changes and allow cancellation at period end. |
+| `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,cancelling,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from the current catalogue (`server/plus-catalogue.mjs`), in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. `cancelling` is true while an accepted cancellation has not reached Stripe. |
+| `POST /api/v1/account/billing/checkout` | `{plan:"weekly"|"monthly",requestKey}` and optionally `acceptance`, the [declaration known from sign-in](auth.md); returns `202 {operation}`, or 409 `plus_not_on_sale` while [Plus is not on sale](#open-and-close-the-sale). The queue looks up the current active test price by its lookup key from `server/plus-catalogue.mjs` and checks it with `sellable` before creating one hosted subscription checkout. |
+| `POST /api/v1/account/billing/manage` | Exactly `{requestKey}`; returns `202 {operation}` for the approved isolated hosted portal. The portal configuration must match `portalDiffers` in `server/plus-catalogue.mjs` (forbidding subscription changes and cancellation, which happen in Justup's own dialogs). |
 | `POST /api/v1/account/billing/cancel-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Stops the renewal; see [Cancel and resume](#cancel-and-resume). |
 | `POST /api/v1/account/billing/resume-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Takes a cancellation back while the subscription runs. |
 | `POST /api/v1/account/billing/reconcile` | Exactly `{requestKey}`; returns `202 {operation}`. Use after returning from hosted payment/management or when payment status needs a fresh check. For an account without a Stripe customer the operation is `ready` at once. Then reread `/session`. A redirect alone grants no access. |
@@ -128,17 +128,15 @@ secret, not an outbound provider key. Its protected environment accepts:
 
 - `JUSTUP_STRIPE_TEST_BILLING_ENABLED=true`
 - `JUSTUP_STRIPE_TEST_ACCOUNT_ID`
-- `JUSTUP_STRIPE_TEST_OFFERS`, JSON with `weekly` and `monthly`, each exactly
-  `{priceId,currency,amount}`
 - `JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID`
 - `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET`
 
 The queue's optional `stripeBilling` is absent, `{enabled:false}`, or exactly
-`{enabled:true,accountId,offers,portalConfigurationId,origin,apiKey}`. The origin
-and offers must match the API's configuration; the payload binds their
-canonical hash. Only a sandbox key (`rk_test_` or `sk_test_`) is accepted.
-Missing key, offer or portal configuration leaves billing unavailable; source
-code never provisions them.
+`{enabled:true,accountId,portalConfigurationId,origin,apiKey}`. The origin and
+the current catalogue prices (`server/plus-catalogue.mjs`) must match the API's
+configuration; the payload binds their canonical hash. Only a sandbox key
+(`rk_test_` or `sk_test_`) is accepted. Missing key or portal configuration
+leaves billing unavailable; source code never provisions them.
 
 Stripe gives each webhook endpoint its own secret, and the API knows one. When the public address
 changes, change the URL of the existing endpoint in Stripe and keep its secret; events of a second
@@ -213,9 +211,11 @@ account fails, so with the reason `billing_unavailable` each program names one a
 ### What a check decides
 
 The queue uses the existing entitlement reservation/version transaction. It
-checks the current subscription, approved recurring price, actual invoice service
-line, successful invoice payment, PaymentIntent and current Charge. Invoice aggregate
-dates do not establish service duration. Unavailable or contradictory evidence changes
+checks the current subscription, a recurring price recognised by
+`server/plus-catalogue.mjs` (by currency, amount and interval, also when
+archived or without a lookup key), actual invoice service line, successful
+invoice payment, PaymentIntent and current Charge. Invoice aggregate dates do
+not establish service duration. Unavailable or contradictory evidence changes
 nothing. Current owner, lease, session where applicable, policy and billing closure are
 checked again at commit.
 

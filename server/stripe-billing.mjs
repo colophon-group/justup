@@ -3,7 +3,8 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {createProcessingAdmission} from './processing-admission.mjs';
 import {createStripeTestClient,readStripeSignature,verifyStripeWebhook,STRIPE_API_VERSION,STRIPE_TEST_KEY} from './account-provider-clients.mjs';
-import {stripeEventReference,stripeOffer,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,stripeHostedUrl,
+import {PRICES,currentPrice,currentPrices,portalDiffers,recognised,sellable} from './plus-catalogue.mjs';
+import {stripeEventReference,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,stripeHostedUrl,
   STRIPE_GIVE_UP_MS,stripeSettledPeriod,stripeRenewalStopped,stripeRequiredStop,stripeSubscriptionLive,stripeNeedsCardsOnly,stripeEntitlementSnapshot,stripeTerminationReady} from './stripe-billing-protocol.mjs';
 import {tidy} from './maintenance.mjs';
 import {createEntitlements} from './entitlements.mjs';
@@ -53,18 +54,11 @@ const RECEIPT_FAILURES=new Set([...BILLING_FAILURES,...TASK_ERROR_CODES]);
 
 export function validateStripeBillingConfig(value,{role='queue'}={}) {
   if(value===undefined||exact(value,['enabled'])&&value.enabled===false)return value;
-  if(!exact(value,['enabled','accountId','offers','portalConfigurationId','origin',role==='api'?'webhookSecret':'apiKey'])
-      ||value.enabled!==true||!id(value.accountId,'acct')||!id(value.portalConfigurationId,'bpc')
-      ||!exact(value.offers,['weekly','monthly']))fail();
+  if(!exact(value,['enabled','accountId','portalConfigurationId','origin',role==='api'?'webhookSecret':'apiKey'])
+      ||value.enabled!==true||!id(value.accountId,'acct')||!id(value.portalConfigurationId,'bpc'))fail();
   let origin;try{origin=new URL(value.origin);}catch{fail();}
   if(origin.protocol!=='https:'||origin.origin!==value.origin||origin.username||origin.password||origin.port
       ||!/^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(value.origin))fail();
-  for(const plan of ['weekly','monthly']){
-    const offer=value.offers[plan];
-    if(!exact(offer,['priceId','currency','amount'])||!id(offer.priceId,'price')||!/^[a-z]{3}$/.test(offer.currency??'')
-        ||!Number.isSafeInteger(offer.amount)||offer.amount<1||offer.amount>1_000_000_000)fail();
-  }
-  if(value.offers.weekly.priceId===value.offers.monthly.priceId)fail();
   if(role==='api'?!/^whsec_[A-Za-z0-9_]{16,256}$/.test(value.webhookSecret??''):!STRIPE_TEST_KEY.test(value.apiKey??''))fail();
   return value;
 }
@@ -72,13 +66,13 @@ export function stripeBillingFromEnv(env) {
   const enabled=env.JUSTUP_STRIPE_TEST_BILLING_ENABLED;
   if(enabled===undefined||enabled==='false')return enabled===undefined?undefined:{enabled:false};
   if(enabled!=='true')fail();
-  let offers;try{offers=JSON.parse(env.JUSTUP_STRIPE_TEST_OFFERS);}catch{fail();}
-  return validateStripeBillingConfig({enabled:true,accountId:env.JUSTUP_STRIPE_TEST_ACCOUNT_ID,offers,
+  return validateStripeBillingConfig({enabled:true,accountId:env.JUSTUP_STRIPE_TEST_ACCOUNT_ID,
     portalConfigurationId:env.JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID,origin:env.JUSTUP_ORIGIN,
     webhookSecret:env.JUSTUP_STRIPE_TEST_WEBHOOK_SECRET},{role:'api'});
 }
-function configurationHash(value){return hash(JSON.stringify({accountId:value.accountId,offers:Object.fromEntries(['weekly','monthly'].map(plan=>[plan,
-  {priceId:value.offers[plan].priceId,currency:value.offers[plan].currency,amount:value.offers[plan].amount}])),portalConfigurationId:value.portalConfigurationId,origin:value.origin}));}
+function configurationHash(value,catalogue=PRICES){return hash(JSON.stringify({accountId:value.accountId,
+  prices:currentPrices(catalogue).map(({plan,currency,amount,interval,lookupKey})=>({plan,currency,amount,interval,lookupKey})),
+  portalConfigurationId:value.portalConfigurationId,origin:value.origin}));}
 function initialize(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS justup_billing_accounts(
     account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id) ON DELETE RESTRICT,billing_reference TEXT NOT NULL UNIQUE,
@@ -455,7 +449,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,terms=cr
       const operation=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='terminate' ORDER BY created_at DESC LIMIT 1").get(ctx.accountId);
       const active=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind IN ('checkout','portal') ORDER BY created_at DESC,id DESC LIMIT 1").get(ctx.accountId);
       const activeCheckout=active?.kind==='checkout'&&active.expires_at>now()&&['pending','running'].includes(active.status);
-      return {status:200,body:{billing:{available,mode:configured?'test':null,offers:configured?['weekly','monthly'].map(plan=>({plan,currency:settings.offers[plan].currency,amount:settings.offers[plan].amount,interval:plan==='weekly'?'week':'month'})):[],
+      return {status:200,body:{billing:{available,mode:configured?'test':null,offers:configured?['weekly','monthly'].map(plan=>currentPrice(plan)).map(({plan,currency,amount,interval})=>({plan,currency,amount,interval})):[],
         closing,cancelling:binding?.cancel_requested===1,canCheckout:available&&config.plusOnSale===true&&!closing&&!activeCheckout&&!currentCheckout(db,binding).blocked&&!purchaseObstacle(db,ctx.accountId,now()),
         canManage:available&&!closing&&Boolean(binding?.customer_id),operation:active?view(active):null,termination:operation?view(operation):null}}};
     }
@@ -472,7 +466,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,terms=cr
     capabilities:()=>({billing:enabled(),cancelRenewal:configured}),refreshAvailability:admission.refreshAvailability};
 }
 
-export function createStripeBillingRunner({db,tasks,config={},now=Date.now,client,report=()=>{}}={}) {
+export function createStripeBillingRunner({db,tasks,config={},now=Date.now,client,report=()=>{},catalogue=PRICES}={}) {
   initialize(db);const settings=validateStripeBillingConfig(config.stripeBilling),enabled=settings?.enabled===true;
   if(enabled)client??=createStripeTestClient({apiKey:settings.apiKey,accountId:settings.accountId});
   const admission=createProcessingAdmission({db,config,now});
@@ -509,7 +503,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
     if(!enabled||!operation||!binding||!liveOwner(db,task.ownerId)||operation.task_id!==task.id||task.kind!==`billing_${operation.kind}`
         ||task.payload.locale!==operation.locale||task.payload.policyKey!==operation.policy_key||!taskActive(tasks,task,now)
         )fail('processing_unavailable');
-    if(!cleanup){if(operation.configuration_hash!==configurationHash(settings))fail('processing_unavailable');
+    if(!cleanup){if(operation.configuration_hash!==configurationHash(settings,catalogue))fail('processing_unavailable');
       if(operation.error_code==='billing_operator_reconciliation_required')fail('billing_operator_reconciliation_required');
       const policy=admission.processingPolicy(operation.locale);
       if(!policy||policy.key!==operation.policy_key||task.payload.policyKey!==policy.key)fail('processing_unavailable');
@@ -576,9 +570,11 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
   async function checkout(task,signal) {
     let {operation,binding}=current(task);if(binding.closing_revision>0)fail('billing_termination_pending',409);
     if(operation.expires_at<=now())fail('billing_unavailable');
-    const prices=Object.fromEntries(Object.entries(settings.offers).map(([plan,value])=>[plan,value.priceId]));
-    const price=await client.retrievePrice(prices[operation.plan],{signal}),offer=stripeOffer(price,{plan:operation.plan,prices});
-    if(offer.currency!==settings.offers[operation.plan].currency||offer.amount!==settings.offers[operation.plan].amount)fail('billing_configuration_mismatch');
+    const wanted=currentPrice(operation.plan,catalogue);if(!wanted)fail('billing_configuration_mismatch');
+    const found=await client.lookupActivePrice(wanted.lookupKey,{signal});
+    if(found?.object!=='list'||found.has_more!==false||!Array.isArray(found.data)||found.data.length!==1
+        ||!sellable(found.data[0],operation.plan,'test',catalogue))fail('billing_configuration_mismatch');
+    const price=found.data[0];
     ({operation,binding}=current(task));if(binding.closing_revision>0)fail('billing_termination_pending',409);
     if(binding.customer_id){const customer=await client.retrieveCustomer(binding.customer_id,{signal});if(customer.metadata?.justup_reference!==binding.billing_reference)fail('billing_evidence_invalid');}
     if(binding.subscription_id){
@@ -601,7 +597,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
     // The session's end is stored before it is asked for. A task that is run again, because its answer was lost, sends the
     // same end with the same key and so gets the same session.
     const begun=operation.status==='running'&&operation.resource_kind==='checkout',endsAt=begun?operation.expires_at:Math.floor((now()+CHECKOUT_MS)/1000)*1000;
-    const fields=stripeCheckoutFields({plan:operation.plan,prices,customerId:binding.customer_id,billingReference:binding.billing_reference,
+    const fields=stripeCheckoutFields({priceId:price.id,customerId:binding.customer_id,billingReference:binding.billing_reference,
       locale:operation.locale,returnTo:stripeReturnUrl(settings.origin,operation.locale),expiresAt:endsAt/1000,now:endsAt-CHECKOUT_MS});
     save(task,()=>db.prepare("UPDATE justup_billing_operations SET status='running',resource_kind='checkout',expires_at=?,updated_at=? WHERE id=?").run(endsAt,now(),operation.id));
     const session=await client.createCheckout(fields,providerOptions(operation,signal));
@@ -630,8 +626,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
       if(stripeSubscriptionLive(subscription)&&invoice?.status==='open')return ready(stripeHostedUrl('invoice',invoice.hosted_invoice_url));
     }
     const portalConfig=await client.retrievePortalConfiguration(settings.portalConfigurationId,{signal});
-    if(portalConfig.active!==true||portalConfig.features?.subscription_update?.enabled!==false||portalConfig.features.payment_method_update?.enabled!==true
-        ||portalConfig.features?.subscription_cancel?.enabled!==true||portalConfig.features.subscription_cancel.mode!=='at_period_end')fail('billing_configuration_mismatch');
+    if(portalDiffers(portalConfig,settings.origin).length)fail('billing_configuration_mismatch');
     current(task);const session=await client.createPortal(stripePortalFields({customerId:binding.customer_id,configurationId:settings.portalConfigurationId,locale:operation.locale,returnTo:stripeReturnUrl(settings.origin,operation.locale)}),providerOptions(operation,signal));
     if(session.customer!==binding.customer_id||session.configuration!==settings.portalConfigurationId)fail('billing_evidence_invalid');
     const url=stripeHostedUrl('portal',session.url);
@@ -722,15 +717,14 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
         if(ref(subscription.customer)!==binding.customer_id)fail('billing_evidence_invalid');
         ({subscription}=await changeRenewal({client,change:'cancel_renewal',operationId:operation.id,subscription,signal}));
       }
-      const approved=Object.values(settings.offers).find(offer=>offer.priceId===subscription.items?.data?.[0]?.price?.id);
-      if(!approved||subscription.items.data[0].price.unit_amount!==approved.amount||subscription.items.data[0].price.currency!==approved.currency)fail('billing_configuration_mismatch');
+      const offer=recognised(subscription.items?.data?.[0]?.price,'test',catalogue);
+      if(!offer)fail('billing_configuration_mismatch');
       const newestId=ref(subscription.latest_invoice);let newest=null;
       for(const invoiceId of [...new Set([newestId,localBinding.settledInvoiceId].filter(Boolean))]){
         const invoice=await client.retrieveInvoice(invoiceId,{signal});if(invoiceId===newestId)newest=invoice;if(invoice.status!=='paid')continue;
         const paymentId=invoice.payments?.data?.[0]?.payment?.payment_intent;if(!id(paymentId,'pi'))fail('billing_evidence_invalid');
         const intent=await client.retrievePaymentIntent(paymentId,{signal}),charge=await client.retrieveCharge(ref(intent.latest_charge),{signal});
-        settled.push(stripeSettledPeriod({subscription,invoice,paymentIntent:intent,charge,binding:localBinding,
-          prices:Object.fromEntries(Object.entries(settings.offers).map(([plan,offer])=>[plan,offer.priceId])),now:now()}));
+        settled.push(stripeSettledPeriod({subscription,invoice,paymentIntent:intent,charge,binding:localBinding,offer,now:now()}));
       }
       const earlier=stripeSubscriptionLive(subscription)?db.prepare(`SELECT charge_id FROM justup_billing_charges WHERE account_id=? AND subscription_id=?
         AND (dispute_reported=1 OR recorded_at>? AND read_at<=?) ORDER BY dispute_reported DESC,read_at LIMIT ?`).all(task.ownerId,subscriptionId,now()-DISPUTABLE_MS,now()-CHARGE_READ_MS,CHARGES_READ):[];
@@ -745,8 +739,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
       // The cancellation was for an earlier subscription.
       if(operation.kind==='cancel_renewal'&&!renewalCancelled(subscription))refused='billing_subscription_ended';
       if(!stripeSubscriptionLive(subscription))await stopInvoices(subscription,operation,signal);
-      return stripeEntitlementSnapshot({subscription,settledPeriods:settled,newestInvoice:newest,binding:localBinding,
-        prices:Object.fromEntries(Object.entries(settings.offers).map(([plan,offer])=>[plan,offer.priceId])),observedAt:now()});
+      return stripeEntitlementSnapshot({subscription,settledPeriods:settled,newestInvoice:newest,binding:localBinding,offer,observedAt:now()});
     }});
     if(settled.some(period=>period.localCurrency)&&!localCurrency.has(subscriptionId)){
       localCurrency.add(subscriptionId);tell(report,{event:'payment_in_local_currency',accountId:task.ownerId,subscriptionId});}
@@ -846,7 +839,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
   }
   function queueDue(owner) {
     const due=accountRow(db,owner);if(due?.next_check_at==null||due.next_check_at>now())return false;
-    const configHash=configurationHash(settings),wait=at=>{db.prepare('UPDATE justup_billing_accounts SET next_check_at=? WHERE account_id=?').run(at,owner);return false;};
+    const configHash=configurationHash(settings,catalogue),wait=at=>{db.prepare('UPDATE justup_billing_accounts SET next_check_at=? WHERE account_id=?').run(at,owner);return false;};
     if(due.closing_revision>0){
       const operation=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='terminate'").get(owner);
       if(!operation||terminationProven(due))return wait(null);

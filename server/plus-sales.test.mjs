@@ -18,9 +18,8 @@ import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
 const DAY = 86_400_000, WEEK = 7 * DAY, OPENED_AT = '2027-01-15T08:00:00Z', OPENING = Date.parse(OPENED_AT);
 const ORIGIN = 'https://preview.example', { freeWeekKey } = FREE_WEEK_CONFIG;
 const iso = at => new Date(at).toISOString();
-const offer = priceId => ({ priceId, currency: 'usd', amount: 300 });
 const stripeBilling = { enabled: true, accountId: 'acct_Synthetic', portalConfigurationId: 'bpc_Synthetic', origin: ORIGIN,
-  offers: { weekly: offer('price_Weekly'), monthly: offer('price_Monthly') }, webhookSecret: 'whsec_synthetic_endpoint_secret_value' };
+  webhookSecret: 'whsec_synthetic_endpoint_secret_value' };
 const OFF = { enabled: false }, ON = { stripeBilling, plusOnSale: true, plusOpenedAt: OPENED_AT };
 
 async function store(t) {

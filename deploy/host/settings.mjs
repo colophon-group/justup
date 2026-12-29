@@ -57,7 +57,6 @@ export const SETTINGS = [
   // Billing
   { name: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', in: ['api.env', 'runner.json:stripeBilling.enabled'], type: 'boolean', example: 'true', about: 'Whether Stripe test billing is on.' },
   { name: 'JUSTUP_STRIPE_TEST_ACCOUNT_ID', in: ['api.env', 'runner.json:stripeBilling.accountId'], when: STRIPE, pattern: /^acct_[A-Za-z0-9]{1,128}$/u, example: 'acct_example', about: 'The Stripe account (`acct_…`).' },
-  { name: 'JUSTUP_STRIPE_TEST_OFFERS', in: ['api.env', 'runner.json:stripeBilling.offers'], type: 'json', when: STRIPE, example: '{"weekly":{"priceId":"price_week","currency":"usd","amount":300},"monthly":{"priceId":"price_month","currency":"usd","amount":1000}}', about: 'The two prices, each with `priceId`, `currency` in lower case and `amount` ([form](../../docs/account-billing.md)).' },
   { name: 'JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID', in: ['api.env', 'runner.json:stripeBilling.portalConfigurationId'], when: STRIPE, pattern: /^bpc_[A-Za-z0-9]{1,128}$/u, example: 'bpc_example', about: 'The customer portal configuration (`bpc_…`).' },
   { name: 'JUSTUP_STRIPE_TEST_WEBHOOK_SECRET', in: ['api.env'], secret: true, when: STRIPE, pattern: /^whsec_[A-Za-z0-9_]{16,256}$/u, example: `whsec_${'example'.repeat(4)}`, about: 'The signing secret of the webhook endpoint (`whsec_…`).' },
   { name: 'JUSTUP_STRIPE_TEST_API_KEY', in: ['runner.json:stripeBilling.apiKey'], secret: true, when: STRIPE, pattern: /^rk_test_[A-Za-z0-9_]{1,256}$/u, example: 'rk_test_example', about: 'The restricted Stripe key (`rk_test_…`).' },
