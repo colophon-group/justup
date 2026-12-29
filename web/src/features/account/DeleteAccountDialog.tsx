@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import { type ApiClient, ApiError, isAbortError } from '../../api/client.ts';
 import type { Session } from '../../api/types.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
+import { deletionChanged } from '../../app/signedInBefore.ts';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
@@ -19,10 +20,10 @@ export interface DeleteAccountDialogProps {
   onClose: () => void;
   onDeleted: () => Promise<void>;
   /** Reads the session again and resolves with it, or with null when that failed. */
-  onSessionRefresh: () => Promise<Session | null>;
+  onDeletionCheck: () => Promise<Session | null>;
 }
 
-export function DeleteAccountDialog({ client, session, open, onClose, onDeleted, onSessionRefresh }: DeleteAccountDialogProps) {
+export function DeleteAccountDialog({ client, session, open, onClose, onDeleted, onDeletionCheck }: DeleteAccountDialogProps) {
   const { t, notice, locale } = useInterfaceLocale();
   const suspended = useDialogSuspended();
   const confirm = useConfirmation();
@@ -56,19 +57,24 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
     event.preventDefault();
     if (!codeSent) { await requestCode(''); return; }
     if (busy || !session?.user) return;
-    const action = begin(); setStatus(progress('Deleting your account…'));
+    const action = begin(); setStatus(progress('Deleting your account…')); deletionChanged('sent');
     try {
       await client.deleteAccount(code, requestKey.current, action.signal);
+      deletionChanged('deleted');
       if (!action.valid()) return;
       onClose();
       confirm('Your account has been deleted.');
       await onDeleted();
     } catch (error) {
+      // A deletion that finishes later stays sent: the first signed-out session after it settles the mark.
+      const finishesLater = error instanceof ApiError && error.code === 'billing_termination_pending';
+      if (!isAbortError(error) && !maybeDeleted(error) && !finishesLater) deletionChanged('refused');
       if (!action.valid() || isAbortError(error)) return;
       if (maybeDeleted(error)) {
         // The session tells whether it worked. Asking again would end in a refusal that reads as an expired one.
-        const current = await onSessionRefresh();
+        const current = await onDeletionCheck();
         if (current && !current.user) { confirm('Your account has been deleted.'); return; }
+        if (current) deletionChanged('refused');
       }
       // The code stays entered for a retry unless it is spent: billing may have to stop first.
       if (error instanceof ApiError && error.code === 'code_expired') setCode('');
@@ -79,7 +85,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
   return <Dialog id="delete-account-dialog" open={open} onClose={onClose} labelledBy="delete-account-title" initialFocus={keepButton}>
     <div className="dialog-heading"><span className="eyebrow">{t("Your account")}</span><button className="icon-close" aria-label={t("Keep account")} onClick={onClose}>×</button></div>
     <h2 id="delete-account-title">{t("Delete your account?")}</h2>
-    <p>{t("This requests deletion of your account and saved data. Read the")}{" "}<a href={reviewedPolicyLinks(session?.policies, locale, window.location.origin)?.privacy ?? policyDocument(locale, "privacy")} target="_blank" rel="noopener">{t("Privacy notice")}</a>{" "}{t("for retention details.")}</p>
+    <p>{t("This deletes your account and saved data. Read the")}{" "}<a href={reviewedPolicyLinks(session?.policies, locale, window.location.origin)?.privacy ?? policyDocument(locale, "privacy")} target="_blank" rel="noopener">{t("Privacy notice")}</a>{" "}{t("for retention details.")}</p>
     {ending ? <p id="delete-account-subscription"><strong>{ending}</strong></p> : null}
     <form id="delete-account-form" onSubmit={event => void submit(event)}>
       <p id="delete-account-code-sent">{codeSent ? t("We sent a code to {email}. Enter it to delete your account.", { email }) : t("To confirm, we’ll send a code to {email}.", { email })}</p>

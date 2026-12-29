@@ -14,7 +14,23 @@ test('accepted server searches show actual source links and warnings without a g
   await expect(page.locator('.posting-link')).toHaveAttribute('href', 'https://employer.test/careers/1'); await capture(page, 'desktop-results');
   await page.locator('.job-company').click(); await expect(page.getByRole('heading', { name: 'Test Library', exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: '← Back to search' })).toBeVisible(); await capture(page, 'desktop-company-report'); expect(calls.some(call => call.key.includes('/viewed/'))).toBe(false);
-  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
+  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual(['justup.signed-in-before']);
+});
+
+test('Enter before the session is known searches once it is, unless the text is edited; it never calls search unavailable', async ({ page }) => {
+  let answer;
+  const calls = await mockApi(page, { 'GET /session': () => new Promise(resolve => { answer = resolve; }), 'POST /searches': { search: search() }, 'GET /searches/search-1/results': completed([job(1)]) });
+  const query = page.locator('#query'), status = page.locator('#search-status'), searches = () => calls.filter(call => call.key === 'POST /searches').length;
+  const press = async () => { await page.goto('about:blank'); answer = undefined; await page.goto('/'); await expect.poll(() => typeof answer).toBe('function');
+    await query.fill('Remote library jobs'); await query.press('Enter'); await query.press('Enter');
+    await expect(status).toHaveText('Waiting for the connection. Your text is kept.'); };
+  await press(); await query.fill('Remote library'); await expect(status).toHaveText('');
+  answer(session()); await expect(page.locator('#account-open .account-initials')).toBeVisible(); await expect(query).toHaveValue('Remote library');
+  await press(); expect(searches()).toBe(0); answer(session());
+  await expect(page.locator('[data-job]')).toHaveCount(1); await expect(status).not.toContainText('unavailable'); expect(searches()).toBe(1);
+  await press(); await page.getByRole('navigation').getByRole('link', { name: 'Companies', exact: true }).first().click(); await expect(page.locator('#companies-page')).toBeVisible();
+  answer(session()); await expect(page.locator('#account-open .account-initials')).toBeVisible(); expect(searches()).toBe(1);
+  await page.goBack(); await expect.poll(searches).toBe(2);
 });
 
 test('202 task success accepts one revision; failed edits preserve accepted rows and the unsent query', async ({ page }) => {
@@ -108,9 +124,12 @@ for (const done of [true, false]) test(`a deletion whose answer is lost ${done ?
   if (done) {
     await expect(page.locator('#confirmation')).toHaveText('Your account has been deleted.'); await expect(page.locator('#header-sign-in')).toBeVisible();
     await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#sign-in-dialog')).toBeHidden(); await expect(page.locator('#delete-account-dialog')).toBeHidden();
+    await expect(page.locator('#service-notice')).toBeHidden();
   } else {
     await expect(page.locator('#delete-account-status')).not.toBeEmpty(); await expect(page.locator('#delete-code')).toHaveValue(CODE); await expect(page.locator('#confirmation')).toBeEmpty();
   }
+  // The browser forgets that somebody signed in only with the account.
+  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual(done ? [] : ['justup.signed-in-before']);
 });
 
 test('the code step ends with the code, ten minutes after the request, on a page that stays open', async ({ page }) => {
@@ -137,6 +156,19 @@ for (const [state, current, text] of [
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();
   await expect(page.locator('#delete-account-title')).toBeVisible();
   const line = page.locator('#delete-account-subscription'); if (text) await expect(line).toHaveText(text); else await expect(line).toHaveCount(0);
+});
+
+test('a deletion that finishes later removes the mark of a sign-in once the account is gone', async ({ page }) => {
+  let state = 'open';
+  const message = 'Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.', mark = () => page.evaluate(() => localStorage.getItem('justup.signed-in-before'));
+  await mockApi(page, { ...saved, 'GET /session': () => session(state === 'gone' ? { user: null } : state === 'closing' ? { access: { ...access.visitor, kind: 'pending', billingEnabled: true, description: 'Your account is being deleted.' } } : {}),
+    'DELETE /account': () => { state = 'closing'; return { status: 409, body: { error: { code: 'billing_termination_pending', message } } }; } });
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1); expect(await mark()).toBe('true');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();
+  await requestDeletionCode(page); await enterDeletionCode(page);
+  await expect(page.locator('#delete-account-status')).toContainText(message);
+  await page.reload(); await expect(page.locator('.account-initials')).toBeVisible(); expect(await mark()).toBe('deletion-sent');
+  state = 'gone'; await page.reload(); await expect(page.locator('#header-sign-in')).toBeVisible(); expect(await mark()).toBeNull();
 });
 
 test('a deletion the server refuses says so without asking who is signed in', async ({ page }) => {
@@ -175,7 +207,7 @@ test('unverified session policy keeps sign-in closed without calling published n
 
 test('unfinished zero-yield pages continue, while failed matching never becomes a clean empty search', async ({ page }) => {
   let batches = 0;
-  await mockApi(page, { ...saved, 'GET /searches/search-1/results': () => ++batches === 1 ? { searchId: 'search-1', revision: 1, items: [], continuation: { state: 'pending', cursor: 'next', retryAfterMs: 450 }, ai: { status: 'pending' } } : { searchId: 'search-1', revision: 1, items: [], continuation: { state: 'failed', cursor: 'resume', retryAfterMs: null }, ai: { status: 'failed' } } }); await page.goto('/');
+  await mockApi(page, { ...saved, 'GET /searches/search-1/results': () => ++batches === 1 ? { searchId: 'search-1', revision: 1, items: [], continuation: { state: 'pending', cursor: 'next', retryAfterMs: 450 }, ai: { status: 'matching' } } : { searchId: 'search-1', revision: 1, items: [], continuation: { state: 'failed', cursor: 'resume', retryAfterMs: null }, ai: { status: 'failed' } } }); await page.goto('/');
   await expect(page.locator('#feed-status')).toContainText('Looking for more matches'); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
   await expect(page.locator('#feed-status')).toContainText('Requirement checks failed'); await expect(page.locator('#feed-status')).not.toContainText('No matches for this search');
 });
@@ -287,11 +319,48 @@ test('configured authentication availability is enforced independently of review
   await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'dependency_unavailable', pendingCode: null, codesResumeAt: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
 });
 
+for (const [language, prefix, search, signIn] of [['en', '', 'Search is unavailable right now. Try again later.', 'Sign-in is unavailable right now. Try again later.'],
+  ['de', '/de', 'Die Suche ist gerade nicht möglich. Versuche es später erneut.', 'Die Anmeldung ist gerade nicht möglich. Versuche es später erneut.'],
+  ['fr', '/fr', 'La recherche est momentanément indisponible. Réessayez plus tard.', 'La connexion est momentanément indisponible. Réessayez plus tard.'],
+  ['it', '/it', 'La ricerca non è disponibile al momento. Riprova più tardi.', 'L’accesso non è disponibile al momento. Riprova più tardi.'],
+  ['es', '/es', 'No se puede buscar ahora. Vuelve a intentarlo más tarde.', 'No se puede iniciar sesión ahora. Vuelve a intentarlo más tarde.']]) test(`while search and sign-in are closed the page says so before the reader writes (${language})`, async ({ page }) => {
+  await mockApi(page, { 'GET /session': session({ user: null, visitor: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', pendingCode: null, codesResumeAt: null },
+    capabilities: { search: false, visitorSearch: false, companyRequests: false } }) });
+  await page.goto(`${prefix}/`); await expect(page.locator('#search-status')).toHaveText(search);
+  await page.evaluate(() => { location.hash = '#request'; });
+  await expect(page.locator('#request-closed')).toHaveText(signIn);
+  for (const field of ['#request-query', '#request-scope']) await expect(page.locator(field)).toHaveJSProperty('readOnly', true);
+  await expect(page.locator('#request-form button')).toBeDisabled();
+});
+
+test('a lead typed before sign-in closes stays readable and can be sent once sign-in is open again', async ({ page }) => {
+  let open = true; const { authentication } = session();
+  const calls = await mockApi(page, { 'GET /session': () => session({ user: null, authentication: { ...authentication, loginEnabled: open, codesEnabled: open, reason: open ? null : 'policy_unavailable' } }) });
+  // The reader comes back to the tab, and the page reads the session again.
+  const comeBack = () => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  const query = page.locator('#request-query'), scope = page.locator('#request-scope'), send = page.getByRole('button', { name: 'Find company' });
+  await page.goto('/#request'); await query.fill('A local museum'); await scope.fill('Its archive');
+  await expect(page.locator('#request-closed')).toBeHidden(); await expect(send).toBeEnabled();
+  open = false; await comeBack(); await expect(page.locator('#request-closed')).toHaveText('Sign-in is unavailable right now. Try again later.');
+  for (const [field, text] of [[query, 'A local museum'], [scope, 'Its archive']]) { await expect(field).toHaveValue(text); await expect(field).toHaveJSProperty('readOnly', true); }
+  await expect(send).toBeDisabled();
+  open = true; await comeBack(); await expect(page.locator('#request-closed')).toBeHidden(); await expect(query).toHaveJSProperty('readOnly', false);
+  await expect(query).toHaveValue('A local museum'); await expect(scope).toHaveValue('Its archive');
+  // Sending asks a signed-out reader to sign in first, and the lead waits.
+  await send.click(); await expect(page.locator('#sign-in-dialog')).toBeVisible(); await expect(page.locator('#sign-in-form')).toBeVisible();
+  await expect(query).toHaveValue('A local museum'); expect(calls.some(call => call.key === 'POST /company-requests')).toBe(false);
+});
+
+test('while search is unavailable a reader with accepted searches is told that they remain', async ({ page }) => {
+  const base = session(); await mockApi(page, { 'GET /session': { ...base, capabilities: { ...base.capabilities, search: false } }, 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed() });
+  await page.goto('/'); await expect(page.locator('#search-status')).toHaveText('Search interpretation is unavailable right now. Your accepted searches remain available.');
+});
+
 test('guest company submission prompts sign-in without a model POST or clearing either draft', async ({ page }) => {
   const calls = await mockApi(page, { 'GET /session': session({ user: null, capabilities: { search: false, companyRequests: true } }) });
   await page.goto('/'); await expect(page.locator('#job-search button[type=submit]')).toBeDisabled(); await page.locator('#query').fill('Part-time museum jobs');
   await page.getByRole('link', { name: 'Companies', exact: true }).click(); await page.getByRole('link', { name: 'Request a company +' }).click();
-  await page.locator('#request-query').fill('A local museum'); await page.getByRole('button', { name: 'Find company' }).click();
+  await expect(page.locator('#request-closed')).toBeHidden(); await page.locator('#request-query').fill('A local museum'); await page.getByRole('button', { name: 'Find company' }).click();
   await expect(page.locator('#sign-in-dialog')).toBeVisible(); await expect(page.locator('#request-query')).toHaveValue('A local museum'); await expect(page.locator('#query')).toHaveValue('Part-time museum jobs');
   expect(calls.some(call => call.key === 'POST /company-requests')).toBe(false); await expect(page.locator('#service-notice')).toBeHidden(); await expect(page.locator('#search-status')).not.toContainText('expired');
 });
@@ -330,6 +399,7 @@ test('logout and deletion mutations send the JSON object required by the HTTP bo
   await page.getByRole('button', { name: 'Delete Library desk' }).click(); await page.locator('#confirm-delete-search').click(); await expect(page.getByRole('tab', { name: 'Library desk' })).toHaveCount(0);
   await page.getByRole('link', { name: 'Companies', exact: true }).click(); await page.getByRole('link', { name: 'Request a company +' }).click(); await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click(); await page.getByRole('button', { name: 'Not this company' }).click(); await expect(page.locator('#request-query')).toBeVisible();
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click(); await expect(page.locator('#header-sign-in')).toBeVisible();
+  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual(['justup.signed-in-before']);
   for (const key of ['DELETE /searches/search-1', 'DELETE /company-requests/request-1', 'POST /session/logout']) {
     const call = calls.find(item => item.key === key); expect(call, key).toBeTruthy(); expect(call.headers['content-type']).toBe('application/json'); expect(call.body).toEqual({}); expect(call.headers['x-csrf-token']).toBe('test-only-csrf');
   }

@@ -35,7 +35,7 @@ async function release(t) {
     await writeFile(join(root, name), content); await chmod(join(root, name), 0o644);
   }
   for (const directory of ['.', 'web', 'web/assets']) await chmod(join(root, directory), 0o755);
-  return { root, buildId: (await describeRelease(root, { sourceSha, treeSha, runtimes: {} })).buildId };
+  return { root, buildId: (await describeRelease(root, { sourceSha, treeSha, runtimes: {}, schemaVersion: 1 })).buildId };
 }
 
 // Answers like Wrangler and keeps what each upload would have sent, because the files are gone afterwards.

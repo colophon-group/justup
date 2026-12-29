@@ -36,3 +36,12 @@ test('an emptied form and a sign-out leave nothing behind', () => {
   unsent.clear();
   assert.equal(unsent.read('alpha'), null);
 });
+
+test('text that a reload would lose is named only to the account it belongs to', () => {
+  const unsent = new UnsentLead(), nothing = { texts: [], more: false }; assert.deepEqual(unsent.unsaved(null), nothing);
+  unsent.write('a', { input: 'A small foundry', scope: '' });
+  assert.deepEqual(unsent.unsaved('a'), { texts: ['A small foundry'], more: false });
+  for (const other of [null, 'b']) assert.deepEqual(unsent.unsaved(other), { texts: [], more: true });
+  unsent.write(null, { input: 'A small foundry', scope: 'Bern' }); assert.deepEqual(unsent.unsaved('b'), { texts: ['A small foundry', 'Bern'], more: false });
+  unsent.write('a', { input: '', scope: '' }); assert.deepEqual(unsent.unsaved('a'), nothing);
+});

@@ -9,7 +9,7 @@ const search = { id: "s", revision: 1, query: "Library jobs", title: "Library", 
 const result = () => ({ searchId: "s", revision: 1, items: [], continuation: { state: "exhausted", cursor: null, retryAfterMs: null }, ai: { status: "not_required" } });
 const session = () => decodeSession({
   user: null, visitor: { id: "visitor-1", expiresAt: "2026-11-02T12:00:00.000Z" }, csrfToken: "test-only-csrf",
-  access: { kind: "guest", fullAccess: false, billingEnabled: false }, capabilities: { search: true, visitorSearch: true },
+  access: { kind: "guest", fullAccess: false, billingEnabled: false }, plusOnSale: true, capabilities: { search: true, visitorSearch: true },
   authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
   policies: { locale: "en", reviewedLocale: "en", fallback: false, reviewed: true, version: "test-only", privacyUrl: "/privacy.html", usageUrl: "/usage.html" },
 });
@@ -55,6 +55,8 @@ test("unknown and pending hidden matches never become a fabricated count or prec
     { status: "pending", count: null }, { status: "unavailable", count: null },
   ]) assert.deepEqual(decodeResults({ ...result(), hiddenMatches }).hiddenMatches, hiddenMatches);
   assert.deepEqual(decodeResults(result()).hiddenMatches, { status: "unavailable", count: null });
+  assert.equal(decodeResults({ ...result(), ai: { status: "matching", newerUnchecked: true } }).ai.newerUnchecked, true);
+  assert.throws(() => decodeResults({ ...result(), ai: { status: "matching", newerUnchecked: "yes" } }), /invalid/);
   for (const hiddenMatches of [
     { status: "pending", count: 0 }, { status: "unavailable", count: 5 },
     { status: "exact", count: null }, { status: "lower_bound", count: -1 },

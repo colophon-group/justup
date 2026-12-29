@@ -1,6 +1,6 @@
 ---
-summary: Stripe test-mode checkout, paid-access reconciliation and provider termination before account deletion.
-read_when: Changing account billing or billing data handling.
+summary: The free week, Stripe test-mode checkout, paid-access reconciliation and provider termination before account deletion.
+read_when: Changing the free week, account billing or billing data handling.
 ---
 
 # Account billing
@@ -16,7 +16,7 @@ email, return URL, account override or arbitrary Stripe fields.
 | Route | Body and result |
 | --- | --- |
 | `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from approved test configuration, in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. |
-| `POST /api/v1/account/billing/checkout` | Exactly `{plan:"weekly"|"monthly",requestKey}`; returns `202 {operation}`. The queue checks the actual approved test price before creating one hosted subscription checkout. |
+| `POST /api/v1/account/billing/checkout` | Exactly `{plan:"weekly"|"monthly",requestKey}`; returns `202 {operation}`, or 409 `plus_not_on_sale` while [Plus is not on sale](#open-and-close-the-sale). The queue checks the actual approved test price before creating one hosted subscription checkout. |
 | `POST /api/v1/account/billing/manage` | Exactly `{requestKey}`; returns `202 {operation}` for the approved isolated hosted portal. The portal configuration must forbid subscription/price changes and allow cancellation at period end. |
 | `POST /api/v1/account/billing/reconcile` | Exactly `{requestKey}`; returns `202 {operation}`. Use after returning from hosted payment/management or when payment status needs a fresh check. Then reread `/session`. A redirect alone grants no access. |
 | `GET /api/v1/account/billing/operations/:id` | Only the current owner's operation. Unknown/other-owner IDs return 404. |
@@ -113,8 +113,18 @@ metadata, event creation time or a success redirect. Events about anyone else ar
 answered 200. When such an event can mean that someone is charged without an account,
 the API writes `stripe_customer_unknown` with the Stripe customer ID to stderr, for the
 same customer again only after 30 days. Repeated, late and unordered events therefore cost at
-most one more check, and none of them changes access by itself. Signed events are not
-counted against the network request limit; anything else sent to the route is.
+most one more check, and none of them changes access by itself.
+
+Without a well-formed signature header of the last five minutes, a request is refused with
+400 before its body is read. It counts for its IPv4 address or IPv6 /48: after 30 a minute
+the answer is 429. A request with such a header is never counted and never refused for its
+address, because Stripe sends the events of every account from the same addresses, and only
+the body shows whose secret signed it. The API reads at most 16 bodies at once, each for at
+most 5 seconds. When all places are taken, the address that holds the most of them, the new
+request counted, has the body it began first ended with 503. Slow senders at about 16
+addresses at once can therefore still delay an event. Stripe sends an event again after any
+such answer. Without configured billing the address does not exist: 404, before anything is
+read.
 
 ### When the state is checked
 
@@ -139,8 +149,9 @@ account has waiting do not hold up its scheduled check or its deletion. An accou
 finds no place in the shared queue is tried again after a minute, after the others.
 
 When an account's checks or its termination fail three times in a row, the API or the
-runner writes `billing_check_unresolved` with the account ID and the reason to stderr, once
-until a check succeeds again or the program restarts. While Stripe cannot be reached every
+runner writes `billing_check_unresolved` with the account ID and the reason to stderr. For
+the same reason that line comes again after a day while the failures go on; a success in between
+does not bring it forward. Another reason is written at once, and a restart writes the line once more. While Stripe cannot be reached every
 account fails, so with the reason `billing_unavailable` each program names one account an hour.
 
 ### What a check decides
@@ -188,6 +199,63 @@ previous subscription. An ended or replaced subscription keeps the time it was
 paid through. One that never settled a payment has none, and counts neither as
 ended paid access nor against the free period.
 
+## Open and close the sale
+
+`JUSTUP_PLUS_ON_SALE` says whether Plus can be bought. `JUSTUP_PLUS_OPENED_AT` is the instant at which it first goes on
+sale, in UTC. Both belong to the API and are absent until then.
+
+| Billing | On sale | Opening date | Result |
+| --- | --- | --- | --- |
+| off or on | no | none, or planned | Not opened. Free access has no end, also when a planned date passes. |
+| on | yes | at most a day ahead, or opened | On sale. |
+| on | no | opened | Closed. Nobody can start to buy; subscribers keep access, portal, checks and cancellation. |
+| off | no | opened | Closed, only while no billing account is stored. |
+
+The API refuses to start when Plus is on sale without billing or without such a date, and when billing accounts are stored
+but billing is off: to stop selling, keep billing on and set the switch to `false`. Billing is therefore switched on one
+deployment before the sale, so that the release before the opening can serve subscribers too.
+
+The database keeps the opening date in `justup_plus_opening`, and `plus-sales.mjs` owns it. Only the API writes it, in one
+transaction at startup; API and runner read it whenever they decide access. Its columns `selling` and `mail_held` are for a mail
+about the opening. No such mail is sent, and both stay 0.
+
+- Plus has opened when the date has passed with Plus on sale, or when somebody has begun to buy. From then on the date stays.
+- Before that, a coming date in the setting replaces the stored one, and removing the setting removes it.
+- A date that is already past never replaces a stored one, and is refused while none is stored.
+- When a planned date passes with Plus not on sale, the API reports `plus_opening_missed` at every start. The sale then needs a later
+  date: the API refuses to begin it with the passed one, which would end everybody's access at once.
+- A backup can be older than the opening or its last change. Its [preparation](schema.md#prepare-a-restored-database) asks when Plus opened.
+
+When the stored date overrides the setting, the API starts and reports `plus_opening_differs` with both dates. Reports go to stderr. An older
+release can therefore be deployed again: without the setting, or with the date from before it was moved, it follows the stored one.
+Correct the setting afterwards.
+
+`createAccessReader` in `entitlements.mjs` holds the rule, for the API, the runner and the billing ledger. Paid access comes
+first, then free access, then a payment that is due. Until Plus goes on sale the free access of an account has no end
+(`until: null`). Then it ends at the later of the account's own free week and seven days after the opening date. The switch is
+not part of the rule, so closing the sale gives nobody access back.
+
+`GET /session` carries `plusOnSale`. While it is false, a checkout is refused with 409 `plus_not_on_sale` before anything is
+written, and `canCheckout` is false. A checkout started before is finished.
+
+## The free week
+
+The first sign-in with an address creates the account and its free week in one transaction. The week gives full
+access for seven days, or longer around the [opening of the sale](#open-and-close-the-sale). Nothing else starts one, and paid access neither stops nor extends it.
+
+An address gets one week. When a week starts, `free-week.mjs` writes an HMAC-SHA-256 of the address and the date the
+week ends (the next 00:00 UTC) to `access_free_week_uses`, without a link to the account. Deleting the account leaves that row. An account created
+again has access until that date, but never longer than a week, or none. A row counts until 365 days after that date
+(`FREE_WEEK_RECORD_DAYS`, the number the privacy notice names) and is then removed by maintenance. For this check alone,
+`name+anything@` counts as `name@`, and Gmail addresses count without dots and as `gmail.com`; accounts stay separate.
+
+`JUSTUP_FREE_WEEK_KEY` is the HMAC key. It must differ from the sign-in code key. Without it the server can read,
+delete and prepare a restored database, but a first sign-in answers `dependency_unavailable`. To change it, set the old
+key as `JUSTUP_FREE_WEEK_PREVIOUS_KEY`, set the new one and restart: new rows use the new key and old ones are still
+found. Remove the previous key once no row carries its `key_id`, at the latest after 372 days. When rows that count
+belong to a key the API does not have, it writes `free_week_key_unknown` with their number to stderr at startup and
+starts anyway; those addresses can have another week.
+
 ## Check subscriptions after a restore
 
 Preparing a restored database sets every subscription that has not ended to `unknown`,
@@ -212,8 +280,8 @@ the deletion journal, whether or not the reader comes back. `billing_termination
 has nothing more to do; asking again finishes at once when the proof exists.
 The queue repeats a failed termination by itself, after a minute and then after twice as
 long each time, up to an hour, so a subscription is cancelled even if the reader does not
-come back. A deletion still unfinished after a day is written to stderr as
-`account_deletion_overdue`, and a subscription the reader started during the deletion, which is
+come back. A deletion whose termination is still not proven after a day is written to stderr as
+`account_deletion_overdue` each day until it is proven, and a subscription the reader started during the deletion, which is
 cancelled, as `payment_during_deletion`, so that the operator can refund it. That line is written before the cancellation and again when it has to be repeated. The attempts do not depend on the configured prices, portal or origin.
 Retries inspect the actual queue task, preserve a live lease and reuse the same
 termination operation, with new provider idempotency keys, after an exhausted or missing

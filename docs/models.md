@@ -60,8 +60,8 @@ settles at zero; a request with no usable reply keeps its whole reservation, sin
 A settled cost above the reservation halts the provider. A 429 or a 5xx is retried once, after at most five
 seconds. A 401 or 403 halts the provider (`provider_auth`), and so does a 400 that reports an exhausted credit or
 usage limit (`provider_limit`). A halt is durable: it survives restart, restore preparation adds one, and only an operator clears it, after
-comparing the provider console with the ledger:
-`DELETE FROM justup_model_spend_halts WHERE provider='anthropic'`.
+comparing the provider console with the ledger, with
+[`clear-halt`](../deploy/host/README.md#justup-deploy).
 
 ## Spend limits
 

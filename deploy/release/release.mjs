@@ -47,12 +47,16 @@ async function inventory(root) {
 }
 
 // The build ID names the content: equal source, runtimes and files give an equal ID. A release of a commit that is not
-// on main has `unmerged: true`, which is part of its ID, so the mark cannot be taken off.
-const buildIdOf = ({ sourceSha, treeSha, platform, runtimes, files, unmerged }) =>
-  createHash('sha256').update(JSON.stringify({ sourceSha, treeSha, platform, runtimes, files, unmerged })).digest('hex');
+// on main has `unmerged: true`, which is part of its ID, so the mark cannot be taken off. `schemaVersion` is that of the
+// database it opens: justup-deploy compares it with the file.
+const buildIdOf = ({ sourceSha, treeSha, platform, runtimes, schemaVersion, files, unmerged }) =>
+  createHash('sha256').update(JSON.stringify({ sourceSha, treeSha, platform, runtimes, schemaVersion, files, unmerged })).digest('hex');
 
-export async function describeRelease(root, { sourceSha, treeSha, runtimes, unmerged = false }) {
-  const content = { sourceSha, treeSha, platform: PLATFORM, runtimes, files: await inventory(root), ...(unmerged ? { unmerged } : {}) };
+const checkSchemaVersion = value => { if (!Number.isSafeInteger(value) || value < 1) throw new Error('The release does not say which database schema it has'); };
+
+export async function describeRelease(root, { sourceSha, treeSha, runtimes, schemaVersion, unmerged = false }) {
+  checkSchemaVersion(schemaVersion);
+  const content = { sourceSha, treeSha, platform: PLATFORM, runtimes, schemaVersion, files: await inventory(root), ...(unmerged ? { unmerged } : {}) };
   const release = { buildId: buildIdOf(content), ...content };
   await writeFile(join(root, MANIFEST), `${JSON.stringify(release, null, 2)}\n`, { flag: 'wx' });
   return release;
@@ -63,6 +67,7 @@ export async function verifyRelease(root) {
   if (!metadata.isDirectory()) throw new Error('Release root must be a directory');
   const release = JSON.parse(await readFile(join(root, MANIFEST), 'utf8'));
   if (!/^[a-f0-9]{40}$/u.test(release.sourceSha) || !/^[a-f0-9]{40}$/u.test(release.treeSha)) throw new Error('Invalid release source identity');
+  checkSchemaVersion(release.schemaVersion);
   if (release.platform !== PLATFORM) throw new Error('Release is for another platform');
   if (JSON.stringify(await inventory(root)) !== JSON.stringify(release.files)) throw new Error('Release files differ from the manifest');
   if (buildIdOf(release) !== release.buildId) throw new Error('Release build ID differs from its content');

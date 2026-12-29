@@ -112,7 +112,7 @@ test('sample reports name role families in the interface language and stay reada
     await expect.poll(() => page.evaluate(readHead)).toEqual(httpMetadata);
     await expect(page.locator('.report-role-row').first()).toContainText(software);
     await expect(page.locator('.report-role-row').last()).toContainText(data);
-    await expect(page.locator('.report-metric').nth(1)).toContainText('5 / 6');
+    await expect(page.locator('.report-metric').nth(0)).toContainText('5 / 6');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
   expect(errors).toEqual([]);
@@ -208,7 +208,7 @@ test('a requester opens a company being added, also after a reload; signed out i
     expect((await open()).status()).toBe(404);
     await expect(page.getByRole('heading', { name: 'Quillmoss', exact: true })).toBeVisible();
     await expect(page.locator('.report-facts')).toHaveText('Being added');
-    await expect(page.getByRole('heading', { name: 'First report incoming.' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'No report yet.' })).toContainText('For now, only people who requested this company can see it. Its hiring history starts');
     await expect(page.locator('#positions')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
   }
@@ -278,7 +278,7 @@ test('a mismatched company identity cannot publish wrong facts under the request
   await expect(page).toHaveTitle('Couverture temporairement indisponible — Justup');
   await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);
   await expect(page.locator('link[rel=canonical]')).toHaveAttribute('href', `${origin}/fr/companies/library`);
-  await expect(page.locator('#company-page [role=status]')).toHaveText('Le répertoire des entreprises n’a pas pu être vérifié. Réessayez dans un instant.');
+  await expect(page.locator('#company-page [role=status]')).toHaveText('Le catalogue des entreprises n’a pas pu être vérifié. Réessayez dans un instant.');
   expect(await page.content()).not.toContain('WRONG_COMPANY_CANARY');
   expect(await page.locator('head').innerHTML()).not.toContain('Wrong company facts.');
 });
@@ -287,7 +287,8 @@ test('the edition date hydrates from the server render and then shows the reader
   const problems = []; page.on('pageerror', error => problems.push(error.message));
   page.on('console', message => { if (message.type() === 'error' && /hydrat/i.test(message.text())) problems.push(message.text()); });
   await mockApi(page, { 'GET /session': session({ user: null }) });
-  // Fix the server's render time: Sunday in UTC is already Monday in this file's time zone, UTC+14.
+  // Fix the server's render time and the browser's: Sunday in UTC is already Monday in this file's time zone, UTC+14.
+  await page.clock.setFixedTime(new Date('2026-12-06T12:00:00.000Z'));
   let rendered;
   await page.route(origin + '/', async route => {
     const response = await route.fetch(), html = await response.text();

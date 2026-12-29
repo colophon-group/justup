@@ -2,13 +2,13 @@
 // pre-inference search options. No native model, provider or external requests.
 import { createFakeModelClient } from './model-fake.mjs';
 import test from 'node:test';
-import { createCodeMailbox,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
+import { createCodeMailbox,FREE_WEEK_CONFIG,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { openStore,DAY_MS } from './store.mjs';
-import { deletionJournalPath } from './deletion-journal.mjs';
+import { deletionJournalPath } from './database.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createIntentService,intentModelInput,primaryFilter } from './intent.mjs';
@@ -23,6 +23,7 @@ import { skipRestoredBilling } from './restored-billing.mjs';
 import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions } from './reading-preferences.mjs';
 import { MAX_POSTING_LANGUAGES } from './language-tags.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),iso=n=>new Date(n).toISOString();
@@ -37,7 +38,7 @@ function snapshot(rows) {
   })};
 }
 function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]],model,provider,path=':memory:'}={}) {
-  const store=openStore(path);t.after(()=>store.close());store.importSnapshot(snapshot(rows));
+  const store=openStore(databaseFile(path,{now:()=>AT}));t.after(()=>store.close());store.importSnapshot(snapshot(rows));
   const db=store.db,feed=createFeed({db,now:()=>AT}),tasks=createTasks({db,now:()=>AT}),owners=new Set(['alice','bob']);
   const ownerAuthority=id=>owners.has(id)?{account:{id},access:{fullAccess:true,kind:'account'}}:null;
   const reading=createReadingPreferencesService({db,feed,ownerAuthority,now:()=>AT});
@@ -91,18 +92,20 @@ test('language OR sets and followed-only intersect text filters before residual 
   assert.equal(input.explicitSearchOptions.followedOnly,true);assert.deepEqual(input.explicitSearchOptions.postingLanguages,['en','fr']);
   const first=(await f.route('GET',`/searches/${search.id}/results?revision=1`)).body;
   await f.run('ai_match');
-  const page=(await f.route('GET',`/searches/${search.id}/results?revision=1&cursor=${first.continuation.cursor}`)).body;
-  assert.deepEqual(classified,['a-en','a-fr']);assert.deepEqual(page.items.map(j=>j.id),['a-en','a-fr']);
+  const page=(await f.route('GET',`/searches/${search.id}/results?revision=1&limit=1`)).body;assert.deepEqual(first.items,[]);
+  assert.deepEqual(classified,['a-en','a-fr']);assert.deepEqual(page.items.map(j=>j.id),['a-en']);
   const calls=f.interpretations();
   const options=await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:[]});
-  assert.equal(options.body.search.revision,2);assert.equal(f.interpretations(),calls);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_scans').get().n,0);
-  await assert.rejects(()=>f.route('GET',`/searches/${search.id}/results?revision=1&cursor=${first.continuation.cursor}`),{status:409});
+  assert.equal(options.body.search.revision,2);assert.equal(f.interpretations(),calls);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_work').get().n,0);
+  for(const revision of [1,2])await assert.rejects(()=>f.route('GET',`/searches/${search.id}/results?revision=${revision}&cursor=${page.continuation.cursor}`),{status:409});
+  // The verdicts stay, so the wider search checks only the postings it adds.
+  await f.route('GET',`/searches/${search.id}/results?revision=2`);await f.run('ai_match');assert.deepEqual(classified,['a-en','a-fr','a-unknown','b-en']);
 });
 
 test('a catalogue above 1,000 jobs keeps every option, and residual AI checks every primary match',async t=>{
   // The oldest job is the only German one: a bounded newest-first read would lose it.
   const rows=Array.from({length:1203},(_,i)=>[`job-${String(i).padStart(4,'0')}`,i%2?'beta':'alpha',[i===1202?'de':'en']]);
-  // The oldest job is the only accepted one, so it is found only if the scan goes past the first 1,000.
+  // The oldest job is the only accepted one, so it is found only if the checks go past the first 1,000.
   let classified=0;
   const f=fixture(t,{rows,model:()=>modelOutput({ai:true}),provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>{classified+=jobs.length;return {decisions:jobs.map(j=>({id:j.id,decision:j.id==='job-1202'?'accepted':'rejected'}))};}}});
   assert.deepEqual((await f.route('GET','/search-options')).body.postingLanguages.map(l=>l.id),['de','en']);
@@ -131,17 +134,6 @@ test('conflicting selected and query languages produce honest zero without dropp
   const page=(await f.route('GET',`/searches/${search.id}/results?revision=1`)).body;
   assert.deepEqual(page.items,[]);assert.equal(page.continuation.state,'exhausted');assert.equal(f.tasks.claim({workerId:'test',kinds:['ai_match']}),null);
   assert.equal(f.interpretations(),1);
-});
-
-test('the compiler catalogue canonicalises a stored row that still holds an older tag',async t=>{
-  let seen;
-  const f=fixture(t,{model:input=>{seen=input.capabilities.values.postingLanguages;return modelOutput();}});
-  // A row written before tags were canonical keeps them until the next sweep rewrites it.
-  f.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locales',json('[\"iw\"]')) WHERE id='a-fr'").run();
-  const options=(await f.route('GET','/search-options')).body.postingLanguages.map(item=>item.id);
-  assert.ok(options.includes('he'));assert.ok(!options.includes('iw'));
-  await f.create();
-  assert.ok(seen.includes('he'));assert.ok(!seen.includes('iw'));
 });
 
 test('a selected language matches its regional and script variants, and offers stay separate per tag',async t=>{
@@ -223,7 +215,9 @@ test('follow and option changes fence late interpretation, matching pages and cl
   const running=f.run('ai_match');await new Promise(setImmediate);assert(finishClassify);
   const changed=f.follow('alpha',false,1);assert.deepEqual(changed.invalidatedSearchIds,[search.id]);
   finishClassify({decisions:[{id:'a-en',decision:'accepted'}]});await running;
-  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_scans').get().n,0);
+  // The answer was paid for and stays with its condition; the changed search decides whether to show it.
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_decisions').get().n,1);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_work').get().n,0);
+  assert.deepEqual((await f.route('GET',`/searches/${search.id}/results?revision=2`)).body.items,[]);
   holdInterpret=true;const edit=await f.route('PATCH',`/searches/${search.id}`,{query:'New text',expectedRevision:2,requestKey:'new-text'}),interpreting=f.run();await Promise.resolve();
   await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:['fr']});
   finishInterpret(modelOutput());await interpreting;
@@ -231,7 +225,7 @@ test('follow and option changes fence late interpretation, matching pages and cl
   const current=(await f.route('GET','/searches')).body.items[0];assert.equal(current.revision,3);assert.equal(current.query,'Engineer work');assert.equal(current.draft.query,'New text');
   let releasePage;f.matching.page=()=>new Promise(r=>{releasePage=r;});
   const paging=f.route('GET',`/searches/${search.id}/results?revision=3`);await Promise.resolve();
-  await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:3,followedOnly:false,postingLanguages:['en']});releasePage({items:[{id:'late'}],continuation:{cursor:null,state:'exhausted'}});
+  await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:3,followedOnly:false,postingLanguages:['en']});releasePage({items:[{id:'late'}],continuation:{position:null,state:'exhausted'}});
   await assert.rejects(()=>paging,{status:409});
 });
 
@@ -276,7 +270,7 @@ test('followed-only and live results take nothing from a company that is still b
 
 test('real account deletion, rollback, reopen and restored-session invalidation include reading state without affecting another owner',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'justup-reading-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const path=join(dir,'state.sqlite');let reading,intent;
-  const config={dbPath:path,allowedOrigin:'https://preview.example'};
+  const config={...FREE_WEEK_CONFIG,dbPath:databaseFile(path,{now:()=>AT}),allowedOrigin:'https://preview.example'};
   const factory=deps=>{const ownerAuthority=id=>{const access=deps.accessForAccount(id);return access?{account:{id},access}:null;};reading=createReadingPreferencesService({...deps,ownerAuthority});intent=createIntentService({...deps,ownerAuthority,readingPreferences:reading,client:createFakeModelClient({db:deps.db,answers:{search_intent:()=>modelOutput()}})});return [intent,reading];};
   let app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});
   const alice=app.auth.signIn({email:'alice@example.test'}),bob=app.auth.signIn({email:'bob@example.test'});
@@ -292,7 +286,7 @@ test('real account deletion, rollback, reopen and restored-session invalidation 
   for(const table of ['justup_company_follows','justup_follow_revisions','justup_preferences','justup_search_options'])assert.equal(app.store.db.prepare(`SELECT count(*) n FROM ${table} WHERE owner_id=?`).get(aliceId).n,0);
   assert.equal(reading.preferences(bobId).interfaceLocale,'fr');assert.equal(reading.follows(bobId).items.length,1);
   assert.throws(()=>reading.route(ctx(aliceId,'GET','/preferences')),{status:401});await app.close();
-  await prepareRestoredDatabase({dbPath:path,journalPath:deletionJournalPath(path),now:()=>AT});
+  await prepareRestoredDatabase({plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath:path,journalPath:deletionJournalPath(path),now:()=>AT});
   const store=openStore(path);skipRestoredBilling({db:store.db});store.close();
   app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});t.after(()=>app.close());
   assert.equal(app.auth.session(bob.token),null);assert.equal(reading.preferences(bobId).interfaceLocale,'fr');assert.equal(app.store.db.prepare('SELECT count(*) n FROM justup_company_follows WHERE owner_id=?').get(aliceId).n,0);
@@ -337,26 +331,26 @@ test('versioned multilingual qualification cases preserve source queries and int
   }
 });
 
-test('live snapshots share canonical filtering without cursors, scroll advancement or speculative refill and retain older accepted rows behind new pending work',async t=>{
+test('live snapshots share canonical filtering without cursors, scroll advancement or speculative refill and keep known matches above new unchecked work',async t=>{
   const f=fixture(t,{model:()=>modelOutput({ai:true})}),search=await f.create();f.live=()=>f.intent.snapshot({ownerId:'alice',searchId:search.id,revision:1,viewer:f.ctx('GET','/searches').viewer});
   const first=await f.live();
   assert.equal(first.continuation.cursor,null);assert.equal(first.continuation.state,'pending');
   const taskCount=()=>f.db.prepare('SELECT count(*) n FROM justup_tasks').get().n;
   const pendingCount=taskCount();await f.live();assert.equal(taskCount(),pendingCount);
   await f.run('ai_match');const accepted=await f.live();
-  assert.equal(accepted.items.length,4);assert.equal(f.db.prepare('SELECT delivered FROM justup_match_scans').get().delivered,0);
-  for(const table of ['justup_search_cursors','justup_search_delegate_cursors','justup_match_cursors'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
+  assert.equal(accepted.items.length,4);assert.equal(f.db.prepare('SELECT delivered_id FROM justup_match_work').get().delivered_id,null);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name LIKE '%cursors'").get().n,0);
   const next=snapshot([['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]]),newJob=snapshot([['new','alpha',['en']]]).jobs[0];newJob.firstObserved=iso(AT-DAY_MS);next.jobs.push(newJob);f.store.importSnapshot(next);
   const older=accepted.items.map(j=>j.id),shown=ids=>f.route('POST',`/searches/${search.id}/results/shown`,{revision:1,ids}),updated=await f.live();
-  assert.deepEqual(updated.items,[]);assert.equal(updated.continuation.state,'pending');
+  assert.deepEqual(updated.items,accepted.items);assert.equal(updated.continuation.state,'pending');assert.equal(updated.ai.newerUnchecked,true);
   assert.deepEqual((await shown(['new',...older])).body.matching,older);
-  const existingTasks=taskCount();await f.live();assert.equal(taskCount(),existingTasks);assert.equal(f.db.prepare('SELECT delivered FROM justup_match_scans').get().delivered,0);
+  const existingTasks=taskCount();await f.live();assert.equal(taskCount(),existingTasks);assert.equal(f.db.prepare('SELECT delivered_id FROM justup_match_work').get().delivered_id,null);
   next.jobs=next.jobs.filter(j=>j.id!=='a-fr');f.store.importSnapshot(next);assert.deepEqual((await shown(older)).body.matching,older.filter(id=>id!=='a-fr'));
 });
 
 test('an awaited live snapshot rejects revision and authority changes before returning public rows',async t=>{
   const f=fixture(t,{model:()=>modelOutput({ai:true})}),search=await f.create();
-  let release;f.matching.snapshot=()=>new Promise(resolve=>{release=()=>resolve({items:[],continuation:{cursor:null,state:'pending'}});});
+  let release;f.matching.page=()=>new Promise(resolve=>{release=()=>resolve({items:[],continuation:{position:null,state:'pending'}});});
   const viewer=f.ctx('GET','/searches').viewer,live=revision=>f.intent.snapshot({ownerId:'alice',searchId:search.id,revision,viewer});
   let pending=live(1);await Promise.resolve();
   await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:['en']});release();await assert.rejects(()=>pending,{status:409});

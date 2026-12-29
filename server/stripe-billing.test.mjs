@@ -7,15 +7,19 @@ import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {createApplication,prepareRestoredDatabase} from './main.mjs';
-import {deletionJournalPath} from './deletion-journal.mjs';
+import {deletionJournalPath} from './database.mjs';
 import {checkRestoredBilling,restoredBillingCommand,skipRestoredBilling} from './restored-billing.mjs';
 import {createAuth} from './auth.mjs';
 import {openStore} from './store.mjs';
 import {createRunner} from './runner.mjs';
-import {createBillingRunnerHooks} from './runner-adapter.mjs';
+import {composeRunnerDependencies,createBillingRunnerHooks} from './runner-adapter.mjs';
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
+import {connect} from 'node:net';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
+import {host} from '../deploy/host/alert-test-helper.mjs';
+import { FREE_WEEK_CONFIG, endFreeWeek } from './sign-in-test-helper.mjs';
 
 const ORIGIN='https://preview.justup.work';
 const offers={weekly:{priceId:'price_Weekly',currency:'usd',amount:100},monthly:{priceId:'price_Monthly',currency:'usd',amount:400}};
@@ -24,9 +28,10 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 async function fixture(t,{storage={},hooks={}}={}) {
   let at=Date.parse('2026-11-01T15:00:00.000Z');const now=()=>at;
   const base={enabled:true,accountId:'acct_Sandbox',offers,portalConfigurationId:'bpc_Justup',origin:ORIGIN};
-  const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
+  const config={...FREE_WEEK_CONFIG,plusOnSale:true,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
     allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),
     stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
+  databaseFile(config.dbPath,{now});
   const events=[],report=event=>events.push(event);let app=await createApplication({config,now,report});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
   const state={customer:null,checkouts:[],subscription:null,invoice:null,intent:null,charge:null,calls:[],customerKeys:[],terminationKeys:[],unavailable:false};
   function called(name){state.calls.push(name);if(state.unavailable)throw Object.assign(new Error('synthetic private failure'),{code:'provider_unavailable'});}
@@ -57,7 +62,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
   };
   const queueConfig={...config,stripeBilling:{...base,apiKey:'rk_test_Synthetic'}};
   let queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report});
-  const owner=app.auth.signIn({email:'person@example.test'});
+  const owner=app.auth.signIn({email:'person@example.test'});endFreeWeek(app.store.db,owner.account.id);
   const ctx=(body,path='/account/billing/checkout',method='POST',person=owner)=>({method,path,url:new URL(`${ORIGIN}/api/v1${path}`),body,accountId:person.account.id,sessionHash:hash(person.token),interfaceLocale:'en'});
   const start=(requestKey='first',plan='weekly')=>api.handleBilling(ctx({plan,requestKey}));
   async function work({observe=true,...options}={}){queue.scheduleChecks();const task=app.tasks.claim({workerId:'test-worker',kinds:queue.kinds,leaseMs:90_000});assert.ok(task);const result=await queue.runTask(task,options);const completed=app.tasks.complete(task.id,task.leaseToken,{status:result.status,errorCode:result.errorCode??null,output:result.output??null});if(completed&&observe)queue.taskFinished?.(task);return {task,result};}
@@ -218,14 +223,14 @@ test('a refund of an earlier period does not end the current one',async t=>{
   await f.settle();assert.equal(f.access().kind,'paid');assert.equal(f.state.subscription.status,'active');
 });
 
-for(const earlier of [false,true])test(`a dispute on ${earlier?'an earlier':'the current'} charge keeps the paid period and stops the renewal`,async t=>{
+for(const [earlier,disputeId] of [[false,'du_Owner'],[true,'du_Owner'],[true,'dp_Owner']])test(`a dispute (${disputeId.slice(0,3)}) on ${earlier?'an earlier':'the current'} charge keeps the paid period and stops the renewal`,async t=>{
   const f=await fixture(t);f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();
   if(earlier)for(let week=0;week<2;week++){f.advance(604_800_000);f.renew('paid');await f.settle();}
   const until=f.access().until;(f.state.charges?.ch_Owner??f.state.charge).disputed=true;
-  f.api.handleWebhook(f.notification('evt_Dispute',{id:'dp_Owner',object:'dispute',livemode:false,charge:'ch_Owner'},'charge.dispute.created'));
+  f.api.handleWebhook(f.notification('evt_Dispute',{id:disputeId,object:'dispute',livemode:false,charge:'ch_Owner'},'charge.dispute.created'));
   assert.equal(await f.settle(),1);assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.access().kind,'cancelled');assert.equal(f.access().until,until);
   // A dispute on a charge nobody here paid is ignored.
-  f.api.handleWebhook(f.notification('evt_Other',{id:'dp_Other',object:'dispute',livemode:false,charge:'ch_Unknown'},'charge.dispute.created'));assert.equal(await f.settle(),0);
+  f.api.handleWebhook(f.notification('evt_Other',{id:'du_Other',object:'dispute',livemode:false,charge:'ch_Unknown'},'charge.dispute.created'));assert.equal(await f.settle(),0);
 });
 
 test('a reader who asks for a check while one waits gets that one',async t=>{
@@ -394,13 +399,88 @@ test('HTTP webhook exception is exact and signed, ordinary billing still require
   assert.equal((await fetch(`${base}/account/billing/manage`,{method:'POST',headers,body:'{"requestKey":"proper"}'})).status,202);
 });
 
+// Opens the webhook route by hand, so that a test decides how much of the body is sent. `answer` resolves with the
+// status, or with null when the server ends the connection without one; `closed` when the connection is gone.
+async function webhookRoute(f){
+  await new Promise(resolve=>f.app.server.listen(0,'127.0.0.1',resolve));
+  const {port}=f.app.server.address(),path='/api/v1/billing/stripe/webhook';
+  return {
+    async send({body,signature},headers={}){const response=await fetch(`http://127.0.0.1:${port}${path}`,{method:'POST',headers:{'Content-Type':'application/json',...(signature===undefined?{}:{'Stripe-Signature':signature}),...headers},body});await response.arrayBuffer();return response.status;},
+    slow({body,signature},{sent=1,to=path,headers={}}={}){
+      const socket=connect(port,'127.0.0.1');let answered,ended;const answer=new Promise(resolve=>{answered=resolve;}),closed=new Promise(resolve=>{ended=resolve;});
+      socket.once('data',data=>answered(Number(String(data).split(' ')[1])));socket.on('error',()=>{});socket.on('close',()=>{answered(null);ended();});
+      const lines={Host:'127.0.0.1','Content-Type':'application/json','Content-Length':body.length,...(signature===undefined?{}:{'Stripe-Signature':signature}),...headers};
+      socket.write(`POST ${to} HTTP/1.1\r\n${Object.entries(lines).map(([k,v])=>`${k}: ${v}\r\n`).join('')}\r\n`);socket.write(body.subarray(0,sent));
+      return {answer,closed,finish:()=>socket.write(body.subarray(sent)),drop:()=>socket.destroy()};
+    }};
+}
+const wellFormed=f=>`t=${Math.floor(f.now()/1000)},v1=${'a'.repeat(64)}`;
+
 test('signed events are not counted against a network, and events without a customer are accepted and ignored',async t=>{
-  const f=await fixture(t,{storage:{rateLimits:{mutation:2}}});f.start();await f.work();f.paid();await new Promise(resolve=>f.app.server.listen(0,'127.0.0.1',resolve));
-  const send=async(notice,signature=notice.signature)=>(await fetch(`http://127.0.0.1:${f.app.server.address().port}/api/v1/billing/stripe/webhook`,{method:'POST',headers:{'Content-Type':'application/json','Stripe-Signature':signature},body:notice.body})).status;
-  for(let index=0;index<5;index++)assert.equal(await send(f.notification(`evt_${index}`)),200);
-  assert.equal(await send(f.notification('evt_Guest',{...f.state.charge,customer:null},'charge.refunded')),200);
-  assert.deepEqual([await send(f.notification(),'t=1,v1=bad'),await send(f.notification(),'t=1,v1=bad'),await send(f.notification(),'t=1,v1=bad')],[400,400,429]);
-  assert.equal(await send(f.notification('evt_AfterLimit')),200);
+  const f=await fixture(t,{storage:{rateLimits:{webhook:2}}});f.start();await f.work();f.paid();const route=await webhookRoute(f);
+  for(let index=0;index<5;index++)assert.equal(await route.send(f.notification(`evt_${index}`)),200);
+  assert.equal(await route.send(f.notification('evt_Guest',{...f.state.charge,customer:null},'charge.refunded')),200);
+  const bad={...f.notification(),signature:'t=1,v1=bad'};
+  assert.deepEqual([await route.send(bad),await route.send(bad),await route.send(bad)],[400,400,429]);
+  assert.equal(await route.send(f.notification('evt_AfterLimit')),200);
+});
+
+test('events of another Stripe account from the same address do not keep ours out',async t=>{
+  const f=await fixture(t,{storage:{rateLimits:{webhook:2}}});f.start();await f.work();f.paid();const route=await webhookRoute(f);
+  for(let index=0;index<40;index++)assert.equal(await route.send({...f.notification(`evt_Foreign${index}`),signature:wellFormed(f)}),400);
+  assert.equal(await route.send(f.notification('evt_Ours')),200);
+});
+
+test('what the webhook can refuse without the body is refused before the body arrives, and the connection ends',async t=>{
+  const body=Buffer.alloc(100_000,' ');
+  const f=await fixture(t),route=await webhookRoute(f);
+  for(const [signature,headers] of [[undefined,{}],['',{}],['garbage',{}],[`t=1,v1=${'a'.repeat(64)}`,{}],[wellFormed(f),{Origin:ORIGIN}]]){
+    const request=route.slow({body,signature},{headers});assert.equal(await request.answer,400,`${signature}`);await request.closed;
+  }
+});
+
+test('without configured billing the webhook address does not exist, and nothing of a request is read or counted',async t=>{
+  const f=await fixture(t,{storage:{stripeBilling:undefined,plusOnSale:false,rateLimits:{webhook:1}}}),route=await webhookRoute(f),body=Buffer.alloc(200_000,' ');
+  let read=0;f.app.server.prependListener('request',request=>{const on=request.on;request.on=function(name,...rest){if(['data','readable'].includes(name))read++;return on.call(this,name,...rest);};});
+  for(const signature of [undefined,'garbage',wellFormed(f),wellFormed(f)]){
+    const request=route.slow({body,signature});assert.equal(await request.answer,404);await request.closed;
+  }
+  assert.equal(read,0);
+});
+
+test('slow bodies cannot hold every place: the oldest gives up its own, and a real event is accepted at once',async t=>{
+  const f=await fixture(t,{storage:{webhookBodyMs:3000}});f.start();await f.work();f.paid();const route=await webhookRoute(f),body=Buffer.alloc(1000,' ');
+  const held=Array.from({length:17},()=>route.slow({body,signature:wellFormed(f)})),answers=held.map(request=>request.answer);
+  // The first answer shows that sixteen are being read and the seventeenth has taken a place.
+  assert.equal(await Promise.race(answers),503);
+  assert.equal(await route.send(f.notification('evt_Ours')),200);
+  assert.deepEqual((await Promise.all(answers)).sort(),[...Array(15).fill(400),503,503]);await Promise.all(held.map(request=>request.closed));
+});
+
+test('slow bodies from one address never end the body of another',async t=>{
+  const secret=Buffer.alloc(32,7).toString('base64url'),from=ip=>({headers:{'X-Justup-Ingress':secret,'X-Justup-Client-IP':ip}});
+  const f=await fixture(t,{storage:{trustedIngressSecret:secret}});f.start();await f.work();f.paid();const route=await webhookRoute(f),body=Buffer.alloc(1000,' ');
+  let ended=0;const flood=()=>Array.from({length:16},()=>{const request=route.slow({body,signature:wellFormed(f)},from('192.0.2.1'));void request.answer.then(status=>{if(status===503)ended++;});return request;});
+  const until=async count=>{while(ended<count)await new Promise(resolve=>setTimeout(resolve,5));};
+  const slow=flood(),real=route.slow(f.notification('evt_Ours'),from('198.51.100.1'));
+  // Every place is taken once the first slow body has ended. The next sixteen each end another one.
+  await until(1);slow.push(...flood());await until(17);
+  real.finish();assert.equal(await real.answer,200);real.drop();slow.forEach(request=>request.drop());
+});
+
+test('a signed event whose body arrives in two parts is accepted',async t=>{
+  const f=await fixture(t);f.start();await f.work();f.paid();const route=await webhookRoute(f),request=route.slow(f.notification());
+  await new Promise(resolve=>setTimeout(resolve,50));request.finish();assert.equal(await request.answer,200);request.drop();
+});
+
+test('one account holds at most 32 unfinished bodies, and others are not affected',async t=>{
+  const f=await fixture(t,{storage:{rateLimits:{mutation:100}}}),route=await webhookRoute(f),base=`http://127.0.0.1:${f.app.server.address().port}/api/v1`;
+  const Cookie=`__Host-justup_session=${f.owner.token}`,{csrfToken}=await(await fetch(`${base}/session`,{headers:{Cookie}})).json(),headers={Cookie,Origin:ORIGIN,'X-CSRF-Token':csrfToken},body=Buffer.alloc(1000,' ');
+  const held=Array.from({length:32},()=>route.slow({body},{to:'/api/v1/workspace',headers}));
+  const next=async()=>(await fetch(`${base}/auth/logout-check`,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:'{}'})).status;
+  let status;do{status=await next();}while(status!==429);
+  held.forEach(request=>request.drop());
+  do{status=await next();}while(status===429);assert.equal(status,404);
 });
 
 test('API and queue roles reject live keys, extra fields and mismatched offer settings',async t=>{
@@ -763,8 +843,9 @@ const billingRow=f=>({...f.app.store.db.prepare('SELECT customer_id,subscription
 test('a customer who paid after the backup is linked again and gets paid access',async t=>{
   const f=await durableFixture(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite'),access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;
   f.start();f.app.store.db.prepare('VACUUM INTO ?').run(restored);await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();assert.equal(access(),'paid');
-  await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});
+  await prepareRestoredDatabase({plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});
   await assert.rejects(createApplication({config:{...f.config,dbPath:restored},now:f.now}),/Compare the restored database with Stripe/);
+  await assert.rejects(composeRunnerDependencies({config:{dbPath:restored}}),/Compare the restored database with Stripe/);
   const store=openStore(restored);let result;
   try{
     // A failed read changes nothing and the API stays closed.
@@ -869,6 +950,14 @@ test('the comparison command reads the runner configuration and names what is mi
   assert.deepEqual(await run(['--skip']),{restoredBilling:'skipped'});
 });
 
+test('a failed comparison has a code that tells a wrong key from an outage',async t=>{
+  const f=await fixture(t),db=f.app.store.db;
+  await assert.rejects(checkRestoredBilling({db,client:f.client,now:f.now}),{code:'not_restored'});
+  f.api.pauseRestoredSubscriptions();
+  for(const [error,code] of [[{refused:true},'stripe_refused'],[{refused:false},'stripe_unavailable'],[{code:'provider_account_mismatch'},'provider_account_mismatch']])
+    await assert.rejects(checkRestoredBilling({db,client:{...f.client,everyCustomer:async()=>{throw Object.assign(new Error('synthetic'),error);}},now:f.now}),{code});
+});
+
 test('of two customers with one reference the paying one is linked',async t=>{
   const f=await fixture(t),db=f.app.store.db;f.start();const metadata={justup_reference:db.prepare('SELECT billing_reference FROM justup_billing_accounts').get().billing_reference};
   f.api.pauseRestoredSubscriptions();f.state.customers=['cus_Idle','cus_Paying'].map(id=>({id,object:'customer',livemode:false,metadata}));
@@ -900,21 +989,21 @@ test('a verified event of an unknown customer is reported once and one that ends
 const DAY=86_400_000;
 async function subscriber(t,options={}){const f=await durableFixture(t,{...options,storage:{sessionTtlMs:60*DAY,...options.storage}});f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();assert.equal(f.access().kind,'paid');
   return Object.assign(f,{end:()=>f.state.subscription.items.data[0].current_period_end*1000});}
-const dispute=(f,charge='ch_Owner')=>f.api.handleWebhook(f.notification('evt_Dispute',{id:'dp_Owner',object:'dispute',livemode:false,charge},'charge.dispute.created'));
+const dispute=(f,charge='ch_Owner')=>f.api.handleWebhook(f.notification('evt_Dispute',{id:'du_Owner',object:'dispute',livemode:false,charge},'charge.dispute.created'));
 // The renewal of the running period: a draft, then (`failed`) an open invoice whose first attempt failed.
 async function renewal(f,failed){f.advance(f.end()-f.now()+60_000);f.renew('draft');await f.settle();if(failed){f.advance(3_600_000);f.state.subscription.status='past_due';Object.assign(f.state.invoice,{status:'open',attempt_count:1});await f.settle();assert.equal(f.access().kind,'past_due');}}
 
 for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['refunded','expired']])test(`a restored paid subscription waits for Stripe and follows it when ${outcome}`,async t=>{
   const f=await subscriber(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');
   f.app.store.db.prepare('VACUUM INTO ?').run(restored);if(outcome==='refunded')Object.assign(f.state.charge,{amount_refunded:100,refunded:true});else f.state.subscription.status=outcome;
-  const prepared=await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});assert.equal(prepared.subscriptionsPaused,1);
+  const prepared=await prepareRestoredDatabase({plusOpenedAt:FREE_WEEK_CONFIG.plusOpenedAt,dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});assert.equal(prepared.subscriptionsPaused,1);
   settleRestored(restored);f.config.dbPath=restored;await f.reopen();assert.equal(f.access().kind,'pending');assert.equal(f.access().fullAccess,false);
   assert.equal(await f.settle(),1);assert.equal(f.access().kind,expected);
   // The restored database also keeps the paid model providers off, which the log says once each, and nothing else.
   assert.deepEqual(f.events.map(({event,provider,reason})=>[event,provider,reason]).sort(),prepared.spendHalted.map(provider=>['provider_halted',provider,'restored_database']).sort());
 });
 
-test('an account whose check keeps failing is told to the operator once, and stays paused after a restore',async t=>{
+test('an account whose check keeps failing is told to the operator once a day, and stays paused after a restore',async t=>{
   const f=await subscriber(t);f.api.pauseRestoredSubscriptions();f.state.charge.currency='eur';
   for(let failure=0;failure<6;failure++){await f.settle();f.advance(3_600_000);}
   assert.equal(f.access().kind,'pending');assert.deepEqual(f.events,[{event:'billing_check_unresolved',accountId:f.owner.account.id,reason:'billing_evidence_invalid'}]);
@@ -943,6 +1032,15 @@ test('an account with a full queue of its own is checked, and one that cannot be
   assert.equal(db.prepare("SELECT count(*) n FROM justup_tasks WHERE owner_id=? AND kind='billing_reconcile' AND status='pending'").get(f.owner.account.id).n,1);
 });
 
+test('a deletion whose subscription has provably ended is not reported as waiting for Stripe',async t=>{
+  const f=await subscriber(t),db=f.app.store.db;
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});assert.equal(await f.settle(),1);
+  // The proof exists, and only the deletion itself has not run.
+  assert.notEqual(db.prepare('SELECT termination_verified_at v FROM justup_billing_accounts WHERE account_id=?').get(f.owner.account.id).v,null);
+  f.advance(DAY);f.api.cleanup();
+  assert.deepEqual(f.events.filter(({event})=>event==='account_deletion_overdue'),[]);
+});
+
 test('a deletion that found no place in the queue is queued later without the reader, and the account then goes by itself',async t=>{
   const f=await subscriber(t),{enqueue}=f.app.tasks;
   f.app.tasks.enqueue=()=>{throw Object.assign(new Error('synthetic full queue'),{code:'task_limit',status:429});};
@@ -964,14 +1062,14 @@ test('an account deleted while its renewal is a draft leaves nothing that can be
 test('a restore repeats the deletion of an account the backup knows as a subscriber',async t=>{
   const f=await subscriber(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');f.app.store.db.prepare('VACUUM INTO ?').run(restored);
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});await f.work();assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token),{deleted:true});
-  assert.equal((await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).deletionsRepeated,1);
+  assert.equal((await prepareRestoredDatabase({plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).deletionsRepeated,1);
   settleRestored(restored);f.config.dbPath=restored;await f.reopen();for(const table of ['auth_accounts','justup_billing_accounts','justup_billing_charges'])assert.equal(f.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
 });
 
 test('a deletion the backup had begun is finished after the restore, and ends a subscription bought since',async t=>{
   const f=await durableFixture(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');f.start();await f.settle();
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});f.app.store.db.prepare('VACUUM INTO ?').run(restored);f.paid();
-  await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});const store=openStore(restored);
+  await prepareRestoredDatabase({plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});const store=openStore(restored);
   // The comparison has nothing for the operator to do about it.
   try{assert.deepEqual(await checkRestoredBilling({db:store.db,client:f.client,now:f.now}),{customersLinked:0,subscriptionsLinked:0,unmatchedSubscriptions:[],unmatchedCustomers:[]});}finally{store.close();}
   f.config.dbPath=restored;await f.reopen();f.state.calls.length=0;for(let minute=0;minute<5;minute++){await f.settle();f.api.cleanup();f.advance(60_000);}
@@ -1082,9 +1180,11 @@ test('a check whose runner stopped after the access was written is not lost',asy
   f.advance(120_000);f.api.refreshAvailability();assert.equal((await f.work()).result.status,'succeeded');assert.equal(due(),at);assert.equal(f.access().kind,'paid');
 });
 
+// The fixture has ended the week that came with the account.
+const startFreeWeek=f=>f.app.store.db.prepare('UPDATE access_free_periods SET started_at=?,ends_at=? WHERE account_id=?').run(f.now(),f.now()+7*DAY,f.owner.account.id);
 for(const [status,time,code] of [['past_due',null,'billing_payment_due'],['past_due',1,'billing_payment_due'],['unknown',null,'billing_conflict'],['active',null,'billing_conflict'],['active',1,'billing_conflict'],
   ['cancelled',1,'billing_conflict'],['cancelled',-1,null],['ended',null,null],['ended',1,null],[null,null,null]])test(`in the free week a subscription that is ${status} (${time}) ${code?`refuses another purchase with ${code}`:'leaves the reader free to buy'}`,async t=>{
-  const f=await fixture(t),{db}=f.app.store;db.prepare("INSERT INTO access_free_periods(account_id,kind,started_at,ends_at) VALUES(?,'standard',?,?)").run(f.owner.account.id,f.now(),f.now()+7*DAY);
+  const f=await fixture(t),{db}=f.app.store;startFreeWeek(f);
   if(status)db.prepare('INSERT INTO access_subscriptions(subscription_hash,account_id,state_version,status,plan,paid_through_at,reconcile_pending) VALUES(?,?,1,?,?,?,0)').run('a'.repeat(64),f.owner.account.id,status,'weekly',time===null?null:f.now()+time*DAY);
   assert.equal(f.access().fullAccess,true);assert.equal(f.access().paymentDue,status==='past_due'&&time===null?true:undefined);
   assert.equal(f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing.canCheckout,code===null);
@@ -1092,7 +1192,7 @@ for(const [status,time,code] of [['past_due',null,'billing_payment_due'],['past_
 });
 
 test('a reader whose first payment was refunded in the free week buys again',async t=>{
-  const f=await subscriber(t),{db}=f.app.store;db.prepare("INSERT INTO access_free_periods(account_id,kind,started_at,ends_at) VALUES(?,'standard',?,?)").run(f.owner.account.id,f.now(),f.now()+7*DAY);
+  const f=await subscriber(t);startFreeWeek(f);
   Object.assign(f.state.charge,{amount_refunded:100,refunded:true});f.api.handleWebhook(f.notification('evt_Refund'));await f.settle();assert.equal(f.access().kind,'free');
   assert.equal(f.start('again').status,202);
 });
@@ -1124,4 +1224,56 @@ test('a first payment left open is owed instead of offered again, and a paid che
   const f=await fixture(t);f.start();await f.settle();f.paid();f.state.subscription.status='incomplete';Object.assign(f.state.invoice,{status:'open',attempt_count:1});f.api.handleWebhook(f.notification());await f.settle();
   assert.equal(f.access().kind,'past_due');assert.throws(()=>f.start('again'),{code:'billing_payment_due'});
   f.state.invoice.status='paid';f.state.subscription.status='active';f.state.calls.length=0;f.api.handleWebhook(f.notification('evt_Paid'));await f.settle();assert.equal(f.access().kind,'paid');assert.equal(f.state.calls.includes('checkout-read'),false);
+});
+
+test('while Plus is not on sale no purchase starts, and everything else about a subscription goes on',async t=>{
+  const f=await fixture(t),count=table=>f.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,view=()=>f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing;
+  assert.equal(view().canCheckout,true);
+  f.config.plusOnSale=false;
+  assert.equal(view().canCheckout,false);
+  assert.throws(()=>f.start(),{code:'plus_not_on_sale',status:409});
+  assert.equal(count('justup_billing_accounts'),0);assert.equal(count('justup_billing_operations'),0);assert.equal(count('justup_tasks'),0);
+  // A checkout begun before the sale closed is finished, and the portal and the check stay open.
+  f.config.plusOnSale=true;f.start();f.config.plusOnSale=false;assert.equal((await f.work()).result.status,'succeeded');
+  assert.throws(()=>f.start(),{code:'plus_not_on_sale'});
+  f.paid();assert.deepEqual(f.api.handleWebhook(f.notification()),{status:200,body:{received:true}});assert.equal(await f.settle(),1);assert.equal(f.access().kind,'paid');
+  assert.equal(f.api.handleBilling(f.ctx({requestKey:'check'},'/account/billing/reconcile')).status,202);assert.equal((await f.work()).result.status,'succeeded');
+  assert.equal(f.access().kind,'paid');assert.equal(view().canManage,true);
+  assert.equal(f.api.handleBilling(f.ctx({requestKey:'manage'},'/account/billing/manage')).status,202);
+});
+
+// Lets hours pass with the queue, maintenance and the operator mail at work. `during` changes what is wrong at an hour.
+// Returns the hours in which the operator was told of an account.
+async function hoursTold(t,f,hours,during={}){
+  const site=await host(t),told=[];Object.assign(site,{fresh:true,events:f.events});f.events.length=0;
+  for(let hour=0;hour<hours;hour++){
+    during[hour]?.();await f.settle();f.api.cleanup();site.now=f.now();
+    for(const mail of await site.look(0)){assert.match(mail.text,/^Stripe: /u);assert.equal(mail.text.includes(f.owner.account.id),false);told.push(hour);}
+    f.advance(3_600_000);
+  }
+  return told;
+}
+const breaks=f=>()=>{f.api.pauseRestoredSubscriptions();f.state.charge.currency='eur';};
+
+test('the operator is mailed each day while an account cannot be settled',async t=>{
+  const f=await subscriber(t);assert.deepEqual(await hoursTold(t,f,75,{0:breaks(f)}),[2,26,50,74]);assert.equal(f.access().kind,'pending');
+  // Each mail points to a line with the account.
+  assert.equal(f.events.length,4);assert.ok(f.events.every(({event,accountId})=>event==='billing_check_unresolved'&&accountId===f.owner.account.id));
+});
+
+test('an account that recovers and fails again within a day is mailed again a day after the first time',async t=>{
+  const f=await subscriber(t),kinds=[];
+  assert.deepEqual(await hoursTold(t,f,51,{0:breaks(f),4:()=>{f.state.charge.currency='usd';},6:()=>kinds.push(f.access().kind),8:breaks(f)}),[2,26,50]);assert.deepEqual(kinds,['paid']);
+});
+
+test('another reason is mailed at once, without a success in between',async t=>{
+  const f=await subscriber(t);
+  assert.deepEqual(await hoursTold(t,f,30,{0:()=>{f.api.pauseRestoredSubscriptions();f.state.unavailable=true;},5:()=>{f.state.unavailable=false;f.state.charge.currency='eur';}}),[2,5,29]);
+  assert.deepEqual(f.events.map(({reason})=>reason),['billing_unavailable','billing_evidence_invalid','billing_evidence_invalid']);
+});
+
+test('a deletion that waits for Stripe is mailed each day',async t=>{
+  const f=await subscriber(t);f.app.tasks.enqueue=()=>{throw Object.assign(new Error('synthetic full queue'),{code:'task_limit',status:429});};
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});
+  assert.deepEqual(await hoursTold(t,f,73),[24,48,72]);assert.deepEqual([...new Set(f.events.map(({event})=>event))],['account_deletion_overdue']);
 });

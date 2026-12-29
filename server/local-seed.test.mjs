@@ -28,7 +28,7 @@ test('the local seed fills postings, catalogue, history and accounts in every ac
   assert.equal(seeded.postings, 600);
   assert.deepEqual(seeded.companies, { imported: 30, requested: 6 });
 
-  const application = await openLocalApplication(await localConfig({ root }));
+  const application = await openLocalApplication(await localConfig({ root, plusOpenedAt: '2026-01-01T00:00:00Z' }));
   t.after(() => application.close());
   const { db } = application.store;
   const jobs = db.prepare('SELECT data_json FROM justup_jobs').all().map(row => JSON.parse(row.data_json));
@@ -68,7 +68,7 @@ test('the local seed fills postings, catalogue, history and accounts in every ac
   const accounts = db.prepare('SELECT id, email FROM auth_accounts').all();
   const access = Object.fromEntries(accounts.map(account => [account.email, application.auth.accessForAccount(account.id)]));
   assert.deepEqual(Object.keys(access).sort(), LOCAL_ACCOUNTS.map(account => account.email).sort());
-  assert.equal(access['new-reader@example.test'].kind, 'ready');
+  assert.equal(access['free-period-ended@example.test'].kind, 'expired');
   assert.equal(access['free-week@example.test'].kind, 'free');
   assert.equal(access['free-week@example.test'].fullAccess, true);
   assert.ok(Date.parse(access['free-week@example.test'].until) - at > 6 * DAY);
@@ -101,10 +101,9 @@ test('a Plus search with a mentioning condition gets verdicts from the fake JEV 
   await drain();
   const served = await request(results);
   const { db } = application.store;
-  const scans = db.prepare('SELECT classifier, condition FROM justup_match_scans WHERE search_id = ?').all(search.id);
-  assert.ok(scans.length > 0 && scans.every(scan => scan.classifier === FAKE_CLASSIFIER_VERSION && scan.condition === 'customers'));
-  const verdicts = db.prepare('SELECT classifier, decision FROM justup_match_verdicts').all();
-  assert.ok(verdicts.length > 0 && verdicts.every(verdict => verdict.classifier === FAKE_CLASSIFIER_VERSION));
+  const { output_json: output } = db.prepare("SELECT output_json FROM justup_tasks WHERE kind = 'ai_match'").get();
+  assert.equal(JSON.parse(output).classifierVersion, FAKE_CLASSIFIER_VERSION);
+  const verdicts = db.prepare('SELECT v.decision FROM justup_match_decisions v JOIN justup_match_links l ON l.condition_id = v.condition_id WHERE l.search_id = ?').all(search.id);
   assert.ok(verdicts.some(verdict => verdict.decision === 'accepted'));
   assert.ok(served.items.length > 0, 'accepted postings are served');
 });

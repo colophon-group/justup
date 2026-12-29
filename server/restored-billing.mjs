@@ -2,12 +2,16 @@
 // the restore steps or how a Stripe customer is linked to an account. The one thing it
 // changes at Stripe is to expire open checkouts; cancelling and refunding stay with the operator.
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createStripeTestClient } from './account-provider-clients.mjs';
 import { booleanEnv, runtimeEnv } from './config.mjs';
 import { openStore, transaction } from './store.mjs';
+import { reportRefusal } from './database.mjs';
 
+// `code` tells the operator's tools why, because a message may name a customer.
+const failure = (code, message, cause) => Object.assign(new Error(message, { cause }), { code });
+const notRestored = () => failure('not_restored', 'This database was not restored from a backup.');
 const idOf = value => typeof value === 'string' ? value : value?.id;
 const hash = value => createHash('sha256').update(value).digest('hex');
 
@@ -17,11 +21,11 @@ function restoreState(db) {
     ? db.prepare('SELECT state,updated_at FROM justup_billing_restore WHERE id=1').get() : undefined;
 }
 function settle(db, state, now) {
-  if (!restoreState(db)) throw new Error('This database was not restored from a backup.');
+  if (!restoreState(db)) throw notRestored();
   db.prepare('UPDATE justup_billing_restore SET state=?,updated_at=? WHERE id=1').run(state, now());
 }
 export function assertRestoredBillingSettled(db) {
-  if (restoreState(db)?.state === 'pending') throw new Error('Compare the restored database with Stripe before starting the API: node server/restored-billing.mjs --check');
+  if (restoreState(db)?.state === 'pending') throw new Error('Compare the restored database with Stripe before starting the API or the runner: node server/restored-billing.mjs --check');
 }
 export function skipRestoredBilling({ db, now = Date.now }) { transaction(db, () => settle(db, 'skipped', now)); }
 
@@ -36,7 +40,7 @@ async function expireOpenCheckouts(client) {
   const run = randomUUID();
   for (const session of await open()) try { await client.expireCheckout(session.id, { idempotencyKey: `justup/restore/${run}/${session.id}` }); } catch { /* See above. */ }
   const left = (await open()).length;
-  if (left) throw new Error(`${left} open checkouts could not be expired.`);
+  if (left) throw failure('checkouts_open', `${left} open checkouts could not be expired.`);
 }
 
 // Links customers and live subscriptions that the backup does not know to the account
@@ -44,13 +48,17 @@ async function expireOpenCheckouts(client) {
 // Returns the rest by Stripe ID. A failure leaves the database as it is and can be repeated.
 export async function checkRestoredBilling({ db, client, now = Date.now }) {
   const before = restoreState(db);
-  if (!before) throw new Error('This database was not restored from a backup.');
+  if (!before) throw notRestored();
   let customers, subscriptions;
   try {
     // Once the API is open, the open checkouts are its own and settle through their events.
     if (before.state === 'pending') await expireOpenCheckouts(client);
     customers = await client.everyCustomer(); subscriptions = await client.everyLiveSubscription();
-  } catch (error) { throw new Error(`The comparison with Stripe failed: ${error.message} Nothing was changed in the database; run the command again.`, { cause: error }); }
+  } catch (error) {
+    // `refused`: Stripe answered and rejected the request, as it does for a wrong key or one that lacks a right.
+    const code = ['checkouts_open', 'provider_account_mismatch', 'provider_mode_mismatch'].includes(error.code) ? error.code : error.refused ? 'stripe_refused' : 'stripe_unavailable';
+    throw failure(code, `The comparison with Stripe failed: ${error.message} Nothing was changed in the database; run the command again.`, error);
+  }
   return transaction(db, () => {
     const byReference = db.prepare('SELECT * FROM justup_billing_accounts WHERE billing_reference=?');
     const count = values => { const counts = new Map(); for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1); return counts; };
@@ -117,16 +125,24 @@ export async function restoredBillingCommand({ args, env = process.env, createCl
   const [mode] = args;
   if (args.length !== 1 || !['--check', '--skip'].includes(mode)) throw new Error('Usage: node server/restored-billing.mjs --check | --skip');
   const config = mode === '--check' ? await readConfig() : { dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE') };
-  if (mode === '--check' && config.stripeBilling?.enabled !== true) throw new Error('The runner configuration has no Stripe key.');
-  if (!config.dbPath || !lstatSync(config.dbPath).isFile()) throw new Error('Name the restored application database at its live path.');
+  if (!config.dbPath) throw new Error('Name the restored application database at its live path.');
   process.umask(config.sharedState ? 0o007 : 0o077);
   const store = openStore(config.dbPath, { sharedState: config.sharedState === true });
   try {
+    if (!restoreState(store.db)) throw notRestored();
+    if (mode === '--check' && config.stripeBilling?.enabled !== true) throw failure('stripe_key_missing', 'The runner configuration has no Stripe key.');
     if (mode === '--check') return { restoredBilling: 'checked', ...await checkRestoredBilling({ db: store.db, client: createClient(config.stripeBilling), now }) };
     skipRestoredBilling({ db: store.db, now });
     return { restoredBilling: 'skipped' };
   } finally { store.close(); }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)
-  console.log(JSON.stringify(await restoredBillingCommand({ args: process.argv.slice(2) }), null, 2));
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  try { console.log(JSON.stringify(await restoredBillingCommand({ args: process.argv.slice(2) }), null, 2)); } catch (error) {
+    if (!reportRefusal(error)) {
+      console.error(error.message);
+      console.log(JSON.stringify({ restoredBilling: 'failed', error: /^[a-z_]{1,64}$/u.test(error.code) ? error.code : 'internal_error' }));
+      process.exitCode = 1;
+    }
+  }
+}

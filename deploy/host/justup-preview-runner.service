@@ -23,6 +23,7 @@ RestartSteps=6
 RestartMaxDelaySec=10min
 TimeoutStopSec=60s
 MemoryMax=640M
+OOMScoreAdjust=500
 TasksMax=64
 LimitNOFILE=1024
 ReadWritePaths=/srv/justup_preview/state

@@ -27,7 +27,7 @@ test('accepted requests keep their priority grant and request day', () => {
 
 test('a request carries a known reason code, and an unknown one reads as none', () => {
   const request = { id: 'r', input: 'Meridian', status: 'unresolved', candidate: null, previewRevision: 1 };
-  for (const reason of ['research_limit_day', 'research_limit_month', 'research_unavailable', 'official_website_needed', 'websites_conflict'] as const) assert.equal(decodeCompanyRequest({ ...request, reason }).reason, reason);
+  for (const reason of ['research_limit_day', 'research_limit_month', 'research_unavailable', 'research_interrupted', 'official_website_needed', 'websites_conflict'] as const) assert.equal(decodeCompanyRequest({ ...request, reason }).reason, reason);
   assert.equal(decodeCompanyRequest({ ...request, reason: 'Some server text' }).reason, undefined);
   assert.equal(decodeCompanyRequest(request).reason, undefined);
 });

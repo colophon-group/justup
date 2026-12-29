@@ -17,6 +17,11 @@ export function validateCompanyIdentities(values=[]) {
     seen.add(value.companyId);return {companyId:value.companyId,officialDomain:domain};
   }).sort((a,b)=>a.companyId.localeCompare(b.companyId));
 }
+/** Whether every value fits the recorded hosts, so that `recordCompanyIdentities` accepts it. */
+export function checkCompanyIdentities(db,values) {
+  const recorded=db.prepare('SELECT official_domain AS host FROM justup_company_aliases WHERE source_company_id=?');
+  for(const value of values)if((recorded.get(value.companyId)?.host??value.officialDomain)!==value.officialDomain)throw conflict();
+}
 export function recordCompanyIdentities(db,values,verifiedAt) {
   // Prepared once: a first ingest records thousands of companies, and a statement keeps its memory until it is collected.
   const known=db.prepare('SELECT 1 FROM justup_companies WHERE id=?'),recorded=db.prepare('SELECT * FROM justup_company_aliases WHERE source_company_id=?');

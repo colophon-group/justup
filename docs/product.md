@@ -45,7 +45,7 @@ line (posting languages and "Followed only") and a list of results.
   The first search of an empty workspace has no tab list.
 - **Results.** Rows show structured facts (title, company, locations, workplace, employment type, posting
   language, seniority, salary when reported) and age. Rows do not expand; opening one goes to the employer
-  and marks the posting as viewed, across searches and sessions.
+  and marks the posting as viewed, across searches, company pages and sessions.
 - **Scrolling.** Older matches are revealed one row at a time as the reader scrolls
   ([motion](motion-design.md)). "Looking for more matches" and "No more matches in the last 14 days" are
   distinct states.
@@ -64,34 +64,39 @@ searches, drafts and viewed postings into the account.
 ## Accounts and access
 
 - People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). The first sign-in
-  creates the account. Sessions last seven days. A short message confirms the sign-in.
-- A new account sees the same postings as a visitor until the user starts the free week, once, on the
-  Membership page.
+  creates the account. Sessions last 30 days. A short message confirms the sign-in.
+- The free week starts with the account, once per address ([rules](account-billing.md#the-free-week)).
+- The session says whether Plus is on sale (`plusOnSale`). While it is, the interface shows prices, plans and the
+  way to them. While it is not, nobody without a subscription (`hasSubscription`: Plus, or one whose payment failed
+  or is being checked) sees a price, a plan, a plan badge, the free week as an offer or
+  a link to the Membership page; free full access without an end is shown as "You have full access.", and an
+  account without full access reads that it sees matches 48 hours after they are first found. A browser in which
+  somebody has signed in before is not offered a free week again.
 - Paid access uses Stripe's hosted Checkout ([billing](account-billing.md)), with `weekly` and `monthly`
   plans. Billing is off by default.
 - Deleting an account removes its searches, drafts, follows, requests and billing records.
 - **Membership** (`/#membership`): what Plus gives, and the plans, "USD 3 /week" and "USD 10 /month"
   (amounts in `web/src/features/account/membership.ts`). Signed out, it offers the free week, which asks to
-  sign in. An account whose session says it can start its free week (`access.canActivateFreePeriod`) starts
-  it there. During a free week, welcome month or Plus it shows that access with its end or renewal date when
+  sign in. During a free week, welcome month or Plus it shows that access with its end or renewal date when
   the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
-  plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
+  plan); with a subscription, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
   of the paid period. When a payment failed and no paid period runs (`past_due`, or `paymentDue` in a free
   period), it says so and offers "Manage plan ↗", which then opens the unpaid invoice's own Stripe page, where
   the reader pays with another card. An account whose payment or deletion is being
   settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
   back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
-  when the server records the payment. While billing is off there is no button and no message
-  about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗", or
+  when the server records the payment. While no Stripe action can run there is no button and no message
+  about it. While Plus is not on sale the page is for subscribers, without plans, and for a payment being
+  checked on return from Stripe; everyone else is taken to the search page with Settings open. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗", or
   "Manage plan ↗" when a renewal payment failed)
   and Settings link here.
 - **Settings** (the top bar's settings button) has three sections. Account: sign in, or the account's name and
   email address with Log out and Delete account, which is confirmed with a code sent by email. Your access: the plan the session carries, with a date only when the server
-  sends one (signed out; free week or welcome month with its end; Justup Plus with its renewal or end; free
+  sends one (signed out; free full access without an end; free week or welcome month with its end; Justup Plus with its renewal or end; free
   period ended, or paid access ended when a subscription was the last grant to end; otherwise the
-  server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus or a failed renewal payment) to the membership
-  page. Language & display: interface language (browser preference or one of the
+  server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with a subscription) to the membership
+  page; while Plus is not on sale only subscribers have the link. Language & display: interface language (browser preference or one of the
   five; on a language address such as `/de/` it shows that language), and Reduce motion. Links to the privacy notice and terms sit at its foot.
 
 ## Companies
@@ -116,8 +121,9 @@ searches, drafts and viewed postings into the account.
 - **Request a company.** The user names a company; known companies resolve immediately, unknown ones go
   through a model-assisted identity lookup and the user confirms or rejects the candidate. A company the
   catalogue already has is not requested: its page opens, or its priority is requested while it is being set up.
-  An accepted
-  company the catalogue does not have is "Being added": only the people who requested it see it, in their
+  While sign-in is closed, the page says so above the form and takes no text from a signed-out reader; a pause of
+  the sign-in codes alone does not close the form.
+  An accepted company the catalogue does not have is "Being added": only the people who requested it see it, in their
   Requested and Followed views, their requests and its page. It is in no public list, search, filter, report or
   Hiring Wire edition, and for everyone else its address is "Page not found". Someone who requests the same
   company joins the request and is not told of an earlier one. The company joins the catalogue for everyone
@@ -129,8 +135,8 @@ searches, drafts and viewed postings into the account.
 
 ## Hiring Wire
 
-A strip under the masthead shows a weekly tape of company hiring changes when a published edition exists
-([Hiring Wire](hiring-wire.md)).
+A strip under the masthead shows a weekly tape of company hiring changes, with the week it is about, when a published
+edition exists ([Hiring Wire](hiring-wire.md)).
 
 ## Public pages and policies
 

@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { createPublicHandler } from '../../web/worker-dist/worker.mjs';
 /** Where the journeys of this Playwright worker serve the app. Each worker has its own port. */
 export const assembledOrigin = `https://127.0.0.1:${Number(process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204) + Number(process.env.TEST_PARALLEL_INDEX || 0)}`;
-export async function startVisitorRuntime({ now = Date.now, interpretIntent, classify, knownCompanyRequests = false } = {}) {
+export async function startVisitorRuntime({ now = Date.now, interpretIntent, classify, knownCompanyRequests = false, plusOpenedAt } = {}) {
   const ingressSecret = 'A'.repeat(43);
   const dir = mkdtempSync(join(tmpdir(), 'justup-assembled-visitor-')), ref = process.env.JUSTUP_ASSEMBLED_API_REF;
   let app, server, heartbeatTimer, queue, closing = false, closePromise;
@@ -63,7 +63,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     execFileSync('tar', ['-x', '-C', source], { input: execFileSync('git', ['archive', API_COMMIT], { maxBuffer: 64 * 1024 * 1024 }), env: { ...process.env, LC_ALL: 'C' } });
   }
   const load = name => import(pathToFileURL(join(source, 'server', name)).href);
-  const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs'), { fakeDescriptions } = await load('jev-fake.mjs'), { createFakeModelClient } = await load('model-fake.mjs'), { localInterpretation } = await load('local-providers.mjs'), { createCodeMailbox, SIGN_IN_CONFIG } = await load('sign-in-test-helper.mjs');
+  const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs'), { fakeDescriptions } = await load('jev-fake.mjs'), { createFakeModelClient } = await load('model-fake.mjs'), { databaseFile } = await load('fixtures/database-file.mjs'), { localInterpretation } = await load('local-providers.mjs'), { createCodeMailbox, SIGN_IN_CONFIG } = await load('sign-in-test-helper.mjs');
   const origin = assembledOrigin;
   const status = join(dir, 'runner-status.json');
   let available = true, matchingAvailable = typeof classify === 'function', modelCalls = 0, busy = false, loss = null;
@@ -79,10 +79,10 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   })) };
   const heartbeat = () => writeFileSync(status, JSON.stringify({ schemaVersion: 1, identity: 'assembled-local-queue', sourceCommit: API_COMMIT, buildIdentity: 'assembled-local', ready: true, updatedAt: new Date(now()).toISOString(), classifierVersion, capabilities: { search: available, companyRequests: knownCompanyRequests, aiMatching: matchingAvailable, signInCodes: true } }), { mode: 0o640 });
   heartbeat(); heartbeatTimer = setInterval(heartbeat, 5000);
-  app = await createConfiguredApplication({ now, config: { dbPath: join(dir, 'state.sqlite'),
+  app = await createConfiguredApplication({ now, config: { dbPath: databaseFile(join(dir, 'state.sqlite'), { now }),
     servicesEnabled: true, sourceCommit: API_COMMIT, buildIdentity: 'assembled-local', runnerStatusPath: status,
     allowedOrigin: origin, trustedIngressSecret: ingressSecret, policiesReviewed: true, policyVersion: 'synthetic-reviewed', privacyUrl: origin + '/privacy.html', usageUrl: origin + '/usage.html',
-    policyLocales, policyAssetProof, signInCodeKey: SIGN_IN_CONFIG.signInCodeKey,
+    policyLocales, policyAssetProof, freeWeekKey: SIGN_IN_CONFIG.freeWeekKey, plusOpenedAt, acceptPastOpening: true, signInCodeKey: SIGN_IN_CONFIG.signInCodeKey,
   } });
   trackSockets(app.server, apiSockets);
   const db = app.store.db, records = app.services.find(service => typeof service.onModelMetric === 'function'), identity = app.services.find(service => service.identity)?.identity;

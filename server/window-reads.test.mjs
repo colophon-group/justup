@@ -37,12 +37,12 @@ function walk(f, list, limit, indexes) {
   return { ids, items: pages.flatMap((page) => page.items) };
 }
 
-test('feed pages cover each reader\'s window in order and read one page of rows', (t) => {
+test('pages of a search without filters cover each reader\'s window in order and read one page of rows', (t) => {
   const f = setup(t);
   for (const [name, viewer] of Object.entries(READERS)) {
     const expected = f.expected(viewer); assert.ok(expected.length > 100, name);
     for (const limit of [7, 50]) {
-      const { ids, items } = walk(f, (options) => f.feed.list({ viewer, ...options }), limit, BY_ORDER);
+      const { ids, items } = walk(f, (options) => f.feed.searchResults({}, { viewer, scope: {}, ...options }), limit, BY_ID);
       assert.deepEqual(ids, expected.map((job) => job.id), name);
       assert.deepEqual(items, expected.map(f.feed.publicJob));
     }
@@ -89,14 +89,14 @@ test('indexed reads close when the last sweep is stale', (t) => {
   assert.equal(f.feed.visibleIds([id]).size, 1);
   f.advance(SWEEP_TTL_MS);
   assert.deepEqual(f.feed.companyJobs('company-0', { at: f.now(), limit: 20 }), []); assert.equal(f.feed.visibleIds([id]).size, 0);
-  assert.equal(f.feed.list().continuation.state, 'paused'); assert.equal(f.feed.companyPositions('company-0', {}).continuation.state, 'paused');
+  assert.equal(f.feed.searchResults({}, { scope: {} }).continuation.state, 'paused'); assert.equal(f.feed.companyPositions('company-0', {}).continuation.state, 'paused');
 });
 
 test('every read keeps its index with misleading statistics', (t) => {
   const f = setup(t), id = f.expected(READERS.full)[0].id; misleadStatistics(f.db);
   // Without a named index these statistics do make SQLite walk the window.
   assert.deepEqual(postingAccess(f.db, "SELECT data_json FROM justup_jobs WHERE company_id IN (SELECT value FROM json_each('[]')) AND listed=1 AND first_seen_at>=1 AND first_seen_at<=2 ORDER BY first_seen_at DESC,id"), BY_ORDER);
-  for (const [indexes, work] of [[BY_ORDER, () => f.feed.list()], [[...BY_COMPANY, ...BY_ID], () => f.feed.companyPositions('company-0', {})],
+  for (const [indexes, work] of [[BY_ID, () => f.feed.searchResults({}, { scope: {} })], [[...BY_COMPANY, ...BY_ID], () => f.feed.companyPositions('company-0', {})],
     [[...BY_COMPANY, ...BY_ID], () => f.feed.companyJobs('company-0', { at: f.now(), limit: 20 })], [BY_ID, () => f.feed.visibleIds([id])]]) assert.equal(f.read(Infinity, indexes, work).statements, 1);
 });
 

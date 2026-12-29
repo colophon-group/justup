@@ -4,7 +4,9 @@ Description=Justup services
 
 [Slice]
 CPUQuota=50%
-MemoryHigh=768M
+# The limits of the units add up to more. When the slice is full, the kernel stops the process with the highest
+# OOMScoreAdjust and size: the ingest first, then the backup, the operator mail and the runner. No MemoryHigh here, because it
+# would slow down the API along with the others.
 MemoryMax=1G
 MemorySwapMax=0
 TasksMax=128

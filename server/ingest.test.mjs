@@ -2,11 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openStore, DAY_MS, MAX_SWEEP_JOBS } from './store.mjs';
+import { openStore, DAY_MS, MAX_SWEEP_JOBS, sweepOk } from './store.mjs';
 import { createFeed } from './feed.mjs';
 import { runIngest, createSourceClient, normalizeDocument, ingestConfigFromEnv, PAGE_SIZE, SLOW_ANSWER_MS, DEFAULT_SOURCE, COMMIT_MARGIN_MS } from './ingest.mjs';
 import { SOURCE_FIELDS } from './source-contract.mjs';
@@ -14,6 +14,7 @@ import { intentCapabilities, primaryFilter } from './intent.mjs';
 import { SourceFailure } from './source-host.mjs';
 import { advertisedLimit, retryAfterMs } from './source-rate.mjs';
 import { createFakeSource, sourceDocument, SOURCE_DOCUMENTS, FAKE_SOURCE } from './fixtures/job-source.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const AT = Date.parse('2026-11-01T12:00:00.000Z'), iso = (ms) => new Date(ms).toISOString();
 function setup(t, { count = 3, ...options } = {}) {
@@ -24,10 +25,10 @@ function setup(t, { count = 3, ...options } = {}) {
   // Sleeping advances the test clock, as a real pause would.
   const client = createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, sleep: async (ms) => { at += ms; }, now: () => at, timeoutMs: 1000 });
   const lines = [];
-  const run = (extra = {}) => runIngest({ store, client, now: () => at, log: (line) => lines.push(line), ...extra });
+  const run = (extra = {}) => runIngest({ store, client, now: () => at, log: (line) => lines.push(line), sleep: async () => {}, ...extra });
   const feed = createFeed({ db: store.db, now: () => at, cursorSecret: 'x'.repeat(32) });
   const viewer = { account: { id: 'account' }, access: { fullAccess: true } };
-  return { store, source, client, run, lines, feed, visible: () => feed.list({ viewer, limit: 50 }).items.map((job) => job.id),
+  return { store, source, client, run, lines, feed, visible: () => feed.searchResults({}, { scope: {}, viewer, limit: 50 }).items.map((job) => job.id),
     advance: (ms) => { at += ms; }, now: () => at };
 }
 
@@ -83,10 +84,10 @@ test('a later sweep adds, updates, closes and withdraws postings', async (t) => 
   const row = (id) => f.store.db.prepare('SELECT active,reserved,closed_observed_at FROM justup_jobs WHERE id=?').get(id);
   assert.equal(row(closed.id).active, 0);
   assert.ok(row(closed.id).closed_observed_at > runStart && row(closed.id).closed_observed_at <= f.now(), 'closed when the lookup observed it');
-  assert.equal(row(reserved.id).reserved, 1); assert.equal(row(reserved.id).closed_observed_at, null);
+  assert.equal(row(reserved.id).reserved, 1); assert.ok(row(reserved.id).closed_observed_at > runStart);
   assert.equal(row(emptied.id).active, 1, 'a posting without content stays open');
   assert.deepEqual(f.visible(), ['job-new', 'job-0000', 'job-0004', 'job-0005']);
-  assert.deepEqual(f.feed.list().items.map((job) => job.id), [], 'guests see nothing younger than 48 hours');
+  assert.deepEqual(f.feed.searchResults({}, { scope: {} }).items.map((job) => job.id), [], 'guests see nothing younger than 48 hours');
   const all = f.store.db.prepare("SELECT data_json FROM justup_jobs WHERE id='job-0000'").get();
   assert.equal(JSON.parse(all.data_json).title, 'Principal Engineer');
 });
@@ -131,7 +132,7 @@ test('a failure mid-sweep commits nothing, records the failure class and logs it
   assert.equal(f.source.calls.search.filter(({ search }) => search.page === 2).length, 1 + 3, 'three bounded attempts this run');
 });
 
-test('a failure inside the SQLite transaction rolls the whole run back', async (t) => {
+test('a run that fails at its last write serves nothing, and the next one completes it', async (t) => {
   const f = setup(t, { count: 4 });
   const prepare = f.store.db.prepare.bind(f.store.db);
   t.mock.method(f.store.db, 'prepare', (sql) => {
@@ -140,9 +141,9 @@ test('a failure inside the SQLite transaction rolls the whole run back', async (
   });
   await assert.rejects(f.run(), { code: 'internal_error' });
   t.mock.restoreAll();
-  for (const table of ['justup_jobs', 'justup_companies']) assert.equal(f.store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
   assert.equal(f.store.latestRun().error, 'internal_error');
-  assert.equal(f.feed.coverage().stale, true);
+  assert.equal(f.feed.coverage().stale, true); assert.deepEqual(f.visible(), []);
+  f.advance(60_000); assert.deepEqual([(await f.run()).seen, f.visible().length], [4, 4]);
 });
 
 test('a failed title index merge is logged and leaves the run and its postings in place', async (t) => {
@@ -280,7 +281,7 @@ test('a sweep that loses a large share of the listed postings fails before any l
     const before = lookups(), good = f.store.latestSweep(); f.advance(60_000);
     await assert.rejects(f.run(), { code });
     assert.deepEqual([listed(), lookups(), f.store.latestRun().error], [300, before, code]);
-    assert.deepEqual(f.lines.at(-1).refused, { stored: 300, expected: 300, malformed: 0, redated: 0, ...counts });
+    assert.deepEqual(f.lines.at(-1).refused, { stored: 300, expected: 300, malformed: 0, redated: 0, closedBefore: 0, ...counts });
     // The last good set stays visible, and its age is what health reports.
     assert.equal(f.visible().length, 50); assert.deepEqual(f.store.latestSweep(), good);
     assert.deepEqual([f.feed.ingestStatus().lastRun.error, f.feed.ingestStatus().lastSuccess.finishedAt], [code, iso(good.finished_at)]);
@@ -302,11 +303,17 @@ test('a sweep that loses a large share of the listed postings fails before any l
   answer(all.slice(0, 239)); await refused({ received: 239, distinct: 239, missing: 61 });
   answer(all.slice(0, 240)); f.advance(60_000);
   assert.equal((await f.run()).closed, 60); assert.equal(listed(), 240);
-  // An operator accepts a genuine drop for one run; the next run is guarded again.
-  answer(all.slice(0, 50)); f.advance(60_000);
-  assert.equal((await f.run({ acceptDrop: true })).seen, 50); assert.equal(listed(), 50);
+  // An operator accepts a genuine drop of a number of postings for one run. When the source then answers with far fewer,
+  // the run is refused as before.
+  for (const [count, acceptedDrop] of [[0, 250], [20, 250], [50, 100]]) {
+    answer(all.slice(0, count)); f.advance(60_000);
+    await assert.rejects(f.run({ acceptedDrop }), { code: 'sweep_incomplete' }); assert.equal(listed(), 240);
+  }
+  // A few more may close meanwhile. The next run is guarded again.
+  answer(all.slice(0, 48)); f.advance(60_000);
+  assert.equal((await f.run({ acceptedDrop: 250 })).seen, 48); assert.equal(listed(), 48);
   answer(all.slice(0, 10)); f.advance(60_000);
-  await assert.rejects(f.run(), { code: 'sweep_incomplete' }); assert.equal(listed(), 50);
+  await assert.rejects(f.run(), { code: 'sweep_incomplete' }); assert.equal(listed(), 48);
 });
 
 // Runs an hour apart, each finding `counts[n]` postings; returns how many each listed, or its error.
@@ -358,24 +365,51 @@ test('postings that grow too old are no loss, however many arrived on one day', 
   assert.deepEqual([f.lines.at(-1).refused.expected, f.lines.at(-1).refused.distinct], [600, 444]);
 });
 
+// The number that `justup-deploy accept-drop` writes for the last refused run.
+const loss = (f) => { const { expected, distinct, missing, redated, closedBefore } = f.lines.at(-1).refused; return Math.max(missing, expected - distinct) + redated + closedBefore; };
+
 test('an operator accepts a loss once, and the next runs count from there', async (t) => {
   // A loss of 32%, and one of 22% that only the limit of a single run refuses.
   for (const [before, left] of [[[1000, 820], 672], [[1000], 780]]) {
     const f = await hourly(t, before);
     assert.equal(await f.run(left), 'sweep_incomplete');
-    assert.equal(await f.run(left, { acceptDrop: true }), left);
+    assert.equal(await f.run(left, { acceptedDrop: loss(f) }), left);
     assert.equal(f.store.latestSweep().drop_accepted, 1);
     const next = Math.round(left * 0.85);
     assert.deepEqual([await f.run(left - 10), await f.run(next), await f.run(Math.round(left * 0.7))], [left - 10, next, 'sweep_incomplete']);
     // One large loss needs the same decision.
     assert.equal(await f.run(100), 'sweep_incomplete');
-    assert.equal(await f.run(100, { acceptDrop: true }), 100);
+    assert.equal(await f.run(100, { acceptedDrop: loss(f) }), 100);
     assert.equal(await f.run(99), 99);
   }
 });
 
+test('a loss beyond the accepted number is refused by the limit of a run and by that of a day', async (t) => {
+  // 220 of 1,000 are above a fifth of one run; 148 of 820 are not, but 328 of 1,000 are above a quarter of the day.
+  for (const [before, left, tooFew, enough] of [[[1000], 780, 20, 30], [[1000, 820], 672, 90, 110]]) {
+    const f = await hourly(t, before);
+    assert.equal(await f.run(left, { acceptedDrop: tooFew }), 'sweep_incomplete');
+    assert.equal(await f.run(left, { acceptedDrop: enough }), left);
+    assert.equal(f.store.latestSweep().drop_accepted, 1, 'marked, although the rest is within the limits');
+  }
+});
+
+test('an accepted number is not added up over the two rules, whatever each of them counts', async (t) => {
+  const f = setup(t, { count: 1000 }), all = [...f.source.jobs];
+  const run = async (jobs, options) => { f.source.jobs.splice(0, Infinity, ...jobs); f.advance(3_600_000); return await f.run(options).then((summary) => summary.seen, (error) => error.code); };
+  await run(all); const listed = all.slice(180); assert.equal(await run(listed), 820);
+  assert.equal(await run(listed.slice(148)), 'sweep_incomplete');
+  // 148 postings are missing, but the day has lost 328 of its 1000. That is the number, and it is twice what this run would withdraw.
+  const acceptedDrop = loss(f), late = Array.from({ length: 1000 }, (_, index) => sourceDocument(`late-${index}`, AT - DAY_MS)); assert.equal(acceptedDrop, 328);
+  // Of 820 listed postings one run withdraws the accepted 328 and a fifth of the other 492: 426. New postings hide a loss from the day, and never from the run.
+  assert.equal(await run([...listed.slice(427), ...late], { acceptedDrop }), 'sweep_incomplete');
+  // Without new ones the day stops earlier: the accepted 328 and a quarter of the other 672, so 504 stay.
+  assert.equal(await run(listed.slice(317), { acceptedDrop }), 'sweep_incomplete');
+  assert.equal(await run([...listed.slice(426), ...late], { acceptedDrop }), 1394);
+});
+
 test('a flag on a run that needs none is not recorded, and leaves the day in force', async (t) => {
-  const f = await hourly(t, [1000, 820, 820], (index) => ({ acceptDrop: index === 2 }));
+  const f = await hourly(t, [1000, 820, 820], (index) => ({ acceptedDrop: index === 2 ? 1000 : 0 }));
   assert.equal(f.store.latestSweep().drop_accepted, 0);
   assert.equal(await f.run(672), 'sweep_incomplete');
 });
@@ -404,7 +438,8 @@ test('a source that repeats a page fails the first sweep of an empty store', asy
 test('a full database fails the run with its own class and keeps the old window', async (t) => {
   const f = setup(t, { count: 5 }); await f.run();
   f.source.jobs.push(...Array.from({ length: 600 }, (_, index) => sourceDocument(`more-${index}`, AT - DAY_MS - index * 1000)));
-  f.store.db.exec(`PRAGMA max_page_count=${f.store.db.prepare('PRAGMA page_count').get().page_count + 4}`); f.advance(60_000);
+  // Below the share where a sweep stops itself, and too small for its first step.
+  f.store.db.exec(`PRAGMA max_page_count=${Math.ceil(f.store.db.prepare('PRAGMA page_count').get().page_count / 0.86)}`); f.advance(60_000);
   await assert.rejects(f.run(), { code: 'storage_full' });
   assert.deepEqual([f.lines.at(-1).status, f.lines.at(-1).error, f.visible().length], ['failed', 'storage_full', 5]);
 });
@@ -414,9 +449,14 @@ test('malformed postings are counted as failed, and a large share of them fails 
   for (const job of f.source.jobs.slice(0, 20)) delete job.company_name;
   const summary = await f.run();
   assert.deepEqual([summary.found, summary.seen, summary.failed], [100, 80, 20]);
+  const recorded = f.feed.ingestStatus().lastSuccess; assert.deepEqual([recorded.failed, sweepOk(recorded)], [20, true], 'fewer than 25');
+  const lossy = setup(t, { count: 300 });
+  for (const job of lossy.source.jobs.slice(0, 30)) job.title = ' ';
+  await lossy.run(); assert.equal(sweepOk(lossy.feed.ingestStatus().lastSuccess), false, 'accepted, but a tenth is unusable');
+  assert.deepEqual([sweepOk(null), sweepOk({ found: 1000, failed: 25 }), sweepOk({ found: 1000, failed: 26 })], [true, true, false]);
   const g = setup(t, { count: 100 });
   for (const job of g.source.jobs.slice(0, 25)) delete job.company_name;
-  await assert.rejects(g.run({ acceptDrop: true }), { code: 'source_field_missing' });
+  await assert.rejects(g.run({ acceptedDrop: 100 }), { code: 'source_field_missing' });
   assert.equal(g.store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n, 0);
 });
 
@@ -528,7 +568,7 @@ test('posting-language tags pass to the store as strings, and the description ke
   const job = normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['de', '', ' ', 'a\u0001b'] }), iso(AT), ...window);
   assert.deepEqual(job.locales, ['de']);
   const store = openStore(); t.after(() => store.close());
-  assert.deepEqual(store.beginSweep(AT).stage([job]), { added: 1, rejected: 0 });
+  assert.deepEqual(store.beginSweep(AT).stage([job]), { added: 1, rejected: [] });
   // The description is still addressed with the source's own locale string.
   assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none', 'de_CH', 'en'] }), iso(AT), ...window).descriptionLocale, 'de_CH');
   assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none'] }), iso(AT), ...window).descriptionLocale, 'en');
@@ -543,7 +583,7 @@ test('a search finds the Senior posting of the fixture and reads its hourly neig
   assert.deepEqual(capabilities.values.seniority.map(({ id, name }) => [id, name]).sort(), [['1', 'Intern'], ['4', 'Senior']]);
   const senior = jobs.filter(primaryFilter({ filters: { seniority: ['4'] } }));
   assert.deepEqual(senior.map((job) => job.title), ['Senior Platform Engineer']);
-  assert.deepEqual(f.feed.list({ viewer: { account: { id: 'account' }, access: { fullAccess: true } } }).items.find((job) => job.title === 'Store Associate').salary,
+  assert.deepEqual(f.feed.searchResults({}, { scope: {}, viewer: { account: { id: 'account' }, access: { fullAccess: true } } }).items.find((job) => job.title === 'Store Associate').salary,
     { min: 19.5, max: null, currency: 'USD', period: 'hour' });
 });
 
@@ -579,7 +619,7 @@ test('an empty lookup closes nothing, and one with only its control postings clo
   await assert.rejects(f.run(), { code: 'lookup_incomplete' });
   assert.deepEqual([f.openCount(), f.store.latestRun().error], [100, 'lookup_incomplete']);
   // Accepting a drop does not lift the check of a lookup.
-  await assert.rejects(f.run({ acceptDrop: true }), { code: 'lookup_incomplete' });
+  await assert.rejects(f.run({ acceptedDrop: 100 }), { code: 'lookup_incomplete' });
   assert.equal(f.openCount(), 100);
   f.answer((result) => result); f.advance(60_000);
   assert.equal((await f.run()).closed, 1);
@@ -646,7 +686,15 @@ test('ordinary closures all commit; a large drop is refused before any lookup un
   await assert.rejects(over.run(), { code: 'sweep_incomplete' });
   assert.deepEqual([over.lookups().length, over.openCount(), over.lines.at(-1).status], [0, 100, 'failed']);
   over.advance(60_000);
-  assert.equal((await over.run({ acceptDrop: true })).closed, 25);
+  assert.equal((await over.run({ acceptedDrop: 25 })).closed, 25);
+});
+
+test('a stored posting that comes back malformed counts once, in the sweep and in its lookup', async (t) => {
+  const f = await afterClosing(t, 2000, 0);
+  for (const job of f.source.jobs.slice(0, 30)) job.locales = 'en';
+  const summary = await f.run();
+  assert.equal(f.lookups().length, 1, 'they were asked for again');
+  assert.deepEqual([summary.withdrawn, summary.failed, summary.fields, sweepOk(f.store.latestSweep())], [30, 30, { locales: { type: 30 } }, true]);
 });
 
 test('a lookup keeps open what came back without content or against the contract', async (t) => {
@@ -748,13 +796,17 @@ test('hosts are configuration with HTTPS defaults', () => {
 
 test('the command exits non-zero and records the failure when the source cannot be reached', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'justup-ingest-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const dbPath = join(directory, 'state.sqlite');
+  const dbPath = databaseFile(join(directory, 'state.sqlite'));
   // A closed loopback port: the connection is refused locally, nothing leaves the machine.
   const env = { PATH: process.env.PATH, JUSTUP_DB_PATH: dbPath, JUSTUP_INGEST_KEY_URL: 'https://127.0.0.1:9/key',
     JUSTUP_INGEST_SEARCH_ORIGIN: 'https://127.0.0.1:9' };
-  const command = fileURLToPath(new URL('./ingest.mjs', import.meta.url));
-  assert.match(spawnSync(process.execPath, [command, '--accept'], { env, encoding: 'utf8' }).stderr, /Usage: node server\/ingest\.mjs \[--accept-drop\]/);
-  const result = spawnSync(process.execPath, [command, '--accept-drop'], { env, encoding: 'utf8', timeout: 30_000 });
+  // The command of the unit that `justup-deploy accept-drop` starts, with its instance as the number.
+  const [, unit] = /^ExecStart=.* \/srv\/justup_preview\/current\/runtime\/bin\/node (.+) --accept-drop %i$/mu.exec(readFileSync(new URL('../deploy/ingest/justup-ingest-accept-drop@.service', import.meta.url), 'utf8'));
+  const start = (...args) => spawnSync(process.execPath, [...unit.split(' '), ...args], { env, cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', timeout: 30_000 });
+  for (const args of [['--accept'], ['--accept-drop'], ['--accept-drop', ''], ['--accept-drop', '0'], ['--accept-drop', '-1'], ['--accept-drop', '1e3'], ['--accept-drop', '1234567890'], ['--accept-drop', '5', '6']]) {
+    assert.match(start(...args).stderr, /Usage: node server\/ingest\.mjs \[--accept-drop <postings>\]/, args.join(' '));
+  }
+  const result = start('--accept-drop', '425');
   assert.equal(result.status, 1);
   const line = JSON.parse(result.stdout.trim().split('\n').at(-1));
   assert.equal(line.status, 'failed'); assert.equal(line.error, 'source_unreachable');

@@ -164,7 +164,8 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
   function workspace(owner) {
     const state=db.prepare('SELECT state_json,revision FROM justup_workspaces WHERE owner_id=?').get(owner);
     const viewed=db.prepare('SELECT job_id AS jobId,first_viewed_at AS at FROM justup_viewed WHERE owner_id=? ORDER BY first_viewed_at,job_id').all(owner);
-    const visible=feed.visibleIds(viewed.map(r=>r.jobId),{viewer:identity.principal(owner,{allowUnavailable:true})});
+    // A page opened while listings are out of date keeps these marks for the rows that return.
+    const visible=feed.visibleIds(viewed.map(r=>r.jobId),{viewer:identity.principal(owner,{allowUnavailable:true}),whileStale:true});
     return {recoveredDrafts:db.prepare('SELECT id,text,created_at FROM justup_recovered_drafts WHERE owner_id=? ORDER BY created_at,id').all(owner).map(r=>({id:r.id,text:r.text,createdAt:new Date(r.created_at).toISOString()})),revision:state?.revision??0,state:state?JSON.parse(state.state_json):{activeSearchId:null,drafts:{}},viewed:viewed.filter(r=>visible.has(r.jobId)).map(r=>({jobId:r.jobId,firstViewedAt:new Date(r.at).toISOString()}))};
   }
   function validateWorkspace(owner,body) {
@@ -352,5 +353,5 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     tokenRetired:token=>identity.tokenRetired(token),admitCreation:body=>intent.admitVisitorCreation(body),refreshAvailability:()=>identity.refreshAvailability(),
     discardEmptySession(token){const current=identity.fromToken(token,{allowUnavailable:true});if(current)reclaimEmptyVisitor(current.visitor.id);},
     openSession(token,options){tidy(cleanup);return identity.open(token,allocating(options));},
-    capabilities:()=>({visitorSearch:POLICY_LOCALES.some(locale=>identity.processingAvailable(locale)),viewed:true,hiddenMatchCounts:typeof feed.restrictedLatestJobs==='function'})};
+    capabilities:()=>({visitorSearch:POLICY_LOCALES.some(locale=>identity.processingAvailable(locale)),viewed:true,hiddenMatchCounts:true})};
 }

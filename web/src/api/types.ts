@@ -43,6 +43,7 @@ export interface Session {
     /** True when a free period is the Jobseek welcome month rather than the standard free week. */
     legacy: boolean;
     billingEnabled: boolean;
+    /** Null on a free account means that its access has no end. */
     until?: string | null;
     /** True in a free period when a subscription exists too and waits for a payment. */
     paymentDue?: boolean;
@@ -50,10 +51,13 @@ export interface Session {
     ended?: 'free_period' | 'paid';
     /** True while a subscription exists that deleting the account would end, paid or not. */
     subscribed?: boolean;
-    /** True when this account can start its free week now (`POST /access/activate`). */
-    canActivateFreePeriod?: boolean;
     description?: string;
   };
+  /**
+   * Whether Plus can be bought now. Prices, plans and links to them show only then. `capabilities.billing` is
+   * something else: whether a Stripe action can run at this moment.
+   */
+  plusOnSale: boolean;
   capabilities: Record<string, boolean>;
   authentication: {
     method: string;
@@ -156,14 +160,16 @@ export type CompanySetup =
   | { state: "queued" | "in_progress" | "blocked"; updatedAt: string | null }
   | { state: "monitoring"; updatedAt: string; verifiedAt: string; expiresAt: string };
 // Public report projection. Historical analytics and private source identities stay out of hydration.
-export type CompanyRoleSample = { state: "unavailable" } | {
+export type CompanyRoleSample = CompanyTooFewListings | { state: "unavailable" } | {
   state: "available";
   sampleSize: number;
   labelledSampleSize: number;
   unknownSampleSize: number;
   items: { id: string; name: string; count: number }[];
 };
-export type CompanySalarySample = { state: "unavailable" } | {
+/** The server left out what it knows for this reader: the sample has fewer listings than `minimum`. Full access shows it. */
+export interface CompanyTooFewListings { state: "too_few"; sampleSize: number; minimum: number }
+export type CompanySalarySample = (CompanyTooFewListings & { reportedSampleSize: number }) | { state: "unavailable" } | {
   state: "available";
   sampleSize: number;
   reportedSampleSize: number;
@@ -172,21 +178,22 @@ export type CompanySalarySample = { state: "unavailable" } | {
   unknownSampleSize: number;
   groups: { currency: string; period: string; sampleSize: number; min: number | null; max: number | null }[];
 };
-export interface CompanyHiringFootprint {
+export type CompanyHiringFootprint = CompanyTooFewListings | {
   state: "observed" | "unknown";
-  source: "jobseek_direct_country_locations_v1";
+  source: "geonames_place_countries_v1";
   sampleSize: number;
   knownSampleSize: number;
   unknownSampleSize: number;
   countries: { code: string; count: number }[];
-}
+};
 type CompanyListingMix<Item> =
+  | CompanyTooFewListings
   | { state: "unavailable" }
   | { state: "available"; sampleSize: number; labelledSampleSize: number; unknownSampleSize: number; items: Item[] };
 export type CompanyExperienceMix = CompanyListingMix<{ min: number | null; max: number | null; count: number }>;
 export type CompanyWorkplaceMix = CompanyListingMix<{ mode: "onsite" | "remote" | "hybrid"; count: number }>;
-/** The server's call: current, pending (no report yet, no numeric fields) or stale (updates delayed). */
-export type CompanyReportState = "current" | "pending" | "stale";
+/** The server's call: current or pending (no report yet, no numeric fields). `freshness` says whether listings are paused. */
+export type CompanyReportState = "current" | "pending";
 export interface CompanyListingActivity {
   /** UTC midnight that starts the first covered day of the company's history. */
   coveredFrom: string;
@@ -275,7 +282,6 @@ export interface Job {
   locations: { name: string | null; workplace?: string }[];
   employmentTypes: string[];
   salary: Salary | null;
-  viewed?: boolean;
   isNew?: boolean;
 }
 export type ContinuationState =
@@ -296,6 +302,8 @@ export interface ResultPage {
   };
   ai: {
     status: string;
+    /** Positions above the end of this page are not checked yet. */
+    newerUnchecked?: boolean;
     pending?: number;
     failed?: number;
     insufficientEvidence?: number;
@@ -303,7 +311,7 @@ export interface ResultPage {
   hiddenMatches: HiddenMatches;
   coverage?: Coverage;
 }
-export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable" | "official_website_needed" | "websites_conflict";
+export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable" | "research_interrupted" | "official_website_needed" | "websites_conflict";
 export interface CompanyRequest {
   id: string;
   input: string;

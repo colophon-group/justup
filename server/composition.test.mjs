@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApiServices,createApiReadiness,readRunnerObservation,readRunnerStatus } from './composition.mjs';
 import { writeRunnerStatus,readRunnerConfig } from './runner-adapter.mjs';
-import { createCodeMailbox,SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
+import { createCodeMailbox,FREE_WEEK_CONFIG,SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
 import { listRequestedCompany } from './company-test-fixtures.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 const AT=Date.parse('2026-10-31T16:00:00Z'),sourceCommit='a'.repeat(40),buildIdentity='sha256:immutable';
@@ -46,7 +46,7 @@ test('private observation retains verified stale heartbeat age while API readine
 test('API advertises queue availability and enqueues work without constructing inference providers',async t=>{
   const f=fixture(t);f.write();const db=new DatabaseSync(':memory:');t.after(()=>db.close());let serial=0;const queued=new Map();
   const tasks={enqueue(input){const task={...input,id:`task-${++serial}`,status:'pending',createdAt:new Date(AT).toISOString(),updatedAt:new Date(AT).toISOString()};queued.set(task.id,task);return task;},get:(owner,id)=>queued.get(id)?.ownerId===owner?queued.get(id):null,delete:(owner,id)=>queued.delete(id),complete:()=>false,publicView:task=>({id:task.id,status:task.status,result:null,error:null})};
-  const feed={eligibleJobs:()=>[],companyJobs:()=>[],publicJob:j=>j,companies:()=>({items:[]}),company:id=>({id}),generation:()=>null,coverage:()=>({stale:true})};
+  const feed={companyJobs:()=>[],publicJob:j=>j,companies:()=>({items:[]}),company:id=>({id}),generation:()=>null,newestVisible:()=>null,coverage:()=>({stale:true})};
   const config={...f.config,dbPath:':memory:',allowedOrigin:'https://preview.example',policiesReviewed:true,privacyUrl:'https://preview.example/privacy.html',usageUrl:'https://preview.example/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin:'https://preview.example',sourceCommit,version:'fixture'}),get harness(){throw Error('API read harness config');},get jev(){throw Error('API read provider key');},get hiringWire(){throw Error('API read Wire proof/socket');},get sourceCoverage(){throw Error('API read source history path');}};
   const services=createApiServices({db,feed,tasks,config,visitorAvailability:()=>true,accessForAccount:()=>({kind:'paid',fullAccess:true}),now:()=>AT}),intent=services[0],company=services[1];
   assert.equal(intent.capabilities().search,true);assert.equal(company.capabilities().companyRequests,true);
@@ -59,7 +59,7 @@ test('API advertises queue availability and enqueues work without constructing i
 test('AI matching follows the classifier version the runner publishes, which readiness does not expose',t=>{
   const f=fixture(t),db=new DatabaseSync(':memory:');t.after(()=>db.close());
   const tasks={enqueue:()=>{throw Error('not queued here');},get:()=>null,delete:()=>false,complete:()=>false,publicView:()=>null};
-  const feed={eligibleJobs:()=>[],companyJobs:()=>[],publicJob:j=>j,companies:()=>({items:[]}),company:id=>({id}),generation:()=>null,coverage:()=>({stale:true})};
+  const feed={companyJobs:()=>[],publicJob:j=>j,companies:()=>({items:[]}),company:id=>({id}),generation:()=>null,newestVisible:()=>null,coverage:()=>({stale:true})};
   const config={...f.config,dbPath:':memory:',allowedOrigin:'https://preview.example',policiesReviewed:true,privacyUrl:'https://preview.example/privacy.html',usageUrl:'https://preview.example/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin:'https://preview.example',sourceCommit,version:'fixture'})};
   const matching=createApiServices({db,feed,tasks,config,visitorAvailability:()=>true,accessForAccount:()=>({kind:'paid',fullAccess:true}),now:()=>AT})[2];
   const options={config:f.config,now:()=>AT},on={search:true,companyRequests:true,aiMatching:true};
@@ -81,7 +81,7 @@ test('assembled core/auth/matching API consumes heartbeat, exposes real services
   try{({createConfiguredApplication}=await import('./main.mjs'));({createAuth}=await import('./auth.mjs'));await import('./matching.mjs');}
   catch(error){if(error.code==='ERR_MODULE_NOT_FOUND'){t.skip('Core/auth/matching dependency PRs must be assembled for this cross-module contract.');return;}throw error;}
   const f=fixture(t),capabilities={search:true,companyRequests:true,aiMatching:false,signInCodes:true};f.write({capabilities});const origin='http://127.0.0.1:18787';
-  const application=await createConfiguredApplication({config:{...f.config,dbPath:':memory:',servicesEnabled:true,allowedOrigin:origin,allowInsecureLocalhost:true,policiesReviewed:true,privacyUrl:origin+'/privacy.html',usageUrl:origin+'/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin,sourceCommit,version:'fixture'}),signInCodeKey:SIGN_IN_CONFIG.signInCodeKey,jev:{token:'must-never-enter-api-response'}},now:()=>AT,authFactory:createAuth});
+  const application=await createConfiguredApplication({config:{...f.config,dbPath:':memory:',servicesEnabled:true,allowedOrigin:origin,allowInsecureLocalhost:true,policiesReviewed:true,privacyUrl:origin+'/privacy.html',usageUrl:origin+'/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin,sourceCommit,version:'fixture'}),...FREE_WEEK_CONFIG,signInCodeKey:SIGN_IN_CONFIG.signInCodeKey,jev:{token:'must-never-enter-api-response'}},now:()=>AT,authFactory:createAuth});
   t.after(()=>application.close());await new Promise(resolve=>application.server.listen(0,'127.0.0.1',resolve));const endpoint=`http://127.0.0.1:${application.server.address().port}/api/v1`;
   const account=application.auth.signIn({email:'reader@example.test'}),headers={cookie:`justup_session=${account.token}`};
   // Cookie name is part of the core boundary, not a provider/session substitute.
@@ -139,6 +139,7 @@ test('composed public reads allocate no visitors and localized first-search retr
   policyAssetProof.locales.de.privacySha256='e'.repeat(64);app.services.find(service=>typeof service.refreshAvailability==='function').refreshAvailability();
   const intent=app.services.find(service=>typeof service.runTask==='function'&&typeof service.snapshot==='function');
   const claimed=app.tasks.claim({workerId:'fixture',kinds:['search_intent']});
-  assert.equal((await intent.runTask(claimed)).errorCode,'processing_unavailable');
+  // Processing is allowed again under the new proof, so the reader can send the text again at once.
+  assert.equal((await intent.runTask(claimed)).errorCode,'task_interrupted');
   assert.equal(app.store.db.prepare('SELECT accepted_json FROM justup_searches').get().accepted_json,null);
 });

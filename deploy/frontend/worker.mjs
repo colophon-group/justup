@@ -52,7 +52,7 @@ function response(body, status, headers = {}, privateResponse = false, indexable
 }
 
 function unavailable(code = 'dependency_unavailable', status = 503) {
-  return response(JSON.stringify({ error: { code, message: status === 403 ? 'Request origin is not allowed.' : 'The service is unavailable.', requestId: crypto.randomUUID(), retryAfter: 30 } }), status, { 'Content-Type': 'application/json', 'Retry-After': '30' }, true);
+  return response(JSON.stringify({ error: { code, message: status === 403 ? 'This request is not allowed.' : 'The service is unavailable. Please try again.', requestId: crypto.randomUUID(), retryAfter: 30 } }), status, { 'Content-Type': 'application/json', 'Retry-After': '30' }, true);
 }
 
 export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocument) {

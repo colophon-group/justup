@@ -4,9 +4,9 @@ import { mockApi, search, completed, session, capture } from './api-fixture.mjs'
 const localized = [
   ['en', 'Positions', 'What work are you looking for?'],
   ['de', 'Stellen', 'Welche Arbeit suchst du?'],
-  ['fr', 'Postes', 'Quel travail recherchez-vous ?'],
+  ['fr', 'Offres', 'Quel travail recherchez-vous ?'],
   ['it', 'Posizioni', 'Che lavoro stai cercando?'],
-  ['es', 'Empleos', '¿Qué trabajo buscas?'],
+  ['es', 'Ofertas', '¿Qué trabajo buscas?'],
 ];
 for (const [locale, positions, prompt] of localized) {
   test(`${locale} browser language has readable navigation and forms at 375px`, async ({ browser }) => {
@@ -199,7 +199,7 @@ for (const locale of ['de','fr','it','es']) {
     await mockApi(page, {'GET /session':session({user:null})});
     await page.goto('/');
     await expect(page.locator('.policy-footer a').first()).toHaveAttribute('href',`/privacy.${locale}.html`);
-    await expect(page.locator('.policy-footer a').last()).toHaveAttribute('href',`/usage.${locale}.html`);
+    await expect(page.locator('.policy-footer a').nth(1)).toHaveAttribute('href',`/usage.${locale}.html`);
     await page.locator('#header-sign-in').click();
     await expect(page.locator('#sign-in-form')).toBeHidden();
     await expect(page.locator('#sign-in-dialog a').first()).toHaveAttribute('href',`/privacy.${locale}.html`);

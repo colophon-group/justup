@@ -1,0 +1,10 @@
+{
+  "rules": [
+    {
+      "id": "keep-for-four-days",
+      "enabled": true,
+      "prefix": "",
+      "condition": { "type": "Age", "maxAgeSeconds": 345600 }
+    }
+  ]
+}

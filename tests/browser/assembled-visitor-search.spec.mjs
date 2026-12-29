@@ -43,7 +43,8 @@ async function exerciseVisitorSearch(page, read, { query, sourceUrl, companyId }
     const workspace = await read('/api/v1/visitor/workspace');
     return workspace.status === 200 && workspace.json?.state?.activeSearchId === search.id
       && workspace.json?.state?.drafts?.[search.id] === draft;
-  }).toBe(true);
+  // Drafts are saved at most every five seconds.
+  }, { timeout: 15_000 }).toBe(true);
   return { search, resultsPath };
 }
 
@@ -176,10 +177,10 @@ test('real invalid refinement preserves accepted criteria, rows and raw text thr
   await expect(page.locator('#query')).toHaveValue(raw);
   expect(runtime.db.prepare('SELECT revision,accepted_json FROM justup_searches').get()).toEqual({ revision: original.revision, accepted_json: original.accepted_json });
   await login(page); await expect(page.locator('#query')).toHaveValue(raw);
-  await expect(page.locator('#hidden-matches-title')).toHaveText('1 recent match hidden');
-  const session = await (await page.request.get(runtime.origin + '/api/v1/session')).json(); expect(session.access.fullAccess).toBe(false);
+  await expect(page.locator('[data-job="withheld-private"]')).toBeVisible();
+  const session = await (await page.request.get(runtime.origin + '/api/v1/session')).json(); expect(session.access.fullAccess).toBe(true);
   const response = await page.request.get(`${runtime.origin}/api/v1/searches/${original.id}/results?revision=1`);
-  expect(response.headers()['x-robots-tag'].split(/,\s*/)).toContain('noindex'); expect(await response.text()).not.toContain('withheld-private');
+  expect(response.headers()['x-robots-tag'].split(/,\s*/)).toContain('noindex'); expect(await response.text()).toContain('withheld-private');
   expect(runtime.modelCalls()).toBe(3);
   expect(runtime.calls.filter(call => call.method === 'POST' && call.path === '/api/v1/searches')).toHaveLength(0);
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click();
@@ -215,7 +216,7 @@ for (const decision of ['accepted', 'insufficient_evidence']) test(`real hidden 
     const id = runtime.db.prepare('SELECT id FROM justup_searches').get().id;
     const result = await page.request.get(`${runtime.origin}/api/v1/visitor/searches/${id}/results?revision=1`);
     const body = await result.json(); expect(body.continuation.state).toBe('exhausted');
-    expect(body.ai).toEqual({ status: 'complete' });
+    expect(body.ai).toEqual({ status: 'complete', newerUnchecked: false });
     expect(body.hiddenMatches).toEqual(decision === 'accepted' ? { status: 'exact', count: 1 } : { status: 'lower_bound', count: 0 });
     expect(JSON.stringify(body)).not.toContain('withheld-private'); expect(runtime.modelCalls()).toBe(1);
 
@@ -271,7 +272,7 @@ for (const outcome of visibleCheckOutcomes) test(`visible residual ${outcome.dec
     const response = await page.request.get(`${runtime.origin}/api/v1/visitor/searches/${search.id}/results?revision=${search.revision}`);
     expect(response.status()).toBe(200);
     const result = await response.json();
-    expect(result.ai).toEqual({ status: outcome.status });
+    expect(result.ai).toEqual({ status: outcome.status, newerUnchecked: false });
     expect(result.coverage).toMatchObject({ stale: false });
     expect(result.continuation.state).toBe(outcome.state);
     expect(result.items.map(job => job.id)).toEqual(outcome.visible ? ['assembled-engineer'] : []);

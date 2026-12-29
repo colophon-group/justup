@@ -21,5 +21,11 @@ export class UnsentLead {
     if (account !== null) this.#kept = null;
     return null;
   }
+  /** What would be lost with this page: the lead's text if this account may see it, and otherwise only that there is one. */
+  unsaved(account: string | null): { texts: string[]; more: boolean } {
+    const kept = this.#kept;
+    if (!kept) return { texts: [], more: false };
+    return kept.account === null || kept.account === account ? { texts: [kept.input, kept.scope].filter(text => text.trim() !== ''), more: false } : { texts: [], more: true };
+  }
   clear(): void { this.#kept = null; }
 }

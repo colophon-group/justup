@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createRunner } from './runner.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createTasks,WIRE_PAUSE_MS } from './tasks.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 function queue(kind='search_intent') {
   const record={id:'task',ownerId:'owner',kind,status:'pending',leaseToken:'lease',output:null};let claims=0,completions=0,beats=0;
@@ -81,25 +82,54 @@ test('preemption cannot resurrect Wire when cancellation invalidated its lease',
   }}});
   await runner.runOnce();assert.equal(tasks.get(wire.ownerId,wire.id).status,'cancelled');
 });
-test('a waiting search preempts company research, which returns to the queue and runs after it',async t=>{
+test('a started company lookup finishes when a search arrives, and the search runs next',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
   const company=tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});
-  let started,attempt=0;const active=new Promise(resolve=>started=resolve);
+  let started,finish,aborted=false;
+  const active=new Promise(resolve=>started=resolve);
   const runner=createRunner({tasks,pollMs:10,handlers:{
     company_resolution:async(_,{signal})=>{
-      if(++attempt>1){order.push('company');return {status:'succeeded'};}
-      started();await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
-      assert.equal(signal.reason.code,'task_preempted');return {status:'failed',errorCode:'preview_conflict'};
+      signal.addEventListener('abort',()=>{aborted=true;},{once:true});
+      started();await new Promise(resolve=>finish=resolve);
+      assert.equal(signal.aborted,false);
+      order.push('company');return {status:'succeeded'};
     },search_intent:()=>{order.push('search');return {status:'succeeded'};},
   }});
   const running=runner.runOnce();await active;
   const search=tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',payload:{}});
-  await running;
-  assert.equal(tasks.get('owner',company.id).status,'pending');assert.equal(tasks.get('owner',company.id).errorCode,null);
-  assert.equal(tasks.get('owner',company.id).attempts,0,'a preemption is not an attempt');
-  await runner.runOnce();await runner.runOnce();
-  assert.deepEqual(order,['search','company']);assert.equal(tasks.get('owner',search.id).status,'succeeded');
+  await new Promise(resolve=>setTimeout(resolve,40));
+  assert.equal(aborted,false);
+  finish();await running;
+  assert.equal(aborted,false);
   assert.equal(tasks.get('owner',company.id).status,'succeeded');
+  assert.equal(tasks.get('owner',company.id).attempts,1);
+  assert.equal(await runner.runOnce(),true);
+  assert.deepEqual(order,['company','search']);
+  assert.equal(tasks.get('owner',search.id).status,'succeeded');
+});
+test('a waiting company lookup still preempts Wire, which yields and runs after it',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=Date.now();const tasks=createTasks({db,now:()=>at}),order=[];
+  const wire=tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
+  let started,attempt=0;const active=new Promise(resolve=>started=resolve);
+  const runner=createRunner({tasks,pollMs:10,handlers:{
+    hiring_wire:async(_,{signal})=>{
+      if(++attempt>1){order.push('wire');return {status:'succeeded'};}
+      started();await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+      assert.equal(signal.reason.code,'task_preempted');
+      return {status:'paused',errorCode:'task_preempted'};
+    },company_resolution:()=>{order.push('company');return {status:'succeeded'};},
+  }});
+  const running=runner.runOnce();await active;
+  const company=tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});
+  await running;
+  assert.equal(tasks.get(wire.ownerId,wire.id).status,'pending');
+  assert.equal(tasks.get(wire.ownerId,wire.id).errorCode,'task_preempted');
+  assert.equal(tasks.get(wire.ownerId,wire.id).attempts,0);
+  await runner.runOnce();
+  assert.equal(tasks.get('owner',company.id).status,'succeeded');
+  at+=WIRE_PAUSE_MS;await runner.runOnce();
+  assert.deepEqual(order,['company','wire']);
+  assert.equal(tasks.get(wire.ownerId,wire.id).status,'succeeded');
 });
 test('company research claims before Wire and after every foreground kind',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
@@ -115,7 +145,7 @@ test('company research claims before Wire and after every foreground kind',async
 test('the entry point tells the operator why the AI filter keeps it from starting, and nothing about other errors',async t=>{
   const root=realpathSync(await mkdtemp(join(tmpdir(),'justup-runner-')));t.after(()=>rm(root,{recursive:true,force:true}));
   const path=join(root,'runner.json'),preload=join(root,'preload.mjs');
-  await writeFile(path,JSON.stringify({dbPath:join(root,'application.sqlite'),jev:{client:'live'}}),{mode:0o600});
+  await writeFile(path,JSON.stringify({dbPath:databaseFile(join(root,'application.sqlite')),jev:{client:'live'}}),{mode:0o600});
   // The configuration has to belong to root and the record is null or invalid here, whatever the repository holds.
   await writeFile(preload,`import fs from 'node:fs';import { syncBuiltinESMExports } from 'node:module';
     const {lstatSync,readFileSync}=fs;

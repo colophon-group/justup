@@ -10,11 +10,12 @@ import { createProductRecords,RECORD_RETENTION_MS } from './product-records.mjs'
 import { compareEvaluation,checkedCase,CASE_RETENTION_MS } from './evaluation-records.mjs';
 import { createTasks } from './tasks.mjs';
 import { runProductRecordsCli } from './product-records-cli.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const AT=Date.parse('2026-11-01T16:00:00Z');
 const cases=JSON.parse(readFileSync(new URL('./evals/reviewed-cases.json',import.meta.url))).cases;
 function fixture(t,options={}) {
-  const db=new DatabaseSync(options.path??':memory:');let time=AT;
+  const db=new DatabaseSync(databaseFile(options.path??':memory:',{now:()=>AT}));let time=AT;
   const owners=new Map([['owner',{account:{id:'owner'},access:{kind:'free',fullAccess:true},interfaceLocale:'de'}],['visitor:one',{visitor:{id:'visitor:one'},access:{kind:'guest'},interfaceLocale:'en'}]]);
   const now=()=>time,tasks=createTasks({db,now});
   const records=createProductRecords({db,tasks,now,ownerAuthority:id=>owners.get(id),...options});
@@ -92,7 +93,7 @@ test('operator CLI defaults to aggregate and explicitly imports/exports only rev
 test('matching execution preserves confirmed numeric cost and keeps an ambiguous attempt cost unknown',async t=>{
   const f=fixture(t);
   for(const ambiguous of [0,1]){
-    f.tasks.enqueue({ownerId:'owner',kind:'ai_match',requestKey:`matching-${ambiguous}`,payload:{scanId:'scan-1'}});const task=f.tasks.claim({workerId:'fixture',kinds:['ai_match']});
+    f.tasks.enqueue({ownerId:'owner',kind:'ai_match',requestKey:`matching-${ambiguous}`,payload:{searchId:'search-1',cohort:'visible'}});const task=f.tasks.claim({workerId:'fixture',kinds:['ai_match']});
     const result=await f.records.runTask(task,async()=>({status:'succeeded',output:{inputTokens:20,outputTokens:2,costNanodollars:840,attempts:1,ambiguousAttempts:ambiguous,evaluated:2,cacheHits:1,insufficient:1}}));f.tasks.complete(task.id,task.leaseToken,result);
   }
   const rows=f.db.prepare('SELECT cost_nanodollars,evaluated FROM justup_model_executions ORDER BY rowid').all();assert.deepEqual(rows.map(row=>row.cost_nanodollars),[840,null]);assert(rows.every(row=>row.evaluated===2));

@@ -3,7 +3,7 @@
 import { lstatSync,readFileSync,realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { connectDatabase } from './database.mjs';
+import { connectDatabase,reportRefusal } from './database.mjs';
 import { productReport } from './product-records.mjs';
 import { checkedCase,compareEvaluation,createEvaluationRecords,exportCases } from './evaluation-records.mjs';
 
@@ -15,7 +15,7 @@ function file(path) {
 }
 export function runProductRecordsCli(args) {
   const [flag,path,command='report',...inputs]=args;
-  if(flag!=='--db'||!isAbsolute(path??'')||realpathSync(path)!==path||!lstatSync(path).isFile()||!['report','cases-export','cases-import','compare'].includes(command)||inputs.length!==({report:0,'cases-export':0,'cases-import':1,compare:2}[command]))throw new Error('Use --db /existing/private.sqlite [report|cases-export|cases-import /reviewed.json|compare /baseline.json /candidate.json].');
+  if(flag!=='--db'||!isAbsolute(path??'')||!['report','cases-export','cases-import','compare'].includes(command)||inputs.length!==({report:0,'cases-export':0,'cases-import':1,compare:2}[command]))throw new Error('Use --db /existing/private.sqlite [report|cases-export|cases-import /reviewed.json|compare /baseline.json /candidate.json].');
   const db=connectDatabase(path,{readOnly:command!=='cases-import'});
   try {
     let result;
@@ -34,5 +34,5 @@ export function runProductRecordsCli(args) {
   }finally{db.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
-  try{console.log(runProductRecordsCli(process.argv.slice(2)));}catch{console.error('Product record command failed. Check bounded local inputs and initialized storage.');process.exitCode=1;}
+  try{console.log(runProductRecordsCli(process.argv.slice(2)));}catch(error){if(!reportRefusal(error)){console.error('Product record command failed. Check bounded local inputs and initialized storage.');process.exitCode=1;}}
 }

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore } from './store.mjs';
 import { createTasks, WIRE_PAUSE_MS } from './tasks.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 function setup(t, config = {}) {
   const s = openStore(); t.after(() => s.close()); let at = 100_000;
   return { db: s.db, tasks: createTasks({ db: s.db, now: () => at, ...config }), advance: (v) => { at += v; } };
@@ -38,7 +39,7 @@ test('bounded attempts terminal failure and task ceilings are durable', (t) => {
 });
 test('completed work leaves active capacity while exact retries survive a SQLite restart', (t) => {
   const directory=mkdtempSync(join(tmpdir(),'task-history-')),path=join(directory,'queue.sqlite');
-  let store=openStore(path),at=100_000;
+  let store=openStore(databaseFile(path)),at=100_000;
   t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
   let tasks=createTasks({db:store.db,now:()=>at}),first;
   for(let i=0;i<96;i++){
@@ -203,7 +204,7 @@ test('private Wire work reserves its system owner and cannot produce a public ta
 });
 test('all foreground kinds claim before older Wire work with one global lease', t => {
   const directory=mkdtempSync(join(tmpdir(),'task-priority-')),path=join(directory,'queue.sqlite');
-  const store=openStore(path),rival=openStore(path);t.after(()=>{rival.close();store.close();rmSync(directory,{recursive:true,force:true});});
+  const store=openStore(databaseFile(path)),rival=openStore(path);t.after(()=>{rival.close();store.close();rmSync(directory,{recursive:true,force:true});});
   const tasks=createTasks({db:store.db,now:()=>100_000}),other=createTasks({db:rival.db,now:()=>100_001});
   const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));
   const foreground=other.enqueue(input({kind:'future_foreground'}));
@@ -235,6 +236,19 @@ test('a background pause compares the live lease, never resurrects a task and is
   const cancelled=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'cancelled'}));
   const lease=tasks.claim({workerId:'worker',leaseMs:1000});advance(1001);
   assert.equal(tasks.pauseBackground(cancelled.id,lease.leaseToken),false);
+});
+test('company research is not preemptable, while waiting company research still ranks ahead of Wire', t => {
+  const {tasks}=setup(t);
+  const company=tasks.enqueue(input({kind:'company_resolution',requestKey:'company'}));
+  assert.equal(tasks.waitingAhead('hiring_wire'),true);
+  const lease=tasks.claim({workerId:'worker'});
+  assert.equal(lease.id,company.id);
+  tasks.enqueue(input({kind:'search_intent',requestKey:'search'}));
+  assert.equal(tasks.waitingAhead('company_resolution'),false);
+  assert.equal(tasks.pauseBackground(company.id,lease.leaseToken),false);
+  const running=tasks.get('a',company.id);
+  assert.equal(running.status,'running');
+  assert.equal(running.attempts,1);
 });
 test('an expired Wire lease is recovered like any other task',t=>{
   const {tasks,advance}=setup(t);

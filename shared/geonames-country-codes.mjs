@@ -1,4 +1,4 @@
-// GeoNames country IDs to ISO 3166-1 alpha-2 codes for explicit posting locations.
+// GeoNames country IDs to ISO 3166-1 alpha-2 codes.
 // Source: https://download.geonames.org/export/dump/countryInfo.txt (CC BY 4.0).
 // Snapshot SHA-256: 79f8f59ea01cbb40438bf1856dd6c2ff201f03f8fc72d0530b2646aaf603ef04.
 // Excludes retired AN/CS and non-ISO XK. Retains only the ID and code columns.
@@ -61,7 +61,7 @@ export function isKnownCountryCode(code) {
   return knownCodes.has(code);
 }
 
-export function postingCountryCode(location) {
-  if (location.geoType !== 'country' || !Object.hasOwn(countryCodes, location.id)) return null;
-  return countryCodes[location.id];
+/** The code of a country by its GeoNames ID. server/places.mjs has the country of every other place. */
+export function geonamesCountryCode(id) {
+  return Object.hasOwn(countryCodes, id) ? countryCodes[id] : null;
 }

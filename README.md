@@ -49,13 +49,15 @@ Run it again to start over; stop `npm run local` first. The store holds invented
   hosts.
 
 To sign in, enter one of these addresses and then the code that `npm run local` prints in its terminal. Any
-other address creates a new account the same way.
+other address creates a new account the same way. Plus is not on sale in the local run, so free access has no end. To see
+accounts whose free week is over, start with an opening date that has passed:
+`JUSTUP_LOCAL_PLUS_OPENED_AT=2026-01-01T00:00:00Z npm run local`. The local store keeps the date until the next seed.
 
 | Account | Access |
 | --- | --- |
 | (not signed in) | Visitor: postings older than 48 hours. |
-| `new-reader@example.test` | New account; the free week is not started. |
-| `free-week@example.test` | Free week active; one saved search. |
+| `free-period-ended@example.test` | Free week over once an opening date is set; full access without one. |
+| `free-week@example.test` | Free week active, or full access without an end; one saved search. |
 | `plus@example.test` | Paid access active; one saved search and six company requests. |
 
 What is fake in a local run:
@@ -101,6 +103,7 @@ A single server file runs with `npm run test:node -- server/auth.test.mjs`. Thes
 ## Licence
 
 The code is MIT-licensed; see [LICENSE](LICENSE). Third-party components keep their own licences: npm
-dependencies carry theirs, and the built site serves the notices of its bundled packages, data and font as
+dependencies carry theirs, the table of places in `server/data/places.tsv` is GeoNames data under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and the built site serves the notices of its bundled packages, data and font as
 `/licenses.txt`. The display face `web/public/fonts/anton-latin.woff2` is a subset of
 Anton by The Anton Project Authors under the [SIL Open Font License 1.1](web/public/fonts/OFL.txt).
