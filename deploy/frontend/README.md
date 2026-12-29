@@ -41,8 +41,7 @@ runtime configuration. Its `verifyArtifact` checks them against their source, tr
 
 `scripts/frontend-configure.mjs` writes runtime configuration for a web build. Its deployment mode
 (`preview` by default, or `production`) and whether search engines may index the site are bound into the
-configuration digest. Only `preview` may run without an API or on `workers.dev`, and such a test deployment is never
-indexed.
+configuration digest.
 
 ## Search engines
 
