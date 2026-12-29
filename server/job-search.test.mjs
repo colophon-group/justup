@@ -310,7 +310,7 @@ test('rules that give another result need another version', () => {
       languageRanges: digest(['en', 'de-CH', 'pt-BR', 'nb-NO', 'zh-Hant-TW', 'sr-Latn-RS', 'es-419', 'yue'].map((tag) => [...languageRanges(tag)])),
       employmentTypes: digest(['full_time', 'part_time', 'full_or_part', 'contract'].map(widerEmploymentTypes)),
       fingerprint: digest([job, { ...job, title: 'Cook' }, { ...job, companyName: 'Other' }].map(fingerprint)),
-      values: digest([sets, members]) }, { rules: '1', fold: '9c483e8210e7', languageRanges: 'c5cb8c2bf343', employmentTypes: 'b7119642d5e1', fingerprint: 'fd50249737a8', values: '6d3897446279' });
+      values: digest([sets, members]) }, { rules: '2', fold: '9c483e8210e7', languageRanges: 'c5cb8c2bf343', employmentTypes: 'b7119642d5e1', fingerprint: 'fd50249737a8', values: '3af5fa04a50b' });
   } finally { store.close(); }
 });
 

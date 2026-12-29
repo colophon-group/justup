@@ -105,8 +105,8 @@ below 15,000 people, is in no metro area.
 ## Renewal
 
 The search tables hold the region and the country of each place. A changed parent has no effect on a list of places that is already
-stored, not even for new postings, until the search tables are rebuilt. No import rebuilds them, so do not ship a table that
-changes the parent of a place.
+stored, not even for new postings, until the search tables are rebuilt by raising `SEARCH_RULES` in `server/job-search.mjs`
+([job data](job-data.md#search-tables)).
 
 Between a release and its first import, a place that is new in the table shows its label and is found by its name, but not under its region or country. After a
 rollback to a smaller table, a newer place shows no name until the next import.

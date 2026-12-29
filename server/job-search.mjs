@@ -15,7 +15,7 @@ import { places, placeValue, widerPlaces } from './places.mjs';
  * every row anew. The rest is the Unicode and locale data of this Node, which
  * the same functions read.
  */
-export const SEARCH_RULES = `1/${process.versions.unicode}/${process.versions.cldr}`;
+export const SEARCH_RULES = `2/${process.versions.unicode}/${process.versions.cldr}`;
 const stale = (message) => Object.assign(new Error(message), { code: 'stale_import', status: 409 });
 
 /** Titles and title terms compare in this form. */
