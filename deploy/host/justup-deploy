@@ -103,6 +103,7 @@ JOURNAL_LEFT = "If this site ever ran, do not create a database and do not remov
 JOURNAL_ADVICE = {
     "live_journal_damaged": "The deletion journal on this host is damaged, so every backup is refused. Put its latest copy back, or follow \"When the journal is lost everywhere\" in the host guide",
     "live_journal_does_not_cover_set": "The deletion journal on this host is older than the backup. Put its latest copy back, or restore an earlier backup",
+    "live_journal_lacks_known_deletions": "The deletion journal on this host is an older copy that lacks deletions the present database knows. Put a later copy back; without one, recover the journal",
     "live_journal_of_another_database": "The deletion journal on this host belongs to another database than the backup, and nothing replaces it, because it repeats what people deleted here. "
                                         "Restore a backup that was taken after this journal began{since}. Without one, the owner decides what to give up",
 }
@@ -991,6 +992,7 @@ class Host:
 
     def deploy(self, expected: str, stream) -> dict:
         self.check_ready()
+        self.end_early_restore()
         self.check_logs()
         slot = self.receive(stream, expected)
         try:
@@ -1018,6 +1020,7 @@ class Host:
         have the same build ID and another configuration, so the name is that of the release on the volume."""
         # The disk floor protects against new files; a rollback writes none.
         self.check_mounted()
+        self.end_early_restore()
         current, previous = self.link("current"), self.link("previous")
 
         def activate(slot):
@@ -1271,8 +1274,7 @@ class Host:
         self.check_mounted()
         slot, mark = self.link("current"), self.restore_mark()
         if self.restore_unfinished() and not mark:
-            shutil.rmtree(self.volume / "restore/work", ignore_errors=True)
-            self.end_restore()
+            self.end_early_restore()
             print("Note: the restore was cut off before it stopped anything; its copies are deleted, and nothing was started", file=sys.stderr, flush=True)
             return {"restoredBilling": "not_restored"}
         if not slot:
@@ -1372,6 +1374,13 @@ class Host:
         os.sync()
         (self.volume / RESTORING).unlink(missing_ok=True)
         self.sync(self.volume)
+
+    def end_early_restore(self) -> None:
+        """A restore that was cut off before it stopped anything has left copies of every account. This request holds the lock, so
+        that restore no longer runs."""
+        if self.restore_unfinished() and not self.restoring():
+            shutil.rmtree(self.volume / "restore/work", ignore_errors=True)
+            self.end_restore()
 
     def start_all(self, slot: Path) -> None:
         self.reset_failures()
