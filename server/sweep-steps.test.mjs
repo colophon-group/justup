@@ -8,6 +8,7 @@ import { DAY_MS, finish, openStore, storageOk } from './store.mjs';
 import { createFeed } from './feed.mjs';
 import { runIngest, createSourceClient } from './ingest.mjs';
 import { createFakeSource, sourceDocument, FAKE_SOURCE } from './fixtures/job-source.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 import { generatedJobs, READERS, searchState, seededRandom, WINDOW_AT } from './fixtures/window-store.mjs';
 
 const HOUR = 3_600_000, iso = (ms) => new Date(ms).toISOString();
@@ -38,7 +39,7 @@ function assertWhole(db) {
 test('a sweep that ends after any step and is repeated leaves the store of an undisturbed one, and readers see whole postings throughout', (t) => {
   const file = folder(t), at = WINDOW_AT + 3 * DAY_MS, random = seededRandom(41);
   const before = generatedJobs(1500, 60, random), inWindow = (job) => Date.parse(job.firstObserved) >= at - 14 * DAY_MS;
-  let store = openStore(file('before.sqlite'));
+  let store = openStore(databaseFile(file('before.sqlite')));
   finish(sweepOf(store, before, WINDOW_AT)); store.close();
   // Three days later: old postings to delete, others past the window, closed, changed, new and in new companies.
   const after = [...before.filter((job, index) => inWindow(job) && index % 9).map((job, index) => index % 5 ? job : { ...job, title: `${job.title} II`, locales: ['nl'], locations: [{ id: null, name: `Town ${index % 40}, Austria`, workplace: 'hybrid', geoType: 'city' }] }),
@@ -94,7 +95,7 @@ test('a first import that ends early gives none of its postings a time of its ow
 
 test('a second sweep takes over: the first stops at its next step and the store is that of the second', (t) => {
   const store = openStore(), jobs = generatedJobs(900, 30, seededRandom(9)).filter((job) => Date.parse(job.firstObserved) > WINDOW_AT - 12 * DAY_MS);
-  const file = folder(t)('two.sqlite'), first = openStore(file), second = openStore(file), fresh = store; t.after(() => { for (const one of [first, second, fresh]) one.close(); });
+  const file = databaseFile(folder(t)('two.sqlite')), first = openStore(file), second = openStore(file), fresh = store; t.after(() => { for (const one of [first, second, fresh]) one.close(); });
   const earlier = sweepOf(first, jobs, WINDOW_AT); earlier.next(); earlier.next();
   const renamed = jobs.slice(5).map((job) => ({ ...job, title: 'Renamed' })), later = sweepOf(second, renamed, WINDOW_AT + 1);
   later.next();

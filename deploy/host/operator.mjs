@@ -1,8 +1,10 @@
 // The operator commands that work on the application database. justup-deploy starts it in a sandbox as the API's user,
 // without a network and without settings. It prints one JSON line; nothing else about a failure leaves it.
-import { existsSync, realpathSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { connectDatabase } from '../../server/database.mjs';
+import { recordProvenDeletion, takeOverDeletions, withdrawProvenDeletion } from '../../server/deletion-journal.mjs';
 import { ANTHROPIC_PROVIDER } from '../../server/anthropic.mjs';
 import { JEV_PROVIDER } from '../../server/jev.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
@@ -14,24 +16,42 @@ const VOLUME = '/srv/justup_preview';
 // the ledger with the provider's console.
 export function clearHalt({ dbPath, provider, reason }) {
   if (![ANTHROPIC_PROVIDER, JEV_PROVIDER].includes(provider)) throw Object.assign(new Error('Unknown provider.'), { code: 'unknown_provider' });
-  // Opening would make an empty one.
-  if (!existsSync(dbPath)) throw Object.assign(new Error('There is no database.'), { code: 'database_missing' });
   const db = connectDatabase(dbPath);
   try {
-    db.exec('PRAGMA busy_timeout=5000');
     return { event: 'clear_halt', provider, ...createSpendLedger({ db }).clearHalt(provider, reason) };
   } finally { db.close(); }
+}
+
+// On a stopped site, for the preparation that follows. The database is only read.
+export function recordDeletion({ dbPath, journalPath, id }) {
+  const db = connectDatabase(dbPath, { state: 'any', readOnly: true });
+  try { return { event: 'record_deletion', ...recordProvenDeletion({ db, path: journalPath, id }) }; } finally { db.close(); }
+}
+
+export function withdrawDeletion({ dbPath, journalPath, id }) {
+  const db = connectDatabase(dbPath, { state: 'any', readOnly: true });
+  try { return { event: 'withdraw_deletion', ...withdrawProvenDeletion({ db, path: journalPath, id }) }; } finally { db.close(); }
+}
+
+export function takeOver({ dbPath, journalPath, directory }) {
+  const from = readdirSync(directory).filter(name => /^begun-[A-Za-z0-9_.:-]+\.jsonl$/u.test(name)).sort().map(name => join(directory, name));
+  const db = connectDatabase(dbPath, { state: 'any', readOnly: true });
+  try { return { event: 'take_over_deletions', ...takeOverDeletions({ db, path: journalPath, from }) }; } finally { db.close(); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [command, ...args] = process.argv.slice(2);
   try {
     let result;
+    const live = `${VOLUME}/journal/deletion-journal.jsonl`, dbPath = `${VOLUME}/state/preview.sqlite`;
     const backup = { state: `${VOLUME}/state`, work: '/var/tmp', name: args[0], publicKey: args[1] };
-    if (command === 'restore' && args.length === 2) result = await restore({ ...backup, live: `${VOLUME}/journal/deletion-journal.jsonl` });
+    if (command === 'restore' && args.length === 2) result = await restore({ ...backup, live });
     else if (command === 'find-stripe' && args.length === 2) result = { stripe: await findStripe(backup) };
-    else if (command === 'stripe-customers' && !args.length) result = { stripe: soldIn(`${VOLUME}/state/preview.sqlite`) ? 'found' : 'none' };
-    else if (command === 'clear-halt' && args.length === 2) result = clearHalt({ dbPath: `${VOLUME}/state/preview.sqlite`, provider: args[0], reason: args[1] });
+    else if (command === 'stripe-customers' && !args.length) result = { stripe: soldIn(dbPath) ? 'found' : 'none' };
+    else if (command === 'clear-halt' && args.length === 2) result = clearHalt({ dbPath, provider: args[0], reason: args[1] });
+    else if (command === 'record-deletion' && args.length === 1) result = recordDeletion({ dbPath, journalPath: live, id: args[0] });
+    else if (command === 'withdraw-deletion' && args.length === 1) result = withdrawDeletion({ dbPath, journalPath: live, id: args[0] });
+    else if (command === 'take-over-deletions' && !args.length) result = takeOver({ dbPath, journalPath: live, directory: '/var/tmp' });
     else throw Object.assign(new Error('Unknown command.'), { code: 'unknown_command' });
     console.log(JSON.stringify(result));
   } catch (error) {

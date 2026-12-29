@@ -9,18 +9,20 @@ import { join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createConfiguredApplication, prepareRestoredDatabase } from './main.mjs';
-import { DELETION_RETENTION_MS, SET_ASIDE_MS, UNREADABLE_ASIDE_MS, deletionJournalPath, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
+import { DELETION_RETENTION_MS, SET_ASIDE_MS, UNREADABLE_ASIDE_MS, openDeletionJournal, recordProvenDeletion, startNewDeletionJournal, takeOverDeletions, withdrawProvenDeletion } from './deletion-journal.mjs';
 import { createApiServices } from './composition.mjs';
+import { connectDatabase, deletionJournalPath } from './database.mjs';
 import { createMaintenance } from './maintenance.mjs';
 import { openStore } from './store.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, SIGN_IN_CONFIG, signInWithCode } from './sign-in-test-helper.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const AT = Date.parse('2026-12-01T12:00:00Z'), ORIGIN = 'https://preview.example';
 
 function storage(t) {
   const dir = mkdtempSync(join(tmpdir(), 'justup-journal-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const dbPath = join(dir, 'live.sqlite'), journalPath = deletionJournalPath(dbPath);
+  const dbPath = databaseFile(join(dir, 'live.sqlite'), { now: () => AT }), journalPath = deletionJournalPath(dbPath);
   return { dir, dbPath, journalPath, lines: () => readFileSync(journalPath, 'utf8').trimEnd().split('\n').slice(1).map(line => JSON.parse(line)) };
 }
 async function start(t, files, { now = () => AT, report, signIn = false } = {}) {
@@ -220,7 +222,7 @@ test('only an explicit command replaces a lost or damaged journal, and earlier b
   const files = storage(t), f = await start(t, files), backup = f.backup('restored.sqlite'); await f.close();
   const renew = () => { const store = openStore(files.dbPath); try { startNewDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT }); } finally { store.close(); } };
   assert.throws(renew, /intact/);
-  const fresh = openStore(join(files.dir, 'other.sqlite')), broken = join(files.dir, 'broken.jsonl'); writeFileSync(broken, 'x\n');
+  const fresh = openStore(join(files.dir, 'other.sqlite'), { state: 'new' }), broken = join(files.dir, 'broken.jsonl'); writeFileSync(broken, 'x\n');
   try { assert.deepEqual(startNewDeletionJournal({ db: fresh.db, path: broken, now: () => AT }), { deletionsKept: 0, unreadableLines: 1 }, 'Also for a database that has no note yet'); } finally { fresh.close(); }
   for (const name of fs.readdirSync(files.dir)) if (name.startsWith('broken')) rmSync(join(files.dir, name));
   appendFileSync(files.journalPath, 'not a journal line\n'); await assert.rejects(start(t, files), /damaged/);
@@ -323,6 +325,142 @@ test('a backup put in place without its journal is prepared with what a damaged 
   assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now })).deletionsRepeated, 1);
 });
 
+test('a proven deletion is written once with operator attribution, can be withdrawn and recorded again, and refuses invalid withdrawals', async t => {
+  const files = storage(t); let clock = AT; const now = () => clock;
+  const f = await start(t, files, { now }), ids = [(await f.register('one')).account.id, (await f.register('two')).account.id], leaving = await f.register('leaving'), backup = join(files.dir, 'restored.sqlite');
+  clock += 3_600_000; await f.app.auth.deleteAccount(leaving.token); await f.close();
+  const db = connectDatabase(files.dbPath);
+  // The last entry was cut off while it was written.
+  appendFileSync(files.journalPath, '{"at":');
+  const record = id => recordProvenDeletion({ db, path: files.journalPath, id, now });
+  const withdraw = id => withdrawProvenDeletion({ db, path: files.journalPath, id });
+  for (const id of ['unknown', leaving.account.id, '']) assert.throws(() => record(id), { code: 'unknown_account' });
+  assert.throws(() => withdraw(ids[0]), { code: 'not_recorded' });
+  assert.throws(() => withdraw(leaving.account.id), { code: 'recorded_by_justup' });
+  assert.deepEqual(record(ids[0]), { deletionsToRepeat: 1 });
+  assert.equal(files.lines().at(-1).by, 'operator');
+  assert.throws(() => record(ids[0]), { code: 'already_recorded' });
+  assert.deepEqual(withdraw(ids[0]), { deletionsToRepeat: 0 });
+  assert.throws(() => withdraw(ids[0]), { code: 'not_recorded' });
+  // Recorded again after withdrawal: `kept` closes only earlier lines.
+  assert.deepEqual(record(ids[0]), { deletionsToRepeat: 1 });
+  assert.deepEqual(record(ids[1]), { deletionsToRepeat: 2 }); db.close();
+  assert.ok(readFileSync(files.journalPath, 'utf8').endsWith('}\n'));
+  fs.copyFileSync(files.dbPath, backup);
+  assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now })).deletionsRepeated, 2);
+  const prepared = new DatabaseSync(backup, { readOnly: true }); t.after(() => prepared.close());
+  assert.deepEqual(prepared.prepare('SELECT id FROM auth_accounts').all(), []);
+  // Once the deletion has been repeated, the account is gone and cannot be withdrawn.
+  assert.throws(() => withdrawProvenDeletion({ db: prepared, path: files.journalPath, id: ids[0] }), { code: 'unknown_account' });
+});
+
+test('operator attribution survives --new-deletion-journal and maintain', async t => {
+  const files = storage(t); let clock = AT; const now = () => clock;
+  const f = await start(t, files, { now }), one = (await f.register('one')).account.id, two = (await f.register('two')).account.id;
+  await f.close();
+  const db = connectDatabase(files.dbPath);
+  recordProvenDeletion({ db, path: files.journalPath, id: one, now });
+  // A damaged line triggers --new-deletion-journal, which must preserve `by: "operator"`.
+  appendFileSync(files.journalPath, 'broken\n');
+  assert.equal(startNewDeletionJournal({ db, path: files.journalPath, now }).deletionsKept, 1);
+  assert.equal(files.lines()[0].by, 'operator');
+  // Put an expired entry before it so maintain() rewrites the journal through place().
+  const head = readFileSync(files.journalPath, 'utf8').split('\n')[0];
+  const lines = [head, JSON.stringify({ at: AT - DELETION_RETENTION_MS - 1, kind: 'search', id: 'expired' }), JSON.stringify({ at: AT + 10_000, kind: 'account', id: two, by: 'operator' })];
+  writeFileSync(files.journalPath, `${lines.join('\n')}\n`);
+  db.prepare('DELETE FROM auth_accounts WHERE id=?').run(two);
+  db.prepare('UPDATE justup_deletion_journal SET seen_at=?, last_at=?, last_id=? WHERE id=1').run(AT + 10_000, AT + 10_000, two);
+  const journal = openDeletionJournal({ db, path: files.journalPath, now: () => AT + 10_000 });
+  journal.maintain();
+  db.close();
+  assert.deepEqual(files.lines(), [{ at: AT + 10_000, kind: 'account', id: two, by: 'operator' }]);
+});
+
+test('takeOverDeletions replays attempts in name order, counts unreadable lines, refuses live databases, and is idempotent', async t => {
+  const files = storage(t); let clock = AT; const now = () => clock;
+  const f = await start(t, files, { now });
+  const ids = Object.fromEntries(await Promise.all(['keep', 'withdraw', 'readd', 'justup', 'present'].map(async name => [name, (await f.register(name)).account.id])));
+  const copy = f.backup('placed.sqlite');
+  await f.close();
+  // Live database is refused.
+  const liveDb = connectDatabase(files.dbPath);
+  const begun1 = join(files.dir, 'begun-20260101T000000Z.jsonl');
+  const begun2 = join(files.dir, 'begun-20260101T000100Z.jsonl');
+  const begun3 = join(files.dir, 'begun-20260101T000200Z.jsonl');
+  writeFileSync(begun1, `${JSON.stringify({ journal: 'j1', since: AT })}\n`);
+  assert.throws(() => takeOverDeletions({ db: liveDb, path: files.journalPath, from: [begun1] }), { code: 'database_is_live' });
+  liveDb.close();
+
+  // Placed set (not live, application_id = 0) with a new journal.
+  const setDb = new DatabaseSync(copy); setDb.exec('PRAGMA application_id=0'); setDb.close();
+  const db = connectDatabase(copy, { state: 'any' });
+  const setJournal = join(files.dir, 'set-journal.jsonl');
+  startNewDeletionJournal({ db, path: setJournal, now });
+  recordProvenDeletion({ db, path: setJournal, id: ids.present, now });
+
+  // Attempt 1: records keep, withdraw, readd (operator), and justup (no `by`), plus a middle unreadable line and a cut-off last line.
+  writeFileSync(begun1, [
+    JSON.stringify({ journal: 'j1', since: AT }),
+    JSON.stringify({ at: AT + 1, kind: 'account', id: ids.keep, by: 'operator' }),
+    JSON.stringify({ at: AT + 2, kind: 'account', id: ids.withdraw, by: 'operator' }),
+    'not-json-in-middle',
+    JSON.stringify({ at: AT + 3, kind: 'account', id: ids.readd, by: 'operator' }),
+    JSON.stringify({ at: AT + 4, kind: 'account', id: ids.justup }),
+    JSON.stringify({ at: AT + 5, kind: 'account', id: ids.present, by: 'operator' }),
+    '{"at":6,"kind":"account","id":"cut',
+  ].join('\n'));
+  // Attempt 2: took over withdraw & readd, withdrew both, withdrew present too, and re-added readd.
+  writeFileSync(begun2, [
+    JSON.stringify({ journal: 'j2', since: AT + 10 }),
+    JSON.stringify({ at: AT + 2, kind: 'account', id: ids.withdraw, by: 'operator' }),
+    JSON.stringify({ kept: ids.withdraw }),
+    JSON.stringify({ kept: ids.readd }),
+    JSON.stringify({ kept: ids.present }),
+    JSON.stringify({ at: AT + 20, kind: 'account', id: ids.readd, by: 'operator' }),
+  ].join('\n') + '\n');
+  // Attempt 3: duplicates keep (stays once) and has another unreadable line.
+  writeFileSync(begun3, [
+    JSON.stringify({ journal: 'j3', since: AT + 30 }),
+    JSON.stringify({ at: AT + 1, kind: 'account', id: ids.keep, by: 'operator' }),
+    '{"bad":true}',
+  ].join('\n') + '\n');
+
+  // Deliberately pass out of order to verify name sorting.
+  const first = takeOverDeletions({ db, path: setJournal, from: [begun3, begun1, begun2] });
+  assert.deepEqual(first, {
+    added: 3,
+    deletionsToRepeat: 4,
+    unreadableLines: { 'begun-20260101T000000Z.jsonl': 2, 'begun-20260101T000200Z.jsonl': 1 },
+  });
+  // Present journal's own entry was untouched by `kept` in begun2; withdraw stayed withdrawn; readd has attempt 2's timestamp; justup kept no `by`.
+  const resultLines = readFileSync(setJournal, 'utf8').trimEnd().split('\n').slice(1).map(line => JSON.parse(line));
+  assert.deepEqual(resultLines.map(({ kind, id, by }) => ({ kind, id, ...(by ? { by } : {}) })), [
+    { kind: 'account', id: ids.present, by: 'operator' },
+    { kind: 'account', id: ids.keep, by: 'operator' },
+    { kind: 'account', id: ids.justup },
+    { kind: 'account', id: ids.readd, by: 'operator' },
+  ]);
+  assert.equal(resultLines.find(line => line.id === ids.readd).at, AT + 20);
+  // Justup line still cannot be withdrawn; taken-over operator line can.
+  assert.throws(() => withdrawProvenDeletion({ db, path: setJournal, id: ids.justup }), { code: 'recorded_by_justup' });
+  // A second call adds nothing.
+  const second = takeOverDeletions({ db, path: setJournal, from: [begun1, begun2, begun3] });
+  assert.deepEqual(second, {
+    added: 0,
+    deletionsToRepeat: 4,
+    unreadableLines: { 'begun-20260101T000000Z.jsonl': 2, 'begun-20260101T000200Z.jsonl': 1 },
+  });
+  db.close();
+});
+
+test('a proven deletion that was not repeated yet keeps the database closed, also right after the last opening', async t => {
+  const files = storage(t), f = await start(t, files), id = (await f.register('one')).account.id; await f.close();
+  const db = connectDatabase(files.dbPath); t.after(() => db.close());
+  recordProvenDeletion({ db, path: files.journalPath, id, now: () => AT });
+  assert.throws(() => openDeletionJournal({ db, path: files.journalPath, now: () => AT }), /Prepare it with/u);
+  assert.equal(files.lines().at(-1).id, id);
+});
+
 test('entries expire with the backups they protect, and a backup the journal does not cover is refused', async t => {
   const files = storage(t); let clock = AT;
   const store = openStore(files.dbPath); t.after(() => store.close());
@@ -340,7 +478,7 @@ test('entries expire with the backups they protect, and a backup the journal doe
   assert.equal((await prepare(recent)).deletionsRepeated, 0);
   await assert.rejects(prepare(recent, join(files.dir, 'missing.jsonl')), { code: 'ENOENT' });
   // A journal started afresh knows nothing of the deletions before it.
-  store.db.exec('DELETE FROM justup_deletion_journal'); rmSync(files.journalPath); openDeletionJournal({ db: store.db, path: files.journalPath, now: () => clock });
+  rmSync(files.journalPath); startNewDeletionJournal({ db: store.db, path: files.journalPath, now: () => clock });
   await assert.rejects(prepare(recent), /does not cover this backup/);
   appendFileSync(files.journalPath, '{"unknown":true}\n');
   await assert.rejects(prepare(recent), /damaged/);

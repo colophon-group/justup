@@ -8,14 +8,14 @@ import { closeSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openStore } from './store.mjs';
 import { enqueueWeekly,latestWirePeriodEnd } from '../scripts/hiring-wire/enqueue.mjs';
 import { checkSnapshot } from '../scripts/hiring-wire/check-snapshot.mjs';
 import { AT,END,wireFixture } from './hiring-wire-fixtures.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 function directory(t){const path=realpathSync(mkdtempSync(join(tmpdir(),'wire-cli-')));t.after(()=>rmSync(path,{recursive:true,force:true}));return path;}
 test('weekly entry computes Monday UTC and repeated scheduling reuses the system task',t=>{
   assert.equal(latestWirePeriodEnd(AT),END);assert.equal(latestWirePeriodEnd(Date.parse('2026-11-08T23:59:59.999Z')),END);
-  const path=join(directory(t),'application.sqlite');openStore(path).close();
+  const path=databaseFile(join(directory(t),'application.sqlite'));
   const input={env:{JUSTUP_DB_PATH:path},args:['--period',END],now:()=>AT};
   const first=enqueueWeekly(input),second=enqueueWeekly(input);assert.equal(first.taskId,second.taskId);assert.equal(first.status,'pending');
   assert.throws(()=>enqueueWeekly({...input,env:{}}));assert.throws(()=>enqueueWeekly({...input,args:['--enable-provider']}));

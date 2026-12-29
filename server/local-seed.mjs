@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { DAY_MS, SOURCE_WINDOW_MS } from './store.mjs';
 import { normalizeDocument } from './ingest.mjs';
+import { createDatabase } from './create-database.mjs';
 import { createTasks } from './tasks.mjs';
 import { createEntitlements } from './entitlements.mjs';
 import { createHiringWireService } from './hiring-wire.mjs';
@@ -220,6 +221,7 @@ export async function seedLocalStore({ root = LOCAL_ROOT, now = Date.now } = {})
   const keys = newLocalKeys();
   writeFileSync(paths.keysPath, JSON.stringify(keys), { mode: 0o600 });
   const config = await localConfig({ root, keys }), mail = [];
+  createDatabase(paths.dbPath);
   const application = await openLocalApplication(config);
   let queue;
   try {

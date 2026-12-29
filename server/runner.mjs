@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { reportRefusal } from './database.mjs';
 import { BACKGROUND_KINDS } from './tasks.mjs';
 
 export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,leaseMs=30_000,taskTimeoutMs=90_000,pollMs=1000,onMetric=()=>{},onTaskFinished=()=>{},beforeClaim=()=>{}}={}) {
@@ -69,6 +70,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   const shutdown=new AbortController();process.once('SIGTERM',()=>shutdown.abort());process.once('SIGINT',()=>shutdown.abort());let deps;
   try{const module=await import('./runner-adapter.mjs');deps=await module.createRunnerDependencies();await createRunner(deps).run({signal:shutdown.signal});}
   // Of the startup errors only the AI filter's fixed refusals are printed; others can hold configuration.
-  catch(error){console.error(error?.code==='jev_not_qualified'?`Runner could not start. ${error.message}`:'Runner could not start.');process.exitCode=1;}
+  catch(error){if(!reportRefusal(error))console.error(error?.code==='jev_not_qualified'?`Runner could not start. ${error.message}`:'Runner could not start.');process.exitCode=1;}
   finally{await deps?.close?.();}
 }

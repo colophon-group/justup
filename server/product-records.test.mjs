@@ -10,11 +10,12 @@ import { createProductRecords,RECORD_RETENTION_MS } from './product-records.mjs'
 import { compareEvaluation,checkedCase,CASE_RETENTION_MS } from './evaluation-records.mjs';
 import { createTasks } from './tasks.mjs';
 import { runProductRecordsCli } from './product-records-cli.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const AT=Date.parse('2026-11-01T16:00:00Z');
 const cases=JSON.parse(readFileSync(new URL('./evals/reviewed-cases.json',import.meta.url))).cases;
 function fixture(t,options={}) {
-  const db=new DatabaseSync(options.path??':memory:');let time=AT;
+  const db=new DatabaseSync(databaseFile(options.path??':memory:',{now:()=>AT}));let time=AT;
   const owners=new Map([['owner',{account:{id:'owner'},access:{kind:'free',fullAccess:true},interfaceLocale:'de'}],['visitor:one',{visitor:{id:'visitor:one'},access:{kind:'guest'},interfaceLocale:'en'}]]);
   const now=()=>time,tasks=createTasks({db,now});
   const records=createProductRecords({db,tasks,now,ownerAuthority:id=>owners.get(id),...options});

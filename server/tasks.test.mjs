@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore } from './store.mjs';
 import { createTasks, WIRE_PAUSE_MS } from './tasks.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 function setup(t, config = {}) {
   const s = openStore(); t.after(() => s.close()); let at = 100_000;
   return { db: s.db, tasks: createTasks({ db: s.db, now: () => at, ...config }), advance: (v) => { at += v; } };
@@ -38,7 +39,7 @@ test('bounded attempts terminal failure and task ceilings are durable', (t) => {
 });
 test('completed work leaves active capacity while exact retries survive a SQLite restart', (t) => {
   const directory=mkdtempSync(join(tmpdir(),'task-history-')),path=join(directory,'queue.sqlite');
-  let store=openStore(path),at=100_000;
+  let store=openStore(databaseFile(path)),at=100_000;
   t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
   let tasks=createTasks({db:store.db,now:()=>at}),first;
   for(let i=0;i<96;i++){
@@ -203,7 +204,7 @@ test('private Wire work reserves its system owner and cannot produce a public ta
 });
 test('all foreground kinds claim before older Wire work with one global lease', t => {
   const directory=mkdtempSync(join(tmpdir(),'task-priority-')),path=join(directory,'queue.sqlite');
-  const store=openStore(path),rival=openStore(path);t.after(()=>{rival.close();store.close();rmSync(directory,{recursive:true,force:true});});
+  const store=openStore(databaseFile(path)),rival=openStore(path);t.after(()=>{rival.close();store.close();rmSync(directory,{recursive:true,force:true});});
   const tasks=createTasks({db:store.db,now:()=>100_000}),other=createTasks({db:rival.db,now:()=>100_001});
   const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));
   const foreground=other.enqueue(input({kind:'future_foreground'}));

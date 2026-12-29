@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BILLING_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
+import { OPERATOR_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
 const refusal = { event: 'ingest', status: 'failed', error: 'sweep_incomplete', found: 900, refused: { stored: 1000, received: 700, malformed: 0, missing: 300, redated: 0 }, durationMs: 1200, hosts: { 'example.org': 1 } };
@@ -137,6 +137,32 @@ test('a backup that is three hours old is a problem, also while the next run wai
   assert.deepEqual(await site.look(), []);
   site.log = done(); Object.assign(backup, { active: 'inactive', sub: 'dead', ended: 5 });
   assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: a problem ended']);
+});
+
+test('a day without a new set is a problem although the backup works, and the mail names the day the last one goes', async t => {
+  const site = await host(t), backup = site.units['justup-backup.service'], set = start;
+  const done = newestSetAt => { site.log = JSON.stringify({ event: 'backup', status: 'succeeded', roomBeside: 6, newestSetAt: new Date(newestSetAt).toISOString(), lastSetExpiresAt: '2026-01-06T22:20:00.000Z', finishedAt: new Date(site.now).toISOString() }); };
+  const hours = async count => { const mails = []; for (let hour = 0; hour < count; hour++) { done(set); mails.push(...await site.look(60)); } return mails; };
+  backup.ended = 5; site.fresh = true;
+  assert.deepEqual(await hours(26), []);
+  const told = await hours(3);
+  assert.equal(told.length, 1);
+  assert.match(told[0].text, /^justup-backup\.service works, but the newest set that can be restored is from .* UTC\. The last set that can be restored is deleted from the host at 2026-01-06 22:20 UTC\./u);
+  const reminded = await hours(24);
+  assert.equal(reminded.length, 1);
+  assert.match(reminded[0].text, /^justup-backup\.service still works, but .* deleted from the host at 2026-01-06 22:20 UTC\./u);
+  done(site.now);
+  assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: a problem ended']);
+});
+
+test('a refused database and a much smaller set are told with what they mean', async t => {
+  const site = await host(t), backup = site.units['justup-backup.service'];
+  const failed = error => { site.log = JSON.stringify({ event: 'backup', status: 'failed', error, errors: [error], lastSetExpiresAt: '2026-01-06T22:20:00.000Z' }); };
+  Object.assign(backup, { active: 'failed', sub: 'failed', status: 1 });
+  failed('database_missing');
+  assert.match((await site.look())[0].text, /\(database_missing\)\. Do not restart, create or delete anything\. Read "When the database is lost or refused" in the host guide first\. The last set that can be restored is deleted/u);
+  failed('set_much_smaller');
+  assert.match((await site.look())[0].text, /less than half as large as the one before\. Look whether accounts are missing/u);
 });
 
 test('a run that never got its turn says so', async t => {
@@ -402,13 +428,13 @@ test('what only an operator can settle at Stripe is mailed once, with the Stripe
   site.events.push(paid('sub_One'), { event: 'other' }, paid('sub_Two'), paid('reader@example.org'));
   // Nothing is lost while the log or the mail does not work.
   site.unreadable = true;
-  assert.match((await site.look())[0].text, /^the log of Stripe events cannot be read, so a refund that is owed could be missed\./u);
+  assert.match((await site.look())[0].text, /^the log of events for the operator cannot be read, so a refund that is owed or another task could be missed\./u);
   site.unreadable = false; site.broken = true;
   await assert.rejects(site.look());
   site.broken = false;
   const [mail, ...more] = await site.look();
-  assert.deepEqual([mail.subject, more], ['Justup: something to settle at Stripe', []]);
-  assert.match(mail.text, /^Stripe: A reader paid while the account was being deleted\. Refund .*\n3 since 2026-01-01 00:15 UTC: sub_One, sub_Two, 1 without a readable ID, see the log of the runner\.\n$/u);
+  assert.deepEqual([mail.subject, more], ['Justup: something to settle', []]);
+  assert.match(mail.text, /^Stripe: A reader paid while the account was being deleted\. Refund .*\n3 since 2026-01-01 00:15 UTC: sub_One, sub_Two, 1 without a readable ID, see the logs of the API and the runner\.\n$/u);
   assert.deepEqual(await site.look(), []);
 
   // Many at once are one mail; IDs that do not fit follow, and an event without one is only counted.
@@ -440,9 +466,21 @@ test('a long break without looks hides no refund, and neither does a lost state'
   assert.match((await site.look())[0].text, /: sub_One\.\n$/u);
   wait();
   assert.deepEqual(await site.look(), []);
-  assert.equal(JSON.parse(await readFile(join(site.volume, 'alert/state.json'), 'utf8')).billing.cursor, `${site.events.length}`, 'A look that finds nothing is not repeated');
+  assert.equal(JSON.parse(await readFile(join(site.volume, 'alert/state.json'), 'utf8')).events.cursor, `${site.events.length}`, 'A look that finds nothing is not repeated');
   await rm(join(site.volume, 'alert/state.json'));
   assert.match((await site.look())[0].text, /: sub_One\.\n$/u, 'The whole log is read');
+});
+
+test('a database log that is not emptied is mailed with its reason, and so is its end', async t => {
+  const site = await host(t);
+  site.fresh = true;
+  site.events.push({ event: 'database_log_not_cut', since: '2026-01-01T00:00:00.000Z', reason: 'busy' });
+  const [mail] = await site.look();
+  assert.equal(mail.subject, 'Justup: something to settle');
+  assert.match(mail.text, /^The API could not empty the log .* find it as the host guide describes .*\n1 since [^:]*:\d\d UTC: busy\.\n$/u);
+  site.events.push({ event: 'database_log_cut' });
+  assert.match((await site.look())[0].text, /^The API has emptied the log of the database again\./u);
+  assert.match(await readFile(new URL('README.md', import.meta.url), 'utf8'), /^#+ The database log is not emptied$/mu);
 });
 
 test('an event that is written twice is one thing to settle', async t => {
@@ -451,13 +489,14 @@ test('an event that is written twice is one thing to settle', async t => {
   assert.match((await site.look())[0].text, /\n1 since [^:]*:\d\d UTC: sub_One\.\n$/u);
 });
 
-test('every event that the billing code writes to the log is mailed', async () => {
+test('every event for the operator in the log is mailed', async () => {
   const server = new URL('../../server/', import.meta.url), written = new Set();
   for (const name of await readdir(server)) if (/stripe|billing/u.test(name) && name.endsWith('.mjs') && !name.includes('.test.')) {
     for (const [, event] of (await readFile(new URL(name, server), 'utf8')).matchAll(/\bevent:\s*['"`]([a-z_]+)/gu)) written.add(event);
   }
-  assert.ok(written.has('billing_check_unresolved'));
-  assert.deepEqual([...written].filter(event => !Object.hasOwn(BILLING_EVENTS, event)), [], 'Add it to BILLING_EVENTS, or nobody reads it');
+  for (const [, event] of (await readFile(new URL('maintenance.mjs', server), 'utf8')).matchAll(/\bevent:\s*'(database_log_[a-z_]+)/gu)) written.add(event);
+  assert.ok(['billing_check_unresolved', 'database_log_not_cut'].every(event => written.has(event)));
+  assert.deepEqual([...written].filter(event => !Object.hasOwn(OPERATOR_EVENTS, event)), [], 'Add it to OPERATOR_EVENTS, or nobody reads it');
 });
 
 // Real entries of this machine's own log, under a name that only this test uses.

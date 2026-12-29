@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { describeRelease, packRelease } from '../release/release.mjs';
 import { describeNotices } from '../../server/policy-proof.mjs';
 import { exampleSettings, render } from './config.mjs';
@@ -147,6 +148,7 @@ test('the API answers but opens no connection, and the tunnel reaches nothing on
   t.after(() => other.close());
   await once(other, 'listening');
   const env = { JUSTUP_DB_PATH: join(directory, 'preview.sqlite'), JUSTUP_ORIGIN: 'http://127.0.0.1:8787', JUSTUP_ALLOW_LOCAL_HTTP: 'true', JUSTUP_TRUSTED_INGRESS_SECRET: secret, JUSTUP_HOST: host, JUSTUP_PORT: '18787' };
+  execFileSync(process.execPath, [main, '--create-database'], { env: { JUSTUP_DB_PATH: env.JUSTUP_DB_PATH }, stdio: 'ignore' });
   await start(`${id}-api.service`, 'justup-preview-api.service', [...Object.entries(env).map(([key, value]) => `Environment=${key}=${value}`), `ExecStart=${process.execPath} ${main}`]);
   let answer;
   for (let tries = 0; !answer && tries < 60; tries++) {
@@ -202,8 +204,9 @@ test('systemd accepts the units and rates their exposure', { skip: hasSystemd ? 
 test('justup-deploy installs, activates, rolls back and refuses against a temporary root', async t => {
   const directory = await temporary(t), releases = {};
   let config;
-  // Two good releases with the same notices, one with changed notices, three with a proof that is not theirs, and one that was not built from main.
-  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f', unmerged: '1' };
+  // Two good releases with the same notices, one with changed notices, three with a proof that is not theirs, one that was not built from main,
+  // and one with another schema.
+  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f', unmerged: '1', raised: '2' };
   for (const [kind, sha] of Object.entries(kinds)) {
     const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
     const served = page(kind === 'changed' ? 'new text' : 'text');
@@ -219,11 +222,14 @@ test('justup-deploy installs, activates, rolls back and refuses against a tempor
     await writeFile(join(root, 'app/server/main.mjs'), `// release ${sha}\n`);
     await mkdir(join(root, 'runtime/bin'), { recursive: true });
     await writeFile(join(root, 'runtime/bin/node'), 'x'.repeat(70_000)); await chmod(join(root, 'runtime/bin/node'), 0o755);
-    const release = await describeRelease(root, { sourceSha: sha.repeat(40), treeSha: sha.repeat(40), runtimes: { node: '1.0.0' }, unmerged: kind === 'unmerged' });
+    const release = await describeRelease(root, { sourceSha: sha.repeat(40), treeSha: sha.repeat(40), runtimes: { node: '1.0.0' }, schemaVersion: kind === 'raised' ? 43 : 42, unmerged: kind === 'unmerged' });
     const archive = join(directory, `${sha}.tar.gz`);
     await packRelease(root, archive);
     releases[kind] = [archive, release.buildId, proof.noticesSha256];
   }
+  const lost = new DatabaseSync(join(directory, 'lost.sqlite'));
+  lost.exec("PRAGMA cache_size=1; CREATE TABLE t(x); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500) INSERT INTO t SELECT hex(randomblob(200)) FROM n; BEGIN; UPDATE t SET x='new'||x;");
+  await copyFile(join(directory, 'lost.sqlite-journal'), join(directory, 'cut-off-journal')); lost.close();
   execFileSync('python3', ['-B', join(here, 'test_justup_deploy.py')], { stdio: ['ignore', 'inherit', 'inherit'],
-    env: { PATH: process.env.PATH, TMPDIR: directory, JUSTUP_TEST_RELEASES: JSON.stringify(releases), JUSTUP_TEST_CONFIG: JSON.stringify(config), ...isRunner && { JUSTUP_TEST_NODE: process.execPath } } });
+    env: { PATH: process.env.PATH, TMPDIR: directory, JUSTUP_TEST_RELEASES: JSON.stringify(releases), JUSTUP_TEST_CONFIG: JSON.stringify(config), JUSTUP_TEST_JOURNAL: join(directory, 'cut-off-journal'), ...isRunner && { JUSTUP_TEST_NODE: process.execPath } } });
 });

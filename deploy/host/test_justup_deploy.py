@@ -1,5 +1,8 @@
 """Deployments against a temporary root with a recording service manager. Run by host.test.mjs, which builds the releases."""
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import datetime
+import fnmatch
 import gzip
 import hashlib
 import http.client
@@ -14,6 +17,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -75,18 +79,31 @@ def packed(pages=1, content=4096):
     return gzip.compress(head + bytes(content - len(head)))
 
 
+def database(text="", schema=42, mark=tool.LIVE_MARK):
+    """The start of a database file, with a text in place of its content."""
+    return b"SQLite format 3\0" + bytes(2) + b"\2\2" + bytes(40) + schema.to_bytes(4, "big") + bytes(4) + mark.to_bytes(4, "big") + bytes(28) + text.encode()
+
+
+def text_of(path):
+    return path.read_bytes().removeprefix(database()).decode()
+
+
 class DeployTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="justup-host-"))
         self.addCleanup(shutil.rmtree, self.root)
         self.commands, self.broken, self.free, self.ticks = [], set(), 20 * 1000**3, 0
         self.old_logs, self.dead_units, self.version_error, self.mounted, self.accepted = "", set(), None, False, None
+        # The state of each loaded unit, for a test that asks for more than whether one is dead.
+        self.unit_states = None
         self.ingest_log, self.answer, self.billing, self.ready = "", {"event": "restore", "status": "succeeded"}, {"restoredBilling": "checked"}, ("preview.sqlite",)
         # As on a server: a public address of each kind beside addresses that every unit denies already.
         self.addresses = {"lo": ["127.0.0.1", "::1"], "eth0": ["203.0.113.7", "2001:db8::7", "fe80::1"], "docker0": ["172.17.0.1"], "empty": []}
         self.probe = lambda command, targets: {name: "EPERM" for name in targets}
+        self.prepared, self.creates = database("prepared"), True
         self.mails, self.mail_failure, self.on_mail = [], None, lambda command: None
         self.members = {}
+        self.device, self.loops, self.cut_off_at = "/dev/loop3", "/dev/loop3\n", None
         self.compared, self.stripe, self.customers, self.violations = True, "none", "none", []
         # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
         self.addCleanup(lambda violations: self.assertEqual(violations, []), self.violations)
@@ -119,6 +136,12 @@ class DeployTest(unittest.TestCase):
                 raise self.mail_failure
             self.mails.append(stdin)
             return ""
+        if "--create-database" in command:
+            if isinstance(self.answer, BaseException):
+                raise self.answer
+            (self.volume / "state/preview.sqlite").write_bytes(self.prepared)
+            (self.volume / "journal/deletion-journal.jsonl").write_text("new")
+            return '{"database":"created"}\n'
         if command[0] == "systemd-run":
             answer = self.billing if "server/restored-billing.mjs" in command else self.answer
             if isinstance(answer, BaseException):
@@ -135,25 +158,36 @@ class DeployTest(unittest.TestCase):
                 self.seen = sorted(str(path.relative_to(work)) for path in work.rglob("*") if path.is_file())
                 (work / "ready").mkdir()
                 for name in self.ready:
-                    (work / "ready" / name).write_text("prepared")
+                    (work / "ready" / name).write_bytes(self.prepared if name == "preview.sqlite" else b"prepared")
             return json.dumps(answer)
         if command[0] == "fallocate":
-            os.truncate(command[3], int(command[2]))
+            os.truncate(command[3], self.cut_off_at or int(command[2]))
+            if self.cut_off_at:
+                raise subprocess.CalledProcessError(1, command)
             return ""
+        if command[0] == "losetup" and "--output=NAME" in command:
+            return self.loops
+        if command[0] == "findmnt":
+            return f"{self.device}\n"
         if command[0] == "openssl":
             return subprocess.run(command, check=True, capture_output=True, text=True).stdout
         if command[0] == "journalctl":
             return self.old_logs if "--until=-7days" in command else self.ingest_log
         if command[1] in ("start", "restart", "enable") and tool.SERVICES[1] in command and self.uncompared():
             self.violations.append(command)
+        if command[1] == "is-active" and self.unit_states is not None:
+            states = [state for unit, state in self.unit_states.items() if any(fnmatch.fnmatchcase(unit, word) for word in command[2:])]
+            if "active" not in states:
+                raise subprocess.CalledProcessError(3 if states else 4, command, output="".join(f"{state}\n" for state in states))
+            return "".join(f"{state}\n" for state in states)
         # Like the real one: several units are active when any one of them is.
         if command[1] == "is-active" and self.dead_units.issuperset(command[2:]):
             raise subprocess.CalledProcessError(3, command, output="inactive\n")
         return "active\n"
 
     def uncompared(self):
-        database = self.volume / "state/preview.sqlite"
-        return not self.compared and database.exists() and database.read_text() == "prepared"
+        path = self.volume / "state/preview.sqlite"
+        return not self.compared and path.exists() and text_of(path) == "prepared"
 
     def version(self, slot):
         if self.version_error:
@@ -166,12 +200,17 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(release["buildId"], running["buildId"])
         return {"sourceCommit": release["sourceSha"], "buildIdentity": release["buildId"], "runner": {"ready": release["buildId"] not in self.broken}}
 
-    def install(self, index=0):
+    def install(self, index=0, *size):
         archive, build = RELEASES[index]
         directory = Path(tempfile.mkdtemp(prefix="release-", dir=self.root))
         with tarfile.open(archive) as opened:
             opened.extractall(directory, filter="data")
-        return self.host.install(str(directory), build)
+        result = tool.handle(self.host, ["install", str(directory), build, *size], "", None)
+        self.extracted = (str(directory), build)
+        path = self.volume / "state/preview.sqlite"
+        if self.creates and not path.exists():
+            path.write_bytes(database())
+        return result
 
     def deploy(self, index=0, **options):
         archive, build = RELEASES[index]
@@ -199,8 +238,8 @@ class DeployTest(unittest.TestCase):
         """A deployed release with a live database, a set of the day and the latest journal."""
         self.install()
         self.deploy(0, config=CONFIG if sells else NOT_SELLING)
-        for name, content in {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"}.items():
-            (self.volume / ("journal" if name.endswith(".jsonl") else "state") / name).write_text(content)
+        for name, content in {"preview.sqlite": database("live"), "preview.sqlite-wal": b"live log", "deletion-journal.jsonl": b"live journal"}.items():
+            (self.volume / ("journal" if name.endswith(".jsonl") else "state") / name).write_bytes(content)
         for directory, names in {SET: tuple(tool.SET_FILES), "journal": ("manifest.json", "manifest.sig", "deletion-journal.jsonl")}.items():
             (self.volume / "backups" / directory).mkdir()
             for name in names:
@@ -221,7 +260,7 @@ class DeployTest(unittest.TestCase):
         return str(refused.exception)
 
     def state(self):
-        return {path.name: path.read_text() for directory in ("state", "journal") for path in (self.volume / directory).iterdir()}
+        return {path.name: text_of(path) for directory in ("state", "journal") for path in (self.volume / directory).iterdir()}
 
     def slots(self):
         return sorted(path.name for path in (self.root / "srv/justup_preview/releases").iterdir())
@@ -243,7 +282,7 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "Something else is mounted"):
             self.install()
         self.mounted, self.free = False, 13 * 1000**3
-        with self.assertRaisesRegex(tool.Refused, "13.0 GB free; the Justup volume needs 13.6 GB"):
+        with self.assertRaisesRegex(tool.Refused, "13.0 GB free; a Justup volume of 8 GiB needs 13.6 GB"):
             self.install()
         self.assertEqual((self.commands, list((self.root / "var/lib").iterdir()), list((self.root / "etc/systemd/system").iterdir())), ([], [], []))
         self.free = 20 * 1000**3
@@ -252,10 +291,159 @@ class DeployTest(unittest.TestCase):
         self.install()
         image = self.root / "var/lib/justup-preview.disk"
         self.assertEqual([command[0] for command in self.commands if command[0] in ("fallocate", "mkfs.ext4")], ["fallocate", "mkfs.ext4"])
-        self.assertEqual((image.stat().st_size, image.stat().st_mode & 0o777), (tool.IMAGE_BYTES, 0o600))
-        os.truncate(image, 2 * 1024**3)
-        with self.assertRaisesRegex(tool.Refused, "earlier installation"):
-            self.install()
+        self.assertEqual((image.stat().st_size, image.stat().st_mode & 0o777), (8 * 1024**3, 0o600))
+        # An empty file has no file system either, and would never be mounted.
+        for size in (2 * 1024**3, 0):
+            os.truncate(image, size)
+            self.commands.clear()
+            for wanted in ((), ("16",)):
+                with self.subTest(size=size, wanted=wanted), self.assertRaisesRegex(tool.Refused, "earlier installation"):
+                    self.install(0, *wanted)
+            self.assertEqual((image.stat().st_size, self.commands), (size, []))
+
+    def test_the_volume_grows_to_the_size_an_installation_names_and_never_shrinks(self):
+        image = self.root / "var/lib/justup-preview.disk"
+        self.install()
+        before = image.stat().st_ino
+        self.free = 16 * 1000**3
+        with self.assertRaisesRegex(tool.Refused, "16.0 GB free; a Justup volume of 16 GiB needs 16.6 GB"):
+            self.install(0, "16")
+        self.assertEqual(image.stat().st_size, 8 * 1024**3)
+        self.free = 17 * 1000**3
+        self.commands.clear()
+        self.install(0, "16")
+        self.assertEqual((image.stat().st_size, image.stat().st_ino), (16 * 1024**3, before))
+        steps = [command for command in self.commands if command[0] in ("fallocate", "mkfs.ext4", "losetup", "resize2fs") or command[:2] in (("systemctl", "start"), ("systemctl", "stop"))]
+        looked, filled = ("losetup", "--noheadings", "--output=NAME", f"--associated={image}"), [("losetup", "--set-capacity=/dev/loop3"), ("resize2fs", "/dev/loop3")]
+        self.assertEqual(steps, [looked, ("systemctl", "start", tool.MOUNT), looked, ("fallocate", "-l", str(16 * 1024**3), str(image)), *filled])
+        # Without the size, or with a smaller one, nothing is written.
+        self.commands.clear()
+        for size in ((), ("12",)):
+            with self.assertRaisesRegex(tool.Refused, "larger than .* never made smaller.*: 16$"):
+                self.install(0, *size)
+        self.assertEqual(self.commands, [])
+        # An enlargement that was cut off after the file had grown is completed by the same command, also without room for more.
+        self.free = 0
+        self.install(0, "16")
+        self.assertEqual([command for command in self.commands if command[0] in ("fallocate", "losetup", "resize2fs")], [looked, looked, *filled])
+        for size in ("7", "08", "16G", "-16", "0", ""):
+            with self.subTest(size), self.assertRaisesRegex(tool.Refused, "Usage"):
+                self.install(0, size)
+        # A disk that filled up on the way leaves a part of a GiB, and the refusal names a size that is accepted.
+        self.free, self.cut_off_at = 20 * 1000**3, 18 * 1024**3 + 4096
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.install(0, "20")
+        self.cut_off_at = None
+        with self.assertRaisesRegex(tool.Refused, "larger than 16 GiB.*: 19$"):
+            self.install(0, "16")
+        self.install(0, "19")
+        self.assertEqual(image.stat().st_size, 19 * 1024**3)
+        # Another file system there is not touched, whether it is a disk or another file behind a loop device.
+        for device, loops in (("/dev/sda1", "/dev/loop3\n"), ("/dev/loop4", "/dev/loop3\n"), ("/dev/loop3", ""), ("", "")):
+            self.device, self.loops = device, loops
+            self.commands.clear()
+            with self.subTest(device=device, loops=loops), self.assertRaisesRegex(tool.Refused, "not mounted from"):
+                self.install(0, "20")
+            # It was looked at before anything was written, and the file did not grow.
+            self.assertLessEqual({command[0] for command in self.commands}, {"findmnt", "losetup"})
+            self.assertEqual(image.stat().st_size, 19 * 1024**3)
+        # The same when it is mounted only by this installation, after the file was found.
+        self.device, self.loops = "/dev/sda1", "/dev/loop3\n"
+        self.host.mounted = lambda path: ("systemctl", "start", tool.MOUNT) in self.commands
+        self.commands.clear()
+        with self.assertRaisesRegex(tool.Refused, "not mounted from"):
+            self.install(0, "20")
+        self.assertFalse([command for command in self.commands if command[0] in ("fallocate", "resize2fs")])
+        self.assertEqual(image.stat().st_size, 19 * 1024**3)
+
+    def test_an_installation_enables_nothing_that_a_restart_of_the_host_would_start_too_early(self):
+        enabled = lambda: {unit for command in self.commands if command[:2] == ("systemctl", "enable") for unit in command[2:]}
+        self.install()
+        self.assertEqual(enabled(), {tool.MOUNT, tool.ALERT[0]}, "a restarted host would start services that have no release")
+        self.deploy(0)
+        self.accepted = {"status": "succeeded"}
+        tool.handle(self.host, ["start-ingest"], "", None)
+        # An operator stops Justup, as the guide says, and installs again.
+        self.commands.clear()
+        self.install()
+        self.assertEqual(enabled(), {tool.MOUNT, tool.ALERT[0]}, "a restarted host would start what an operator has stopped")
+
+    def test_a_repeated_installation_leaves_stopped_services_stopped(self):
+        self.install()
+        self.deploy(0)
+        for start in (["start-ingest"], ["start-backups", "new-installation"]):
+            self.accepted = {"status": "succeeded"}
+            tool.handle(self.host, start, "", None)
+        self.commands.clear()
+        self.install()
+        changes = [command[1:] for command in self.commands if command[0] == "systemctl" and command[1] in ("enable", "disable", "start", "stop", "restart")]
+        self.assertEqual(changes, [("start", tool.MOUNT), ("enable", tool.MOUNT, tool.ALERT[0])])
+        # The next deployment enables all of them again.
+        self.commands.clear()
+        self.deploy(1)
+        enabled = {unit for command in self.commands if command[:2] == ("systemctl", "enable") for unit in command[2:]}
+        self.assertLessEqual({*tool.SERVICES, tool.INGEST[0], tool.BACKUP[0]}, enabled)
+
+    @unittest.skipUnless(os.environ.get("JUSTUP_TEST_NODE"), "only the CI machine mounts volumes")
+    def test_a_mounted_volume_grows_for_real_while_a_database_is_written(self):
+        sudo = lambda *command, **options: subprocess.run(["sudo", "-n", *command], check=True, capture_output=True, text=True, timeout=120).stdout
+        host = tool.Host(root=self.root, run=sudo)
+        host.volume.mkdir(parents=True)
+        image, database, written, stop = host.path(tool.IMAGE), host.volume / "written.sqlite", [], threading.Event()
+        mount = lambda: sudo("mount", "-o", "loop,nodev,nosuid,noatime", str(image), str(host.volume))
+        size = lambda: (lambda s: s.f_blocks * s.f_frsize / tool.GIB)(os.statvfs(host.volume))
+
+        def write():
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE written(id INTEGER PRIMARY KEY, body BLOB NOT NULL)")
+                while not stop.is_set():
+                    with db:
+                        db.execute("INSERT INTO written(body) VALUES(randomblob(20000))")
+                    written.append(None)
+                    time.sleep(0.002)
+
+        def wait_for_writes():
+            more, deadline = len(written) + 20, time.monotonic() + 30
+            while len(written) < more:
+                if writer.done():
+                    writer.result()
+                self.assertFalse(writer.done(), "the writer ended early")
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+
+        host.create_image(tool.GIB)
+        mount()
+        try:
+            host.fill_image(tool.GIB)
+            self.assertLess(size(), 1)
+            sudo("chown", str(os.getuid()), str(host.volume))
+            with ThreadPoolExecutor(1) as pool:
+                writer = pool.submit(write)
+                try:
+                    wait_for_writes()
+                    before = len(written)
+                    host.fill_image(2 * tool.GIB)
+                    during = len(written) - before
+                    wait_for_writes()
+                finally:
+                    stop.set()
+                writer.result()
+            self.assertGreater(during, 0)
+            self.assertGreater(size(), 1.8)
+            # Cut off after the file grew, and the host started again: the volume mounts with its old size, and the same command completes it.
+            sudo("fallocate", "-l", str(3 * tool.GIB), str(image))
+            sudo("umount", str(host.volume))
+            mount()
+            self.assertLess(size(), 2)
+            host.fill_image(3 * tool.GIB)
+            self.assertGreater(size(), 2.7)
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                self.assertEqual(db.execute("SELECT count(*) FROM written WHERE length(body)=20000").fetchone(), (len(written),))
+        finally:
+            sudo("umount", str(host.volume))
+        sudo("e2fsck", "-f", "-n", str(image))
 
     def test_the_key_that_signs_backups_is_created_once(self):
         first, again = self.install()["backupPublicKey"], self.install()["backupPublicKey"]
@@ -282,7 +470,7 @@ class DeployTest(unittest.TestCase):
         self.commands.clear()
         self.deploy(1)
         self.install(1)
-        self.assertEqual([command[1] for command in started()], ["enable", "start", "enable"])
+        self.assertEqual([command[1] for command in started()], ["enable", "start"])
 
     def test_the_first_ingest_waits_for_root_and_an_activation_starts_no_run(self):
         self.install()
@@ -365,7 +553,7 @@ class DeployTest(unittest.TestCase):
             self.assertLessEqual(set(command[2:]), {*tool.MANAGED, tool.ACCEPTED_DROPS})
         self.assertEqual(tool.ACCEPTED_DROPS.replace("*", ""), "justup-ingest-accept-drop@.service")
         self.assertIn("justup-ingest-accept-drop@.service", tool.UNITS)
-        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "ip", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4"})
+        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "ip", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4", "findmnt", "losetup", "resize2fs"})
 
     def test_rollback_returns_to_the_previous_release(self):
         self.install()
@@ -895,15 +1083,15 @@ class DeployTest(unittest.TestCase):
         last = self.ask("status")["lastRestore"]
         ended = last.pop("endedAt")
         self.assertEqual(last, {"set": SET, "journal": "one"})
-        database = self.volume / "state/preview.sqlite"
-        database.write_text("new accounts")
+        live = self.volume / "state/preview.sqlite"
+        live.write_bytes(database("new accounts"))
         self.commands.clear()
         for words in (f"restore {SET} {SET}", f"restore {SET} {SET} 20200101T000000Z"):
             with self.subTest(words), self.assertRaisesRegex(tool.Refused, f"already, at {ended}.*send restore {SET} {SET} {ended}"):
                 self.ask(words)
-        self.assertEqual((database.read_text(), self.commands), ("new accounts", []))
+        self.assertEqual((live.read_bytes(), self.commands), (database("new accounts"), []))
         self.ask(f"restore {SET} {SET} {ended}")
-        self.assertEqual(database.read_text(), "prepared")
+        self.assertEqual(live.read_bytes(), database("prepared"))
 
     def test_a_restore_that_failed_or_is_still_open_can_be_sent_again(self):
         self.failed_comparison()
@@ -950,7 +1138,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((self.volume / "state/preview.sqlite").stat().st_mode & 0o777, 0o660)
         self.assertEqual((self.volume / "journal/deletion-journal.jsonl").stat().st_mode & 0o777, 0o640)
         aside, = (path for path in (self.volume / "backups").iterdir() if path.name.startswith("replaced-"))
-        self.assertEqual({path.name: path.read_text() for path in aside.iterdir()}, {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"})
+        self.assertEqual({path.name: text_of(path) for path in aside.iterdir()}, {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"})
         self.assertEqual(list((self.volume / "restore").iterdir()), [])
         verbs = [command[1] if command[0] == "systemctl" else command[0] for command in self.commands]
         self.assertEqual([verb for verb in verbs if verb not in ("reset-failed", "is-active", "openssl", "ip")], ["disable", "stop", "systemd-run", "systemd-run", "enable", "start", "start"])
@@ -1067,7 +1255,7 @@ class DeployTest(unittest.TestCase):
                 broken = lambda: self.state()["preview.sqlite"] == "broken"
                 works = self.host.version
                 self.host.version = lambda slot: self.fail() if broken() else works(slot)
-                (self.volume / "state/preview.sqlite").write_text("broken")
+                (self.volume / "state/preview.sqlite").write_bytes(database("broken"))
                 if unfinished:
                     self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
                     with self.assertRaisesRegex(tool.Refused, "set_damaged. The old database is in place, but Justup did not become healthy.*Restore a backup"):
@@ -1112,9 +1300,335 @@ class DeployTest(unittest.TestCase):
     def test_nothing_starts_without_a_database(self):
         self.with_backup()
         self.host.application = lambda *words, **options: (self.volume / "state/preview.sqlite").unlink()
-        with self.assertRaisesRegex(tool.Refused, "needs an operator"):
+        with self.assertRaisesRegex(tool.Refused, "present database is refused too.*database_journal_left.*Justup is stopped"):
             self.ask(f"restore {SET} {SET}")
         self.assertFalse([command for command in self.commands if command[:2] == ("systemctl", "start")])
+
+    def not_live(self):
+        """Every state of the file that is not a live database of the releases, with its word."""
+        path = self.volume / "state/preview.sqlite"
+        def link():
+            (self.volume / "elsewhere").write_bytes(database())
+            path.symlink_to(self.volume / "elsewhere")
+        writing = lambda content: lambda: path.write_bytes(content)
+        for cause, make in (("missing", lambda: None), ("empty", writing(b"")), ("unreadable", writing(b"x" * 200)), ("unreadable", writing(database()[:99])), ("unreadable", link),
+                            ("other_release", writing(database(schema=41, mark=0))), ("not_live", writing(database(mark=0)))):
+            path.unlink(missing_ok=True)
+            make()
+            yield f"database_{cause}"
+        path.unlink()
+
+    def test_no_release_replaces_another_on_a_database_that_is_not_live(self):
+        self.install()
+        self.deploy(0)
+        self.deploy(1)
+        links = (self.host.link("current"), self.host.link("previous"))
+        self.commands.clear()
+        for cause in self.not_live():
+            for request in (lambda: self.deploy(0), self.back, lambda: self.ask("check-billing"), lambda: self.host.start_old_database(tool.Refused("The restore did nothing"))):
+                with self.subTest(cause), self.assertRaisesRegex(tool.Refused, rf"\({cause}\)"):
+                    request()
+            self.assertEqual(self.ask("status")["database"], cause)
+        self.assertEqual((self.host.link("current"), self.host.link("previous")), links)
+        self.assertEqual([command for command in self.commands if command[0] == "systemctl" and command[1] != "is-active"], [])
+        (self.volume / "state/preview.sqlite").write_bytes(database())
+        self.assertEqual(self.deploy(0)["database"], "live")
+
+    def test_a_release_with_another_schema_is_compared_with_the_file(self):
+        self.install()
+        self.deploy(0)
+        before = self.host.link("current")
+        with self.assertRaisesRegex(tool.Refused, "database_other_release.*Send a release with that schema"):
+            self.deploy_kind("raised")
+        self.assertEqual((self.host.link("current"), len(self.slots())), (before, 1))
+        # The file decides, not the release before.
+        (self.volume / "state/preview.sqlite").write_bytes(database(schema=43))
+        self.deploy_kind("raised")
+        with self.assertRaisesRegex(tool.Refused, "database_other_release"):
+            self.back()
+        # The number is part of the build ID.
+        manifest = json.loads((self.host.link("current") / "release.json").read_text())
+        for value in (42, "43", True, None):
+            with self.subTest(value), self.assertRaisesRegex(tool.Refused, "does not match"):
+                tool.read_manifest(json.dumps({**manifest, "schemaVersion": value}).encode(), manifest["buildId"])
+
+    def test_a_deleted_database_that_is_still_open_is_not_thrown_away_at_once(self):
+        self.with_backup()
+        (self.volume / "state/preview.sqlite").unlink()
+        self.commands.clear()
+        with self.assertRaisesRegex(tool.Refused, "Do not stop or restart anything.*send this request again"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertFalse([command for command in self.commands if command[:2] in (("systemctl", "stop"), ("systemctl", "disable"))])
+        self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.volume / "state/preview.sqlite").read_bytes(), database("prepared"))
+        # The next loss is told again.
+        (self.volume / "state/preview.sqlite").unlink()
+        with self.assertRaisesRegex(tool.Refused, "send this request again"):
+            self.ask(f"restore {SET} {SET}")
+
+    def test_a_proven_deletion_is_recorded_only_while_nothing_runs(self):
+        self.with_backup()
+        record = lambda account="acc_1": tool.handle(self.host, ["record-deletion", account], "", None)
+        self.commands.clear()
+        with self.assertRaisesRegex(tool.Refused, "Stop Justup first; nothing was recorded"):
+            record()
+        # A one-shot unit is `activating` while it works, and a pattern finds only the instances that are loaded.
+        drop = "justup-ingest-accept-drop@305.service"
+        for unit, state in (*((unit, "active") for unit in tool.SERVICES[:2]), *((unit, "activating") for unit in (tool.INGEST[1], drop, tool.BACKUP[1])), (drop, "deactivating")):
+            self.unit_states = {**dict.fromkeys((*tool.SERVICES[:2], tool.INGEST[1], tool.BACKUP[1]), "inactive"), unit: state}
+            with self.subTest(unit), self.assertRaisesRegex(tool.Refused, f"{re.escape(tool.ACCEPTED_DROPS if unit == drop else unit)} runs"):
+                record()
+        with mock.patch.object(self.host, "systemctl", side_effect=subprocess.CalledProcessError(1, ("systemctl",), output="")):
+            with self.assertRaisesRegex(tool.Refused, "does not say whether"):
+                record()
+        self.assertFalse([command for command in self.commands if command[0] == "systemd-run"])
+        self.unit_states[drop], self.answer = "failed", {"event": "record_deletion", "deletionsToRepeat": 3}
+        self.assertEqual(record(), self.answer)
+        self.assertEqual(self.commands[-1][-3:], ("deploy/host/operator.mjs", "record-deletion", "acc_1"))
+        self.assertIn(f"--property=ReadWritePaths={tool.VOLUME}/state {tool.VOLUME}/journal", self.commands[-1])
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"unknown_account"}')
+        with self.assertRaisesRegex(tool.Refused, "record-deletion failed: unknown_account"):
+            record()
+        for account in ("", "--help", "a b"):
+            with self.subTest(account), self.assertRaisesRegex(tool.Refused, "Usage"):
+                record(account)
+
+    def test_withdraw_and_take_over_deletions_refuse_running_units_and_links(self):
+        self.with_backup()
+        restore_dir = self.volume / "restore"
+        restore_dir.mkdir(exist_ok=True)
+        begun = restore_dir / "begun-20260101T000000Z.jsonl"
+        begun.write_text('{"journal":"j1","since":1}\n')
+        withdraw = lambda account="acc_1": tool.handle(self.host, ["withdraw-deletion", account], "", None)
+        take_over = lambda: tool.handle(self.host, ["take-over-deletions"], "", None)
+        self.commands.clear()
+        drop = "justup-ingest-accept-drop@305.service"
+        for name, call in (("withdraw", withdraw), ("take_over", take_over)):
+            for unit in (tool.INGEST[1], drop, tool.BACKUP[1]):
+                self.unit_states = {**dict.fromkeys((*tool.SERVICES[:2], tool.INGEST[1], tool.BACKUP[1]), "inactive"), unit: "activating"}
+                with self.subTest(name=name, unit=unit), self.assertRaisesRegex(tool.Refused, f"{re.escape(tool.ACCEPTED_DROPS if unit == drop else unit)} runs"):
+                    call()
+        self.assertFalse([command for command in self.commands if command[0] == "systemd-run"])
+
+        # With everything stopped, withdraw-deletion runs in the sandbox and validates its argument.
+        self.unit_states = {**dict.fromkeys((*tool.SERVICES[:2], tool.INGEST[1], tool.BACKUP[1], drop), "inactive")}
+        self.answer = {"event": "withdraw_deletion", "deletionsToRepeat": 1}
+        self.assertEqual(withdraw(), self.answer)
+        self.assertEqual(self.commands[-1][-3:], ("deploy/host/operator.mjs", "withdraw-deletion", "acc_1"))
+        self.assertIn(f"--property=ReadWritePaths={tool.VOLUME}/state {tool.VOLUME}/journal", self.commands[-1])
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"recorded_by_justup"}')
+        with self.assertRaisesRegex(tool.Refused, "withdraw-deletion failed: recorded_by_justup"):
+            withdraw()
+        for account in ("", "--help", "a b"):
+            with self.subTest(account=account), self.assertRaisesRegex(tool.Refused, "Usage"):
+                withdraw(account)
+
+        # take-over-deletions refuses a symlink and a hard link (second name) under begun-….
+        self.commands.clear()
+        secret = self.volume / "secret.jsonl"
+        secret.write_text('{"journal":"j0","since":1}\n')
+        symlink = restore_dir / "begun-20260101T000100Z.jsonl"
+        symlink.symlink_to(secret)
+        with self.assertRaisesRegex(tool.Refused, "begun-20260101T000100Z.jsonl cannot be read"):
+            take_over()
+        symlink.unlink()
+        hardlink = restore_dir / "begun-20260101T000200Z.jsonl"
+        os.link(secret, hardlink)
+        with self.assertRaisesRegex(tool.Refused, "is not a regular file with one name"):
+            take_over()
+        hardlink.unlink()
+        self.assertFalse([command for command in self.commands if command[0] == "systemd-run"])
+        self.assertFalse((restore_dir / "work").exists())
+
+        # With regular single-link begun-*.jsonl files, they are copied into restore/work and cleaned up afterwards.
+        seen = []
+        run_cmd = self.host._run
+
+        def inspect_work(*command, **options):
+            if command[0] == "systemd-run":
+                seen.append(sorted(path.name for path in (restore_dir / "work").iterdir()))
+            return run_cmd(*command, **options)
+
+        self.answer = {"event": "take_over_deletions", "added": 1, "deletionsToRepeat": 1, "unreadableLines": {}}
+        with mock.patch.object(self.host, "_run", inspect_work):
+            self.assertEqual(take_over(), self.answer)
+        self.assertEqual(seen, [["begun-20260101T000000Z.jsonl"]])
+        self.assertEqual(self.commands[-1][-2:], ("deploy/host/operator.mjs", "take-over-deletions"))
+        self.assertIn(f"--property=BindPaths={tool.VOLUME}/restore/work:/var/tmp", self.commands[-1])
+        self.assertFalse((restore_dir / "work").exists())
+
+    def test_the_rollback_journal_of_a_lost_database_never_meets_the_restored_one(self):
+        self.with_backup()
+        live = self.volume / "state/preview.sqlite"
+        # Of a transaction that was cut off after SQLite had begun to write into the file.
+        journal = Path(os.environ["JUSTUP_TEST_JOURNAL"]).read_bytes()
+        self.assertTrue(journal.startswith(bytes.fromhex("d9d505f920a163d7")))
+        beside = Path(f"{live}-journal")
+        beside.write_bytes(journal)
+        swap = os.replace
+
+        def fail(source, target):
+            if Path(target) == live and Path(source).parent.name == "ready":
+                raise OSError("cut off")
+            swap(source, target)
+
+        with mock.patch.object(tool.os, "replace", fail), self.assertRaises(OSError):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual(beside.read_bytes(), journal)
+        self.ask(f"restore {SET} {SET}")
+        self.assertFalse(beside.exists())
+        aside, = (self.volume / "backups").glob("replaced-*")
+        self.assertEqual((aside / beside.name).read_bytes(), journal)
+
+    def test_a_refusal_about_the_journal_of_this_host_names_the_way_on(self):
+        self.with_backup()
+        (self.volume / "journal/deletion-journal.jsonl").write_text('{"journal":"one","since":1767225600000}\n')
+        for code, message in (("live_journal_damaged", "is damaged.*When the journal is lost everywhere"), ("live_journal_does_not_cover_set", "older than the backup"),
+                              ("live_journal_of_another_database", "another database.*began, at 2026-01-01 00:00 UTC.*the owner decides")):
+            self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output=json.dumps({"error": code}))
+            with self.subTest(code), self.assertRaisesRegex(tool.Refused, f"^restore failed: {code}. .*{message}"):
+                self.ask(f"restore {SET} {SET}")
+
+    def test_the_files_that_the_programs_would_refuse_are_named(self):
+        path = self.root / "preview.sqlite"
+        path.write_bytes(database().replace(b"\2\2", b"\1\1", 1))
+        self.assertEqual(tool.database_refusal(path, 42), "")
+        (self.root / "preview.sqlite-wal").write_text("of another database")
+        self.assertEqual(tool.database_refusal(path, 42), "database_has_old_wal")
+        path.write_bytes(database())
+        self.assertEqual(tool.database_refusal(path, 42), "")
+        self.install()
+        self.deploy(0)
+        self.host.account = lambda name: (os.getuid() + 1, os.getgid())
+        self.assertEqual(self.host.status()["database"], "database_unreadable")
+
+    def test_root_creates_the_first_database_once(self):
+        self.creates = False
+        self.install()
+        create = lambda: tool.handle(self.host, ["create-database", *self.extracted], "", None)
+        with self.assertRaisesRegex(tool.Refused, "database_missing.*create-database"):
+            self.deploy(0)
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output="", stderr='a private name\n{"event":"database_refused","error":"database_exists"}\n')
+        with self.assertRaisesRegex(tool.Refused, "^No database was created: database_exists$"):
+            create()
+        self.answer, self.prepared = None, database(mark=0)
+        with self.assertRaisesRegex(tool.Refused, "new database is refused.*database_not_live"):
+            create()
+        paths = [self.volume / name for name in ("state/preview.sqlite", "journal/deletion-journal.jsonl")]
+        for path in paths:
+            path.unlink()
+        self.prepared = database()
+        self.commands.clear()
+        self.assertEqual(create(), {"database": "created"})
+        program, = (command for command in self.commands if command[0] == "systemd-run")
+        for value in ("User=justup-preview-api", "PrivateNetwork=yes", "ReadWritePaths=/srv/justup_preview/state /srv/justup_preview/journal"):
+            self.assertIn(f"--property={value}", program)
+        self.assertRegex(program[-3], "^/srv/justup_preview/releases/[^/]+/runtime/bin/node$")
+        self.assertEqual((self.slots(), self.started()), ([], []))
+        for path in paths:
+            path.unlink()
+        for path in (*paths, self.volume / "state/preview.sqlite-wal", self.volume / "state/preview.sqlite-shm"):
+            path.write_text("there")
+            cause = "database_journal_left.*do not remove the journal" if path.name == tool.JOURNAL else "database_exists"
+            with self.subTest(path.name), self.assertRaisesRegex(tool.Refused, cause):
+                create()
+            self.assertEqual(path.read_text(), "there")
+            path.unlink()
+        create()
+        self.deploy(0)
+        # A database that was lost later comes back with a restore.
+        paths[0].unlink()
+        self.assertEqual(self.ask("status")["database"], "database_journal_left")
+        with self.assertRaisesRegex(tool.Refused, "database_journal_left.*do not create a database and do not remove the journal"):
+            self.deploy(1)
+        with self.assertRaisesRegex(tool.Refused, "comes back with a restore"):
+            create()
+
+    def test_a_changed_release_runs_nothing_as_a_service_user(self):
+        self.creates = False
+        self.install()
+        path = Path(self.extracted[0]) / "app/server/main.mjs"
+        path.write_text(path.read_text().replace("release", "RELEASE"))
+        self.commands.clear()
+        for words in (("create-database",), ("restore-opened", "a" * 64)):
+            with self.subTest(words), self.assertRaisesRegex(tool.Refused, "differs from its manifest: app/server/main.mjs"):
+                tool.handle(self.host, [*words, *self.extracted], "", None)
+        self.assertEqual(([command for command in self.commands if command[0] == "systemd-run"], self.slots()), ([], []))
+
+    def lost_host(self):
+        """A new host with an opened backup of the lost one, before any deployment."""
+        self.creates = False
+        self.install()
+        self.stripe, self.ready = "unknown", ("preview.sqlite", "deletion-journal.jsonl")
+        for directory, names in {"set": tuple(tool.SET_FILES), "journal": ("manifest.json", "manifest.sig", "deletion-journal.jsonl")}.items():
+            (self.volume / "restore" / directory).mkdir(parents=True, exist_ok=True)
+            for name in names:
+                (self.volume / "restore" / directory / name).write_bytes(packed() if name.endswith(".gz") else b"copied")
+        self.commands.clear()
+        return lambda *release: tool.handle(self.host, ["restore-opened", "a" * 64, *release], "", None)
+
+    def test_a_lost_host_comes_back_without_opening_an_empty_site(self):
+        for sells in (True, False):
+            with self.subTest(sells=sells):
+                self.setUp()
+                restore = self.lost_host()
+                with self.assertRaisesRegex(tool.Refused, "give restore-opened the extracted release"):
+                    restore()
+                result = restore(*self.extracted)
+                self.assertRegex(result["next"], "Deploy this release.*or skip-billing if nobody ever paid")
+                self.assertEqual((self.state(), self.slots(), self.started()), ({"preview.sqlite": "prepared", "deletion-journal.jsonl": "prepared"}, [], []))
+                self.assertEqual(self.ask("status")["restoreUnfinished"], True)
+                with self.assertRaisesRegex(tool.Refused, "There is no release"):
+                    self.ask("check-billing")
+                # A second installation does not let a restart of the host start anything.
+                extracted = self.extracted
+                self.commands.clear()
+                self.install()
+                self.assertFalse([command for command in self.commands if command[1] == "enable" and tool.SERVICES[0] in command])
+                with self.assertRaisesRegex(tool.Refused, "not new"):
+                    tool.handle(self.host, ["create-database", *extracted], "", None)
+                self.commands.clear()
+                self.deploy(0, config=CONFIG if sells else NOT_SELLING)
+                self.assertEqual((self.started(), self.ask("status")["database"]), ([], "live"))
+                self.billing = {"restoredBilling": "checked" if sells else "skipped"}
+                self.ask("check-billing" if sells else "skip-billing")
+                status = self.ask("status")
+                self.assertEqual((status["current"]["buildId"], status["previous"], status["activating"], status["restoreUnfinished"]), (RELEASES[0][1], None, False, False))
+                self.assertIn(tool.SERVICES, self.started())
+                with self.assertRaisesRegex(tool.Refused, "leave out the extracted one"):
+                    restore(*extracted)
+
+    def test_a_backup_with_customers_needs_the_key_on_a_new_host_too(self):
+        restore = self.lost_host()
+        self.stripe = "found"
+        self.assertIn("so the configuration needs the key", restore(*self.extracted)["next"])
+        self.deploy(0, config=NOT_SELLING)
+        with self.assertRaisesRegex(tool.Refused, "people may have paid"):
+            self.ask("skip-billing")
+        self.assertEqual(self.started(), [])
+
+    def test_a_restore_that_fails_on_a_new_host_leaves_it_new(self):
+        restore = self.lost_host()
+        works, application = self.answer, self.host.application
+        self.host.application = lambda *words, **options: {"stripe": "unknown"} if words[0] == "find-stripe" else application(*words, **options)
+        for self.answer, self.prepared, message in ((subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}'), database("prepared"), "set_damaged"),
+                                                    (works, database("prepared", mark=0), "prepared database is refused.*database_not_live")):
+            with self.subTest(message), self.assertRaisesRegex(tool.Refused, message):
+                restore(*self.extracted)
+            self.assertEqual((self.ask("status")["restoreUnfinished"], self.state(), self.slots(), self.started()), (False, {}, [], []))
+            self.assertTrue((self.volume / "restore/set").is_dir())
+        self.prepared = database("prepared")
+        restore(*self.extracted)
+
+    def test_a_release_that_does_not_start_on_a_restored_host_is_followed_by_a_deployment(self):
+        self.lost_host()(*self.extracted)
+        self.deploy(0)
+        self.broken.add(RELEASES[0][1])
+        with self.assertRaisesRegex(tool.Refused, "there is none to return to"):
+            self.ask("check-billing")
+        self.assertEqual((self.host.link("current"), self.ask("status")["restoreUnfinished"]), (None, False))
+        # The comparison is recorded in the database.
+        self.assertEqual(self.deploy(1)["current"]["buildId"], RELEASES[1][1])
 
     def test_a_restored_site_stays_stopped_until_stripe_was_compared(self):
         self.answer = {"status": "succeeded", "set": SET, "journal": "copy", "journalCopiedAt": "2026-01-01T01:20:00.000Z", "journalLastEntryAt": None}
@@ -1372,6 +1886,133 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "nothing was stopped"):
             self.ask(f"restore {SET} {SET}")
         self.assertEqual((self.ask("status")["restoreUnfinished"], self.started(), list((self.volume / "restore").iterdir())), (False, [], []))
+
+    def test_a_swap_that_was_cut_off_before_the_new_database_gives_the_old_one_its_log_back(self):
+        # Also after a second restore that was cut off at another place, whose own directory has no log.
+        for log, again in (("-wal", False), ("-journal", False), ("-wal", True)):
+            with self.subTest(log=log, again=again):
+                self.setUp()
+                self.with_backup()
+                state = self.volume / "state"
+                (state / "preview.sqlite-wal").rename(state / f"preview.sqlite{log}")
+                self.cut_off(f"restore {SET} {SET}", self.cut_at_replace("preview.sqlite"))
+                self.assertEqual([path.name for path in state.iterdir()], ["preview.sqlite"])
+                if again:
+                    self.cut_off(f"restore {SET} {SET}", self.cut_while_copying)
+                self.billing = self.failure("not_restored")
+                seen = []
+                systemctl = self.host.systemctl
+                self.host.systemctl = lambda verb, *units, **options: (seen.append(dict(self.state())) if verb in ("start", "restart") else None, systemctl(verb, *units, **options))[1]
+                self.ask("check-billing")
+                self.assertEqual((seen[0]["preview.sqlite"], seen[0][f"preview.sqlite{log}"]), ("live", "live log"))
+                self.assertEqual([path for path in (self.volume / "backups").glob("replaced-*/preview.sqlite-*")], [])
+
+    def test_an_old_database_whose_log_cannot_go_back_is_not_started(self):
+        for placed, lasting in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(placed=placed, lasting=lasting):
+                self.setUp()
+                self.with_backup()
+                replace, broken, synced = os.replace, [True], self.host.sync
+
+                def failing(source, target, **options):
+                    # The new database cannot be placed or kept, and then the log cannot be put back.
+                    name = Path(target).name
+                    if not placed and name == "preview.sqlite" and "backups" not in str(source) or name == "preview.sqlite-wal" and broken[0]:
+                        broken[0] = lasting or name != "preview.sqlite-wal"
+                        raise OSError(5, "Input/output error")
+                    return replace(source, target, **options)
+
+                def syncing(path):
+                    if placed and path.name == "state" and self.state()["preview.sqlite"] == "prepared":
+                        raise OSError(5, "Input/output error")
+                    synced(path)
+
+                with mock.patch.object(tool.os, "replace", failing), mock.patch.object(self.host, "sync", syncing), self.assertRaises((OSError, tool.Refused)) as raised:
+                    self.ask(f"restore {SET} {SET}")
+                if lasting:
+                    self.assertRegex(str(raised.exception), "log of the old database is still beside the backups.*send check-billing")
+                    self.assertEqual((self.started(), self.ask("status")["restoreUnfinished"]), ([], True))
+                    self.billing = self.failure("not_restored")
+                    self.ask("check-billing")
+                self.assertEqual((self.state()["preview.sqlite"], self.state()["preview.sqlite-wal"], self.started()[-1]), ("live", "live log", tool.SERVICES))
+
+    def test_a_restored_database_that_stayed_after_a_failed_undo_is_not_started_before_billing(self):
+        self.with_backup()
+        replace, synced = os.replace, self.host.sync
+
+        def failing(source, target, **options):
+            if Path(target).name == "preview.sqlite" and "backups" in str(source):
+                raise OSError(5, "Input/output error")
+            return replace(source, target, **options)
+
+        def syncing(path):
+            if path.name == "state" and self.state()["preview.sqlite"] == "prepared":
+                raise OSError(5, "Input/output error")
+            synced(path)
+
+        self.commands.clear()
+        with mock.patch.object(tool.os, "replace", failing), mock.patch.object(self.host, "sync", syncing), self.assertRaises(tool.Refused) as raised:
+            self.ask(f"restore {SET} {SET}")
+        message = str(raised.exception)
+        self.assertRegex(message, r"The restored database is in place\. Justup is stopped; send check-billing")
+        self.assertNotIn("old database is in place", message)
+        self.assertEqual(self.started(), [])
+        self.assertFalse([command for command in self.commands if command[:2] == ("systemctl", "enable")])
+        self.assertEqual((self.ask("status")["restoreUnfinished"], self.state()["preview.sqlite"]), (True, "prepared"))
+        self.assertNotIn("preview.sqlite-wal", self.state())
+        self.assertTrue(list((self.volume / "backups").glob("replaced-*/preview.sqlite-wal")))
+        # check-billing compares with Stripe before starting services.
+        self.commands.clear()
+        self.ask("check-billing")
+        billing_at = next(index for index, command in enumerate(self.commands) if "server/restored-billing.mjs" in command)
+        start_at = next(index for index, command in enumerate(self.commands) if command[:2] == ("systemctl", "start"))
+        self.assertLess(billing_at, start_at)
+        self.assertEqual((self.ask("status")["restoreUnfinished"], self.started()[-1]), (False, tool.SERVICES))
+
+    def test_a_deletion_is_recorded_with_the_log_and_an_entry_that_names_no_directory_is_skipped(self):
+        self.with_backup()
+        self.cut_off(f"restore {SET} {SET}", self.cut_at_replace("preview.sqlite"))
+        mark = self.volume / tool.RESTORING
+        noted = json.loads(mark.read_text())
+        noted["restored"].insert(0, {"set": SET, "journal": None, "opened": False, "file": 1})
+        mark.write_text(json.dumps(noted))
+        self.unit_states, seen = {}, []
+        self.host.application = lambda *words, **options: (seen.append(self.state()), {})[1]
+        tool.handle(self.host, ["record-deletion", "acc_1"], "", None)
+        self.assertEqual(seen[0]["preview.sqlite-wal"], "live log")
+
+    def test_a_log_whose_two_names_are_both_left_is_given_back_once(self):
+        self.with_backup()
+        def cut_at_removal(kill):
+            unlink = Path.unlink
+            tool.Path.unlink = lambda path, **options: kill() if path.name == "preview.sqlite-wal" else unlink(path, **options)
+        self.cut_off(f"restore {SET} {SET}", cut_at_removal)
+        self.billing, self.version_error = self.failure("not_restored"), ConnectionRefusedError()
+        with self.assertRaisesRegex(tool.Refused, "did not become healthy"):
+            self.ask("check-billing")
+        # The old database ran, and closed its log.
+        (self.volume / "state/preview.sqlite-wal").unlink()
+        self.version_error = None
+        self.ask("check-billing")
+        self.assertNotIn("preview.sqlite-wal", self.state())
+
+    def test_a_new_host_gets_a_database_after_a_restore_that_put_nothing_in_place(self):
+        self.creates = False
+        self.install()
+        self.host.write(self.volume / tool.RESTORING, b'{"proven": "", "billing": "none"}', 0o600)
+        (self.volume / "restore/work").mkdir(parents=True)
+        self.assertEqual(tool.handle(self.host, ["create-database", *self.extracted], "", None), {"database": "created"})
+        self.assertEqual((self.host.restoring(), (self.volume / "restore/work").exists()), (False, False))
+
+    def test_a_restore_after_one_that_put_nothing_in_place_is_a_first_one(self):
+        self.with_backup()
+        self.cut_off(f"restore {SET} {SET}", self.cut_while_copying)
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
+        application = self.host.application
+        self.host.application = lambda *words, **options: {"stripe": "none"} if words[0] == "find-stripe" else application(*words, **options)
+        with self.assertRaisesRegex(tool.Refused, "set_damaged"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.state()["preview.sqlite"], self.started()[-1], self.ask("status")["restoreUnfinished"]), ("live", tool.SERVICES, False))
 
     def test_a_restore_that_was_cut_off_after_the_swap_is_known_and_leaves_no_copy(self):
         for opened in (False, True):
