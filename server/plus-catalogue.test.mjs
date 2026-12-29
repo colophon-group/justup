@@ -28,7 +28,7 @@ test('the endpoint receives exactly the events the server reads', () => {
   };
   for (const type of WEBHOOK_EVENTS) assert.ok(reads(type), type);
   assert.equal(reads('invoice.created'), false);
-  const known = [...stripeEventReference.toString().matchAll(/'([a-z_]+(?:\.[a-z_]+)+)':\[/gu)].map(([, type]) => type);
+  const known = [...stripeEventReference.toString().matchAll(/'([a-z_]+(?:\.[a-z_]+)+)':'/gu)].map(([, type]) => type);
   assert.deepEqual([...WEBHOOK_EVENTS].sort(), known.sort());
 });
 
