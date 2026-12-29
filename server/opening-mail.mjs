@@ -5,6 +5,7 @@ import { lstatSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { normalizedEmail } from './account-provider-clients.mjs';
 import { booleanEnv, runtimeEnv } from './config.mjs';
+import { checkDatabase, reportRefusal } from './database.mjs';
 import { createAccessReader } from './entitlements.mjs';
 import { OPENING_WEEK_MS as WEEK_MS, readPlusSale, releaseOpeningMail } from './plus-sales.mjs';
 import { openStore, transaction } from './store.mjs';
@@ -87,7 +88,9 @@ const freeEnd = access => access?.kind === 'free' && access.until !== null && !a
 
 function localeOf(db, accountId) {
   const chosen = hasTable(db, 'justup_preferences') ? db.prepare('SELECT interface_locale locale FROM justup_preferences WHERE owner_id=?').get(accountId)?.locale : null;
-  const locale = chosen ?? db.prepare('SELECT locale FROM auth_registration_acceptance WHERE account_id=?').get(accountId)?.locale;
+  const accepted = hasTable(db, 'auth_terms_acceptances')
+    ? db.prepare('SELECT locale FROM auth_terms_acceptances WHERE account_id=? ORDER BY accepted_at DESC, usage_version DESC LIMIT 1').get(accountId)?.locale : null;
+  const locale = chosen ?? accepted;
   return LOCALES.includes(locale) ? locale : 'en';
 }
 
@@ -211,8 +214,10 @@ export function openingMailCommand({ args, env = process.env, now }) {
   const rest = [...args], file = rest[0] === '--sent-to' ? rest.splice(0, 2)[1] : null, listed = file === null ? rest.shift() === '--sent-to-nobody' : file !== undefined;
   const readers = rest.length === 2 && rest[0] === '--release' && /^\d{1,9}$/.test(rest[1]) ? Number(rest[1]) : null;
   if (!listed || rest.length && readers === null) throw new Error('Usage: node server/opening-mail.mjs (--sent-to <file> | --sent-to-nobody) [--release <number of readers>]');
-  const dbPath = runtimeEnv(env, 'DB_PATH'), sharedState = booleanEnv(env, 'SHARED_STATE'), addresses = file === null ? [] : readAddresses(file);
-  if (!dbPath || !lstatSync(dbPath).isFile()) throw new Error('Name the restored application database at its live path.');
+  const dbPath = runtimeEnv(env, 'DB_PATH'), sharedState = booleanEnv(env, 'SHARED_STATE');
+  if (!dbPath) throw new Error('Set explicit JUSTUP_DB_PATH to the live application database file.');
+  checkDatabase(dbPath);
+  const addresses = file === null ? [] : readAddresses(file);
   process.umask(sharedState ? 0o007 : 0o077);
   const store = openStore(dbPath, { sharedState });
   let result; try { result = resumeOpeningMail({ db: store.db, addresses, readers, now }); } finally { store.close(); }
@@ -223,4 +228,5 @@ export function openingMailCommand({ args, env = process.env, now }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)
-  console.log(JSON.stringify(openingMailCommand({ args: process.argv.slice(2) }), null, 2));
+  try { console.log(JSON.stringify(openingMailCommand({ args: process.argv.slice(2) }), null, 2)); }
+  catch (error) { if (!reportRefusal(error)) { console.error([error.code, error.message].filter(Boolean).join(': ')); process.exitCode = 1; } }

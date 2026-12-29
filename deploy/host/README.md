@@ -103,7 +103,8 @@ the public site. It mails the operator through Resend, from the same address as 
   and has to be refunded. The mail names the Stripe IDs, each once however often the log repeats it, or the
   number of accounts and where to find them, told again at once for another reason and each day while the problem lasts.
 - For the log of the database: when the API could not [empty it](#the-database-log-is-not-emptied) for an hour, and when it works again.
-- `OPERATOR_EVENTS` in `alert.mjs` lists the events of the last two; one that is written to the log and not in the list reaches nobody. A mail that cannot
+- For the [mail about the opening of Plus](../../docs/account-billing.md#the-mail-about-the-opening): when it waits after a restore, when Resend refuses three mails in a row, when it may not finish in time, when the seven days end with readers left, and when an account's mail stays unconfirmed.
+- `OPERATOR_EVENTS` in `alert.mjs` lists the events of the last three; one that is written to the log and not in the list reaches nobody. A mail that cannot
   go out today goes out later, also when the log line is deleted by then.
 - For what the API says about itself: a deletion journal that cannot be written, a damaged one that lies aside and when
   it is deleted, failing maintenance, and a model provider
@@ -576,7 +577,8 @@ After losing the host, what happened after the last copies is missing:
 - **Accounts, searches and company requests** made after the set are gone, and nothing brings them back.
 
 While the site is closed, a deleted account that is back harms nobody: the restore has ended every session, no one can sign
-in or search, no page shows an account, and Justup sends readers no mail but sign-in codes. So the site opens only when both lists are
+in or search, no page shows an account, and Justup sends readers no mail: within seven days after Plus opened, the
+[mail about it](../../server/README.md#continue-the-mail-about-the-opening) is held too. So the site opens only when both lists are
 handled and the owner has decided how the people with an account are told that something they deleted may be back and has
 to be deleted again.
 

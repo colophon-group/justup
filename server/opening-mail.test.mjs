@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createResendClient } from './account-provider-clients.mjs';
 import { createAuth } from './auth.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 import { createOpeningMailer, openingMail, openingMailCommand } from './opening-mail.mjs';
 import { settlePlusSale, statePlusOpening } from './plus-sales.mjs';
 import { createSignInCodes, createSignInMailer } from './sign-in-codes.mjs';
@@ -33,7 +34,7 @@ function resend(clock) {
     } } };
 }
 function setup(t, { maxDaily = 1010, maxMonthly = 31_310, path } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'justup-opening-mail-')), dbPath = path ?? join(directory, 'state.sqlite'), store = openStore(dbPath), { db } = store;
+  const directory = mkdtempSync(join(tmpdir(), 'justup-opening-mail-')), dbPath = path ?? databaseFile(join(directory, 'state.sqlite')), store = openStore(dbPath), { db } = store;
   t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
   let at = OPENING - 10 * DAY; const now = () => at, provider = resend(now), events = [];
   const auth = createAuth({ db, now, config: { freeWeekKey: FREE_WEEK_CONFIG.freeWeekKey }, recordDeletion: () => {} });
@@ -135,7 +136,7 @@ test('codes go first and keep three tenths of the day; the rest follows the next
   const limit = Object.assign(() => 1, { check() {} }), codes = createSignInCodes({ db: f.db, now: f.now, config: SIGN_IN_CONFIG, mailReady: () => true });
   codes.request({ purpose: 'sign_in', email: 'visitor@example.test', locale: 'en', network: 'n', limit });
   assert.equal(await f.next(), false, 'a code is waiting'); await f.codes.sendPending(); assert.equal(f.provider.inbox[0].code, true);
-  await f.run(HOUR); assert.equal(f.got().length, 13); assert.equal(codes.available(), true);
+  await f.run(HOUR); assert.equal(f.got().length, 13); assert.equal(codes.available({ known: false }), true);
   await f.run(DAY); assert.deepEqual(f.got(), names);
 });
 
@@ -178,10 +179,29 @@ test('a runner without mail settings still tells who is left', async t => {
 });
 
 test('a restore outside the week of the opening holds nothing', t => {
-  const f = setup(t); for (const [at, held] of [[OPENING - 1, 0], [OPENING, 1]]) { f.db.exec('DROP TABLE IF EXISTS justup_plus_opening'); statePlusOpening({ db: f.db, plusOpenedAt: OPENED_AT, now: () => at });
-    assert.equal(f.db.prepare('SELECT mail_held FROM justup_plus_opening').get().mail_held, held); }
-  f.db.exec('DROP TABLE justup_plus_opening'); statePlusOpening({ db: f.db, plusOpenedAt: OPENED_AT, now: () => OPENING + 7 * DAY });
-  assert.equal(f.db.prepare('SELECT mail_held FROM justup_plus_opening').get().mail_held, 0);
+  const f = setup(t);
+  assert.throws(() => statePlusOpening({ db: f.db, plusOpenedAt: OPENED_AT, now: () => OPENING - 1 }), { code: 'opening_date_invalid' });
+  statePlusOpening({ db: f.db, plusOpenedAt: null, now: () => OPENING - 1 });
+  assert.equal(f.db.prepare('SELECT mail_held FROM justup_plus_opening').get(), undefined);
+  for (const [at, held] of [[OPENING, 1], [OPENING + 7 * DAY - 1, 1], [OPENING + 7 * DAY, 0]]) {
+    f.db.exec('DROP TABLE IF EXISTS justup_plus_opening'); statePlusOpening({ db: f.db, plusOpenedAt: OPENED_AT, now: () => at });
+    assert.equal(f.db.prepare('SELECT mail_held FROM justup_plus_opening').get().mail_held, held);
+  }
+});
+
+test('the mail uses the chosen language, else the newest Terms acceptance, else English', async t => {
+  const f = await opened(t, ['chosen', 'accepted', 'fallback']), { people } = f;
+  f.db.exec('CREATE TABLE IF NOT EXISTS justup_preferences(owner_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,interface_locale TEXT) STRICT');
+  f.db.prepare("INSERT INTO justup_preferences VALUES(?,1,'fr')").run(people.chosen.account.id);
+  const accept = (id, at, version, locale) => f.db.prepare("INSERT INTO auth_terms_acceptances VALUES(?,?,?,?,?,1,'{}')").run(id, at, version, locale, locale);
+  accept(people.chosen.account.id, OPENING - 5 * DAY, 'v1', 'de');
+  accept(people.accepted.account.id, OPENING - 6 * DAY, 'v1', 'de');
+  accept(people.accepted.account.id, OPENING - 2 * DAY, 'v2', 'it');
+  f.set(OPENING); await f.run();
+  const byName = Object.fromEntries(f.provider.inbox.map(mail => [mail.email.split('@')[0], mail.subject]));
+  assert.match(byName.chosen, /^Votre accès à Justup change/);
+  assert.match(byName.accepted, /^Il tuo accesso a Justup cambia/);
+  assert.match(byName.fallback, /^Your access to Justup changes/);
 });
 
 test('each language names the day, the delay the notices name and the contact, in one plain request', async () => {

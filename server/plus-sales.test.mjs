@@ -146,16 +146,15 @@ test('a restore stops until somebody states when Plus opened, and names what the
   f.differences(); await f.start({ ...ON }, OPENING + 2 * DAY, f.backup); assert.deepEqual(f.differences(), [[OPENED_AT, '2027-01-16T08:00:00Z']]);
 });
 
-test('the columns for a mail about the opening stay at 0 through the opening, a restore and a second start, and keep what is written to them', async t => {
+test('selling follows the sale switch and a restore within the opening week holds the opening mail until released', async t => {
   const f = await store(t), query = (path, sql) => { const db = new DatabaseSync(path); try { return db.prepare(sql).all().map(row => ({ ...row })); } finally { db.close(); } };
   const row = path => query(path, 'SELECT opens_at,on_sale,selling,mail_held FROM justup_plus_opening'), opened = (selling, mail_held) => [{ opens_at: OPENING, on_sale: 1, selling, mail_held }];
   await f.start({}, OPENING - 5 * DAY); assert.deepEqual(row(f.dbPath), []);
   await f.start({ stripeBilling, plusOpenedAt: OPENED_AT }, OPENING - 3 * DAY); assert.deepEqual(row(f.dbPath), [{ ...opened(0, 0)[0], on_sale: 0 }]);
-  await f.start(ON, OPENING - DAY); await f.start(ON, OPENING); assert.deepEqual(row(f.dbPath), opened(0, 0));
-  f.copy(); await f.prepare(OPENED_AT); await f.start(ON, OPENING + 2 * DAY, f.backup); assert.deepEqual(row(f.backup), opened(0, 0));
-  // Written by a release that sends the mail, before a rollback to this one.
-  query(f.backup, 'UPDATE justup_plus_opening SET selling=1,mail_held=1 RETURNING id');
-  await f.start(ON, OPENING + 3 * DAY, f.backup); assert.deepEqual(row(f.backup), opened(1, 1));
+  await f.start(ON, OPENING - DAY); await f.start(ON, OPENING); assert.deepEqual(row(f.dbPath), opened(1, 0));
+  f.copy(); await f.prepare(OPENED_AT); assert.deepEqual(row(f.backup), opened(0, 1));
+  await f.start(ON, OPENING + 2 * DAY, f.backup); assert.deepEqual(row(f.backup), opened(1, 1));
+  await f.start({ ...ON, plusOnSale: false }, OPENING + 3 * DAY, f.backup); assert.deepEqual(row(f.backup), opened(0, 1));
 });
 
 test('a backup with billing accounts cannot be declared to be from before the opening', async t => {
