@@ -28,7 +28,7 @@ const ingest = (name, fallback, about) => ({ name: `JUSTUP_INGEST_${name}`, in: 
 export const SETTINGS = [
   // Site and notices
   { name: 'JUSTUP_ORIGIN', in: ['api.env', 'runner.json:stripeBilling.origin'], pattern: HTTPS_ORIGIN, example: 'https://site.example.test', about: 'The public HTTPS origin of the site, without a slash at the end. The Worker has it as `PUBLIC_ORIGIN`.' },
-  { name: 'JUSTUP_POLICIES_REVIEWED', in: ['api.env'], type: 'boolean', example: 'true', about: 'Whether the notices are approved. `false` closes sign-in and search.' },
+  { name: 'JUSTUP_POLICIES_REVIEWED', in: ['api.env'], type: 'boolean', example: 'true', about: 'Whether the notices are approved. `false` keeps sign-in and search closed; with `true` the request `open` opens them.' },
   { name: 'JUSTUP_NOTICES_SHA256', in: ['api.env'], pattern: DIGEST, example: '0'.repeat(64), about: 'The approved text: `noticesSha256` of the release whose notices were read. It changes only when a notice does. `justup-deploy` compares it with the release.' },
   { name: 'JUSTUP_POLICY_LOCALES', in: ['api.env'], type: 'json', example: '{}', about: 'The approved notices per language ([form](../../docs/processing-admission.md#bind-approval-to-the-served-language)).' },
   { name: 'JUSTUP_POLICY_FALLBACKS', in: ['api.env'], type: 'json', fallback: 'none', about: 'Languages that use the notices of another language.' },

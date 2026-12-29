@@ -24,9 +24,10 @@ test('explicit API-off preview retains bytes, refuses production and verifies un
     assert.equal(config.workers_dev, true); assert.equal(config.routes, undefined);
     assert.equal(config.vars.API_DISABLED, 'true'); assert.equal(config.vars.API_ORIGIN, undefined);
     assert.equal(config.vars.API_INGRESS_SECRET, undefined);
-    assert.equal(config.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: config.vars.PUBLIC_ORIGIN, apiOrigin: null, apiPrefix: '/api/v1', deploymentMode: 'preview' })));
+    assert.equal(config.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: config.vars.PUBLIC_ORIGIN, apiOrigin: null, apiPrefix: '/api/v1', deploymentMode: 'preview', indexing: false, formerHosts: [] })));
     assert.deepEqual(await verifyArtifact(artifact), release);
     assert.throws(() => configure(artifact, 'justup-preview-test', 'https://preview.justup.test', 'disabled', 'production'), error => /Disabled API.*only/.test(error.stderr.toString()));
+    assert.throws(() => configure(artifact, 'justup-preview-test', config.vars.PUBLIC_ORIGIN, 'disabled', 'preview', '--indexed'), error => /never indexed/.test(error.stderr.toString()));
     assert.throws(() => configure(artifact, 'wrong-preview-name', config.vars.PUBLIC_ORIGIN, 'disabled'), error => /matching preview Worker name/.test(error.stderr.toString()));
     const handle = createHandler(() => { throw new Error('Disabled API must never call an upstream'); });
     const headers = { 'X-Robots-Tag': 'noindex', 'Cache-Control': 'no-store' };
@@ -129,34 +130,46 @@ test('artifact builds committed source, ignores dirty input and filters operator
     assert.equal(config.vars.API_INGRESS_SECRET, undefined);
     assert.doesNotMatch(JSON.stringify(config), /SYNTHETIC_RUNTIME_SECRET_MUST_NOT_BE_PUBLIC/);
     const version = { ...JSON.parse(config.vars.RELEASE_JSON), runtimeConfigSha256: config.vars.RUNTIME_CONFIG_SHA256, deploymentMode: config.vars.DEPLOYMENT_MODE };
+    let open = false;
     const fetchFixture = async url => {
       const path = new URL(url).pathname;
       const headers = { 'X-Robots-Tag': 'noindex', 'Cache-Control': 'no-store', 'Content-Type': 'application/json' };
       if (path === '/__release/version') return new Response(JSON.stringify(version), { headers });
+      if (path === '/api/v1/version') return new Response(JSON.stringify({ open, origin: new URL(url).origin }), { headers });
       if (path.startsWith('/api/v1/')) return new Response(JSON.stringify({ user: null, access: { kind: 'guest' } }), { headers });
-      if (path === '/robots.txt') return new Response('User-agent: *\nDisallow: /\n', { headers });
+      if (path === '/robots.txt') return new Response('User-agent: *\nDisallow: /api/\nDisallow: /__release/\n');
+      if (path === '/companies') return new Response('catalogue', { headers });
       if (path === '/') return new Response(`<!doctype html><html lang="en"><head><meta name="justup-public-document" content="v1"><meta name="justup-source" content="${release.sourceSha}"><meta name="justup-runtime-config" content="${config.vars.RUNTIME_CONFIG_SHA256}"><link rel="canonical" href="${config.vars.PUBLIC_ORIGIN}/">${entryScript}${entryStyles}</head><body><div id="root">Beat the endless scroll.</div><template id="public-bootstrap" data-public="{}"></template></body></html>`, { headers });
       return new Response(await readFile(join(first, 'assets', path.slice(1))), { headers });
     };
-    assert.equal((await smoke('https://preview.justup.test', first, fetchFixture)).result, 'passed');
+    // Open or closed, and indexed or not, are two questions.
+    for (open of [false, true]) {
+      const state = open ? 'open' : 'closed', passed = await smoke('https://preview.justup.test', first, fetchFixture, state);
+      assert.deepEqual([passed.result, passed.open, passed.indexing], ['passed', open, false]);
+      await assert.rejects(smoke('https://preview.justup.test', first, fetchFixture, open ? 'closed' : 'open'), /Search and sign-in/);
+    }
+    await assert.rejects(smoke('https://preview.justup.test', first, async url => { const answer = await fetchFixture(url); return new URL(url).pathname === '/companies' ? new Response('catalogue') : answer; }), /Missing noindex: \/companies/);
     await verifyArtifact(first);
     const production = join(temporary, 'production');
     assert.deepEqual(await prepare(sha, production, repository), release);
-    execFileSync(process.execPath, [new URL('scripts/frontend-configure.mjs', root).pathname, production, 'justup-product-test', 'https://justup.test', 'https://api.justup.test', 'production']);
+    execFileSync(process.execPath, [new URL('scripts/frontend-configure.mjs', root).pathname, production, 'justup-product-test', 'https://justup.test', 'https://api.justup.test', 'production', '--indexed']);
     const productionConfig = JSON.parse(await readFile(join(production, 'wrangler.json'), 'utf8'));
     assert.equal(productionConfig.vars.DEPLOYMENT_MODE, 'production');
     assert.notEqual(productionConfig.vars.RUNTIME_CONFIG_SHA256, config.vars.RUNTIME_CONFIG_SHA256);
-    assert.equal(productionConfig.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: 'https://justup.test', apiOrigin: 'https://api.justup.test', apiPrefix: '/api/v1', deploymentMode: 'production' })));
+    assert.equal(productionConfig.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: 'https://justup.test', apiOrigin: 'https://api.justup.test', apiPrefix: '/api/v1', deploymentMode: 'production', indexing: true, formerHosts: [] })));
     assert.throws(() => execFileSync(process.execPath, [new URL('scripts/frontend-configure.mjs', root).pathname, production, 'justup-product-test', 'https://justup.test', 'https://api.justup.test', 'prod'], { stdio: 'pipe' }), /Command failed/);
     const productionFetch = async url => {
       const path = new URL(url).pathname;
       if (path === '/__release/version') return new Response(JSON.stringify({ ...JSON.parse(productionConfig.vars.RELEASE_JSON), runtimeConfigSha256: productionConfig.vars.RUNTIME_CONFIG_SHA256, deploymentMode: 'production' }), { headers: { 'X-Robots-Tag': 'noindex' } });
-      if (path === '/robots.txt') return new Response('User-agent: *\nDisallow: /api/\nDisallow: /__release/\n');
-      const result = await fetchFixture(url);
-      if (path === '/') return new Response((await result.text()).replaceAll(config.vars.RUNTIME_CONFIG_SHA256, productionConfig.vars.RUNTIME_CONFIG_SHA256).replaceAll(config.vars.PUBLIC_ORIGIN, productionConfig.vars.PUBLIC_ORIGIN), { headers: result.headers });
-      return result;
+      const result = await fetchFixture(url), page = ['/', '/companies', '/privacy.html', '/usage.html'].includes(path);
+      if (path === '/') return new Response((await result.text()).replaceAll(config.vars.RUNTIME_CONFIG_SHA256, productionConfig.vars.RUNTIME_CONFIG_SHA256).replaceAll(config.vars.PUBLIC_ORIGIN, productionConfig.vars.PUBLIC_ORIGIN));
+      return page ? new Response(result.body) : result;
     };
-    assert.equal((await smoke('https://justup.test', production, productionFetch)).deploymentMode, 'production');
+    for (open of [false, true]) {
+      const passed = await smoke('https://justup.test', production, productionFetch, open ? 'open' : 'closed');
+      assert.deepEqual([passed.deploymentMode, passed.open, passed.indexing], ['production', open, true]);
+    }
+    await assert.rejects(smoke('https://justup.test', production, async url => new URL(url).pathname === '/companies' ? fetchFixture(url) : productionFetch(url)), /noindex on an indexed site: \/companies/);
     const noMode = { ...config, vars: { ...config.vars } }; delete noMode.vars.DEPLOYMENT_MODE;
     await writeFile(join(first, 'wrangler.json'), JSON.stringify(noMode));
     await assert.rejects(smoke('https://preview.justup.test', first, async () => { throw new Error('Must not fetch'); }), /Invalid deployment mode/);

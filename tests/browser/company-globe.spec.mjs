@@ -8,8 +8,7 @@ import { companyReportSample, hiringFootprintSample } from './company-report-fix
 async function openReport(page, companyId, origin) {
   const url = `${origin}/companies/${encodeURIComponent(companyId)}`;
   const response = await page.goto(url);
-  expect(response?.status() === 200 && response.url() === url
-    && /noindex/.test(response.headers()['x-robots-tag'] ?? '')).toBe(true);
+  expect([response?.status(), response?.url()]).toEqual([200, url]);
   const panel = page.locator('.company-footprint');
   await expect(panel).toBeVisible();
   return panel;

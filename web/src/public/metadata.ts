@@ -24,7 +24,8 @@ export function publicMetadata(route: Route, state: PublicDocumentState, origin:
     title: `${title} — Justup`, description,
     canonical: new URL(route.page === 'invalid' ? pathname : canonicalPath(route), origin).href,
     alternates: route.page === 'invalid' || route.page === 'request' || route.page === 'membership' || missing || unavailable || pending ? [] : INTERFACE_LOCALES.map(locale => ({ locale, href: new URL(canonicalPath({ ...route, locale }), origin).href })),
-    noindex: privateSurface || route.page === 'request' || route.page === 'membership' || missing || unavailable || pending,
+    // An outage is no reason to leave a search index: the document says 503 instead.
+    noindex: privateSurface || route.page === 'request' || route.page === 'membership' || missing || pending,
   };
 }
 // DOM updates never weaken response-level preview/API/error indexing rules.
@@ -40,6 +41,7 @@ export function applyPublicMetadata(metadata: ReturnType<typeof publicMetadata>)
   for (const alternate of metadata.alternates) {
     const link = document.createElement('link'); link.rel = 'alternate'; link.hreflang = alternate.locale; link.href = alternate.href; document.head.append(link);
   }
+  if (document.querySelector('meta[name="robots"][data-site]')) return;
   let robots = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
   if (metadata.noindex) {
     if (!robots) { robots = document.createElement('meta'); robots.name = 'robots'; document.head.append(robots); }

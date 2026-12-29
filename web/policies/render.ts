@@ -45,7 +45,6 @@ ${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key])}</
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="robots" content="index,follow">
   <meta name="justup-policy-status" content="${POLICY_STATUS}">
   <meta name="justup-policy-version" content="${POLICY_VERSION}">
   <meta name="justup-policy-reviewed" content="true">

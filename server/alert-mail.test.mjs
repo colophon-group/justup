@@ -1,6 +1,7 @@
 // The operator's mail against a fake Resend; nothing is sent.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import site from '../deploy/frontend/site.json' with { type: 'json' };
 import { sendAlert } from './alert-mail.mjs';
 
 const mail = { apiKey: 're_synthetic_key', email: 'operator@example.org', subject: 'Justup: a problem started', text: 'Text\n', id: 'a'.repeat(64) };
@@ -12,7 +13,7 @@ test('an alert goes to the operator once per id', async () => {
   assert.equal(calls.length, 1); assert.equal(url, 'https://api.resend.com/emails');
   assert.deepEqual([options.method, options.redirect], ['POST', 'error']);
   assert.deepEqual(options.headers, { Authorization: 'Bearer re_synthetic_key', 'Content-Type': 'application/json', 'Idempotency-Key': `justup-alert/${mail.id}` });
-  assert.deepEqual(JSON.parse(options.body), { from: 'Justup <accounts@notify.justup.work>', to: [mail.email], subject: mail.subject, text: mail.text });
+  assert.deepEqual(JSON.parse(options.body), { from: `Justup <${site.mailSender}>`, to: [mail.email], subject: mail.subject, text: mail.text });
 });
 
 test('a refusal, a broken answer and a lost request fail without naming the address or the key', async () => {

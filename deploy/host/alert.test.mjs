@@ -298,7 +298,7 @@ test('a deployment is told from the lines of the audit log, with one id in every
   const line = '2026-01-01T00:00:00Z deploy abc: done\n', mails = [], wait = async () => {};
   await tellChange(line, { wait, send: async mail => { mails.push(mail); if (mails.length < 3) throw new Error('refused'); } });
   assert.equal(mails.length, 3); assert.equal(new Set(mails.map(({ id }) => id)).size, 1);
-  assert.equal(mails[0].subject, 'Justup: a deployment or rollback'); assert.ok(mails[0].text.startsWith(line));
+  assert.equal(mails[0].subject, 'Justup: a deployment, rollback, opening or closing'); assert.ok(mails[0].text.startsWith(line));
   await assert.rejects(tellChange(line, { wait, send: async () => { throw new Error('refused'); } }), /refused/);
   for (const text of ['', '\n', 'a\tb', 'x'.repeat(7001)]) await assert.rejects(tellChange(text, { wait, send: async () => assert.fail() }), /audit log/);
 });
@@ -419,18 +419,18 @@ test('a problem that comes and goes gives one mail, and leaves room for another 
 
 test('codes that are back at the second look were not gone', async () => {
   const answers = [false, true, false, false], request = async () => Response.json({ authentication: { codesEnabled: answers.shift(), codesResumeAt: null } }), wait = async () => {};
-  assert.equal((await patientSignIn('https://preview.justup.work', { request, wait })).enabled, true);
-  assert.equal((await patientSignIn('https://preview.justup.work', { request, wait })).enabled, false);
-  assert.equal(await patientSignIn('https://preview.justup.work', { request: async () => Response.json({ authentication: {} }), wait }), null);
+  assert.equal((await patientSignIn('https://site.example.test', { request, wait })).enabled, true);
+  assert.equal((await patientSignIn('https://site.example.test', { request, wait })).enabled, false);
+  assert.equal(await patientSignIn('https://site.example.test', { request: async () => Response.json({ authentication: {} }), wait }), null);
 });
 
 test('one lost request is not a problem', async () => {
   const ok = { ok: true }, answer = { ready: true, coverage: { stale: false }, ingest: { lastRun: null, lastSuccess: null }, deletionJournal: ok, maintenance: ok, spend: ok, storage: ok, sweep: ok };
   let calls = 0, waits = 0;
   const lose = count => ({ request: async () => { if (++calls <= count) throw new TypeError('lost'); return Response.json(answer); }, wait: async () => { waits++; } });
-  assert.equal((await patientHealth('https://preview.justup.work', lose(1))).ready, true);
+  assert.equal((await patientHealth('https://site.example.test', lose(1))).ready, true);
   calls = 0;
-  assert.equal(await patientHealth('https://preview.justup.work', lose(2)), null);
+  assert.equal(await patientHealth('https://site.example.test', lose(2)), null);
   assert.equal(waits, 2);
 });
 

@@ -19,7 +19,7 @@ test('public metadata resets company descriptions and language links across rout
 test('private surfaces and unsuccessful company loads cannot inherit successful indexing or stale company facts', () => {
   for (const outcome of ['pending', 'not-found', 'unavailable'] as const) {
     const metadata = publicMetadata({ page: 'company', id: 'missing', locale: 'en' }, { outcome }, origin, '/companies/missing');
-    assert.equal(metadata.noindex, true); assert.deepEqual(metadata.alternates, []);
+    assert.equal(metadata.noindex, outcome !== 'unavailable'); assert.deepEqual(metadata.alternates, []);
     assert.doesNotMatch(metadata.title + metadata.description, /Public company/);
   }
   for (const page of ['jobs', 'companies', 'company', 'request', 'membership'] as const) {
