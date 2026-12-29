@@ -642,7 +642,7 @@ test('API and runner ledgers sharing one database switch to shares when Plus ope
   assert.equal(check(reader('open', 'a3'), 100_000_000), null);
 
   // Putting Plus on sale for a future date still ahead changes nothing until that moment arrives.
-  settlePlusSale({ db: apiDb, config: { plusOpenedAt: '2026-06-01T12:00:00Z', plusOnSale: true, stripeBilling: { enabled: true } }, now: () => time });
+  settlePlusSale({ db: apiDb, config: { plusOpenedAt: '2026-06-01T12:00:00Z', plusOnSale: true, stripeBilling: { mode: 'test' } }, now: () => time });
   assert.equal(check(visitor('v2')), 'visitors');
   assert.equal(check(reader('open', 'a3'), 100_000_000), null);
 
@@ -752,4 +752,31 @@ test('account deletion wipes account rows immediately while today’s mailbox sp
   ledger.settle(ledger.reserve(req(newSubject, 10_000_000)).id, 10_000_000);
   const dayKeyAfter = db.prepare("SELECT scope_key FROM justup_model_spend WHERE scope='mailbox'").get().scope_key;
   assert.notEqual(dayKeyAfter, dayKeyBefore, 'each UTC day uses an unlinkable hash');
+});
+
+test('a paid account hitting accountDailyNanodollars is held to that daily cap across email spellings and deletion until 00:00 UTC', (t) => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  let time = Date.parse('2026-03-10T23:55:00Z');
+  const ledger = createSpendLedger({ db, limits: { gemini: { ...shared, accountDailyNanodollars: 250_000_000 } }, now: () => time, openedAt: () => 0, mailboxKey: MAILBOX_KEY });
+  const req = (workload, subject, amountNanodollars = 1) => ({ provider: 'gemini', workload, subject, amountNanodollars });
+  const paid1 = spendSubject('paid-1', { account: { id: 'paid-1', email: 'alice+paid@gmail.com' }, access: { kind: 'paid', fullAccess: true } });
+  const paid2 = spendSubject('paid-2', { account: { id: 'paid-2', email: 'a.l.i.c.e@googlemail.com' }, access: { kind: 'paid', fullAccess: true } });
+  const paidReborn = spendSubject('paid-3', { account: { id: 'paid-3', email: 'alice@gmail.com' }, access: { kind: 'paid', fullAccess: true } });
+
+  ledger.settle(ledger.reserve(req('search_intent', paid1, 150_000_000)).id, 150_000_000);
+  ledger.settle(ledger.reserve(req('company_resolution', paid2, 100_000_000)).id, 100_000_000);
+  assert.equal(ledger.check(req('search_intent', paid1))?.scope, 'account');
+  assert.equal(ledger.check(req('search_intent', paid2))?.scope, 'account');
+  assert.throws(() => ledger.reserve(req('search_intent', paid2, 1)), { code: 'budget_exhausted', scope: 'account' });
+
+  ledger.deleteOwner('paid-1');
+  ledger.deleteOwner('paid-2');
+  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='account'").get().n, 0);
+  assert.equal(ledger.check(req('search_intent', paidReborn))?.scope, 'account');
+  assert.throws(() => ledger.reserve(req('search_intent', paidReborn, 1)), { code: 'budget_exhausted', scope: 'account' });
+
+  time = Date.parse('2026-03-11T00:00:00Z');
+  ledger.cleanup();
+  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='mailbox'").get().n, 0);
+  assert.equal(ledger.check(req('search_intent', paidReborn, 250_000_000)), null);
 });

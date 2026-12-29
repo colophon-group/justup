@@ -21,13 +21,17 @@ import { alertConfigFromEnv, maxWithoutState } from './alert.mjs';
 import { backupSettings } from './backup.mjs';
 import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } from './settings.mjs';
 
-const USAGE = 'Usage: node deploy/host/config.mjs write <extracted-release> <new-directory>/config | check <extracted-release> <directory>/config | guide';
+const USAGE = 'Usage: node deploy/host/config.mjs write [--allow-test-payments] <extracted-release> <new-directory>/config | check [--allow-test-payments] <extracted-release> <directory>/config | guide';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const RUNNER = 'runner.json';
 // The mails a day of justup-deploy about changes. They use the same plan.
 export const CHANGE_MAX_DAILY = 6;
 const byName = new Map(SETTINGS.map(setting => [setting.name, setting]));
-const on = (values, name) => values.get(name) === 'true';
+const on = (values, name) => {
+  const setting = byName.get(name), value = values.get(name);
+  if (setting.off !== undefined) return value !== undefined && value !== setting.off && (!setting.pattern || setting.pattern.test(value));
+  return value === 'true';
+};
 
 export class Unfit extends Error {
   constructor(problems) { super(problems.join('\n')); this.problems = problems; }
@@ -49,13 +53,14 @@ export async function readRelease(directory, commit = execFileSync('git', ['rev-
 // A section of runner.json that has a switch exists only while it is on.
 function written({ file, path }, values) {
   if (file !== RUNNER || !path.includes('.')) return true;
-  const toggle = SETTINGS.find(setting => setting.in.includes(`${RUNNER}:${path.split('.')[0]}.enabled`));
+  const section = path.split('.')[0];
+  const toggle = SETTINGS.find(setting => (setting.type === 'boolean' || setting.off !== undefined) && setting.in.some(place => place.startsWith(`${RUNNER}:${section}.`)));
   return !toggle || on(values, toggle.name);
 }
 const used = (setting, values) => !setting.when || setting.when.some(name => on(values, name));
 
 // Problems that need no server code: what is missing, malformed or contradictory. Each names its setting, never a value.
-function settingProblems(values) {
+function settingProblems(values, { allowTestPayments = false } = {}) {
   const problems = [];
   for (const setting of SETTINGS) {
     const { name, type, pattern, when, needs, about, fallback } = setting, value = values.get(name);
@@ -72,6 +77,9 @@ function settingProblems(values) {
     else if (pattern && !pattern.test(value)) problems.push(`${name} has the wrong form: ${about}`);
     if (needs && on(values, name) && !on(values, needs)) problems.push(`${name} is on, but needs ${needs}`);
   }
+  if (values.get('JUSTUP_STRIPE_MODE') === 'test' && !allowTestPayments) {
+    problems.push('JUSTUP_STRIPE_MODE is test, which accepts sandbox payments. Pass --allow-test-payments for staging');
+  }
   return problems;
 }
 function isObject(text) {
@@ -87,7 +95,7 @@ export function render(values) {
     for (const place of placesOf(setting)) {
       if (!written(place, values)) continue;
       if (place.file !== RUNNER) { lines.get(place.file).push(`${setting.name}=${value}\n`); continue; }
-      if (value === 'false') continue;
+      if (value === (setting.off ?? 'false')) continue;
       const [section, key] = place.path.split('.'), parsed = setting.on ?? (setting.type ? JSON.parse(value) : value);
       if (key) (runner[section] ??= {})[key] = parsed; else runner[section] = parsed;
     }
@@ -175,8 +183,8 @@ async function serverProblems(values, release, qualify) {
   return problems;
 }
 
-async function checked(values, release, qualify) {
-  const problems = settingProblems(values);
+async function checked(values, release, qualify, { allowTestPayments = false } = {}) {
+  const problems = settingProblems(values, { allowTestPayments });
   if (problems.length) throw new Unfit(problems);
   const refused = await serverProblems(values, release, qualify);
   if (refused.length) throw new Unfit(refused);
@@ -187,11 +195,12 @@ async function checked(values, release, qualify) {
 function report(values) {
   const names = test => SETTINGS.filter(test).map(({ name }) => name);
   const given = setting => values.has(setting.name);
-  return { noticesApproved: on(values, 'JUSTUP_POLICIES_REVIEWED'), given: names(setting => given(setting) && used(setting, values)),
+  return { noticesApproved: on(values, 'JUSTUP_POLICIES_REVIEWED'), payments: values.get('JUSTUP_STRIPE_MODE'),
+    given: names(setting => given(setting) && used(setting, values)),
     default: names(setting => !given(setting) && used(setting, values)), notUsed: names(setting => given(setting) && !used(setting, values)) };
 }
 
-export async function writeConfig(releaseDirectory, output, { env = process.env, commit, qualify = assertJevQualified } = {}) {
+export async function writeConfig(releaseDirectory, output, { env = process.env, commit, qualify = assertJevQualified, allowTestPayments = false } = {}) {
   const parent = await realpath(dirname(resolve(output))), directory = join(parent, basename(output));
   // justup-deploy accepts the files only below this name.
   if (basename(directory) !== 'config') throw new Unfit(['Name the new directory config']);
@@ -201,7 +210,7 @@ export async function writeConfig(releaseDirectory, output, { env = process.env,
   const values = new Map(SETTINGS.filter(({ name }) => env[name]).map(({ name }) => [name, env[name]]));
   const unknown = Object.keys(env).filter(name => name.startsWith('JUSTUP_') && !byName.has(name));
   if (unknown.length) throw new Unfit(unknown.map(name => `${name} is not a setting of a host${NOT_ON_A_HOST[name] ? `: ${NOT_ON_A_HOST[name]}` : ''}`));
-  const files = await checked(values, release, qualify);
+  const files = await checked(values, release, qualify, { allowTestPayments });
   await mkdir(directory, { mode: 0o700 });
   try {
     for (const [file, content] of files) await writeFile(join(directory, file), content, { flag: 'wx', mode: 0o600 });
@@ -210,7 +219,7 @@ export async function writeConfig(releaseDirectory, output, { env = process.env,
 }
 
 // Existing files must be private, and exactly what their own settings would write.
-export async function checkConfig(releaseDirectory, input, { commit, qualify = assertJevQualified } = {}) {
+export async function checkConfig(releaseDirectory, input, { commit, qualify = assertJevQualified, allowTestPayments = false } = {}) {
   const directory = resolve(input), release = await readRelease(releaseDirectory, commit), problems = [], files = new Map();
   const isPrivate = (info, label) => { if (info.uid !== process.getuid() || info.mode & 0o077) problems.push(`${label} must belong to you, without access for others`); };
   const info = await lstat(directory);
@@ -226,7 +235,7 @@ export async function checkConfig(releaseDirectory, input, { commit, qualify = a
   if (problems.length) throw new Unfit(problems);
   const values = collect(files, problems);
   if (problems.length) throw new Unfit(problems);
-  const expected = await checked(values, release, qualify);
+  const expected = await checked(values, release, qualify, { allowTestPayments });
   for (const [file, content] of files) {
     const same = file === RUNNER ? isDeepStrictEqual(JSON.parse(content), JSON.parse(expected.get(file))) : isDeepStrictEqual(environment(content), environment(expected.get(file)));
     if (!same) problems.push(`${file} does not hold exactly what its settings give; write the files again`);
@@ -256,6 +265,7 @@ function collect(files, problems) {
   }
   const text = (setting, value) => {
     if (setting.type === 'boolean') return value === undefined ? 'false' : isDeepStrictEqual(value, setting.on ?? true) ? 'true' : 'other';
+    if (setting.off !== undefined) return value === undefined ? setting.off : typeof value === 'string' ? value : JSON.stringify(value);
     return value === undefined || typeof value === 'string' ? value : JSON.stringify(value);
   };
   for (const setting of SETTINGS) for (const { file, path } of placesOf(setting)) {
@@ -270,11 +280,14 @@ function collect(files, problems) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  const [command, ...args] = process.argv.slice(2);
+  const [command, ...rawArgs] = process.argv.slice(2);
+  const allowTestPayments = rawArgs.includes('--allow-test-payments');
+  const args = rawArgs.filter(arg => arg !== '--allow-test-payments');
+  const duplicateFlag = rawArgs.length - args.length > 1;
   try {
-    if (command === 'guide' && !args.length) process.stdout.write(settingsGuide());
-    else if (command === 'write' && args.length === 2) console.log(JSON.stringify(await writeConfig(...args), null, 2));
-    else if (command === 'check' && args.length === 2) console.log(JSON.stringify(await checkConfig(...args), null, 2));
+    if (command === 'guide' && !rawArgs.length) process.stdout.write(settingsGuide());
+    else if (command === 'write' && args.length === 2 && !duplicateFlag && !args.some(arg => arg.startsWith('-'))) console.log(JSON.stringify(await writeConfig(...args, { allowTestPayments }), null, 2));
+    else if (command === 'check' && args.length === 2 && !duplicateFlag && !args.some(arg => arg.startsWith('-'))) console.log(JSON.stringify(await checkConfig(...args, { allowTestPayments }), null, 2));
     else throw new Error(USAGE);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

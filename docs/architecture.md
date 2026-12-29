@@ -51,7 +51,7 @@ flowchart LR
     runner -. "evidence fetch" .-> sites["Official company websites"]
     runner -. optional .-> jev["JEV relevance model"]
     runner -. optional .-> email["Resend email"]
-    runner -. optional .-> stripe["Stripe test mode"]
+    runner -. optional .-> stripe["Stripe"]
     stripe -. "signed webhook" .-> edge
 ```
 

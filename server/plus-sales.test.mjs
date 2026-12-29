@@ -18,9 +18,9 @@ import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
 const DAY = 86_400_000, WEEK = 7 * DAY, OPENED_AT = '2027-01-15T08:00:00Z', OPENING = Date.parse(OPENED_AT);
 const ORIGIN = 'https://preview.example', { freeWeekKey } = FREE_WEEK_CONFIG;
 const iso = at => new Date(at).toISOString();
-const stripeBilling = { enabled: true, accountId: 'acct_Synthetic', portalConfigurationId: 'bpc_Synthetic', origin: ORIGIN,
+const stripeBilling = { mode: 'test', accountId: 'acct_Synthetic', portalConfigurationId: 'bpc_Synthetic', origin: ORIGIN,
   webhookSecret: 'whsec_synthetic_endpoint_secret_value' };
-const OFF = { enabled: false }, ON = { stripeBilling, plusOnSale: true, plusOpenedAt: OPENED_AT };
+const OFF = { mode: 'off' }, ON = { stripeBilling, plusOnSale: true, plusOpenedAt: OPENED_AT };
 
 async function store(t) {
   const dir = mkdtempSync(join(tmpdir(), 'justup-plus-sales-')); t.after(() => rmSync(dir, { recursive: true, force: true }));

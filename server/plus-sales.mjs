@@ -46,6 +46,8 @@ function store(db, opensAt, onSale, selling) {
 // A billing account exists only after a purchase was started.
 const sold = db => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get() !== undefined
   && db.prepare('SELECT 1 FROM justup_billing_accounts LIMIT 1').get() !== undefined;
+const unterminated = db => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get() !== undefined
+  && db.prepare('SELECT 1 FROM justup_billing_accounts WHERE closing_revision<=0 OR termination_revision IS NOT closing_revision OR termination_verified_at IS NULL LIMIT 1').get() !== undefined;
 
 // Runs when the API starts, before it serves. The configured opening date can change until Plus has opened, which takes a
 // passed date and Plus on sale; from then on the stored one stays. Reports a setting that the stored date overrides and a
@@ -53,12 +55,12 @@ const sold = db => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AN
 // end, or drop subscribers. Two processes that start at once do this one after the other. `acceptPastOpening` states that
 // a past date is when Plus opened; no setting carries it.
 export function settlePlusSale({ db, config, now, report = () => {} }) {
-  const configured = openingTime(config.plusOpenedAt), connected = config.stripeBilling?.enabled === true, onSale = config.plusOnSale === true;
+  const configured = openingTime(config.plusOpenedAt), connected = ['test', 'live'].includes(config.stripeBilling?.mode), onSale = config.plusOnSale === true;
   if (onSale && !connected) throw new Error('Plus is on sale, but billing is off.');
   createTable(db);
   const { opening, missed } = transaction(db, () => {
     const at = now(), stored = storedOpening(db), bought = sold(db), past = time => time !== null && time <= at;
-    if (bought && !connected) throw new Error('Billing accounts are stored, but billing is off. To stop selling, keep billing on and set JUSTUP_PLUS_ON_SALE=false.');
+    if (unterminated(db) && !connected) throw new Error('Billing accounts are stored, but billing is off. To stop selling, keep billing on and set JUSTUP_PLUS_ON_SALE=false.');
     const opened = stored !== undefined && (bought || stored.on_sale === 1 && past(stored.opens_at)), stated = config.acceptPastOpening === true;
     if (!opened && !stored && past(configured) && !stated) {
       throw new Error('The opening date of Plus is past, but the database does not know it. Set a later one; for a restored database, state it with --plus-opened-at.');

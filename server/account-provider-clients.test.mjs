@@ -3,24 +3,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import site from '../deploy/frontend/site.json' with { type: 'json' };
-import { createResendClient, verifyStripeWebhook, createStripeTestClient } from './account-provider-clients.mjs';
+import { createResendClient, verifyStripeWebhook, createStripeClient, stripeKeyFits } from './account-provider-clients.mjs';
 
 const now = () => Date.parse('2026-11-01T15:00:00.000Z');
 const secret = 'whsec_synthetic_endpoint_secret';
 const signature = (body, timestamp = now()/1000) => `t=${timestamp},v1=${createHmac('sha256',secret).update(`${timestamp}.`).update(body).digest('hex')}`;
+const MODES = [
+  { mode: 'test', live: false, key: 'rk_test_Synthetic', cs: 'cs_test' },
+  { mode: 'live', live: true, key: 'rk_live_Synthetic', cs: 'cs_live' },
+];
 
-test('Stripe verifies exact raw bytes, rotated v1 signatures and five-minute recency before parsing', () => {
-  const body = Buffer.from('{"id":"evt_synthetic","livemode":false}');
-  assert.equal(verifyStripeWebhook({body,signature:`${signature(body)},v1=${'0'.repeat(64)}`,secret,now}).id,'evt_synthetic');
+test('stripeKeyFits enforces test keys in test mode and restricted keys only in live mode', () => {
+  assert.equal(stripeKeyFits('test', 'rk_test_Synthetic'), true);
+  assert.equal(stripeKeyFits('test', 'sk_test_Synthetic'), true);
+  assert.equal(stripeKeyFits('live', 'rk_live_Synthetic'), true);
+  for (const [mode, key] of [
+    ['live', 'sk_live_Forbidden'], ['live', 'rk_test_Wrong'], ['live', 'sk_test_Wrong'],
+    ['test', 'rk_live_Wrong'], ['test', 'sk_live_Wrong'], ['off', 'rk_test_Wrong'],
+    [undefined, 'rk_test_Wrong'], ['live', ''], ['live', null],
+  ]) assert.equal(stripeKeyFits(mode, key), false, `${mode}:${key}`);
+});
+
+for (const { mode, live } of MODES) test(`Stripe verifies exact raw bytes, rotated v1 signatures, five-minute recency and ${mode} mode before parsing`, () => {
+  const body = Buffer.from(JSON.stringify({ id: 'evt_synthetic', livemode: live }));
+  assert.equal(verifyStripeWebhook({body,signature:`${signature(body)},v1=${'0'.repeat(64)}`,secret,mode,now}).id,'evt_synthetic');
   for (const input of [
     {body:Buffer.from(`${body}\n`),signature:signature(body)},
     {body,signature:signature(body,now()/1000-301)},
     {body,signature:signature(body,now()/1000+301)},
     {body,signature:`${signature(body)},t=${now()/1000}`},
     {body,signature:'t=1793545200,v0=unsupported'},
-  ]) assert.throws(()=>verifyStripeWebhook({...input,secret,now}),{code:'invalid_provider_signature'});
-  const live=Buffer.from('{"id":"evt_live","livemode":true}');
-  assert.throws(()=>verifyStripeWebhook({body:live,signature:signature(live),secret,now}),{code:'provider_mode_mismatch'});
+  ]) assert.throws(()=>verifyStripeWebhook({...input,secret,mode,now}),{code:'invalid_provider_signature'});
+  const wrongMode=Buffer.from(JSON.stringify({ id: 'evt_other', livemode: !live }));
+  assert.throws(()=>verifyStripeWebhook({body:wrongMode,signature:signature(wrongMode),secret,mode,now}),{code:'provider_mode_mismatch'});
+  assert.throws(()=>verifyStripeWebhook({body,signature:signature(body),secret,now}),{code:'provider_mode_mismatch'});
 });
 
 test('Resend sends only the fixed sender, text template and message idempotency key', async () => {
@@ -74,21 +90,32 @@ test('codes use fixed templates for both purposes in all five languages without 
   assert.equal(bodies.length,10);
 });
 
-test('Stripe test client pins API version and sandbox account before resource access', async () => {
-  const requests=[];
-  const client=createStripeTestClient({apiKey:'rk_test_synthetic',accountId:'acct_justuptest',fetchImpl:async(url,options)=>{requests.push({url,options});return new Response(JSON.stringify(url.endsWith('/account')?{id:'acct_justuptest',object:'account'}:{id:'sub_test',object:'subscription',livemode:false}),{status:200});}});
-  const result=await client.retrieveSubscription('sub_test');
-  assert.equal(result.id,'sub_test');
-  assert.deepEqual(requests.map(r=>r.url),['https://api.stripe.com/v1/account','https://api.stripe.com/v1/subscriptions/sub_test']);
+for (const { mode, live, key, cs } of MODES) test(`Stripe ${mode} client pins API version, account, key prefix and livemode before resource access`, async () => {
+  const requests=[],otherCs=live?'cs_test':'cs_live';
+  const client=createStripeClient({mode,apiKey:key,accountId:'acct_justuptest',fetchImpl:async(url,options)=>{requests.push({url,options});return new Response(JSON.stringify(url.endsWith('/account')?{id:'acct_justuptest',object:'account'}:url.includes('/checkout/sessions')?{id:`${cs}_Owner`,object:'checkout.session',livemode:live}:{id:'sub_mode',object:'subscription',livemode:live}),{status:200});}});
+  const result=await client.retrieveSubscription('sub_mode');
+  assert.equal(result.id,'sub_mode');
+  assert.deepEqual(requests.map(r=>r.url),['https://api.stripe.com/v1/account','https://api.stripe.com/v1/subscriptions/sub_mode']);
   assert.equal(requests[1].options.headers['Stripe-Version'],'2026-10-28.endive');
-  assert.throws(()=>createStripeTestClient({apiKey:'rk_live_forbidden',accountId:'acct_justuptest'}),{code:'provider_mode_mismatch'});
-  const wrong=createStripeTestClient({apiKey:'rk_test_synthetic',accountId:'acct_justuptest',fetchImpl:async()=>new Response('{"id":"acct_other","object":"account"}',{status:200})});
-  await assert.rejects(wrong.retrieveSubscription('sub_test'),{code:'provider_account_mismatch'});
+  assert.equal((await client.createCheckout({mode:'subscription'},{idempotencyKey:'justup/synthetic-operation/checkout'})).id,`${cs}_Owner`);
+  assert.equal((await client.retrieveCheckout(`${cs}_Owner`)).id,`${cs}_Owner`);
+  assert.equal((await client.expireCheckout(`${cs}_Owner`,{idempotencyKey:'justup/synthetic-operation/expire'})).id,`${cs}_Owner`);
+  await assert.rejects(client.retrieveCheckout(`${otherCs}_Owner`),{code:'invalid_input'});
+  await assert.rejects(client.expireCheckout(`${otherCs}_Owner`,{idempotencyKey:'justup/synthetic-operation/expire'}),{code:'invalid_input'});
+  for (const badKey of [live?'sk_live_forbidden':'rk_live_forbidden',live?'rk_test_wrong':'sk_live_wrong'])
+    assert.throws(()=>createStripeClient({mode,apiKey:badKey,accountId:'acct_justuptest'}),{code:'provider_mode_mismatch'});
+  assert.throws(()=>createStripeClient({apiKey:key,accountId:'acct_justuptest'}),{code:'provider_mode_mismatch'});
+  const wrongAccount=createStripeClient({mode,apiKey:key,accountId:'acct_justuptest',fetchImpl:async()=>new Response('{"id":"acct_other","object":"account"}',{status:200})});
+  await assert.rejects(wrongAccount.retrieveSubscription('sub_mode'),{code:'provider_account_mismatch'});
+  const wrongLivemode=createStripeClient({mode,apiKey:key,accountId:'acct_justuptest',fetchImpl:async url=>new Response(JSON.stringify(url.endsWith('/account')?{id:'acct_justuptest',object:'account'}:{id:'sub_mode',object:'subscription',livemode:!live}),{status:200})});
+  await assert.rejects(wrongLivemode.retrieveSubscription('sub_mode'),{code:'provider_mode_mismatch'});
+  const wrongCheckoutId=createStripeClient({mode,apiKey:key,accountId:'acct_justuptest',fetchImpl:async url=>new Response(JSON.stringify(url.endsWith('/account')?{id:'acct_justuptest',object:'account'}:{id:`${otherCs}_Wrong`,object:'checkout.session',livemode:live}),{status:200})});
+  await assert.rejects(wrongCheckoutId.createCheckout({mode:'subscription'},{idempotencyKey:'justup/synthetic-operation/checkout'}),{code:'provider_unavailable'});
 });
 
 test('only a rejected Stripe request counts as refused, never one whose outcome is unknown',async()=>{
   const outcome=async respond=>{
-    const client=createStripeTestClient({apiKey:'sk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>url.endsWith('/account')?new Response('{"id":"acct_Sandbox","object":"account"}'):respond()});
+    const client=createStripeClient({mode:'test',apiKey:'sk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>url.endsWith('/account')?new Response('{"id":"acct_Sandbox","object":"account"}'):respond()});
     return client.createCheckout({mode:'subscription'},{idempotencyKey:'justup/synthetic-operation/checkout'}).then(()=>null,error=>[error.code,error.refused]);
   };
   for(const status of [400,402,403,404])assert.deepEqual(await outcome(()=>new Response('{"error":{}}',{status})),['provider_unavailable',true],String(status));
@@ -97,24 +124,24 @@ test('only a rejected Stripe request counts as refused, never one whose outcome 
   assert.deepEqual(await outcome(()=>{throw new Error('synthetic lost response');}),['provider_unavailable',false]);
 });
 
-test('lists are read page by page, bounded, and hold only what can still charge',async()=>{
+for (const { mode, live, key, cs } of MODES) test(`lists in ${mode} mode are read page by page, bounded, and hold only what can still charge`,async()=>{
   const urls=[];let total=25;
-  const client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>{
+  const client=createStripeClient({mode,apiKey:key,accountId:'acct_Sandbox',fetchImpl:async url=>{
     if(url.endsWith('/account'))return new Response('{"id":"acct_Sandbox","object":"account"}');
     urls.push(url);const after=/starting_after=\w+?(\d+)$/.exec(url),from=after?Number(after[1])+1:0;
-    const data=Array.from({length:Math.min(10,total-from)},(_,index)=>({id:`${url.includes('sessions')?'cs_test_':'sub_'}${from+index}`,livemode:false,status:from+index===3?'incomplete_expired':'open',padding:'x'.repeat(5000)}));
+    const data=Array.from({length:Math.min(10,total-from)},(_,index)=>({id:`${url.includes('sessions')?`${cs}_`:'sub_'}${from+index}`,livemode:live,status:from+index===3?'incomplete_expired':'open',padding:'x'.repeat(5000)}));
     return new Response(JSON.stringify({object:'list',has_more:from+data.length<total,data}));
   }});
   const sessions=await client.listOpenCheckouts('cus_Owner');
   assert.equal(sessions.data.length,25);assert.equal(sessions.has_more,false);
-  assert.deepEqual(urls,['','&starting_after=cs_test_9','&starting_after=cs_test_19'].map(tail=>`https://api.stripe.com/v1/checkout/sessions?customer=cus_Owner&status=open&limit=10${tail}`));
+  assert.deepEqual(urls,['',`&starting_after=${cs}_9`,`&starting_after=${cs}_19`].map(tail=>`https://api.stripe.com/v1/checkout/sessions?customer=cus_Owner&status=open&limit=10${tail}`));
   assert.equal((await client.listLiveSubscriptions('cus_Owner')).data.length,24);
   total=1000;assert.equal((await client.listOpenCheckouts('cus_Owner')).has_more,true);
 });
 
-test('a renewal is stopped or taken back with one field, which at Stripe also clears an end date',async()=>{
-  const bodies=[],subscription={id:'sub_Owner',object:'subscription',livemode:false,cancel_at_period_end:false,cancel_at:null};
-  const client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async(url,options)=>{
+for (const { mode, live, key } of MODES) test(`a renewal in ${mode} mode is stopped or taken back with one field, which at Stripe also clears an end date`,async()=>{
+  const bodies=[],subscription={id:'sub_Owner',object:'subscription',livemode:live,cancel_at_period_end:false,cancel_at:null};
+  const client=createStripeClient({mode,apiKey:key,accountId:'acct_Sandbox',fetchImpl:async(url,options)=>{
     if(url.endsWith('/account'))return new Response(JSON.stringify({id:'acct_Sandbox',object:'account'}));
     assert.equal(url,'https://api.stripe.com/v1/subscriptions/sub_Owner');assert.equal(options.method,'POST');bodies.push(options.body);
     return new Response(JSON.stringify({...subscription,cancel_at_period_end:options.body==='cancel_at_period_end=true'}));
@@ -123,22 +150,22 @@ test('a renewal is stopped or taken back with one field, which at Stripe also cl
   assert.deepEqual(bodies,['cancel_at_period_end=true','cancel_at_period_end=false']);
 });
 
-test('Stripe mutations preserve stable keys and fixed form fields while invoice evidence requests payments',async()=>{
-  const requests=[],reference='b'.repeat(43),client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async(url,options)=>{
+for (const { mode, live, key } of MODES) test(`Stripe mutations in ${mode} mode preserve stable keys and fixed form fields while invoice evidence requests payments`,async()=>{
+  const requests=[],reference='b'.repeat(43),client=createStripeClient({mode,apiKey:key,accountId:'acct_Sandbox',fetchImpl:async(url,options)=>{
     requests.push({url,options});let result;
     if(url.endsWith('/account'))result={id:'acct_Sandbox',object:'account'};
-    else if(url.endsWith('/customers'))result={id:'cus_Owner',object:'customer',livemode:false,metadata:{justup_reference:reference}};
-    else if(url.includes('/invoices/'))result={id:'in_Owner',object:'invoice',livemode:false};
-    else if(url.endsWith('/subscriptions/sub_Owner'))result={id:'sub_Owner',object:'subscription',livemode:false,status:'canceled'};
+    else if(url.endsWith('/customers'))result={id:'cus_Owner',object:'customer',livemode:live,metadata:{justup_reference:reference}};
+    else if(url.includes('/invoices/'))result={id:'in_Owner',object:'invoice',livemode:live};
+    else if(url.endsWith('/subscriptions/sub_Owner'))result={id:'sub_Owner',object:'subscription',livemode:live,status:'canceled'};
     else if(url.includes('/subscriptions?'))result={object:'list',has_more:false,data:[]};
     else throw new Error('Unexpected synthetic destination');
     return new Response(JSON.stringify(result),{status:200});
   }});
-  const key='justup/synthetic-operation/customer';
-  await client.createCustomer(reference,{idempotencyKey:key});
-  await client.createCustomer(reference,{idempotencyKey:key});
+  const idempotency='justup/synthetic-operation/customer';
+  await client.createCustomer(reference,{idempotencyKey:idempotency});
+  await client.createCustomer(reference,{idempotencyKey:idempotency});
   const writes=requests.filter(value=>value.options.method==='POST');
-  assert.equal(writes.length,2);assert.deepEqual(writes.map(value=>value.options.headers['Idempotency-Key']),[key,key]);
+  assert.equal(writes.length,2);assert.deepEqual(writes.map(value=>value.options.headers['Idempotency-Key']),[idempotency,idempotency]);
   assert.deepEqual([...new URLSearchParams(writes[0].options.body)],[[ 'metadata[justup_reference]',reference]]);
   await client.retrieveInvoice('in_Owner');assert.equal(requests.at(-1).url,'https://api.stripe.com/v1/invoices/in_Owner?expand%5B%5D=payments');
   await client.cancelSubscription('sub_Owner',{idempotencyKey:'justup/synthetic-operation/cancel'});
@@ -150,25 +177,25 @@ test('Stripe mutations preserve stable keys and fixed form fields while invoice 
   await assert.rejects(client.retrieveInvoice('in_Owner',{signal:controller.signal}));assert.equal(requests.length,before);
 });
 
-test('complete customer and live subscription lists follow every page and refuse a broken one',async()=>{
-  const requests=[],pages={customers:[['cus_A','cus_B'],['cus_C']],subscriptions:[['sub_A'],['sub_B']],sessions:[['cs_test_A'],['cs_test_B']]};let stuck=false;
-  const client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>{
+for (const { mode, live, key, cs } of MODES) test(`complete lists in ${mode} mode follow every page and refuse a broken one`,async()=>{
+  const requests=[],pages={customers:[['cus_A','cus_B'],['cus_C']],subscriptions:[['sub_A'],['sub_B']],sessions:[[`${cs}_A`],[`${cs}_B`]]};let stuck=false;
+  const client=createStripeClient({mode,apiKey:key,accountId:'acct_Sandbox',fetchImpl:async url=>{
     if(url.endsWith('/account'))return new Response('{"id":"acct_Sandbox","object":"account"}');
     requests.push(url.slice('https://api.stripe.com/v1/'.length));const kind=new URL(url).pathname.split('/').at(-1),page=url.includes('starting_after')&&!stuck?1:0;
-    return new Response(JSON.stringify({object:'list',has_more:page===0,data:pages[kind][page].map(id=>({id,livemode:false,status:id==='sub_B'?'incomplete_expired':'active',padding:'x'.repeat(20_000)}))}));
+    return new Response(JSON.stringify({object:'list',has_more:page===0,data:pages[kind][page].map(id=>({id,livemode:live,status:id==='sub_B'?'incomplete_expired':'active',padding:'x'.repeat(20_000)}))}));
   }});
   assert.deepEqual((await client.everyCustomer()).map(value=>value.id),['cus_A','cus_B','cus_C']);
   assert.deepEqual(requests,['customers?limit=100','customers?limit=100&starting_after=cus_B']);
   assert.deepEqual((await client.everyLiveSubscription()).map(value=>value.id),['sub_A']);
-  assert.deepEqual((await client.everyOpenCheckout()).map(value=>value.id),['cs_test_A','cs_test_B']);
-  assert.equal(requests.at(-1),'checkout/sessions?status=open&limit=100&starting_after=cs_test_A');
+  assert.deepEqual((await client.everyOpenCheckout()).map(value=>value.id),[`${cs}_A`,`${cs}_B`]);
+  assert.equal(requests.at(-1),`checkout/sessions?status=open&limit=100&starting_after=${cs}_A`);
   assert.equal((await client.listLiveSubscriptions('cus_A')).data.length,1);
   stuck=true;await assert.rejects(client.everyCustomer(),{code:'provider_unavailable'});
 });
 
-test('active prices are looked up by lookup key with limit 2 and reject malformed keys or objects',async()=>{
-  const requests=[];let listResponse={object:'list',has_more:false,data:[{id:'price_Found',object:'price',livemode:false,active:true}]};
-  const client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>{
+for (const { mode, live, key } of MODES) test(`active prices in ${mode} mode are looked up by lookup key with limit 2 and reject malformed keys or objects`,async()=>{
+  const requests=[];let listResponse={object:'list',has_more:false,data:[{id:'price_Found',object:'price',livemode:live,active:true}]};
+  const client=createStripeClient({mode,apiKey:key,accountId:'acct_Sandbox',fetchImpl:async url=>{
     if(url.endsWith('/account'))return new Response('{"id":"acct_Sandbox","object":"account"}');
     requests.push(url);return new Response(JSON.stringify(listResponse));
   }});
@@ -177,8 +204,8 @@ test('active prices are looked up by lookup key with limit 2 and reject malforme
   assert.equal(found.data[0].id,'price_Found');
   assert.deepEqual(requests,['https://api.stripe.com/v1/prices?lookup_keys%5B%5D=justup_plus_weekly_usd_300&active=true&limit=2']);
   for(const bad of ['',null,'../other','key with space'])await assert.rejects(client.lookupActivePrice(bad),{code:'invalid_input'});
-  listResponse={object:'list',has_more:false,data:[{id:'price_1',object:'price',livemode:true}]};
+  listResponse={object:'list',has_more:false,data:[{id:'price_1',object:'price',livemode:!live}]};
   await assert.rejects(client.lookupActivePrice('justup_plus_weekly_usd_300'),{code:'provider_mode_mismatch'});
-  listResponse={object:'list',has_more:false,data:[{id:'prod_1',object:'product',livemode:false}]};
+  listResponse={object:'list',has_more:false,data:[{id:'prod_1',object:'product',livemode:live}]};
   await assert.rejects(client.lookupActivePrice('justup_plus_weekly_usd_300'),{code:'provider_unavailable'});
 });
