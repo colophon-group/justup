@@ -122,6 +122,120 @@ when the sweep started and ended and the newest source time it saw.
 
 `store.importSnapshot` takes one complete sweep as a value through the same path; the local seed and tests use it.
 
+## Removal on request
+
+A company or a person can ask us to take a posting down. An operator does it [on the
+host](../deploy/host/README.md#removing-a-posting-on-request), as the API's user and with the API's `JUSTUP_DB_PATH`,
+`JUSTUP_DELETION_JOURNAL_PATH` and `JUSTUP_SHARED_STATE`. There is no page and no API for it. **A removal cannot be undone.**
+
+1. Look it up by the posting's ID or address, or by the company's ID or name. It goes to standard input, so that it stays
+   out of shell histories and logs:
+
+   ```sh
+   node server/remove-posting.mjs --find
+   ```
+
+   Paste it and press Enter and Ctrl-D. A posting is shown with its ID, title, company, address and dates, whether it is listed, and
+   how many readers opened it. `postingsAtAddress` is the number of postings with exactly the same address. A company
+   is shown with its ID, the IDs it has at the source (`sourceCompanyIds`), name, website, the number of its postings and the newest 20. An address is found also with
+   `http://`, a `#…` part, `utm_…` parameters or a slash at the end. **An empty answer proves nothing:** the employer may
+   have changed the address, or we may show the job from another one. Then look the company up by name, or by a part of
+   it. Accents count: `Zurich` does not find `Zürich`.
+2. Check that this is what the request means. Then choose one form. The ID given twice is the confirmation, and the
+   number is the one from `--find`:
+
+   ```sh
+   # The address names this one job. Keeps the ID and the address out, so the job stays away also under a new ID.
+   node server/remove-posting.mjs --remove posting-and-address <ID> <ID> <postingsAtAddress>
+   # The address does not name this one job, for example a page with all jobs of the employer. Keeps only the ID out:
+   # the same job can come back under a new ID.
+   node server/remove-posting.mjs --remove posting-only <ID> <ID>
+   # Everything of a company.
+   node server/remove-posting.mjs --remove company <ID> <ID> <postings>
+   ```
+
+   Use `posting-and-address` whenever the address names the one job. With an address that several jobs share, it would
+   also keep out every later job there, for good and without a sign, even when only one is stored today.
+
+   With another number than the database has now, the command ends with `confirmation_mismatch` and removes nothing.
+   Otherwise the answer is `done` with the number of postings and viewed marks erased, and `staysOut` says what is kept
+   out for good; or it is `already_removed`. An unknown ID ends with `not_found`. `database is locked` means that an import was
+   writing. After that, and after a command that was cut off, repeat it with the same ID. When a company was removed in
+   part, `--find` gives the number that is left.
+
+The answers go to standard output only. The posting leaves the feed, searches, company pages and reports at once,
+and an open search within seconds. An open company page shows it until it is reloaded. A posting that has closed
+can be removed for as long as the store holds it.
+
+Removing a company takes all postings of every source it has, its known host and its catalogue entry, also one that
+was published for a [request](api.md#companies-and-identity-requests) and has no postings yet. Follows of it end.
+Its ID cannot be published again: `record-monitoring` ends with `company_removed`. Whoever requested it reads the state
+of a company without a usable source, and nothing about a removal. For later requests the operator sets that state:
+`blocked` with `source_evidence_unavailable`.
+
+`justup_removals` keeps the kind, an ID and the time, for good: the source's ID of the posting or company, or the
+SHA-256 hash of the address, never the address itself. The IDs of all postings erased with a company or an address
+are kept too, so a posting that moves to another company or address stays out. Each step of an import leaves out a
+posting whose ID, company or address was removed. The log line and the run record count it as `removed`, and
+the [drop guard](#incomplete-answers) does not take it for a loss. The [deletion
+journal](../server/README.md#private-deletion-and-recovery) has the removal too, so a restored backup repeats it.
+
+Published [Hiring Wire](hiring-wire.md) editions name companies and numbers, never postings. New editions leave a
+removed company out. There is no command to withdraw a published edition or to take a company out of one. An edition leaves the start page after at most 14 days and stays
+readable at its own address while it is among the newest 52.
+
+### Repeat removals after a loss
+
+After a lost host or a lost deletion journal, removals newer than the last copy of the journal are gone. Go through
+the requests in the mailbox and repeat them **before the first import**. The database may not hold the posting then, so `--remove`
+ends with `not_found`. This form keeps out what is not stored:
+
+```sh
+node server/remove-posting.mjs --keep-out posting <ID> <ID>
+node server/remove-posting.mjs --keep-out company <ID> <ID>
+# Reads the address from standard input. It has to be exactly the one that the source sends: paste `address` from the
+# saved answer.
+node server/remove-posting.mjs --keep-out address
+```
+
+Do not paste the address from the person's mail. A slash at the end, `http`, `www.`, a `#…` part or a parameter makes it
+another address, and the command still answers `done`.
+
+One command keeps out one thing. To repeat `posting-and-address`, use both `--keep-out address` and `--keep-out posting`,
+the second for every posting ID in the saved answer. The answer lists at most 20 of them; `postings` is their number.
+To repeat `company`, use `--keep-out company` for every ID in `sourceCompanyIds`. So keep the answers of `--find` and
+`--remove` with the request.
+
+When the database does hold it, also under a slightly different address, the answer is `stored` with what it holds, and
+nothing is recorded. If it is the same job, use `--remove`; otherwise use `--keep-out posting`.
+
+### What to tell the person who asked
+
+This is true after `posting-and-address`:
+
+- "Justup no longer shows the posting. Our next imports keep it out as long as our source lists it under the same number
+  or the same address. If both change, it can reappear. Write to us then."
+- "Copies remain in our backups for up to 7 days. If we have to use one, the removal is repeated."
+- "In Justup's database and its deletion record we keep the ID of the posting and a hash of its address, only to keep
+  it out. We also keep your request and our record of what we removed, so that we can repeat the removal if data is
+  lost."
+- "The employer's own site and Jobseek may still show it."
+
+After `posting-only`, the first and the third sentence are:
+
+- "Justup no longer shows the posting. If the employer's site or our source lists the job again under a new number, it
+  can reappear. Write to us then."
+- "In Justup's database and its deletion record we keep the ID of the posting, only to keep it out. We also keep your
+  request and our record of what we removed, so that we can repeat the removal if data is lost."
+
+After `company`, they are:
+
+- "Justup no longer shows the company or its postings, and new Hiring Wire editions leave it out. Editions already
+  published may still name it. Requests that readers sent us about the company stay in their accounts until they delete
+  them. If our source lists the company under a new number, it can reappear. Write to us then."
+- "In Justup's database and its deletion record we keep the IDs of the company and of its postings, only to keep them
+  out. We also keep your request and our record of what we removed, so that we can repeat the removal if data is lost."
+
 ## Request rate
 
 Requests to each host are paced (`server/source-rate.mjs`): request starts are spaced evenly, shared by concurrent

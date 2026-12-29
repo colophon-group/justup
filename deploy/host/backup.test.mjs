@@ -13,6 +13,7 @@ import { deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from 
 import { createDatabase } from '../../server/create-database.mjs';
 import { checkDatabase } from '../../server/database.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
+import { initializeRequestedCompanies } from '../../server/requested-companies.mjs';
 import { finish, openStore, transaction } from '../../server/store.mjs';
 import { createStripeBillingApi } from '../../server/stripe-billing.mjs';
 import { generatedJobs, searchState, seededRandom, WINDOW_AT } from '../../server/fixtures/window-store.mjs';
@@ -588,7 +589,7 @@ function guide(site) {
   const text = readFileSync(new URL('./README.md', import.meta.url), 'utf8'), checkout = fileURLToPath(new URL('../../', import.meta.url)), work = join(site.volume, 'restore/work');
   mkdirSync(join(site.volume, 'restore'), { mode: 0o700 });
   const block = (heading, mark) => {
-    const from = text.indexOf(`\n### ${heading}\n`), end = text.slice(from + 4).search(/\n##+ /u);
+    const from = text.search(new RegExp(`\n##+ ${heading}\n`, 'u')), end = `${text.slice(from + 4)}\n## `.search(/\n##+ /u);
     const found = [...text.slice(from, from + 4 + end).matchAll(/^ *```sh\n([^]*?)^ *```$/gmu)].map(([, script]) => script).filter(script => script.includes(mark));
     assert.equal(found.length, 1, `${heading}: ${mark}`);
     return found[0];
@@ -639,6 +640,19 @@ test('the programs that the guide starts reach no more of the network than the u
   const calls = [...text.matchAll(/^.*\brun_as justup-(?:[^\n]*\\\n)*[^\n]*/gmu)].map(([call]) => call);
   assert.equal(calls.length, 2);
   for (const call of calls) assert.match(call, /-p PrivateNetwork=yes|"\$\{public\[@\]\}"/u);
+});
+
+test('the guide finds and removes a posting as the API\'s user, with what to find from a pipe', t => {
+  const site = host(t), { block, works } = guide(site), commands = block('Removing a posting on request', 'removal()');
+  const removal = commands.slice(0, commands.indexOf('cat |')), before = readFileSync(site.journalPath, 'utf8');
+  initializeRequestedCompanies(site.store.db);
+  // As on the host, where the API and the runner share the directory.
+  chmodSync(site.state, 0o2770); for (const name of readdirSync(site.state)) chmodSync(join(site.state, name), 0o660);
+  assert.match(commands, /^cat \| removal --find$/mu);
+  assert.deepEqual(JSON.parse(works(`${removal}\necho nobody | cat | removal --find`)), { companiesFound: 0, companies: [], removed: [] });
+  assert.equal(JSON.parse(works(`${removal}\nremoval --keep-out posting job-1 job-1`)).removal, 'done');
+  assert.match(readFileSync(site.journalPath, 'utf8').slice(before.length), /^\{"at":\d+,"kind":"posting","id":"job-1"\}\n$/u);
+  assert.deepEqual(JSON.parse(works(`${removal}\necho job-1 | cat | removal --find`)).removed, ['posting']);
 });
 
 // A host with a set of a database with these accounts, whose journal is lost everywhere.
@@ -723,6 +737,8 @@ test('the guide restores a set without any journal, keeps what only the log hold
   assert.deepEqual([aside('old'), aside('replaced-').length], [['old'], 1]);
   rmSync(site.journalPath); works(start);
   assert.match(works(prepare.replace('<plusOpenedAt>', '2026-01-02T08:00:00Z')), /"plusOpening":\{"backup":null,"stated":"2026-01-02T08:00:00Z"\}/u);
+  // The names of what goes aside have the second in them, and two restores in one second would collide.
+  renameSync(join(site.volume, 'restore', aside('replaced-')[0]), join(site.volume, 'restore', 'replaced-earlier'));
   works(finish);
   assert.deepEqual([accounts(), aside('old'), aside('replaced-').length], [['also', 'gone', 'stays'], [], 2]);
 });
@@ -746,15 +762,15 @@ test('before the deletions are repeated, the guide shows each one with its accou
   const show = () => works(block('NOT IN THE SET')).trim().split('\n').map(line => line.replace(/^\S+Z /u, ''));
   assert.deepEqual(show(), ['In the set: 0']);
   for (const id of ['gone', 'stays', 'again']) found(id);
-  writeFileSync(site.journalPath, '{"at":1,"kind":"account","id":"unknown"}\n', { flag: 'a' });
-  assert.deepEqual(show(), ['account gone operator gone@example.test', 'account stays operator stays@example.test', 'account again operator again@example.test', 'account unknown justup NOT IN THE SET', 'In the set: 3']);
-  assert.match(works(prepare), /"deletionsRepeated":3/u);
+  writeFileSync(site.journalPath, '{"at":1,"kind":"account","id":"unknown"}\n{"at":2,"kind":"posting","id":"job-gone"}\n', { flag: 'a' });
+  assert.deepEqual(show(), ['account gone operator gone@example.test', 'account stays operator stays@example.test', 'account again operator again@example.test', 'account unknown justup NOT IN THE SET', 'posting job-gone justup to repeat', 'In the set: 4']);
+  assert.match(works(prepare), /"deletionsRepeated":4/u);
   // A Justup-recorded line cannot be withdrawn; operator lines can, and one can be recorded again.
   assert.throws(() => withdrawn('unknown'), { code: 'recorded_by_justup' });
   for (const id of ['stays', 'again']) withdrawn(id);
   found('again');
-  assert.deepEqual(show(), ['account gone operator gone@example.test', 'account unknown justup NOT IN THE SET', 'account again operator again@example.test', 'In the set: 2']);
-  assert.match(works(prepare), /"deletionsRepeated":2/u);
+  assert.deepEqual(show(), ['account gone operator gone@example.test', 'account unknown justup NOT IN THE SET', 'posting job-gone justup to repeat', 'account again operator again@example.test', 'In the set: 3']);
+  assert.match(works(prepare), /"deletionsRepeated":3/u);
   works(block('rm -f preview.sqlite-wal'));
   assert.deepEqual(accounts(), ['stays']);
 });

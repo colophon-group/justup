@@ -557,6 +557,8 @@ After losing the host, what happened after the last copies is missing:
 - **Purchases** made after the set are in the list that the comparison with Stripe prints. Handle every entry as
   [Operate backups](../../server/README.md#operate-backups) says. Only then open the site as in
   [First deployment](#first-deployment), step 5.
+- **Removals on request** that are newer than the journal copy are lost too. Before the first import, go through these requests
+  in the mailbox and [repeat them](../../docs/job-data.md#repeat-removals-after-a-loss).
 - **Accounts, searches and company requests** made after the set are gone, and nothing brings them back.
 
 With the closed configuration, a deleted account that is back harms nobody: the restore has ended every session, no one can sign
@@ -681,9 +683,12 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
      let present = 0;
      for (const { at, kind, id, by, withdrawn } of lines) {
        if (withdrawn) { continue; }
-       const row = db.prepare(`SELECT ${names[kind]} WHERE id = ?`).get(id);
+       const removal = !(kind in names);
+       const row = removal
+         ? !db.prepare("SELECT 1 FROM justup_removals WHERE kind = ? AND id = ?").get(kind, id)
+         : db.prepare(`SELECT ${names[kind]} WHERE id = ?`).get(id);
        if (row) { present++; }
-       console.log(new Date(at).toISOString(), kind, id, by ?? "justup", row ? row.email ?? "in the set" : "NOT IN THE SET");
+       console.log(new Date(at).toISOString(), kind, id, by ?? "justup", row ? row.email ?? (removal ? "to repeat" : "in the set") : (removal ? "ALREADY IN THE SET" : "NOT IN THE SET"));
      }
      console.log("In the set:", present);'
    ```
@@ -757,7 +762,8 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
 7. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
    `systemctl start justup-backup.service`. Never restore a set or a journal from before the new journal: it brings back accounts
    deleted since. The bucket keeps such copies for up to five days.
-8. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
+8. [Repeat every removal on request](../../docs/job-data.md#repeat-removals-after-a-loss) that is newer than the set. The new journal
+   has none of them. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
    `justup-deploy start-backups restored`, and clear the halts of both model providers as after every [restore](#restore). The
    first import can need an operator, as [above](#restore).
 9. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
@@ -1396,3 +1402,19 @@ df -h /srv/justup_preview
 The file grows, and then the file system in it. When that was cut off, also by a restart of the host, run the same command again.
 From then on every installation has to name the size: without it, `install` refuses and prints the size to give. After losing
 the host, name it for the new one too, so that the backup fits.
+
+## Removing a posting on request
+
+In a root shell with the [functions above](#run-a-program-of-a-release), first find the posting or company. Then remove it
+with its ID given twice and the number that `--find` shows. There is no undo:
+
+```sh
+removal() { as_api $node server/remove-posting.mjs "$@"; }
+cat | removal --find
+removal --remove posting-and-address <ID> <ID> <postingsAtAddress>
+```
+
+`cat |` passes on what you paste, also for `--keep-out address`. Letters with accents are shown as codes: `ü` is `M-CM-<`.
+When the address does not name this one job, use `removal --remove posting-only <ID> <ID>` instead.
+[Removal on request](../../docs/job-data.md#removal-on-request) has the steps, the answers, the other forms, what to repeat after a
+lost host, and what you can tell the person who asked.

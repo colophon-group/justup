@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
@@ -71,6 +72,61 @@ test('preparing a restored backup repeats each requested deletion and nothing el
   for (const [table, id] of [['justup_searches', 'search-kept'], ['justup_recovered_drafts', 'draft-used'], ['auth_accounts', owner]]) assert.equal(stored(db, table, id), true, id);
   assert.equal(db.prepare('SELECT count(*) n FROM justup_billing_accounts').get().n, 0);
   assert.deepEqual(JSON.parse(db.prepare('SELECT state_json FROM justup_workspaces WHERE owner_id=?').get(owner).state_json).drafts, {});
+});
+
+// Another process on the same database: it records a deletion and dies before it commits.
+function dieAfterEntry(files, kind, id) {
+  const url = name => JSON.stringify(new URL(`./${name}`, import.meta.url).href);
+  const child = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', `
+    const { openStore } = await import(${url('store.mjs')}), { openDeletionJournal } = await import(${url('deletion-journal.mjs')});
+    const { db } = openStore(${JSON.stringify(files.dbPath)}), journal = openDeletionJournal({ db, path: ${JSON.stringify(files.journalPath)}, now: () => ${AT} });
+    db.exec('BEGIN IMMEDIATE'); journal.record(${JSON.stringify(kind)}, ${JSON.stringify(id)}); process.kill(process.pid, 'SIGKILL');`], { encoding: 'utf8' });
+  assert.equal(child.signal, 'SIGKILL', child.stderr);
+}
+const addSearch = (f, id, owner) => f.db.prepare("INSERT INTO justup_searches VALUES(?,?,0,NULL,?,NULL,?,?)").run(id, owner, JSON.stringify({ query: id, taskId: null }), AT, AT);
+
+test('a deletion of another process that was killed is marked as kept by the next deletion or by maintenance, and the API starts', async t => {
+  for (const next of ['deletion', 'maintenance']) {
+    const files = storage(t), f = await start(t, files), owner = (await f.register('reader')).account.id;
+    for (const id of ['killed', 'deleted']) addSearch(f, id, owner);
+    dieAfterEntry(files, 'search', 'killed');
+    assert.deepEqual(files.lines(), [{ at: AT, kind: 'search', id: 'killed' }]); assert.ok(stored(f.db, 'justup_searches', 'killed'));
+    if (next === 'maintenance') { const journal = openDeletionJournal({ db: f.db, path: files.journalPath, now: () => AT }); dieAfterEntry(files, 'search', 'killed'); journal.maintain(); assert.deepEqual(files.lines().at(-1), { kept: 'killed' }); }
+    await f.intent.route(f.call(owner, 'DELETE', '/searches/deleted'));
+    assert.deepEqual(files.lines().slice(-3), [{ at: AT, kind: 'search', id: 'killed' }, { kept: 'killed' }, { at: AT, kind: 'search', id: 'deleted' }]);
+    await f.close();
+    const again = await start(t, files); assert.ok(stored(again.db, 'justup_searches', 'killed')); assert.ok(!stored(again.db, 'justup_searches', 'deleted'));
+    await again.close();
+  }
+});
+
+test('a deletion that rolls back does not hide the undone deletion of another process killed before the `kept` line', async t => {
+  const files = storage(t), f = await start(t, files), owner = (await f.register('reader')).account.id;
+  for (const id of ['back', 'killed', 'deleted']) addSearch(f, id, owner);
+  const journal = openDeletionJournal({ db: f.db, path: files.journalPath, now: () => AT });
+  assert.throws(() => f.app.store.transaction(() => { journal.record('search', 'back'); throw new Error('rolled back'); }), /rolled back/);
+  // Still in the same turn, so the entry is not settled yet.
+  dieAfterEntry(files, 'search', 'killed'); await nextTurn();
+  assert.ok(files.lines().some(line => line.kept === 'killed')); assert.ok(files.lines().some(line => line.kept === 'back'));
+  f.app.store.transaction(() => { journal.record('search', 'deleted'); f.db.prepare("DELETE FROM justup_searches WHERE id='deleted'").run(); });
+  await nextTurn(); await f.close();
+  const again = await start(t, files);
+  assert.deepEqual(['back', 'killed', 'deleted'].map(id => stored(again.db, 'justup_searches', id)), [true, true, false]);
+});
+
+test('a deletion whose record an old copy of the database brings back is not marked as kept', async t => {
+  const files = storage(t), f = await start(t, files), owner = (await f.register('reader')).account.id;
+  addSearch(f, 'deleted', owner); addSearch(f, 'other', owner);
+  let at = AT; const journal = openDeletionJournal({ db: f.db, path: files.journalPath, now: () => at });
+  at += 3_600_000; journal.maintain();
+  f.app.store.transaction(() => { journal.record('search', 'deleted'); f.db.prepare("DELETE FROM justup_searches WHERE id='deleted'").run(); });
+  await nextTurn(); const lines = files.lines();
+  // What an old copy looks like under a running process: the record is back, and the note is from before the deletion.
+  addSearch(f, 'deleted', owner); f.db.prepare('UPDATE justup_deletion_journal SET seen_at=?,last_at=NULL,last_id=NULL').run(AT);
+  journal.maintain(); assert.equal(journal.state().ok, false);
+  assert.throws(() => openDeletionJournal({ db: f.db, path: files.journalPath, now: () => at }), /--prepare-restored-db/u);
+  assert.throws(() => f.app.store.transaction(() => journal.record('search', 'other')), { code: 'deletion_unavailable' });
+  assert.deepEqual(files.lines(), lines);
 });
 
 test('a deletion that rolls back is marked as kept and never repeated', async t => {
@@ -213,7 +269,8 @@ test('an append does not read the journal again unless the file changed', t => {
   t.after(() => { fs.readFileSync = read; syncBuiltinESMExports(); });
   store.transaction(() => journal.record('search', 'second')); assert.equal(reads, 0);
   appendFileSync(files.journalPath, '{"at":');
-  store.transaction(() => journal.record('search', 'third')); assert.equal(reads, 1);
+  // Once to look for a deletion that another process left undone, and once to cut the torn line off.
+  store.transaction(() => journal.record('search', 'third')); assert.equal(reads, 2);
   fs.readFileSync = read; syncBuiltinESMExports();
   assert.deepEqual(files.lines().map(line => line.id), ['first', 'second', 'third']);
 });
@@ -366,14 +423,15 @@ test('operator attribution survives --new-deletion-journal and maintain', async 
   assert.equal(files.lines()[0].by, 'operator');
   // Put an expired entry before it so maintain() rewrites the journal through place().
   const head = readFileSync(files.journalPath, 'utf8').split('\n')[0];
-  const lines = [head, JSON.stringify({ at: AT - DELETION_RETENTION_MS - 1, kind: 'search', id: 'expired' }), JSON.stringify({ at: AT + 10_000, kind: 'account', id: two, by: 'operator' })];
+  const lines = [head, JSON.stringify({ at: AT - DELETION_RETENTION_MS - 1, kind: 'search', id: 'expired' }), JSON.stringify({ at: AT + 10_000, kind: 'account', id: two, by: 'operator' }), JSON.stringify({ at: AT + 10_001, kind: 'company', id: 'co-1', postings: ['job-1', 'job-2'] })];
   writeFileSync(files.journalPath, `${lines.join('\n')}\n`);
   db.prepare('DELETE FROM auth_accounts WHERE id=?').run(two);
-  db.prepare('UPDATE justup_deletion_journal SET seen_at=?, last_at=?, last_id=? WHERE id=1').run(AT + 10_000, AT + 10_000, two);
-  const journal = openDeletionJournal({ db, path: files.journalPath, now: () => AT + 10_000 });
+  db.prepare("INSERT INTO justup_removals VALUES('company','co-1',?)").run(AT + 10_001);
+  db.prepare('UPDATE justup_deletion_journal SET seen_at=?, last_at=?, last_id=? WHERE id=1').run(AT + 10_001, AT + 10_001, 'co-1');
+  const journal = openDeletionJournal({ db, path: files.journalPath, now: () => AT + 10_001 });
   journal.maintain();
   db.close();
-  assert.deepEqual(files.lines(), [{ at: AT + 10_000, kind: 'account', id: two, by: 'operator' }]);
+  assert.deepEqual(files.lines(), [{ at: AT + 10_000, kind: 'account', id: two, by: 'operator' }, { at: AT + 10_001, kind: 'company', id: 'co-1', postings: ['job-1', 'job-2'] }]);
 });
 
 test('takeOverDeletions replays attempts in name order, counts unreadable lines, refuses live databases, and is idempotent', async t => {
@@ -573,6 +631,5 @@ test('a deletion that a broken journal refuses leaves its code usable', async t 
   assert.equal(stored(f.db, 'auth_accounts', id), true); assert.equal((await call('GET', '/session')).body.authentication.pendingCode.purpose, 'delete_account');
   rmSync(files.journalPath, { recursive: true }); fs.renameSync(aside, files.journalPath);
   assert.equal((await call('DELETE', '/account', { code })).status, 200);
-  // The journal first notes that the refused deletion did not happen.
-  assert.deepEqual(files.lines(), [{ kept: id }, JSON.parse(accountEntry(id))]);
+  assert.deepEqual(files.lines(), [JSON.parse(accountEntry(id))]);
 });

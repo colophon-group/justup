@@ -95,6 +95,26 @@ export function unpublishRequestedCompany(db,id) {
     .run(hostOf(oldest.domain),JSON.stringify(entryOf(id,oldest)),id);
   return true;
 }
+/**
+ * Takes a removed company out of the catalogue: its published entries, monitoring, setup and follows. Whoever requested it
+ * reads what every requester of a company without a usable source reads.
+ */
+export function removeFromCatalogue(db,catalogueId,at) {
+  const revision=db.prepare('SELECT revision FROM justup_company_setups WHERE company_id=?').get(catalogueId)?.revision??0;
+  for(const {id} of db.prepare('SELECT id FROM justup_requested_companies WHERE catalogue_id=?').all(catalogueId))
+    if(unpublishRequestedCompany(db,id))db.prepare(`INSERT OR REPLACE INTO justup_company_setups
+      VALUES(?,?,'blocked','source_evidence_unavailable','retry_later',?,?)`).run(id,revision+1,at,at);
+  // Requests that chose the company from the catalogue. A preview that is not confirmed yet has to be read again.
+  for(const {id,status,candidate_json:json} of db.prepare('SELECT id,status,candidate_json FROM justup_company_requests WHERE candidate_json IS NOT NULL').all()) {
+    const candidate=JSON.parse(json);
+    if(candidate.companyId!==catalogueId)continue;
+    if(status==='accepted')db.prepare('UPDATE justup_company_requests SET monitoring_boards_json=NULL,monitoring_started_at=NULL WHERE id=?').run(id);
+    else db.prepare('UPDATE justup_company_requests SET candidate_json=?,preview_revision=preview_revision+1 WHERE id=?').run(JSON.stringify({...candidate,companyId:null}),id);
+  }
+  db.prepare('DELETE FROM justup_company_monitoring WHERE company_id=? OR source_company_id=?').run(catalogueId,catalogueId);
+  db.prepare('DELETE FROM justup_company_setups WHERE company_id=?').run(catalogueId);
+  endFollows(db,catalogueId);
+}
 /** Ends every follow of a company that has left the catalogue. */
 export function endFollows(db,companyId) {
   for(const {owner_id:owner} of db.prepare('SELECT owner_id FROM justup_company_follows WHERE company_id=?').all(companyId))endFollow(db,owner,companyId);

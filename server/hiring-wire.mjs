@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { DAY, METHOD, WEEK, bounded, canonical, compileWireSnapshot, exact, iso, periodFor, renderWireItems, validateWireSelection, wireCandidates, wireError } from './hiring-wire-facts.mjs';
 import { validateEditorialExecution } from './hiring-wire-editorial.mjs';
+import { initializeRemovals, removalCheck } from './removals.mjs';
 
 export const WIRE_OWNER='__hiring_wire__';
 // An edition stays up for its week and one more, so a failed week keeps the last one.
@@ -57,6 +58,16 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
     const current=tasks?.get(WIRE_OWNER,task.id);
     if(current?.kind!=='hiring_wire' || current.status!=='running' || current.leaseToken!==task.leaseToken || current.leaseUntil<=now())throw wireError('revision_conflict');
   }
+  // Companies taken down on request have the same IDs here as in the import. The compiler checks the shape of the rest.
+  initializeRemovals(db);
+  const isRemoved=removalCheck(db);
+  function withoutRemoved(snapshot) {
+    if(![snapshot?.companies,snapshot?.scopes,snapshot?.postings].every(Array.isArray))return snapshot;
+    const gone=new Set(snapshot.companies.map(company=>company?.id).filter(id=>typeof id==='string'&&isRemoved({company:id})));
+    if(!gone.size)return snapshot;
+    const scopes=snapshot.scopes.filter(scope=>!gone.has(scope?.companyId)),dropped=new Set(snapshot.scopes.filter(scope=>gone.has(scope?.companyId)).map(scope=>scope.id));
+    return {...snapshot,companies:snapshot.companies.filter(company=>!gone.has(company?.id)),scopes,postings:snapshot.postings.filter(posting=>!dropped.has(posting?.scopeId))};
+  }
   function previousEditions(periodEnd) {
     return db.prepare("SELECT public_json FROM hiring_wire_editions WHERE status='published' AND period_end<? ORDER BY period_end DESC LIMIT ?").all(periodEnd,RECENT_EDITIONS).map(item=>parse(item.public_json));
   }
@@ -98,7 +109,7 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
       let edition=row(period.id);
       if(!edition.snapshot_json) {
         if(source?.authoritative!==true || typeof source.readSnapshot!=='function')throw wireError('dependency_unavailable');
-        const snapshot=await source.readSnapshot({periodEnd:period.end,signal});
+        const snapshot=withoutRemoved(await source.readSnapshot({periodEnd:period.end,signal}));
         if(signal?.aborted)throw wireError('task_timeout');
         if(snapshot?.sourceVersion!==source.version)throw wireError('dependency_unavailable');
         const compiled=compileWireSnapshot(snapshot,{periodEnd:period.end,now:now()});
@@ -111,7 +122,9 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
         });
         edition=row(period.id);
       }
+      // A company can be removed between the snapshot and the editorial call, and during the call.
       const factSet=parse(edition.facts_json),previous=parse(edition.prior_json);
+      factSet.facts=factSet.facts.filter(fact=>!isRemoved({company:fact.company.id}));
       if(!factSet.facts.some(f=>f.current+f.previous>0))throw wireError('dependency_unavailable');
       const {selection,execution}=savedAnswer(edition,factSet.facts)??await askEditorial(task,period,factSet.facts,previous,signal);
       return tx(db,()=>{
@@ -119,6 +132,7 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
         if(signal?.aborted)throw wireError('task_timeout');
         if(now()-iso(period.end)>publicationLagMs || canonical(previousEditions(period.end))!==canonical(previous) || db.prepare("SELECT 1 FROM hiring_wire_editions WHERE status='published' AND period_end>=?").get(period.end))throw wireError('revision_conflict');
         const publicEdition=bounded({id:period.id,title:'Hiring Wire',period:{start:period.start,end:period.end,previousStart:period.previousStart},snapshotAt:period.end,publishedAt:new Date(now()).toISOString(),expiresAt:new Date(iso(period.end)+EDITION_LIFETIME).toISOString(),methodology:METHOD,items:renderWireItems(selection,factSet.facts)},16_384);
+        if(publicEdition.items.some(item=>isRemoved({company:item.company.id})))throw wireError('revision_conflict');
         const output={editionId:period.id};
         if(!tasks.complete(task.id,task.leaseToken,{status:'succeeded',output}))throw wireError('revision_conflict');
         db.prepare("UPDATE hiring_wire_editions SET status='published',published_at=?,selection_json=?,execution_json=?,public_json=?,publication_outcome='published' WHERE period_id=?").run(now(),canonical(selection),canonical(execution),canonical(publicEdition),period.id);
