@@ -21,6 +21,8 @@ const CATEGORIES = Object.freeze({
   mutationGuestSite: { ceiling: 600, windowMs: MINUTE },
   // Requests to the Stripe webhook without a well-formed signature header, per site.
   webhook: { ceiling: 30, windowMs: MINUTE },
+  // Requests for a code that only lacked the person check. They do not count as mutations: the page repeats them with it.
+  unchecked: { ceiling: 12, windowMs: MINUTE },
   // Sign-in codes: requests per network, per address and network, networks with
   // the full allowance per address, and codes entered per address and network.
   // The daily limit per network is durable (sign-in-codes.mjs).
@@ -84,5 +86,16 @@ export function createRateLimiter({ ceilings = {}, maxEntries = 10_000, keyOf = 
     limit(reader ?? network, `${category}${guest}`);
     limit(siteKey, siteCategory);
   }
-  return Object.assign(limit, { check, request: limitRequest });
+  // Takes back one use of a request that turned out to belong to another category.
+  function release(subject, category) {
+    const bucket = bucketFor(subject, category);
+    if (bucket.count > 0) bucket.count--;
+  }
+  function releaseRequest(category, { network, site, accountId = null, visitorId = null }) {
+    const reader = accountId ?? visitorId, guest = reader === null ? 'Guest' : '';
+    const siteKey = `${accountId !== null ? 'account' : visitorId !== null ? 'visitor' : 'guest'}:${site}`, siteCategory = `${category}${guest}Site`;
+    release(reader ?? network, `${category}${guest}`);
+    release(siteKey, siteCategory);
+  }
+  return Object.assign(limit, { check, request: limitRequest, release, releaseRequest });
 }

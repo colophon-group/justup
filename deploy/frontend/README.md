@@ -7,8 +7,9 @@ read_when: Deploying, checking or rolling back the site, or changing same-origin
 
 `worker.mjs` is the HTTP boundary, imported into the self-contained `web/src/public/worker.ts` build. The
 compiled Worker renders the shared React public views, serves compiled Vite assets and streams `/api/v1` to
-the configured HTTPS backend. It reads only the private ingress binding for API authentication; it has no
-provider credentials, application data, model calls or entitlement logic.
+the configured HTTPS backend. It reads the private ingress binding for API authentication and the keys
+of the [person check](../../docs/auth.md#check-that-a-person-asks), about which it asks Cloudflare. It has no
+other provider credentials, no application data, model calls or entitlement logic.
 
 It serves the public origin only. A `GET` or `HEAD` for the same host over `http://` gets a 308 to the same address
 over HTTPS; every other host, port or method outside that origin gets 403.
@@ -75,7 +76,12 @@ node deploy/frontend/site.mjs rollback <version-id>
   Cloudflare dashboard for `http://127.0.87.1:8787`. The command never changes a tunnel.
 - `deploy` runs the same check first. It verifies the [release](../release/README.md) against the build ID, which
   is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
-  record already serves, or a hostname the Worker has and `site.json` does not name. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
+  record already serves, or a hostname the Worker has and `site.json` does not name. It uploads the code, the secret
+  `API_INGRESS_SECRET` and the two keys of the person check as one version. Without the keys it asks the API and goes on
+  only when sign-in is closed; one key alone, or a test key of Cloudflare, is always refused. Its result says
+  `personCheck: "uploaded"`, or `"unchanged"` without keys: keys of an earlier deployment then stay in use, because
+  Cloudflare keeps every secret that a deployment does not name. To take the keys away, delete both secrets of the Worker
+  in the Cloudflare dashboard. `personCheck.reason` in `/api/v1/health` is `not_configured` when the Worker has none.
   A release with other notices than the site serves is refused until the API says that sign-in is closed: the
   [host](../host/README.md#new-notices) comes first and closes it. When the site cannot reach the API, for example after
   a change of the ingress secret, look at `status` on the host, and add `--host-closed` only when it says `"open": false`.
@@ -86,8 +92,8 @@ node deploy/frontend/site.mjs rollback <version-id>
   [ingest sweep](../../docs/job-data.md) and the age of the listings, counted from the source's last change
   ([freshness](../../docs/job-data.md#freshness)). A recent sweep with old listings means that the source stands still.
   It exits with 1 when the last ingest run failed or was refused, the API no longer calls the listings current or has
-  paused them, the API or runner is not ready, the host has another address than the site, or a part that the API checks
-  itself reports a problem. It names each part.
+  paused them, new browsers get no sign-in code because the person check does not work, the API or runner is not ready,
+  the host has another address than the site, or a part that the API checks itself reports a problem. It names each part.
 - `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
   one that served before the active release at the same address, never one that was itself rolled back. It refuses a version
   that was deployed for another address, or does not say for which. It reads the last ten versions and
@@ -99,7 +105,8 @@ A version keeps the ingress secret it was uploaded with. Rolling back past a cha
 unless the host is rolled back to the same secret; after a leaked secret, deploy again instead.
 
 `deploy` and `rollback` read `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the environment; `deploy`
-also reads `JUSTUP_TRUSTED_INGRESS_SECRET`, the value the API has. The token needs DNS and Workers Routes edit on
+also reads `JUSTUP_TRUSTED_INGRESS_SECRET`, the value the API has, and `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`
+of the Turnstile widget. Deploy the site with both keys before sign-in opens. The token needs DNS and Workers Routes edit on
 the site's zone and Workers Scripts edit on the account. Wrangler is pinned with its packages in `wrangler/`.
 
 ## Address
@@ -141,6 +148,19 @@ A rollback cannot cross a move, because a version and a host release keep the ad
 rollback` refuses it and changes nothing. The host's `rollback` does not know: it brings the old address back, and
 every change is then refused until the release of the move is deployed on the host again. To run older code at the new address, revert
 it in a new commit, and deploy that release on the host and then on the site.
+
+## Person check
+
+After each deployment with a new key, and after each change of the public host name or of the widget, sign in once for real
+in a private browser window. Nothing else proves that Cloudflare's widget works on the site.
+
+| What fails | Where it shows |
+| --- | --- |
+| Secret key wrong, widget or `JUSTUP_ORIGIN` for another host name, Cloudflare gives the Worker no answer | `personCheck.reason` in `/api/v1/health`, from the second failure in a row, and `health` |
+| Site key wrong, host name missing from the widget, script or frame blocked by the content security policy | Only in the browser. `personCheck.reason` stays null, because no token reaches the server. The console has `Person check failed` with `no answer`, with [Cloudflare's code](https://developers.cloudflare.com/turnstile/troubleshooting/client-side-errors/error-codes/), or the browser's own line about a blocked address |
+
+The reason `other_host` asks for a look and does not prove an outage. A host name in the widget also admits its
+subdomains, so a token made on one of them passes at Cloudflare and is refused here, while sign-in works on the site.
 
 ## Smoke test
 

@@ -13,7 +13,7 @@ import { SITE, addressProblem, checkSite, deploySite, mailRecords, missingRecord
 
 const secret = Buffer.alloc(32, 7).toString('base64url');
 const env = { PATH: process.env.PATH, HOME: '/operator', CLOUDFLARE_API_TOKEN: 'synthetic-token', CLOUDFLARE_ACCOUNT_ID: 'synthetic-account',
-  JUSTUP_TRUSTED_INGRESS_SECRET: secret, UNRELATED_SECRET: 'must not leave' };
+  JUSTUP_TRUSTED_INGRESS_SECRET: secret, TURNSTILE_SITE_KEY: 'synthetic-site-key-value', TURNSTILE_SECRET_KEY: 'synthetic-secret-key-value', UNRELATED_SECRET: 'must not leave' };
 const commit = letter => letter.repeat(40);
 const id = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 
@@ -84,7 +84,7 @@ test('a deployment uploads code, hostname and ingress secret as one version', as
   const { root, buildId } = await release(t), { calls, run } = recorder();
   const options = { env, run, resolver: dns(), request: cloudflare() };
   assert.deepEqual(await deploySite(root, buildId, options), { worker: SITE.worker, publicOrigin: SITE.publicOrigin, sourceSha: commit('a'),
-    host: 'The addresses of the host and the site were not compared: the API does not answer through the site, or does not name its address.' });
+    host: 'The addresses of the host and the site were not compared: the API does not answer through the site, or does not name its address.', personCheck: 'uploaded' });
   assert.equal(calls.length, 2);
   const [install, upload] = calls;
   assert.deepEqual(install.args, ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']);
@@ -94,19 +94,39 @@ test('a deployment uploads code, hostname and ingress secret as one version', as
   assert.deepEqual(upload.config.routes, [publicHost, ...(SITE.formerOrigins ?? []).map(origin => new URL(origin).hostname)].map(pattern => ({ pattern, custom_domain: true })));
   assert.equal(upload.config.vars.API_ORIGIN, SITE.apiOrigin);
   assert.deepEqual([upload.config.vars.DEPLOYMENT_MODE, upload.config.vars.INDEXING], [SITE.deploymentMode, SITE.indexing ? 'allowed' : undefined]);
-  assert.deepEqual(upload.secrets, { API_INGRESS_SECRET: secret });
+  assert.deepEqual(upload.secrets, { API_INGRESS_SECRET: secret, TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY });
   assert.equal(upload.mode, 0o600);
   assert.equal(install.options.env.CLOUDFLARE_API_TOKEN, undefined);
   assert.equal(upload.options.env.CLOUDFLARE_API_TOKEN, 'synthetic-token');
   assert.equal(upload.options.cwd, upload.options.env.HOME);
   for (const { args, options: { env: passed } } of calls) {
-    assert.ok(!JSON.stringify([args, passed]).includes(secret));
+    assert.ok(!JSON.stringify([args, passed]).includes(secret) && !JSON.stringify([args, passed]).includes(env.TURNSTILE_SECRET_KEY));
     assert.equal(passed.UNRELATED_SECRET, undefined);
     assert.notEqual(passed.HOME, env.HOME);
   }
   assert.throws(() => statSync(upload.options.cwd), { code: 'ENOENT' });
   assert.equal((await verifyRelease(root)).buildId, buildId, 'The release stays as it was verified');
   await deploySite(root, buildId, options);
+});
+
+test('the keys of the person check come together, and may be missing only while sign-in is closed', async t => {
+  const { root, buildId } = await release(t), asked = [];
+  const deploy = async (change, loginEnabled) => {
+    const { calls, run } = recorder(), request = async (url, options) => {
+      if (!url.startsWith(`${SITE.apiOrigin}/`)) return cloudflare()();
+      asked.push([url, options.headers['X-Justup-Ingress']]); if (loginEnabled === undefined) throw new Error('offline');
+      return Response.json({ authentication: { loginEnabled } });
+    };
+    return { result: await deploySite(root, buildId, { env: { ...env, ...change }, run, resolver: dns(), request }), calls };
+  };
+  const none = { TURNSTILE_SITE_KEY: undefined, TURNSTILE_SECRET_KEY: '' };
+  const { result, calls } = await deploy(none, false);
+  assert.equal(result.personCheck, 'unchanged'); assert.deepEqual(calls.at(-1).secrets, { API_INGRESS_SECRET: secret }); assert.deepEqual(asked, [[`${SITE.apiOrigin}/api/v1/session`, secret]]);
+  await assert.rejects(deploy(none, true), /says that sign-in is open/u); await assert.rejects(deploy(none), /did not say that it is closed/u);
+  for (const name of Object.keys(none)) await assert.rejects(deploy({ [name]: undefined }, false), new RegExp(`Set ${name} too`, 'u'));
+  for (const change of [{ TURNSTILE_SITE_KEY: '1x00000000000000000000AA' }, { TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA' }, { TURNSTILE_SECRET_KEY: 'short' }]) {
+    await assert.rejects(deploy(change, false), error => new RegExp(`^${Object.keys(change)[0]} is not the key`, 'u').test(error.message) && !error.message.includes(Object.values(change)[0]));
+  }
 });
 
 test('a changed release or another build ID is refused', async t => {

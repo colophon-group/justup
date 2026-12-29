@@ -1227,7 +1227,8 @@ systemctl stop justup-preview-api.service
 `restore-opened`. `close` leaves it, and so does an `open` that fails. `status` prints it as `wasOpen`, `null` while the volume is
 not mounted.
 
-`host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
+`api-network.test.mjs` starts the API under the network limits of its unit on the CI machine and asks it for a sign-in
+code. `host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
 against a temporary root.
 
 ## Replace a key

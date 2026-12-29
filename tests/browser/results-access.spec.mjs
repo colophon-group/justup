@@ -97,9 +97,9 @@ async function offersNothing(page, locale, where) {
 const LOCALES = ['en', 'de', 'fr', 'it', 'es'];
 // Sign-in is closed when no codes are sent, and also while the notices are not reviewed.
 const closedSignIn = {
-  'no codes are sent': locale => ({ authentication: { method: 'email_code', loginEnabled: true, codesEnabled: false, reason: null, pendingCode: null, codesResumeAt: null },
+  'no codes are sent': locale => ({ authentication: { method: 'email_code', loginEnabled: true, codesEnabled: false, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null },
     policies: { ...session().policies, locale, reviewedLocale: locale } }),
-  'the notices are not reviewed': locale => ({ authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', pendingCode: null, codesResumeAt: null },
+  'the notices are not reviewed': locale => ({ authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', personCheck: null, pendingCode: null, codesResumeAt: null },
     policies: { locale, reviewedLocale: null, fallback: false, reviewed: false, version: null, privacyUrl: null, usageUrl: null } }),
 };
 for (const [why, answer] of Object.entries(closedSignIn)) test(`while search is closed, Plus is not on sale and ${why}, no page offers Plus or a free week or calls the site unfinished`, async ({ page }) => {

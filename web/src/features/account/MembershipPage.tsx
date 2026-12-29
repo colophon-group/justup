@@ -7,8 +7,10 @@ import { useEffect, useRef, useState } from 'react';
 import { type ApiClient, ApiError, errorText, isAbortError } from '../../api/client.ts';
 import type { BillingOperation, BillingPlan, RenewalChange, Session } from '../../api/types.ts';
 import { pageHref, replaceLocation } from '../../app/useRoute.ts';
+import { localeName } from '../../i18n/locales.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { messages } from '../../i18n/messages.ts';
+import { reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { accountPlan } from '../../shared/account.ts';
 import { Dialog } from '../../shared/Dialog.tsx';
 import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice, renewalRefusals } from './membership.ts';
@@ -48,6 +50,10 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const [plan, setPlan] = useState<BillingPlan>(DEFAULT_PLAN);
   const [busy, setBusy] = useState<'checkout' | 'portal' | 'payment' | 'renewal' | null>(null);
   const [status, setStatus] = useState('');
+  // Set once the server has refused a checkout because this account has not accepted the current Terms.
+  const [askTerms, setAskTerms] = useState(false);
+  const policyLinks = askTerms ? reviewedPolicyLinks(session?.policies, locale, window.location.origin) : null;
+  const usageVersion = policyLinks ? session?.policies.version ?? null : null;
   // Payment checks that failed in a row. Until one succeeds, nobody knows whether the reader has paid.
   const [failedChecks, setFailedChecks] = useState(0);
   const [confirming, setConfirming] = useState(false);
@@ -65,7 +71,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const focusNext = useRef(false);
   const owner = session?.user?.id ?? null;
   useEffect(() => {
-    setBusy(null); setStatus(''); setChanged(null); setResumeFailed(false); setConfirming(false); setFailedChecks(0);
+    setBusy(null); setStatus(''); setAskTerms(false); setChanged(null); setResumeFailed(false); setConfirming(false); setFailedChecks(0);
     return () => { controller.current?.abort(); controller.current = null; interrupted.current = null; };
   }, [owner]);
   // Coming back from Checkout through the browser's history restores this page as it was left.
@@ -159,7 +165,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
     setBusy(kind); setStatus('');
     try {
       const request = () => kind === 'checkout'
-        ? client.startCheckout(plan, requestKeys.current[slot], signal) : client.openBillingPortal(requestKeys.current[slot], signal);
+        ? client.startCheckout(plan, requestKeys.current[slot], usageVersion ? { usageVersion, locale, adultAndCapable: true } : null, signal) : client.openBillingPortal(requestKeys.current[slot], signal);
       let started = await request();
       // The key's earlier operation is spent: its page expired, or a checkout for the other plan replaced it.
       if (started.status === 'failed') { requestKeys.current[slot] = crypto.randomUUID(); started = await request(); }
@@ -175,6 +181,11 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
       throw operationError(operation);
     } catch (error) {
       if (dropped(error, signal, () => openHosted(kind))) return;
+      // The page shows the declaration for the version the session names now; pressing again sends it.
+      if (error instanceof ApiError && error.code === 'terms_acceptance_required') {
+        await onSessionRefresh(); setAskTerms(true);
+        if (signal.aborted) return;
+      }
       setStatus(pageError(error)); setBusy(null);
       // Sales closed while this page was open: the session no longer offers Plus.
       if (error instanceof ApiError && error.code === 'plus_not_on_sale') await onSessionRefresh();
@@ -262,6 +273,10 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
         {current ? <div className="plan-option current-plan">
           <span><b>{t(current.name)}</b><small>{t('Cancel renewal at any time')}</small></span>
           <strong>{planPrice(current, locale)}<span>{t(current.per)}</span></strong>
+        </div> : null}
+        {policyLinks && action === 'checkout' ? <div id="membership-terms">
+          {policyLinks.fallbackLocale ? <p className="small-print">{t('Our privacy notice and terms are in {language}.', { language: localeName[policyLinks.fallbackLocale] })}</p> : null}
+          <p className="small-print">{t('By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so.')}{' '}<a href={policyLinks.usage} target="_blank" rel="noopener">{t('Read the Terms')}</a></p>
         </div> : null}
         {action ? <button ref={submitButton} type="button" className="button dark membership-submit" id="membership-submit" disabled={busy !== null}
           aria-busy={busy === 'checkout' || busy === 'portal'}
