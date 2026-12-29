@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { reportRefusal } from './database.mjs';
-import { BACKGROUND_KINDS } from './tasks.mjs';
+import { PREEMPTABLE_KINDS } from './tasks.mjs';
 
 export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,leaseMs=30_000,taskTimeoutMs=90_000,pollMs=1000,onMetric=()=>{},onTaskFinished=()=>{},beforeClaim=()=>{}}={}) {
   if(!tasks||!handlers||Object.values(handlers).some(h=>typeof h!=='function')||typeof beforeClaim!=='function'||!Number.isInteger(leaseMs)||leaseMs<1000||leaseMs>300_000||!Number.isInteger(taskTimeoutMs)||taskTimeoutMs<1||taskTimeoutMs>120_000||!Number.isInteger(pollMs)||pollMs<10||pollMs>60_000) throw new TypeError('Invalid runner configuration.');
@@ -25,9 +25,9 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
       timer=setTimeout(()=>stop('task_timeout'),taskTimeoutMs);
       heartbeat=setInterval(()=>{try{if(!tasks.heartbeat(task.id,task.leaseToken,leaseMs))stop('revision_conflict');}catch{stop('task_interrupted');}},Math.max(250,Math.floor(leaseMs/3)));
       controller.signal.addEventListener('abort',()=>rejectBoundary(controller.signal.reason??Object.assign(new Error('Task aborted.'),{code:'task_timeout'})),{once:true});
-      // Background work yields to anything queued ahead of it, so a search never waits on company research or Wire.
-      const background=BACKGROUND_KINDS.includes(task.kind)&&typeof tasks.waitingAhead==='function'&&typeof tasks.pauseBackground==='function';
-      if(background) {
+      // Preemptable work (Hiring Wire) yields to anything queued ahead of it; started company lookups finish.
+      const preemptable=PREEMPTABLE_KINDS.includes(task.kind)&&typeof tasks.waitingAhead==='function'&&typeof tasks.pauseBackground==='function';
+      if(preemptable) {
         const check=()=>{try{if(!controller.signal.aborted&&tasks.waitingAhead(task.kind))stop('task_preempted');}catch{stop('task_interrupted');}};
         preemption=setInterval(check,Math.min(pollMs,250));check();
       }
@@ -35,14 +35,14 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
       const handling=Promise.resolve().then(()=>handlers[task.kind](task,{signal:controller.signal}));
       try {result=await Promise.race([handling,boundary]);}
       catch(error){
-        // Never release a background lease or start other work until its
+        // Never release a preemptable lease or start other work until its
         // cancelled request has settled.
-        if(background) {
+        if(preemptable) {
           try{await handling;}catch(cause){error=cause;}
         }
         result={status:'failed',errorCode:['task_timeout','revision_conflict','task_interrupted'].includes(error.code)?error.code:'task_failed'};
       }
-      if(background&&controller.signal.reason?.code==='task_preempted') {
+      if(preemptable&&controller.signal.reason?.code==='task_preempted') {
         const paused=tasks.pauseBackground(task.id,task.leaseToken);
         try{onMetric({kind:task.kind,code:paused?'task_preempted':'lease_lost'});}catch{}
         return true;
