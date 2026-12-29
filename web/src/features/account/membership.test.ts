@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Session } from '../../api/types.ts';
+import { POLICY_LOCALES } from '../../../policies/content.ts';
+import { POLICY_COPY } from '../../../policies/render.ts';
+// @ts-expect-error The server's untyped catalogue is what the browser and notices have to match.
+import { currentPrice } from '../../../../server/plus-catalogue.mjs';
 import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice } from './membership.ts';
 
 const reader = { id: 'reader', email: 'reader@example.test' };
@@ -140,6 +144,30 @@ test('the plans are USD 3 a week and USD 10 a month in every language, monthly f
   assert.deepEqual(membershipPlans.map(plan => [plan.plan, planPrice(plan, 'en'), plan.per]), [['weekly', 'USD 3', '/week'], ['monthly', 'USD 10', '/month']]);
   for (const locale of ['de', 'fr', 'it', 'es'] as const) assert.deepEqual(membershipPlans.map(plan => planPrice(plan, locale)), ['USD 3', 'USD 10']);
   assert.equal(DEFAULT_PLAN, 'monthly');
+});
+
+test('the web plan prices and all five locale notices match the server catalogue', () => {
+  const weekly = currentPrice('weekly') as { plan: string; currency: string; amount: number; interval: string } | null;
+  const monthly = currentPrice('monthly') as { plan: string; currency: string; amount: number; interval: string } | null;
+  assert.ok(weekly && monthly);
+  assert.deepEqual(membershipPlans.map(plan => plan.plan), ['weekly', 'monthly']);
+  for (const plan of membershipPlans) {
+    const line = currentPrice(plan.plan) as { currency: string; amount: number; interval: string } | null;
+    assert.ok(line, plan.plan);
+    assert.equal(plan.currency.toLowerCase(), line.currency);
+    assert.equal(plan.amount * 100, line.amount);
+    assert.equal(plan.per, `/${line.interval}`);
+  }
+  const currency = weekly.currency.toUpperCase(), weeklyUnits = weekly.amount / 100, monthlyUnits = monthly.amount / 100;
+  assert.equal(monthly.currency.toUpperCase(), currency);
+  const pricePattern = (units: number) => new RegExp(`(?:\\b${currency} ${units}\\b|\\b${units} ${currency}\\b)`, 'u');
+  for (const locale of POLICY_LOCALES) {
+    const text = POLICY_COPY[locale]['usage.billing.prices'];
+    const weeklyMatch = pricePattern(weeklyUnits).exec(text), monthlyMatch = pricePattern(monthlyUnits).exec(text);
+    assert.ok(weeklyMatch, `${locale} missing weekly price`);
+    assert.ok(monthlyMatch, `${locale} missing monthly price`);
+    assert.ok(weeklyMatch.index < monthlyMatch.index, `${locale} weekly price should appear before monthly`);
+  }
 });
 
 test('while billing is closed the renewal can be cancelled but not resumed', () => {

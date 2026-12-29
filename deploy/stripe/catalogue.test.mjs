@@ -53,8 +53,8 @@ test('an empty account: check reports everything missing, apply creates it in or
   assert.equal(new Set(made.posts.map(({ key }) => key)).size, 5);
   assert.deepEqual(states(made).slice(-5), ['same product', 'same price', 'same price', 'same portal', 'same webhook']);
   assert.ok(made.text.includes(`portal configuration: ${stripe.stored[PORTALS][0].id}`));
-  assert.match(made.text, /Do not store the portal configuration/u);
-  for (const { id } of stripe.stored.prices) assert.match(made.text, new RegExp(`  price (?:weekly|monthly): ${id}`, 'u'));
+  assert.doesNotMatch(made.text, /Do not store the portal configuration/u);
+  assert.doesNotMatch(made.text, /^  price (?:weekly|monthly):/mu);
   assert.equal((await stat(secretFile)).mode & 0o777, 0o600);
   assert.match(await readFile(secretFile, 'utf8'), /^whsec_standin[x0-9]+\n$/u);
   // Everything it creates is listed before the first creation.

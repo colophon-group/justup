@@ -398,7 +398,6 @@ synthetic data:
   export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
   export JUSTUP_STRIPE_TEST_BILLING_ENABLED=true JUSTUP_STRIPE_TEST_ACCOUNT_ID=acct_drill JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID=bpc_drill
   export JUSTUP_STRIPE_TEST_WEBHOOK_SECRET=whsec_$(printf 'A%.0s' $(seq 16))
-  export JUSTUP_STRIPE_TEST_OFFERS='{"weekly":{"priceId":"price_week","currency":"usd","amount":300},"monthly":{"priceId":"price_month","currency":"usd","amount":1000}}'
   rm -rf opened/drill
   mkdir opened/drill
   node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal

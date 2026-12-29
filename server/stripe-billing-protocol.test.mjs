@@ -2,17 +2,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  stripeOffer,stripeRequiredStop,stripeEventReference,stripeHostedUrl,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,
+  stripeRequiredStop,stripeEventReference,stripeHostedUrl,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,
   stripeSettledPeriod,stripeEntitlementSnapshot,stripeTerminationReady,
 } from './stripe-billing-protocol.mjs';
 
 const AT = Date.parse('2026-11-01T12:00:00.000Z'), SECOND = AT/1000, WEEK = 7*86_400;
-const prices = {weekly:'price_Weekly',monthly:'price_Monthly'};
+const weeklyOffer = {plan:'weekly',currency:'usd',amount:300,interval:'week'};
 const binding = {accountId:'local-account',customerId:'cus_Owner',subscriptionId:'sub_Owner',billingReference:'b'.repeat(43)};
 const list = data => ({object:'list',has_more:false,data});
 function fixture() {
-  const price = {id:prices.weekly,object:'price',livemode:false,active:true,type:'recurring',billing_scheme:'per_unit',
-    unit_amount:100,currency:'usd',custom_unit_amount:null,transform_quantity:null,
+  const price = {id:'price_Weekly',object:'price',livemode:false,active:true,type:'recurring',billing_scheme:'per_unit',
+    unit_amount:300,currency:'usd',custom_unit_amount:null,transform_quantity:null,
     recurring:{interval:'week',interval_count:1,usage_type:'licensed',trial_period_days:null}};
   const subscription = {id:binding.subscriptionId,object:'subscription',livemode:false,customer:binding.customerId,
     metadata:{justup_reference:binding.billingReference},collection_method:'charge_automatically',status:'active',cancel_at_period_end:false,
@@ -22,29 +22,33 @@ function fixture() {
   const invoice = {id:'in_Current',object:'invoice',livemode:false,customer:binding.customerId,status:'paid',currency:'usd',
     collection_method:'charge_automatically',billing_reason:'subscription_cycle',
     parent:{type:'subscription_details',subscription_details:{subscription:binding.subscriptionId}},
-    amount_due:100,amount_paid:100,amount_remaining:0,pre_payment_credit_notes_amount:0,post_payment_credit_notes_amount:0,
+    amount_due:300,amount_paid:300,amount_remaining:0,pre_payment_credit_notes_amount:0,post_payment_credit_notes_amount:0,
     // These intentionally disagree with service dates and must not grant time.
     period_start:SECOND-60,period_end:SECOND+62*86_400,
-    lines:list([{id:'il_Line',object:'line_item',livemode:false,quantity:1,amount:100,currency:'usd',
+    lines:list([{id:'il_Line',object:'line_item',livemode:false,quantity:1,amount:300,currency:'usd',
       parent:{type:'subscription_item_details',subscription_item_details:{subscription:binding.subscriptionId,subscription_item:'si_Owner',proration:false}},
-      pricing:{type:'price_details',price_details:{price:prices.weekly}},period:{start:SECOND-100,end:SECOND+WEEK-100}}]),
-    payments:list([{id:'inpay_Paid',object:'invoice_payment',livemode:false,status:'paid',invoice:'in_Current',amount_paid:100,currency:'usd',
+      pricing:{type:'price_details',price_details:{price:'price_Weekly'}},period:{start:SECOND-100,end:SECOND+WEEK-100}}]),
+    payments:list([{id:'inpay_Paid',object:'invoice_payment',livemode:false,status:'paid',invoice:'in_Current',amount_paid:300,currency:'usd',
       payment:{type:'payment_intent',payment_intent:'pi_Paid'}}])};
   const paymentIntent = {id:'pi_Paid',object:'payment_intent',livemode:false,customer:binding.customerId,status:'succeeded',currency:'usd',
-    amount:100,amount_received:100,latest_charge:'ch_Paid',client_secret:'synthetic-not-to-be-projected'};
-  const charge = {id:'ch_Paid',object:'charge',livemode:false,customer:binding.customerId,payment_intent:'pi_Paid',currency:'usd',amount:100,
-    amount_captured:100,amount_refunded:0,paid:true,captured:true,refunded:false,disputed:false,status:'succeeded'};
-  return {subscription,invoice,paymentIntent,charge,binding:structuredClone(binding),prices:{...prices},now:AT};
+    amount:300,amount_received:300,latest_charge:'ch_Paid',client_secret:'synthetic-not-to-be-projected'};
+  const charge = {id:'ch_Paid',object:'charge',livemode:false,customer:binding.customerId,payment_intent:'pi_Paid',currency:'usd',amount:300,
+    amount_captured:300,amount_refunded:0,paid:true,captured:true,refunded:false,disputed:false,status:'succeeded'};
+  return {subscription,invoice,paymentIntent,charge,binding:structuredClone(binding),offer:{...weeklyOffer},now:AT};
 }
 
-test('approved test prices expose their actual recurring offer and reject incompatible fixtures',()=>{
-  const value=fixture().subscription.items.data[0].price;
-  assert.deepEqual(stripeOffer(value,{plan:'weekly',prices}),{plan:'weekly',currency:'usd',amount:100,interval:'week'});
-  for(const mutate of [p=>p.livemode=true,p=>p.id='price_Unapproved',p=>p.recurring.interval='year',p=>p.recurring.interval_count=2,
-    p=>p.recurring.trial_period_days=7,p=>p.recurring.usage_type='metered',p=>p.active=false,p=>p.unit_amount=0,p=>p.unit_amount=0.5]) {
-    const price=structuredClone(value);mutate(price);assert.throws(()=>stripeOffer(price,{plan:'weekly',prices}),{code:'billing_evidence_invalid'});
+test('settled periods accept an archived price without a lookup key and reject mismatched price evidence',()=>{
+  const archived=fixture();
+  archived.subscription.items.data[0].price.active=false;
+  archived.subscription.items.data[0].price.id='price_ArchivedOld';
+  archived.invoice.lines.data[0].pricing.price_details.price='price_ArchivedOld';
+  assert.equal(stripeSettledPeriod(archived).invoiceId,'in_Current');
+  for(const mutate of [f=>f.subscription.items.data[0].price.livemode=true,f=>f.subscription.items.data[0].price.recurring.interval='year',
+    f=>f.subscription.items.data[0].price.recurring.interval_count=2,f=>f.subscription.items.data[0].price.recurring.trial_period_days=7,
+    f=>f.subscription.items.data[0].price.recurring.usage_type='metered',f=>f.subscription.items.data[0].price.unit_amount=200,
+    f=>f.offer.amount=0,f=>f.offer.plan='yearly']) {
+    const f=fixture();mutate(f);assert.throws(()=>stripeSettledPeriod(f),{code:'billing_evidence_invalid'});
   }
-  assert.throws(()=>stripeOffer(value,{plan:'weekly',prices:{weekly:prices.weekly,monthly:prices.weekly}}),{code:'billing_unavailable'});
 });
 
 test('webhook references ignore event time and owner metadata and reject cross-account or live resources',()=>{
@@ -75,16 +79,16 @@ test('hosted URLs and checkout fields cannot redirect to arbitrary or live sessi
   assert.throws(()=>stripeHostedUrl('portal','https://billing.stripe.com/p/session?secret=test_A&secret=test_B'));
   const invoicePage='https://invoice.stripe.com/i/acct_Owner/test_Synthetic-a_b?s=ap';assert.equal(stripeHostedUrl('invoice',invoicePage),invoicePage);
   for(const url of [undefined,invoicePage.replace('test_','live_'),invoicePage.replace('invoice.','invoices.'),`${invoicePage}#x`,invoicePage.replace('https','http')])assert.throws(()=>stripeHostedUrl('invoice',url));
-  const args={plan:'weekly',prices,customerId:binding.customerId,billingReference:binding.billingReference,returnTo:stripeReturnUrl('https://preview.example','en'),locale:'de',expiresAt:SECOND+1800,now:AT};
+  const args={priceId:'price_Weekly',customerId:binding.customerId,billingReference:binding.billingReference,returnTo:stripeReturnUrl('https://preview.example','en'),locale:'de',expiresAt:SECOND+1800,now:AT};
   const fields=stripeCheckoutFields(args);
-  assert.equal(fields['line_items[0][price]'],prices.weekly);assert.equal(fields.mode,'subscription');assert.equal(fields.locale,'de');
+  assert.equal(fields['line_items[0][price]'],'price_Weekly');assert.equal(fields.mode,'subscription');assert.equal(fields.locale,'de');
   assert.equal(args.returnTo,'https://preview.example/?billing=return#membership');assert.equal(stripeReturnUrl('https://preview.example','de'),'https://preview.example/de/?billing=return#membership');
   for(const locale of ['../account','xx',undefined])assert.throws(()=>stripeReturnUrl('https://preview.example',locale));
   assert.equal(fields.success_url,args.returnTo);assert.equal(fields.cancel_url,args.returnTo);
   assert.equal(fields['subscription_data[metadata][justup_reference]'],binding.billingReference);
   assert.equal(fields['managed_payments[enabled]'],'false');assert.equal(fields['allowed_payment_method_types[0]'],'card');assert.equal(fields['adaptive_pricing[enabled]'],'false');
   for(const change of [{returnTo:'https://preview.example/?token=private'},{returnTo:'https://preview.example/account'},
-    {expiresAt:SECOND+1799},{expiresAt:SECOND+3600},{plan:'annual'},{customerId:'cus_../Other'},{locale:'pt'},{locale:undefined}])assert.throws(()=>stripeCheckoutFields({...args,...change}));
+    {expiresAt:SECOND+1799},{expiresAt:SECOND+3600},{priceId:'prod_Wrong'},{priceId:'price_../Other'},{customerId:'cus_../Other'},{locale:'pt'},{locale:undefined}])assert.throws(()=>stripeCheckoutFields({...args,...change}));
   assert.deepEqual(stripePortalFields({customerId:binding.customerId,configurationId:'bpc_Approved',returnTo:args.returnTo,locale:'it'}),
     {locale:'it',customer:binding.customerId,configuration:'bpc_Approved',return_url:args.returnTo});
 });
@@ -111,7 +115,7 @@ test('unpaid, out-of-band, mismatched and incomplete evidence cannot establish p
     'unowned subscription':f=>f.subscription.metadata.justup_reference='other'.repeat(11),
     'extra item':f=>f.subscription.items.data.push(structuredClone(f.subscription.items.data[0])),
     'proration':f=>f.invoice.lines.data[0].parent.subscription_item_details.proration=true,
-    'line mismatch':f=>f.invoice.lines.data[0].pricing.price_details.price=prices.monthly,
+    'line mismatch':f=>f.invoice.lines.data[0].pricing.price_details.price='price_Monthly',
     'unread lines':f=>f.invoice.lines.has_more=true,
     'unread payments':f=>f.invoice.payments.has_more=true,
     'future service':f=>f.invoice.lines.data[0].period.start=SECOND+1,
@@ -125,7 +129,7 @@ test('a payment shown in another currency is judged by the amounts of our price 
   // As Stripe answers when the reader pays in euros: only the intent and the charge name the euros.
   const presented={presentment_amount:97,presentment_currency:'eur'},euro=()=>{const f=fixture();f.paymentIntent.presentment_details={...presented};f.charge.presentment_details={...presented};return f;};
   assert.deepEqual(stripeSettledPeriod(euro()),{...stripeSettledPeriod(fixture()),localCurrency:true});
-  const same=euro();for(const value of [same.paymentIntent,same.charge])value.presentment_details={presentment_amount:100,presentment_currency:'usd'};
+  const same=euro();for(const value of [same.paymentIntent,same.charge])value.presentment_details={presentment_amount:300,presentment_currency:'usd'};
   assert.equal(stripeSettledPeriod(same).localCurrency,false);
   for(const mutate of [f=>{f.invoice.currency='eur';},f=>{f.invoice.amount_paid=97;},f=>{f.paymentIntent.currency='eur';},f=>{f.paymentIntent.amount_received=97;},
     f=>{f.charge.currency='eur';f.charge.amount=97;f.charge.amount_captured=97;}]){const f=euro();mutate(f);assert.throws(()=>stripeSettledPeriod(f),{code:'billing_evidence_invalid'});}
@@ -149,7 +153,7 @@ test('cancelled and past-due states retain only freshly verified settled periods
 test('a full refund of the newest period ends a subscription; a dispute on any period stops its renewal',()=>{
   const f=fixture(),stop=(periods,extra)=>stripeRequiredStop({subscription:f.subscription,settledPeriods:periods,now:AT,...extra});
   const charge=change=>{const next=fixture();Object.assign(next.charge,change);return stripeSettledPeriod(next);};
-  const paid=charge({}),partial=charge({amount_refunded:1}),refunded=charge({refunded:true,amount_refunded:100}),disputed=charge({disputed:true}),earlier=value=>({...value,paidThroughAt:value.paidThroughAt-WEEK*1000});
+  const paid=charge({}),partial=charge({amount_refunded:1}),refunded=charge({refunded:true,amount_refunded:300}),disputed=charge({disputed:true}),earlier=value=>({...value,paidThroughAt:value.paidThroughAt-WEEK*1000});
   assert.equal(stop([paid]),null);assert.equal(stop([partial]),null);assert.equal(partial.refunded,false);
   assert.equal(stop([refunded]),'now');assert.equal(stop([paid,earlier(refunded)]),null);
   assert.equal(stop([disputed]),'at_period_end');assert.equal(stop([paid,earlier(disputed)]),'at_period_end');assert.equal(stop([paid],{earlierDispute:true}),'at_period_end');
