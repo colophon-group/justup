@@ -240,7 +240,7 @@ test('systemd runs that command beside a running API', { skip: isRunner ? false 
   await symlink(process.execPath, join(current, 'runtime/bin/node')); await symlink(fileURLToPath(new URL('../../', import.meta.url)), join(current, 'app'));
   const notices = await describeNotices(path => `${path}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`);
   const values = exampleSettings(origin, notices), sourceCommit = 'a'.repeat(40), buildId = 'b'.repeat(64);
-  const proof = JSON.stringify({ origin, sourceCommit, assetsSha256: 'c'.repeat(64), ...notices });
+  const proof = JSON.stringify({ origin, sourceCommit, assetsSha256: 'c'.repeat(64), locales: notices.locales });
   await writeFile(join(current, 'config/api.env'), render(values).get('api.env'));
   await writeFile(join(current, 'identity.env'), `JUSTUP_SOURCE_COMMIT=${sourceCommit}\nJUSTUP_BUILD_ID=${buildId}\nJUSTUP_POLICY_ASSET_PROOF=${proof}\n`);
   const umask = process.umask(0o007); t.after(() => process.umask(umask));
@@ -253,7 +253,7 @@ test('systemd runs that command beside a running API', { skip: isRunner ? false 
   // On CI the checkout lives under /home, so the symlinked app needs read access there.
   const setup = `${helpers}\n${definition}`.replaceAll('/srv/justup_preview', volume).replaceAll('justup-preview-state', group)
     .replace('--uid="$user" --gid="$user"', `--uid=${user} --gid=${group}`).replace('-p ProtectHome=yes', '-p ProtectHome=read-only')
-    .replace('systemd-run ', 'sudo -n systemd-run ');
+    .replace('systemd-run ', 'sudo -n systemd-run -E NODE_NO_WARNINGS=1 ');
   const run = (mode, input) => { const { status, stdout, stderr } = spawnSync('bash', ['-c', `${setup}\ndelete_account ${mode}`], { input, encoding: 'utf8' }); assert.equal(status, 0, `${stdout}${stderr}`); return JSON.parse(stdout); };
   const { accountId } = run('--find', 'leaver@example.test\n');
   assert.equal(accountId, leaver.account.id);

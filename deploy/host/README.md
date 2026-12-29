@@ -1471,7 +1471,7 @@ delete_account() {
     -p EnvironmentFile=/srv/justup_preview/current/config/api.env \
     -p EnvironmentFile=/srv/justup_preview/current/identity.env \
     -E JUSTUP_SERVICES_ENABLED=true \
-    $node server/delete-account.mjs "$1"
+    $node server/delete-account.mjs "$@"
 }
 ```
 
