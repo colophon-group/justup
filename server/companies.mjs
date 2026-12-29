@@ -573,5 +573,5 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       throw error;
     }
   }
-  return { cleanup, capabilities: ()=>({ companyRequests: typeof availability==='function'?availability()===true:true }), route, taskResult, deleteAccountData, replayDeletion, runTask };
+  return { name: 'companies', cleanup, capabilities: ()=>({ companyRequests: typeof availability==='function'?availability()===true:true }), route, taskResult, deleteAccountData, replayDeletion, runTask };
 }
