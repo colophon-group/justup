@@ -2,7 +2,7 @@
 // hosted URLs stay private; only the queue can contact fixed Stripe endpoints.
 import {createHash,randomUUID} from 'node:crypto';
 import {createProcessingAdmission} from './processing-admission.mjs';
-import {createStripeTestClient,verifyStripeWebhook,STRIPE_API_VERSION,STRIPE_TEST_KEY} from './account-provider-clients.mjs';
+import {createStripeTestClient,readStripeSignature,verifyStripeWebhook,STRIPE_API_VERSION,STRIPE_TEST_KEY} from './account-provider-clients.mjs';
 import {stripeEventReference,stripeOffer,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,stripeHostedUrl,
   STRIPE_GIVE_UP_MS,stripeSettledPeriod,stripeRequiredStop,stripeSubscriptionLive,stripeEntitlementSnapshot,stripeTerminationReady} from './stripe-billing-protocol.mjs';
 import {tidy} from './maintenance.mjs';
@@ -352,6 +352,8 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
   function deleteAccountData(owner){if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='auth_accounts' AND type='table'").get())return;
     for(const table of ['justup_billing_charges','justup_billing_operations'])db.prepare(`DELETE FROM ${table} WHERE account_id=?`).run(owner);
     db.prepare('DELETE FROM justup_billing_accounts WHERE account_id=?').run(owner);}
+  // Refuses a header that signs nothing, before the body is read.
+  const checkWebhook=signature=>{readStripeSignature(signature,now);};
   function handleWebhook({body,signature}) {
     if(!configured)fail();
     const event=verifyStripeWebhook({body,signature,secret:settings.webhookSecret,now});
@@ -388,7 +390,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
     if(ctx.method==='POST'&&ctx.path==='/account/billing/reconcile')return {status:202,body:{operation:view(start(ctx,'reconcile'))}};
     fail('not_found',404);
   }
-  return {name:'billing',stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,assertDeletionReady,terminatedAccounts,deleteAccountData,pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
+  return {name:'billing',stripeBilling:true,receivesWebhooks:configured,handleBilling,checkWebhook,handleWebhook,prepareDeletion,assertDeletionReady,terminatedAccounts,deleteAccountData,pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
     capabilities:()=>({billing:enabled()}),refreshAvailability:admission.refreshAvailability};
 }
 

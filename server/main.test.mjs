@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SCHEMA_VERSION } from './schema.mjs';
-import { mkdtempSync, rmSync, statSync, chmodSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
@@ -31,6 +31,14 @@ test('feature deletion and tasks compose synchronously inside the auth transacti
   assert.equal(application.tasks.get('a', task.id), null);
   assert.equal(application.store.db.prepare('SELECT count(*) AS n FROM feature_private').get().n, 0);
 });
+test('the server listens on loopback only', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'justup-application-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const host of ['0.0.0.0', '192.168.0.1', '::1', 'localhost', '127.example']) {
+    const env = { PATH: process.env.PATH, ...INGRESS, JUSTUP_DB_PATH: join(dir, 'application.sqlite'), JUSTUP_ORIGIN: 'https://preview.example', JUSTUP_HOST: host };
+    const refused = spawnSync(process.execPath, ['server/main.mjs'], { env, encoding: 'utf8', timeout: 20_000 });
+    assert.match(refused.stderr, /JUSTUP_HOST must be a loopback address/, host); assert.notEqual(refused.status, 0, host);
+  }
+});
 test('persistent application files are private and env flags are explicit', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-application-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'private', 'application.sqlite');
@@ -46,7 +54,8 @@ test('health/version expose fixed identity and explicitly unavailable runner', a
   await new Promise((r) => application.server.listen(0, '127.0.0.1', r));
   t.after(async () => { application.server.closeAllConnections(); await application.close(); });
   const base = `http://127.0.0.1:${application.server.address().port}/api/v1`;
-  const health = await (await fetch(base + '/health')).json(); assert.equal(health.ready, true); assert.deepEqual(health.deletionJournal, { ok: true }); assert.equal(health.runner.ready, false);
+  const health = await (await fetch(base + '/health')).json(); assert.equal(health.ready, true); assert.deepEqual([health.deletionJournal, health.storage, health.sweep], [{ ok: true }, { ok: true }, { ok: true }]); assert.equal(health.runner.ready, false);
+  for (const path of ['/health', '/session', '/unknown']) assert.equal((await fetch(base + path)).headers.get('X-Justup-Release'), 'a'.repeat(40), path);
   const version = await (await fetch(base + '/version')).json(); assert.equal(version.sourceCommit, 'a'.repeat(40));
   assert.equal(version.buildIdentity, 'build-a'); assert.equal(version.schemaVersion,SCHEMA_VERSION); assert.equal(version.importGeneration, null);
 });
@@ -72,7 +81,11 @@ test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects u
   const path = join(dir, 'application.sqlite'), oldMask = process.umask(0o007);
   try {
     chmodSync(dir, 0o2770);
-    const application = await createApplication({ config: { dbPath: path, sharedState: true, allowedOrigin: 'https://preview.example' }, authFactory: () => ({}) });
+    const config = { dbPath: path, sharedState: true, allowedOrigin: 'https://preview.example' }, authFactory = () => ({});
+    // Every service that shares the directory could replace a journal in it.
+    for (const deletionJournalPath of [undefined, join(dir, 'other.jsonl'), 'journal/other.jsonl']) await assert.rejects(createApplication({ config: { ...config, deletionJournalPath }, authFactory }), /JUSTUP_DELETION_JOURNAL_PATH/);
+    mkdirSync(join(dir, 'journal'));
+    const application = await createApplication({ config: { ...config, deletionJournalPath: join(dir, 'journal/deletion-journal.jsonl') }, authFactory });
     try {
       application.store.db.exec('CREATE TABLE shared_probe(id INTEGER); INSERT INTO shared_probe VALUES(1);');
       for (const file of [path, path + '-wal', path + '-shm']) assert.equal(statSync(file).mode & 0o777, 0o660);

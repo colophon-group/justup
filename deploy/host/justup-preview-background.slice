@@ -1,0 +1,10 @@
+# The ingest and the backup, which never run at the same time. The API, the runner and the tunnel share justup-preview.slice with it.
+[Unit]
+Description=Justup background work
+
+[Slice]
+# The other units of the parent slice weigh 100 each, so they come first when all want the CPU.
+CPUWeight=10
+# A weight does not help once the parent's half core is used up: then everybody waits. This keeps a fifth of it for the API
+# and the runner at any time. Less would hold the database's write lock for longer. A first value, to be measured on the host.
+CPUQuota=40%

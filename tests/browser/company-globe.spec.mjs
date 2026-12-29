@@ -18,10 +18,10 @@ async function openReport(page, companyId, origin) {
 async function observedReport(page, { observedCompanyId, countryCode, listingCount }, origin, { scripted = true } = {}) {
   const panel = await openReport(page, observedCompanyId, origin);
   const name = new Intl.DisplayNames('en', { type: 'region' }).of(countryCode);
-  await expect(panel.getByRole('list', { name: 'Countries listed in the sample' }))
+  await expect(panel.getByRole('list', { name: 'Countries in recent listings' }))
     .toContainText(`${name} ${listingCount.toLocaleString('en')}`);
   const globe = panel.getByRole('group', { name: 'Hiring country globe' });
-  await expect(globe).toHaveAccessibleDescription(/Country locations identified.*sampled listings/s);
+  await expect(globe).toHaveAccessibleDescription(/Country locations identified.*recent listings/s);
   // With scripts, the land shapes arrive and the view centres on the hiring countries before any reading.
   if (scripted) await expect(globe.locator('.globe-other-land').first()).toBeAttached();
   return globe;
@@ -160,10 +160,10 @@ test('known countries are listed in public HTML and fill only their visible glob
   const context = await browser.newContext({ javaScriptEnabled: false });
   const staticPage = await context.newPage();
   await staticPage.goto(origin + '/companies/footprint');
-  const list = current => current.getByRole('list', { name: 'Countries listed in the sample' });
+  const list = current => current.getByRole('list', { name: 'Countries in recent listings' });
   for (const label of ['Switzerland 3', 'Japan 1', 'Tuvalu 1']) await expect(list(staticPage)).toContainText(label);
   await expect(staticPage.getByRole('group', { name: 'Hiring country globe' }))
-    .toHaveAccessibleDescription(/Country locations identified for 3 of 6 sampled listings/);
+    .toHaveAccessibleDescription(/Country locations identified for 3 of 6 recent listings/);
   await context.close();
 
   await mockApi(page, { 'GET /session': session({ user: null }), 'GET /companies/library/report': {

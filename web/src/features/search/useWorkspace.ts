@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import { pollTask, SEARCH_CHECK, TaskFailure } from "../../api/tasks.ts";
+import { useUnsavedChoices } from "../../shared/ReleaseNotice.tsx";
 import type { Search, SearchOptions, SearchScope, SearchSubmission, Session, TaskResult } from "../../api/types.ts";
 import {
   currentProposal,
@@ -11,7 +13,7 @@ import {
   selectedSearch,
   workspaceReducer,
 } from "./workspace.ts";
-import type { Action } from "./workspace.ts";
+import type { Action, Workspace } from "./workspace.ts";
 import { useWorkspacePersistence } from "./useWorkspacePersistence.ts";
 interface Mutation {
   key: string;
@@ -20,27 +22,42 @@ interface Mutation {
   submittedText?: string;
 }
 interface Operation { controller: AbortController; token: symbol }
+// A submission that failed: the text that was sent and what to say about it.
+interface Failure { submitted: string; text: string; suggestsAccount: boolean }
 const INTERRUPTED = "Your earlier check was interrupted. Submit this text when you want to try again.";
 // The record of the check is deleted, or another change of its search ended it.
 const checkGone = (error: unknown): boolean => error instanceof ApiError && (error.status === 404 || error.code === "task_superseded");
 export function useWorkspace(
   client: ApiClient,
   session: Session | null,
+  pageOpen: boolean,
   onVisitorRebootstrap: () => Promise<void>,
+  viewed: ReadonlySet<string>,
+  setViewed: Dispatch<SetStateAction<ReadonlySet<string>>>,
+  unsentViewed: Set<string>,
+  ended: { text: string; status: string } | null = null,
 ) {
   const [state, dispatch] = useReducer(
     workspaceReducer,
-    undefined,
-    emptyWorkspace,
+    ended,
+    (kept): Workspace => kept ? { ...emptyWorkspace(), drafts: kept.text ? { new: kept.text } : {}, status: kept.status } : emptyWorkspace(),
   );
   const current = useRef(state);
   current.current = state;
   const serial = useRef(0);
+  const typedText = useCallback(() => {
+    const { drafts, selectedId, searches } = current.current, text = drafts[draftKey(selectedId)] ?? "";
+    return text.trim() && text !== searches.find(search => search.id === selectedId)?.query ? text : drafts.new ?? "";
+  }, []);
   const [newOptions, setNewOptions] = useState<SearchOptions>({ followedOnly: false, postingLanguages: [] });
+  useUnsavedChoices(newOptions.followedOnly || newOptions.postingLanguages.length > 0);
   const [optionsSaving, setOptionsSaving] = useState(false);
   const optionsOperation = useRef<AbortController | null>(null);
   const [accountSuggested, setAccountSuggested] = useState(false);
   const [resumption, setResumption] = useState(0);
+  // A search sent before the session is known runs once it is, while the search page is open. Editing the text or
+  // opening another search takes it back.
+  const [waiting, setWaiting] = useState(false);
   const apply = useCallback((action: Action) => {
     if (["editing", "query", "select", "new", "discardNew", "accepted", "submitted", "deleted"].includes(action.type)) serial.current++;
     current.current = workspaceReducer(current.current, action);
@@ -49,6 +66,8 @@ export function useWorkspace(
   const operation = useRef<Operation | null>(null);
   // Submissions without an answer, by the tab they were sent from.
   const sending = useRef(new Map<string, Operation>());
+  // Submissions that failed, by tab. A tab says so when it is opened again with the same text.
+  const failures = useRef(new Map<string, Failure>());
   const resumedTasks = useRef(new Set<string>());
   const mutations = useRef(new Map<string, Mutation>()),
     confirmationKeys = useRef(new Map<string, string>());
@@ -65,8 +84,15 @@ export function useWorkspace(
   const enterTab = useCallback(() => {
     const taskId = selectedSearch(current.current)?.draft?.taskId;
     if (taskId) resumedTasks.current.delete(taskId);
-    const active = sending.current.get(draftKey(current.current.selectedId));
-    if (!active || active.controller.signal.aborted) return;
+    const tab = draftKey(current.current.selectedId), active = sending.current.get(tab);
+    if (!active || active.controller.signal.aborted) {
+      const failure = failures.current.get(tab);
+      if (!failure || current.current.status) return;
+      if (queryText(current.current) !== failure.submitted) { failures.current.delete(tab); return; }
+      if (failure.suggestsAccount) setAccountSuggested(true);
+      apply({ type: "status", text: failure.text, busy: false });
+      return;
+    }
     operation.current = active;
     apply({ type: "status", text: "Checking every requirement…", busy: true });
   }, [apply]);
@@ -77,7 +103,7 @@ export function useWorkspace(
   }, []);
   const userId = session?.user?.id;
   const scope: SearchScope | null = session?.user ? "account" : session?.capabilities.visitorSearch ? "visitor" : null;
-  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, state, current, serial, apply });
+  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, keptText: ended?.text, state, current, serial, apply, viewed, setViewed, unsentViewed });
   useEffect(() => {
     const stop = client.onSessionSuspended(() => {
       // Cancel the poll's wait as well as any current GET. Its recorded task
@@ -96,6 +122,7 @@ export function useWorkspace(
     mutations.current.clear();
     confirmationKeys.current.clear();
     resumedTasks.current.clear();
+    failures.current.clear();
     setAccountSuggested(false);
     return () => { cancel(); stopSending(); };
   }, [userId, scope, cancel, stopSending]);
@@ -103,19 +130,23 @@ export function useWorkspace(
   // Opening the tab that is already selected keeps its running request.
   const select = (id: string) => {
     if (current.current.selectedId === id) return;
+    setWaiting(false);
     leaveTab();
     apply({ type: "select", id });
     enterTab();
   };
   const newSearch = () => {
     if (current.current.selectedId === null && current.current.drafts.new !== undefined) return;
+    setWaiting(false);
     leaveTab();
     apply({ type: "new" });
     enterTab();
   };
   const discardNew = () => {
+    setWaiting(false);
     const shown = current.current.selectedId === null;
     if (shown) cancel();
+    failures.current.delete(draftKey(null));
     setNewOptions({ followedOnly: false, postingLanguages: [] });
     apply({ type: "discardNew" });
     if (shown) enterTab();
@@ -138,7 +169,7 @@ export function useWorkspace(
     if (error instanceof ApiError && error.code === "task_pending") return "This check is taking longer than usual. Press Search to see whether it has finished.";
     const gone = checkGone(error);
     if (gone || error instanceof TaskFailure) apply({ type: "taskFailed", id: search.id });
-    if (!gone) return errorText(error);
+    if (!gone) return error instanceof ApiError && error.code === "task_interrupted" ? INTERRUPTED : errorText(error);
     await persistence.reload();
     if (active !== operation.current) return "";
     const stored = selectedSearch(current.current);
@@ -168,9 +199,10 @@ export function useWorkspace(
   }, [client, scope, cancel, apply, applyResult, checkFailed]);
   const submit = async () => {
     if (optionsOperation.current) return;
+    if (!session) { setWaiting(!!queryText(current.current).trim()); return; }
     // The page itself says when search is unavailable, and stops saying it when it returns.
-    if (!session || !scope || !session.capabilities.search) {
-      if (session) apply({ type: "status", text: "" });
+    if (!scope || !session.capabilities.search) {
+      apply({ type: "status", text: "" });
       return;
     }
     const snapshot = current.current,
@@ -187,7 +219,8 @@ export function useWorkspace(
       token: Symbol("submission"),
     };
     const tab = draftKey(snapshot.selectedId), gone = () => active.controller.signal.aborted;
-    operation.current = active; sending.current.set(tab, active);
+    operation.current = active; sending.current.set(tab, active); failures.current.delete(tab);
+    let sent = false;
     const fingerprint = JSON.stringify([
       search?.id ?? null,
       search?.revision ?? null,
@@ -207,7 +240,7 @@ export function useWorkspace(
       if (search || !mutation.attempted) await persistence.flush(active.controller.signal);
       if (gone()) return;
       mutation.submittedText ??= submittedText;
-      mutation.attempted = true;
+      mutation.attempted = true; sent = true;
       mutation.submission ??= search
         ? await client.editSearch(
             search.id,
@@ -263,15 +296,23 @@ export function useWorkspace(
       if (!search && mutation.attempted && !mutation.submission && error instanceof ApiError && (error.status === 0 || error.status >= 500 || error.code === "invalid_response")) {
         await persistence.refreshAfterCreate(undefined, mutation.submittedText);
       }
-      if (active !== operation.current) return;
-      const text = mutation.submission?.task ? await checkFailed(active, mutation.submission.search, error) : errorText(error);
-      if (active !== operation.current) return;
-      if (scope === "visitor" && error instanceof ApiError && error.code === "task_limit") setAccountSuggested(true);
-      apply({
-        type: "status",
-        text: `${text}${search && text ? " The last accepted revision and its results are unchanged." : ""}`,
-        busy: false,
-      });
+      if (gone()) return;
+      const suggestsAccount = scope === "visitor" && error instanceof ApiError && error.code === "task_limit";
+      const explain = (text: string) => `${text}${search && text ? " The last accepted revision and its results are unchanged." : ""}`;
+      let text: string;
+      if (mutation.submission?.task) {
+        // Opening the tab again reads the recorded check.
+        if (active !== operation.current) return;
+        text = await checkFailed(active, mutation.submission.search, error);
+        if (active !== operation.current) return;
+      } else {
+        text = errorText(error);
+        // What kept a text from being sent may be over when its tab is opened again.
+        failures.current.set(tab, { submitted: submittedText, text: explain(sent ? text : INTERRUPTED), suggestsAccount });
+        if (active !== operation.current) return;
+      }
+      if (suggestsAccount) setAccountSuggested(true);
+      apply({ type: "status", text: explain(text), busy: false });
     } finally {
       if (sending.current.get(tab) === active) sending.current.delete(tab);
       if (active === operation.current) {
@@ -280,6 +321,11 @@ export function useWorkspace(
       }
     }
   };
+  useEffect(() => {
+    if (!waiting || !session || !pageOpen) return;
+    setWaiting(false);
+    void submit();
+  }, [waiting, session, pageOpen]);
   const saveOptions = async (change: Partial<SearchOptions>, expectedRevision?: number) => {
     if (optionsOperation.current || !scope) return false;
     const search = selectedSearch(current.current);
@@ -401,7 +447,7 @@ export function useWorkspace(
   const remove = async (id: string) => {
     await persistence.deleteOwnedSearch(id, () => {
       const shown = current.current.selectedId === id;
-      sending.current.get(id)?.controller.abort();
+      sending.current.get(id)?.controller.abort(); failures.current.delete(id);
       if (shown) cancel();
       apply({ type: "deleted", id });
       if (shown) enterTab();
@@ -420,6 +466,7 @@ export function useWorkspace(
   }, [client, selected?.id, selected?.revision, selected?.draft?.taskId, selected?.proposal, persistence.loading, resume, resumption, optionsSaving]);
   return {
     ...persistence,
+    typedText,
     flush: flushForAuthentication,
     recover: async (draftId: string, action: "use" | "discard") => {
       leaveTab(); apply({ type: "busy", value: false });
@@ -433,6 +480,7 @@ export function useWorkspace(
       readOn();
     },
     scope,
+    waiting,
     accountSuggested,
     optionsSaving,
     postingLanguages: selectedSearch(state) ? selectedSearch(state)?.options?.postingLanguages ?? [] : newOptions.postingLanguages,
@@ -445,7 +493,7 @@ export function useWorkspace(
     proposal: currentProposal(state),
     query: queryText(state),
     beginEditing: () => apply({ type: "editing" }),
-    setQuery: (value: string) => apply({ type: "query", value }),
+    setQuery: (value: string) => { setWaiting(false); apply({ type: "query", value }); },
     submit,
     confirm,
     select,

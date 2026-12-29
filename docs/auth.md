@@ -27,6 +27,10 @@ Both are guest requests with the usual exact Origin, CSRF token and bounded JSON
 2. The runner's mail loop draws an eight-digit code with `crypto.randomInt`, stores its HMAC and sends the code.
 3. The browser sends the code. The address, purpose and language come from the challenge, never from this request. One transaction spends the code, creates the account on first use, records the acceptance, revokes this browser's previous session, issues a session and [transfers the visitor's work](visitor-search.md). A failing step undoes all of them.
 
+After a `201` the page says that the address had no account and that a new one was created.
+
+A page whose account session ends says why. Past the session's own deadline it asks the reader to sign in again. Before it, the page says only that the reader is no longer signed in on this device: the server answers the same after a sign-out elsewhere and after a deletion of the account.
+
 The reply to `POST /auth/code` is the same for an address with an account, without one or that rejects mail, and it never waits for the mail provider. An address that is not valid answers `email_invalid` (400). No account exists before the code is confirmed.
 
 A code is valid for ten minutes, works once, and works only in the browser that requested it. It allows five wrong attempts; each is stored before the comparison, which is constant-time. A correct code whose later step fails stays usable. `code_invalid` (400) is a wrong code; `code_expired` (410) means there is no usable challenge and a new code is needed.

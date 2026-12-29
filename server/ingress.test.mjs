@@ -20,7 +20,7 @@ async function setup(t, config = {}, services = []) {
     authFactory: () => ({ cleanup() {},
       session(value) { calls.sessions++; return value === TOKEN ? { account: { id: 'account-a' }, expiresAt: Date.now() + 60_000, access: {} } : null; },
       acceptPolicy() { calls.acceptances++; return null; } }),
-    serviceFactories: [() => [{ stripeBilling: true, handleWebhook({ body, signature }) {
+    serviceFactories: [() => [{ stripeBilling: true, receivesWebhooks: true, checkWebhook() {}, handleWebhook({ body, signature }) {
       calls.webhooks.push({ body, signature }); return { status: 200, body: { accepted: true } };
     } }, ...services]], logger: value => logs.push(value) });
   await new Promise(resolve => application.server.listen(0, '127.0.0.1', resolve));
@@ -125,7 +125,7 @@ test('addresses in one IPv6 /64 share a rate bucket and other networks do not', 
 });
 
 test('authentication and webhook mutation caps use the same authenticated client identity', async t => {
-  const s = await setup(t, { rateLimits: { auth: 1, mutation: 1 } });
+  const s = await setup(t, { rateLimits: { auth: 1, webhook: 1 } });
   for (const path of ['/auth/session', '/billing/stripe/webhook']) {
     const send = ip => fetch(s.base + '/api/v1' + path, { method: 'POST',
       headers: { ...ingress(ip), Origin: 'https://foreign.example', 'Content-Type': 'application/json' }, body: '{}' });

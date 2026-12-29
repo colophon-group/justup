@@ -20,9 +20,10 @@ test('the footer carries the legal links', async ({ page }) => {
   await mockApi(page);
   await page.goto('/');
   await expect(page.locator('#account-open')).toBeVisible();
-  await expect(page.locator('.policy-footer a')).toHaveText(['Privacy', 'Terms']);
+  await expect(page.locator('.policy-footer a')).toHaveText(['Privacy', 'Terms', 'Licences']);
   await expect(page.locator('.policy-footer a[href="/privacy.html"]')).toBeVisible();
   await expect(page.locator('.policy-footer a[href="/usage.html"]')).toBeVisible();
+  await expect(page.locator('.policy-footer a[href="/licenses.txt"]')).toBeVisible();
 });
 
 const editionDay = new Date('2026-12-06T10:00:00Z');
@@ -62,7 +63,7 @@ test('the top bar follows the interface locale for the date and controls', async
   await expect(page.locator('#edition-date')).toHaveText('SONNTAG, 6. DEZEMBER 2026');
   await expect(page.locator('#header-sign-in')).toHaveText('Anmelden');
   await expect(page.locator('#account-open')).toHaveText('Einstellungen');
-  await expect(page.locator('.policy-footer a')).toHaveText(['Datenschutz', 'Nutzungsbedingungen']);
+  await expect(page.locator('.policy-footer a')).toHaveText(['Datenschutz', 'Nutzungsbedingungen', 'Lizenzen']);
 });
 
 test('at 390px the top bar drops the date and keeps the gear, Sign in and initials only', async ({ page }) => {
@@ -189,4 +190,20 @@ for (const width of [1411, 390]) test(`the empty sync status adds no space under
   expect(layout.height).toBe(0); expect(layout.margins).toBe('0px 0px');
   expect(Math.abs(layout.extra)).toBeLessThan(1);
   await context.close();
+});
+
+test('the edition date moves to the new day at midnight and when a page that slept is shown again', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.clock.install({ time: new Date(2026, 11, 6, 23, 50) });
+  await mockApi(page, { 'GET /session': session({ user: null }) });
+  await page.goto('/');
+  const date = page.locator('#edition-date');
+  await expect(date).toHaveText('SUNDAY, 6 DECEMBER 2026');
+  await page.clock.runFor(11 * 60_000);
+  await expect(date).toHaveText('MONDAY, 7 DECEMBER 2026');
+  // Two days later, without the timers in between.
+  await page.clock.setSystemTime(new Date(2026, 11, 9, 8, 0));
+  await expect(date).toHaveText('MONDAY, 7 DECEMBER 2026');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(date).toHaveText('WEDNESDAY, 9 DECEMBER 2026'); await expect(date).toHaveAttribute('datetime', '2026-12-09');
 });

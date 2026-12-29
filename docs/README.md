@@ -36,6 +36,7 @@ code in their directory: [web](../web/README.md), [server](../server/README.md),
 | [Model tasks](models.md) | The Claude adapter for search and Hiring Wire, the Claude Code harness for company lookup, and their spend limits. |
 | [Residual matching](matching.md) | The JEV filter that runs after ordinary filters. |
 | [Job data](job-data.md) | The hourly job ingest from Jobseek and when jobs are shown. |
+| [Places](places.md) | The table of countries, regions, cities and metro areas, and how a place name is understood. |
 | [Source coverage](source-coverage.md) | Approved career-page links from coverage snapshots. |
 | [Company reports](company-hiring-reports.md) | Public company hiring reports and samples. |
 | [Product records](product-records.md) | Private journey metadata and reviewed evaluation cases. |

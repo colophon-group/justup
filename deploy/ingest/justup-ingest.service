@@ -12,20 +12,21 @@ Type=oneshot
 User=justup-ingest
 Group=justup-ingest
 SupplementaryGroups=justup-preview-state
-Slice=justup-preview.slice
+Slice=justup-preview-background.slice
 WorkingDirectory=/srv/justup_preview/current/app
 Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
 Environment=JUSTUP_SHARED_STATE=true
 # Required: a missing file must stop the run instead of leaving it with its defaults.
 EnvironmentFile=/srv/justup_preview/current/config/ingest.env
 # A small space for new objects makes Node collect them early. Two runs with 367,000 generated postings then peak at about 145 MiB on macOS.
-ExecStart=/srv/justup_preview/current/runtime/bin/node --max-semi-space-size=4 server/ingest.mjs
-# The run sends its last request 5 minutes before JUSTUP_INGEST_DEADLINE_MS (default 55 min) and then commits.
-TimeoutStartSec=60min
-MemoryMax=256M
-# Background work on a host shared with the renderer: at most half a core, lowest CPU priority.
-CPUQuota=50%
-Nice=10
+# Never beside a backup: justup-backup.service has the reason. A backup should end within 40 minutes, so a longer wait fails.
+ExecStart=/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=2700 /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node --max-semi-space-size=4 server/ingest.mjs
+# 45 minutes to wait and 60 to run. The run sends its last request 5 minutes before JUSTUP_INGEST_DEADLINE_MS (default 55 min), counted
+# from the end of the wait, and then commits.
+TimeoutStartSec=105min
+# The first to be stopped when the slice is full: the next run repeats the work.
+MemoryMax=512M
+OOMScoreAdjust=1000
 UMask=0007
 NoNewPrivileges=yes
 CapabilityBoundingSet=

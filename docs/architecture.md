@@ -23,6 +23,7 @@ read_when: You need a first picture of the code before changing a feature.
 | `web/src/` | Browser app: `app/` layout and routes, `api/` validated client and SSE, `features/` (search, account, companies, news), `i18n/`, `public/` server rendering and Worker entry, `shared/`, `styles/`. See [web](../web/README.md). |
 | `web/policies/` | Privacy and Terms notice content and their static generator. |
 | `server/` | API, runner, model adapters and domain modules, each with an adjacent `*.test.mjs`. Entry `main.mjs`, feature composition `composition.mjs`. See [server](../server/README.md). |
+| `server/data/` | The table of places, the list kept by hand beside it, and the ordinary words that are also places ([places](places.md)). |
 | `shared/` | Modules that both the server and the browser import ([shared modules](../shared/README.md)). |
 | `server/evals/` | Model evaluation cases and scoring ([evals](../server/evals/README.md)). |
 | `server/model-schemas/` | JSON schemas for model output. |
@@ -57,8 +58,8 @@ flowchart LR
 
 | Process | Role |
 | --- | --- |
-| Ingest (`server/ingest.mjs`) | Run hourly by a systemd timer. Sweeps Jobseek's public search for the 14-day window, records closures and commits the run in one transaction ([job data](job-data.md)). |
-| API (`server/main.mjs`) | Serves `/api/v1` on loopback port 8787: sessions, access checks, searches, companies, public reads and SSE ([API](api.md)). Holds no provider API keys, only the Stripe webhook signing secret for `POST /api/v1/billing/stripe/webhook`, and runs no inference. |
+| Ingest (`server/ingest.mjs`) | Run hourly by a systemd timer. Sweeps Jobseek's public search for the 14-day window, records closures and writes the differences in short steps ([job data](job-data.md)). |
+| API (`server/main.mjs`) | Serves `/api/v1` on a loopback address, port 8787: sessions, access checks, searches, companies, public reads and SSE ([API](api.md)). Holds no provider API keys, only the Stripe webhook signing secret for `POST /api/v1/billing/stripe/webhook`, and runs no inference. |
 | Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the Claude API (search, Hiring Wire), reads job descriptions for the AI filter, calls Claude Code (company research) or an optional provider, and commits the accepted result. Company research runs only when no other task waits and stops for one, returning to the queue without using an attempt; Hiring Wire does the same behind company research. It alone holds the provider keys ([models](models.md)). |
 | Claude Code (`server/harness-claude-code.mjs`) | A child process of the runner, started per company research stage with a fresh home and an empty read-only working directory. It may search the web; it never fetches pages. The runner fetches official pages itself ([models](models.md#resolve-a-company)). |
 | Worker (`deploy/frontend/worker.mjs`) | Serves static assets, server-renders public pages per language and forwards API requests with an ingress secret and the client address. |

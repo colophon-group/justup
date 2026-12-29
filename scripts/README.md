@@ -42,3 +42,5 @@ See [deploy/frontend](../deploy/frontend/README.md).
   translation table that the interface copy is checked against ([interface copy](../web/README.md#interface-copy)).
 - `language-catalogue.mjs`: regenerates the posting-language catalogue from the IANA Language Subtag Registry
   and the Library of Congress ISO 639-2 table ([sources and licences](../web/src/features/search/languages.md)).
+- `places.mjs`: writes the table of places, `server/data/places.tsv`, from an export of Jobseek's location tables
+  ([places](../docs/places.md)).

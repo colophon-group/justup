@@ -47,7 +47,7 @@ test('structured values format locally while unknown source and model text remai
   assert.equal(translateNotice('it', 'A freeform model message.'), 'A freeform model message.');
   assert.equal(translateNotice('de', 'Search saved. Your newer edits have not been applied.'), 'Suche gespeichert. Deine neueren Änderungen wurden nicht angewendet.');
   assert.equal(translateNotice('fr', 'The request timed out. Please try again. Reference: abc.'), 'La requête a expiré. Réessayez. Référence : abc.');
-  assert.equal(translateNotice('de', 'The request timed out. Please try again. Try again after 9 hours. Reference: abc.'), `${translateNotice('de', 'The request timed out. Please try again.')} Versuche es nach 9 Stunden erneut. Referenz: abc.`);
+  assert.equal(translateNotice('de', 'The request timed out. Please try again. Try again after 9 hours. Reference: abc.'), `${translateNotice('de', 'The request timed out. Please try again.')} Versuche es in 9 Stunden erneut. Referenz: abc.`);
 });
 
 test('every employment type the server stores has a label in every language', () => {
@@ -80,6 +80,52 @@ test('counted notices use locale plural rules and number separators', () => {
   assert.equal(translateCount('de',2000,forms), '2.000 neue Treffer verborgen');
 });
 
+// The words for 0, 1, 2 and 11: French counts 0 as singular, the other languages as plural.
+const figureWords = [
+  { keys: { one: 'new listing observed', other: 'new listings observed' },
+    en: ['new listing observed', 'new listings observed'], de: ['neu erfasste Stelle', 'neu erfasste Stellen'], fr: ['nouvelle offre détectée', 'nouvelles offres détectées'],
+    it: ['nuovo annuncio rilevato', 'nuovi annunci rilevati'], es: ['nueva oferta detectada', 'nuevas ofertas detectadas'] },
+  { keys: { one: 'listing reports pay', other: 'listings report pay' },
+    en: ['listing reports pay', 'listings report pay'], de: ['Stelle mit Gehaltsangabe', 'Stellen mit Gehaltsangabe'], fr: ['offre avec salaire indiqué', 'offres avec salaire indiqué'],
+    it: ['annuncio con stipendio', 'annunci con stipendio'], es: ['oferta con salario', 'ofertas con salario'] },
+  { keys: { one: 'country in job listings', other: 'countries in job listings' },
+    en: ['country in job listings', 'countries in job listings'], de: ['Land in Stellenanzeigen', 'Ländern in Stellenanzeigen'], fr: ['pays dans les offres', 'pays dans les offres'],
+    it: ['paese negli annunci', 'paesi negli annunci'], es: ['país en las ofertas', 'países en las ofertas'] },
+  { keys: { one: 'salary disclosure', other: 'salary disclosures' },
+    en: ['salary disclosure', 'salary disclosures'], de: ['Gehaltsangabe', 'Gehaltsangaben'], fr: ['salaire publié', 'salaires publiés'],
+    it: ['stipendio pubblicato', 'stipendi pubblicati'], es: ['salario publicado', 'salarios publicados'] },
+] as const;
+test('the words beside a report figure follow the figure in every language', () => {
+  for (const { keys, ...words } of figureWords) for (const locale of INTERFACE_LOCALES) {
+    const [one, other] = words[locale];
+    assert.deepEqual([0, 1, 2, 11].map(count => translateCount(locale, count, keys)), [locale === 'fr' ? one : other, one, other, other], `${locale}: ${keys.other}`);
+  }
+});
+
+test('"new" beside the seven-day figure follows it, and is plural without one', () => {
+  const words = { en: ['new / 7 days', 'new / 7 days'], de: ['neu / 7 Tage', 'neu / 7 Tage'], fr: ['nouvelle / 7 jours', 'nouvelles / 7 jours'],
+    it: ['nuovo / 7 giorni', 'nuovi / 7 giorni'], es: ['nueva / 7 días', 'nuevas / 7 días'] } as const;
+  for (const locale of INTERFACE_LOCALES) {
+    const [one, other] = words[locale];
+    assert.deepEqual([0, 1, 2, 11].map(count => translateCount(locale, count, 'new / 7 days')), [locale === 'fr' ? one : other, one, other, other], locale);
+    assert.equal(translate(locale, 'new / 7 days'), other, locale);
+  }
+});
+
+test('a wait in seconds follows its number in every language', () => {
+  const waits = {
+    en: ['Try again after 0 seconds.', 'Try again after 1 second.', 'Try again after 2 seconds.', 'Try again after 45 seconds.'],
+    de: ['Versuche es in 0 Sekunden erneut.', 'Versuche es in 1 Sekunde erneut.', 'Versuche es in 2 Sekunden erneut.', 'Versuche es in 45 Sekunden erneut.'],
+    fr: ['Réessayez dans 0 seconde.', 'Réessayez dans 1 seconde.', 'Réessayez dans 2 secondes.', 'Réessayez dans 45 secondes.'],
+    it: ['Riprova tra 0 secondi.', 'Riprova tra 1 secondo.', 'Riprova tra 2 secondi.', 'Riprova tra 45 secondi.'],
+    es: ['Inténtalo de nuevo dentro de 0 segundos.', 'Inténtalo de nuevo dentro de 1 segundo.', 'Inténtalo de nuevo dentro de 2 segundos.', 'Inténtalo de nuevo dentro de 45 segundos.'],
+  } as const;
+  for (const locale of INTERFACE_LOCALES) [0, 1, 2, 45].forEach((seconds, index) => {
+    const text = `Too many requests. Try again later. Try again after ${seconds} ${seconds === 1 ? 'second' : 'seconds'}.`;
+    assert.equal(translateNotice(locale, text), `${translate(locale, 'Too many requests. Try again later.')} ${waits[locale][index]}`);
+  });
+});
+
 test('presentation documents and account approval remain separate for all locales', async () => {
   const {policyDocument, reviewedPolicyLinks} = await import('./policies.ts');
   for (const locale of INTERFACE_LOCALES) {
@@ -109,6 +155,7 @@ test('hydration seeds release to account or visitor preference while explicit ro
 test('processing admission, free-period and edge notices are translated as owned UI text', () => {
   const notices = [
     'Sign-in is unavailable right now. Try again later.',
+    'Search is unavailable right now. Try again later.',
     'Check the email address.',
     'We can’t send more codes right now.',
     'Too many tries. Try again in {minutes} min.',

@@ -111,7 +111,7 @@ async function verifyStreamReconnect(page, origin, opening, acceptedSearch, sour
       page.locator('#account-open').click(),
     ]);
     await expect(page.locator('#settings-dialog')).toBeVisible();
-    await expect(page.locator('#live-status')).toContainText('Live results paused.');
+    await expect(page.locator('#live-status')).toContainText('Live results connected.');
     const [response] = await Promise.all([
       page.waitForResponse(value => isWorkspaceStream(value, origin) && isSearchStream(value, acceptedSearch),
         { timeout: snapshotDeadlineMs }),

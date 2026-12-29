@@ -1,0 +1,60 @@
+# Backs up the application database and its deletion journal, on the volume and encrypted in R2.
+[Unit]
+Description=Justup backup
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/justup_preview
+ConditionPathExists=/srv/justup_preview/current
+OnFailure=justup-alert.service
+
+[Service]
+Type=oneshot
+# Its own user, so that neither the API nor another service can read its keys or reach the backups.
+User=justup-backup
+Group=justup-backup
+SupplementaryGroups=justup-preview-state
+Slice=justup-preview-background.slice
+WorkingDirectory=/srv/justup_preview/current/app
+EnvironmentFile=/srv/justup_preview/current/config/backup.env
+LoadCredential=signing-key:/etc/justup/backup-signing.pem
+# Never beside an ingest: with company research running too, both could need more than the slice has. Whoever comes second
+# waits for the lock on the state directory, and is the next to get it, unless an operator accepts a drop meanwhile.
+ExecStart=/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=7200 /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node deploy/host/backup.mjs
+# Two hours to wait and 40 minutes to run.
+TimeoutStartSec=160min
+MemoryMax=192M
+OOMScoreAdjust=900
+TasksMax=32
+LimitNOFILE=256
+# Reading a database in WAL mode writes its -shm file.
+ReadWritePaths=/srv/justup_preview/state /srv/justup_preview/backups
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+IPAddressAllow=127.0.0.53/32
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+TemporaryFileSystem=/tmp:size=8M,mode=1777,nosuid,nodev /var/tmp:size=8M,mode=1777,nosuid,nodev
+InaccessiblePaths=-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home -/var/log/journal -/run/log/journal -/srv/justup_preview/alert
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+LimitCORE=0
+LogNamespace=justup
+StandardOutput=journal
+StandardError=journal

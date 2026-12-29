@@ -80,10 +80,10 @@ test('the archive carries the server, web build, units and runtimes of one commi
   const paths = new Set(release.files.map(file => file.path));
   for (const path of [...ENTRY_POINTS.map(name => `app/${name}`), 'app/server/composition.mjs', 'app/server/runner-adapter.mjs', 'app/server/harness-claude-code.mjs', 'app/server/model-schemas/intent.schema.json',
     'app/server/jev-qualification.json', 'settings.json', 'units/justup-ingest.service', 'units/justup-ingest.timer', 'units/justup-preview-api.service', 'host/justup-deploy',
-    'web/assets/index.html', 'runtime/bin/node', 'runtime/LICENSE', 'cloudflared/bin/cloudflared', 'cloudflared/LICENSE']) assert.ok(paths.has(path), path);
+    'web/assets/index.html', 'runtime/bin/node', 'runtime/LICENSE', 'cloudflared/bin/cloudflared', 'cloudflared/LICENSE', 'age/bin/age', 'age/LICENSE']) assert.ok(paths.has(path), path);
   assert.deepEqual([...paths].filter(path => /\.test\.|\.md$|fixture|-fake\.|\/local-|live-eval|model-eval|test_/u.test(path)), []);
   assert.deepEqual([...paths].filter(path => path.startsWith('app/server/evals/')), []);
-  assert.deepEqual(release.files.filter(file => file.mode === '755').map(file => file.path), ['cloudflared/bin/cloudflared', 'runtime/bin/node']);
+  assert.deepEqual(release.files.filter(file => file.mode === '755').map(file => file.path), ['age/bin/age', 'cloudflared/bin/cloudflared', 'runtime/bin/node']);
   assert.equal((await stat(join(extracted, 'runtime/bin/node'))).mode & 0o777, 0o755);
   assert.equal(await readFile(join(extracted, 'app/server/main.mjs'), 'utf8'), `${git('show', 'HEAD:server/main.mjs')}\n`);
 });
@@ -197,12 +197,14 @@ test('the build ships what an entry point reaches and refuses references it cann
     const revision = run('rev-parse', 'HEAD');
     return buildRelease(revision, await webBuild(revision, run('rev-parse', 'HEAD^{tree}')), join(temporary, `reach-${name}`), { ...options, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs'] });
   };
-  await writeFile(join(repository, 'server/lazy.mjs'), 'export const data = new URL("./data.json", import.meta.url);');
-  await writeFile(join(repository, 'server/data.json'), '{}');
+  await writeFile(join(repository, 'server/lazy.mjs'), 'export const data = new URL("./data/table.tsv", import.meta.url);');
+  await mkdir(join(repository, 'server/data'));
+  await writeFile(join(repository, 'server/data/table.tsv'), '');
+  await writeFile(join(repository, 'server/data/table-source.json'), '{}');
   await writeFile(join(repository, 'server/unreached.mjs'), '');
   const { archive } = await build('dynamic', "export const load = () => import('./lazy.mjs');");
   const { files } = await verifyRelease(await extract(archive));
-  assert.deepEqual(files.map(file => file.path).filter(path => path.startsWith('app/')), ['app/server/data.json', 'app/server/lazy.mjs', 'app/server/main.mjs']);
+  assert.deepEqual(files.map(file => file.path).filter(path => path.startsWith('app/')), ['app/server/data/table.tsv', 'app/server/lazy.mjs', 'app/server/main.mjs']);
   await assert.rejects(build('missing', "export const load = () => import('./absent.mjs');"), /absent\.mjs, named by server\/main\.mjs/u);
   await assert.rejects(build('missing-data', "export const data = new URL('./absent.json', import.meta.url);"), /absent\.json, named by server\/main\.mjs/u);
   await assert.rejects(build('computed', 'export const load = name => import(name);'), /Computed module or data path/u);

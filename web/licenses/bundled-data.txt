@@ -57,6 +57,12 @@ GeoNames, https://www.geonames.org/. Licensed under the Creative Commons Attribu
 https://creativecommons.org/licenses/by/4.0/, and provided without warranty of any kind.
 Changes: only the identifier and country code columns are kept; the codes AN, CS and XK are left out.
 
+Place names, their regions and countries, and population figures come from GeoNames, https://www.geonames.org/, licensed
+under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/, in a selection kept by Jobseek and changed by Justup. They
+are not part of the site's files: the site receives them from Justup's API. They are provided without warranty of any kind.
+Changes: names in five languages and, for part of Europe, those of the country only; some names
+added, left out or chosen; regions counted by their cities; own groups of countries and own areas.
+
 ## Anton (OFL-1.1)
 
 Copyright 2020 The Anton Project Authors (https://github.com/googlefonts/AntonFont.git)

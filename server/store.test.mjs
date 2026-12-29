@@ -111,7 +111,7 @@ test('inactive and reserved observations suppress independently and count as clo
   const row = (id) => s.db.prepare('SELECT * FROM justup_jobs WHERE id=?').get(id);
   assert.equal(row('absent').active, 1);
   assert.equal(row('closed').active, 0); assert.equal(row('closed').closed_observed_at, AT);
-  assert.equal(row('reserved').reserved, 1); assert.equal(row('reserved').closed_observed_at, null);
+  assert.equal(row('reserved').reserved, 1); assert.equal(row('reserved').closed_observed_at, AT);
 });
 test('unsafe links, unknown sources and pre-sweep observations fail closed', (t) => {
   const s = openStore(); t.after(() => s.close());
@@ -208,14 +208,14 @@ test('the commit refuses to withdraw a large share of listed postings unless the
   assert.equal(s.importSnapshot(snapshot(jobs.slice(40), { observations: closed })).closed, 40); assert.equal(listed(), 60);
   const sweep = s.beginSweep(AT); sweep.stage(jobs.slice(90));
   assert.throws(() => sweep.commit({ verifiedAt: AT }), { code: 'sweep_incomplete' });
-  assert.equal(sweep.commit({ verifiedAt: AT, acceptDrop: true }).seen, 10); assert.equal(listed(), 10);
+  assert.equal(sweep.commit({ verifiedAt: AT, acceptedDrop: 90 }).seen, 10); assert.equal(listed(), 10);
 });
 test('staging a sweep takes no lock: another process writes and reads the previous window until the commit', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-sweep-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'store.sqlite'), s = openStore(path), api = openStore(path); t.after(() => { s.close(); api.close(); });
   api.db.exec('PRAGMA busy_timeout = 0; CREATE TABLE probe(value TEXT)');
   const sweep = s.beginSweep(AT), jobs = () => api.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE listed=1').get().n;
-  assert.deepEqual(sweep.stage([fixture('a'), fixture('a'), { ...fixture('b'), title: '' }, fixture('c')]), { added: 2, rejected: 1 });
+  assert.deepEqual(sweep.stage([fixture('a'), fixture('a'), { ...fixture('b'), title: '' }, fixture('c')]), { added: 2, rejected: ['b'] });
   api.db.prepare('INSERT INTO probe VALUES (?)').run('written while staging');
   assert.equal(jobs(), 0);
   assert.equal(sweep.commit({ verifiedAt: AT, found: 2 }).new, 2); sweep.discard();

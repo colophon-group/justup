@@ -12,8 +12,9 @@ import { SOURCE_FIELDS } from '../../server/source-contract.mjs';
 import { readHealth, readSignInCodes } from '../frontend/health.mjs';
 
 const VOLUME = '/srv/justup_preview';
-const SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
+const ASIDE = 'damaged deletion journal', SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
 const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer', API = 'justup-preview-api.service', RUNNER = 'justup-preview-runner.service', BILLING_LOG = 'the log of Stripe events';
+const BACKUP = 'justup-backup.service', BACKUP_TIMER = 'justup-backup.timer', ROOM = 'room for backups';
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
 // justup-deploy counts with the same number.
 export const DEFAULT_MAX_DAILY = 6;
@@ -23,6 +24,8 @@ export const ACTIVATION_MS = 15 * 60_000;
 // A problem has ended when it has been away for this long; one that comes back sooner is still the same. An ingest that
 // fails every other hour is away for an hour each time.
 export const WELL_MS = 90 * 60_000;
+// Backups are due every hour and wait for an ingest, so on a slow day two of them can end more than two hours apart.
+export const BACKUP_AGE_MS = 3 * HOUR_MS;
 // Below this a sweep or a deployment soon fails. justup-deploy refuses one below 5 GB on the root disk.
 const DISKS = { 'the volume': { least: 512 * 1024 ** 2, of: volume => volume }, 'the root disk': { least: 6e9, of: () => '/' } };
 // What the API and the runner write once to their log when only an operator can settle something at Stripe. The log is
@@ -118,7 +121,7 @@ function codeMailState({ limits, failedAt }, events, now) {
 
 // What is wrong now. `units` is null when the service manager gave no answer, `health` when the site gave none; what they
 // would show is then left as it was. `signIn` is null when the site did not say whether codes can be sent.
-function findProblems(previous, { units, health, signIn, codeMail, activatingSince, disks, billing }, now) {
+function findProblems(previous, { units, health, signIn, codeMail, activatingSince, disks, backup, billing }, now) {
   const found = {}, open = name => previous.problems[name]?.wellSince === undefined ? previous.problems[name] : undefined;
   const leave = name => { if (open(name)) found[name] = open(name).summary; };
   for (const name of SERVICES) {
@@ -128,18 +131,32 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
     if (active === 'failed' || sub?.startsWith('auto-restart') || restarts > (previous.restarts[name] ?? restarts)) found[name] = 'keeps stopping';
     else if (active !== 'active') found[name] = 'is not running';
   }
-  if (!units) { found['service manager'] = 'does not say which services run'; leave(INGEST_TIMER); }
-  else if (units[INGEST_TIMER]?.active !== 'active') found[INGEST_TIMER] = 'is not running';
+  if (!units) { found['service manager'] = 'does not say which services run'; for (const timer of [INGEST_TIMER, BACKUP_TIMER]) leave(timer); }
+  else for (const timer of [INGEST_TIMER, BACKUP_TIMER]) if (units[timer]?.active !== 'active') found[timer] = 'is not running';
+  // Backups still work then. While the log does not say, it stays as it was.
+  const room = backup?.roomBeside ?? null;
+  if (room === null) leave(ROOM); else if (room < 3) found[ROOM] = `is running out: only ${room} earlier ${room === 1 ? 'set' : 'sets'} can stay when the next one is taken`;
+  // Only a run that succeeded ends this problem: neither the next attempt nor a restarted host does.
+  // Between two attempts it stays as it was, and another failure is a changed problem.
+  if (backup?.failed) found[BACKUP] = `could not make, check or send a backup (${backup.codes.join(', ')})`;
+  // This also finds a run that waits or hangs. Without the timer there is a problem already.
+  else if (units?.[BACKUP_TIMER]?.active === 'active' && now - backup?.finishedAt >= BACKUP_AGE_MS) found[BACKUP] = 'has made no backup for three hours';
+  else if (!units?.[BACKUP]?.succeeded) leave(BACKUP);
   if (units && billing === null) found[BILLING_LOG] = 'cannot be read, so a refund that is owed could be missed';
   if (activatingSince !== null) found.activation = 'was cut off, and the running release is not proven';
   for (const [name, free] of Object.entries(disks)) if (free === null || free < DISKS[name].least) found[name] = free === null ? 'does not say how much space is free' : 'is almost full';
 
   const checks = { 'deletion journal': ['journalOk', 'cannot be written, so nobody can delete an account or a search'],
     maintenance: ['maintenanceOk', 'fails, so expired data or deleted accounts can stay stored; the lines maintenance_failed in the log of the API name the part'],
-    'model providers': ['spendOk', 'are not all in use: one is off until an operator clears it, and the log of the runner or the API names it with the reason'] };
+    'model providers': ['spendOk', 'are not all in use: one is off until an operator clears it, and the log of the runner or the API names it with the reason'],
+    database: ['storageOk', 'has used three quarters of its allowed size; when it is nearly full, the ingest adds no more postings and fails with storage_reserved'],
+    'last accepted ingest': ['sweepOk', 'left out many postings of the source as unusable, and they are missing from the listings; its log line counts them as failed'] };
   if (!health) found.site = 'does not answer';
   else if (!health.ready) found.site = 'is not ready';
   for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (!health[field]) found[name] = summary;
+
+  // Told by mail as soon as it exists, and as over when it is gone.
+  if (!health) leave(ASIDE); else if (health.journalSetAsideUntil) found[ASIDE] = `lies aside. It names deleted records and is deleted at ${minutes(health.journalSetAsideUntil)}. The new one holds what could be read of it${health.journalUnreadable ? `, but not ${health.journalUnreadable} unreadable lines: look at them and delete the file as soon as you can` : ''}. The earlier backups cannot be restored with that: delete them and take a new one`;
 
   // Only a sweep accepted after the problem started or came back ends it: neither a run in progress nor a restarted host does.
   // The API judges the age of the listings, which also grows while the source stands still. A run in progress may be about to
@@ -156,6 +173,10 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   if (codeMail.failedAt !== null && now - codeMail.failedAt < HOUR_MS) found[FAILURES] = 'gave up code mails within the last hour; the log of the runner has the reason';
   return found;
 }
+
+// While no backup is made, time runs out: the sets that are left are deleted one after the other.
+const lastSet = at => at === undefined ? ' When the last set that can be restored is deleted is unknown.' : at === null ? ' No set on the host can be restored.'
+  : ` The last set that can be restored is deleted from the host at ${minutes(Date.parse(at))}.`;
 
 // The state after a look. A problem remembers what the operator was told about it, so that nothing is told twice and nothing
 // is lost while no mail can be sent. `logLine(unit)` is asked only for a new or changed problem.
@@ -177,11 +198,16 @@ function note(previous, seen, now, logLine) {
     ingest.reminded = true;
     if (ingest.told.length) ingest.reminder = `${INGEST} still has no accepted sweep, or the source stands still, after 12 hours.`;
   }
+  if (problems[BACKUP] && seen.backup) problems[BACKUP].note = lastSet(seen.backup.lastSetExpiresAt);
+  for (const name of [BACKUP, BACKUP_TIMER, ASIDE]) {
+    const problem = problems[name];
+    if (problem?.told.length && problem.wellSince === undefined && now - problem.toldAt >= DAY_MS) problem.reminder = `${name} still ${problem.summary}.${problem.note ?? ''}`;
+  }
   return { ...previous, problems, codeMail, billing: billingState(previous.billing, seen.billing, now), lookedAt: now, restarts: seen.units ? Object.fromEntries(SERVICES.map(name => [name, seen.units[name]?.restarts ?? 0])) : previous.restarts };
 }
 
 const compose = (subject, text) => ({ subject, text: text.slice(0, 8000), id: createHash('sha256').update(`${subject}\n${text}`).digest('hex') });
-const describe = (name, { summary, since, log }) => `${name} ${summary}.\nFirst seen at ${minutes(since)}.${log ? `\nLog: ${log}` : ''}`;
+const describe = (name, { summary, note = '', since, log }) => `${name} ${summary}.${note}\nFirst seen at ${minutes(since)}.${log ? `\nLog: ${log}` : ''}`;
 
 // The mail that is due, with the state to keep once it was sent, or null. It is made from what is wrong now, so after a
 // time without mail one mail tells it all. At most `maxDaily` mails go out in a UTC day, because sign-in codes go out under
@@ -204,7 +230,7 @@ function dueMail(state, now, maxDaily) {
     ...last ? [`This is the last mail today: the limit of ${maxDaily} a day is reached. The next one comes after ${minutes(nextDay(now))}. Until then, justup-deploy status and the logs show what happens.`] : []];
   const subject = started.length ? 'Justup: a problem started' : events.length ? 'Justup: something to settle at Stripe' : reminded.length ? 'Justup: a problem goes on' : ended.length ? 'Justup: a problem ended' : 'Justup: mails go on';
   const problems = Object.fromEntries(Object.entries(state.problems).filter(entry => !ended.some(([name]) => name === entry[0])).map(([name, { reminder, ...problem }]) =>
-    [name, started.some(([other]) => other === name) ? { ...problem, told: [...problem.told, problem.summary] } : problem]));
+    [name, started.some(([other]) => other === name) ? { ...problem, told: [...problem.told, problem.summary], toldAt: now } : reminder ? { ...problem, toldAt: now } : problem]));
   return { mail: compose(subject, `${parts.join('\n\n')}\n`), after: { ...state, problems, billing: { ...state.billing, waiting: eventsAfterMail(state.billing.waiting) },
     sent: { day: sent.day, count: sent.count + 1, names: [...new Set([...sent.names, ...news])], held: last ? sent.day : null } } };
 }
@@ -218,16 +244,28 @@ function mailWithoutState(state, now, maxDaily) {
     id: createHash('sha256').update(`without state ${dayOf(now)} ${part}`).digest('hex') };
 }
 
+// The last backup, from the last line of its log, or null without one. Unknown text becomes a fixed word. A run that was
+// stopped wrote no line, so its codes are not those of the line before.
+export function readBackup(output, { failed, stopped }) {
+  const line = output.trimEnd().split('\n').findLast(text => text.startsWith('{"event":"backup"'));
+  if (!line && !failed) return null;
+  let value = {}; try { value = JSON.parse(line); } catch { /* Told as unknown. */ }
+  const codes = (Array.isArray(value.errors) ? value.errors : [value.error]).filter(code => typeof code === 'string' && /^[a-z_]{1,64}$/u.test(code)).slice(0, 8);
+  return { failed, finishedAt: value.status === 'succeeded' ? Date.parse(value.finishedAt) : NaN, roomBeside: Number.isSafeInteger(value.roomBeside) && value.roomBeside >= 0 ? value.roomBeside : null, codes: stopped ? [stopped] : codes.length ? codes : ['unknown'],
+    lastSetExpiresAt: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(value.lastSetExpiresAt) ? value.lastSetExpiresAt : value.lastSetExpiresAt === null ? null : undefined };
+}
+
 // The last JSON line of a unit, reduced to fields that hold codes and counts. Anything else could hold personal data.
 export function safeLogLine(output) {
   const code = value => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/u.test(value), count = value => Number.isSafeInteger(value);
   const counts = (value, names) => Object.fromEntries(names.filter(name => count(value?.[name])).map(name => [name, value[name]]));
   for (const line of output.trimEnd().split('\n').reverse()) {
     let value; try { value = JSON.parse(line); } catch { continue; }
-    if (value === null || typeof value !== 'object') continue;
+    // A sweep also writes lines while it goes on; how it ended says more.
+    if (value === null || typeof value !== 'object' || value.event === 'ingest' && !['succeeded', 'failed'].includes(value.status)) continue;
     const safe = {};
     for (const key of ['event', 'status', 'error', 'code']) if (code(value[key])) safe[key] = value[key];
-    if (value.refused && typeof value.refused === 'object') safe.refused = counts(value.refused, ['stored', 'expected', 'received', 'distinct', 'malformed', 'missing', 'redated']);
+    if (value.refused && typeof value.refused === 'object') safe.refused = counts(value.refused, ['stored', 'expected', 'received', 'distinct', 'malformed', 'missing', 'redated', 'closedBefore']);
     // The source fields that broke the contract, by the names the ingest asks for.
     const fields = SOURCE_FIELDS.map(field => [field, counts(value.fields?.[field], ['missing', 'type', 'length'])]).filter(([, found]) => Object.keys(found).length);
     if (fields.length) safe.fields = Object.fromEntries(fields);
@@ -240,7 +278,10 @@ export function safeLogLine(output) {
 export function parseUnits(output) {
   return Object.fromEntries(output.trim().split(/\n\n+/u).map(block => {
     const values = Object.fromEntries(block.split('\n').map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
-    return [values.Id, { active: values.ActiveState, sub: values.SubState, restarts: Number(values.NRestarts ?? 0) }];
+    return [values.Id, { active: values.ActiveState, sub: values.SubState, restarts: Number(values.NRestarts ?? 0),
+      succeeded: values.ActiveState === 'inactive' && values.Result === 'success' && Number(values.ExecMainExitTimestampMonotonic) > 0,
+      // How a run ended that did not end itself, for example `timeout` or `oom-kill`. The units give 75 to a wait that was too long.
+      stopped: values.ActiveState === 'failed' && values.Result === 'exit-code' && values.ExecMainStatus === '75' ? 'the ingest and the backup take turns, and the other one did not end in time' : values.ActiveState === 'failed' && values.Result !== 'exit-code' && /^[a-z-]{1,32}$/u.test(values.Result) ? `the run was stopped: ${values.Result}` : null }];
   }));
 }
 
@@ -266,14 +307,17 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
   try { state = readState(path); } catch (error) { broken = error; }
   if (activatingSince === null || now - activatingSince >= ACTIVATION_MS) {
     const journal = (...args) => command('/usr/bin/journalctl', '--namespace=justup', ...args, '--output=cat', '--no-pager');
-    const units = quietly(() => parseUnits(command('/usr/bin/systemctl', 'show', '--property=Id,ActiveState,SubState,NRestarts', ...SERVICES, INGEST, INGEST_TIMER)), null);
+    const units = quietly(() => parseUnits(command('/usr/bin/systemctl', 'show', '--property=Id,ActiveState,SubState,NRestarts,Result,ExecMainStatus,ExecMainExitTimestampMonotonic', ...SERVICES, INGEST, INGEST_TIMER, BACKUP, BACKUP_TIMER)), null);
     // A minute more than since the last look: an event read twice changes nothing.
     const since = Math.floor(Math.max(state.lookedAt ?? 0, now - DAY_MS) / 1000) - 60;
     const events = quietly(() => codeMailEvents(journal(`--unit=${RUNNER}`, `--since=@${since}`, '--lines=2000')), []);
     // From where the last look ended, however long ago. The first look, or one after the state was lost, reads the whole log.
     const billing = quietly(() => readBillingEvents(journal, state.billing.cursor), null);
     const disks = Object.fromEntries(Object.entries(DISKS).map(([name, { of }]) => [name, quietly(() => free(of(volume)), null)]));
-    state = note(state, { units, health: await health(), signIn: await signIn(), codeMailEvents: events, billing, activatingSince, disks }, now, unit => quietly(() => safeLogLine(journal(`--unit=${unit}`, '--lines=50')), null));
+    const log = unit => quietly(() => journal(`--unit=${unit}`, '--lines=50'), ''), { active, stopped } = units?.[BACKUP] ?? {};
+    const backup = readBackup(log(BACKUP), { failed: active === 'failed', stopped });
+    state = note(state, { units, health: await health(), signIn: await signIn(), codeMailEvents: events, activatingSince, billing, disks, backup }, now,
+      unit => [INGEST, BACKUP].includes(unit) && units?.[unit]?.stopped || safeLogLine(log(unit)));
   }
   if (!broken) try { writeState(path, state); } catch (error) { broken = error; }
   if (broken) {
@@ -284,6 +328,16 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
   if (!due) return;
   await send(due.mail);
   writeState(path, due.after);
+}
+
+// Sends what justup-deploy, which alone can read the audit log, says of a deployment or rollback. It keeps no state here: the
+// audit log says what was told. The mail has the same id in every try, so it arrives once.
+export async function tellChange(text, { send, wait = () => sleep(3_000) }) {
+  if (!/^[\x20-\x7e\n]{1,7000}$/u.test(text) || !text.trim()) throw new Error('Not a line of the audit log.');
+  const mail = compose('Justup: a deployment or rollback', `${text.trimEnd()}\n\nIf this was not you, someone else has the deployment key: remove it from the host, and look at what runs there.\n`);
+  for (let left = 3; ; await wait()) {
+    try { return await send(mail); } catch (error) { if (!--left) throw error; }
+  }
 }
 
 export function run(command, ...args) {
@@ -313,8 +367,9 @@ export function alertConfigFromEnv(env) {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const { maxDaily, ...account } = alertConfigFromEnv(process.env);
-    const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8'));
-    await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send: mail => sendAlert({ ...account, ...mail }) });
+    const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8')), send = mail => sendAlert({ ...account, ...mail });
+    if (process.argv[2] === 'change') await tellChange(readFileSync(0, 'utf8'), { send });
+    else await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send });
   } catch (error) {
     console.error(JSON.stringify({ event: 'alert', status: 'failed', error: error.code ?? 'internal_error' }));
     process.exitCode = 1;
