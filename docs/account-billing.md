@@ -286,12 +286,19 @@ cancelled, as `payment_during_deletion`, so that the operator can refund it. Tha
 Retries inspect the actual queue task, preserve a live lease and reuse the same
 termination operation, with new provider idempotency keys, after an exhausted or missing
 task, with a five-second cooldown. One owner-bound termination reservation is
-separate from ordinary operation history limits. A full shared task queue leaves
+separate from ordinary operation history limits. A full system lane leaves
 billing durably closed with that pending reservation; the scheduled attempts enqueue it
-when capacity returns. The queue keeps 96 active tasks
-separate from 2,048 ordinary retained receipts and a default reserve of 16 billing
-termination receipts (hard maximum 96). Ordinary completed history does not spend
-active capacity or evict earlier request-key receipts.
+when capacity returns. A webhook only makes the account's scheduled check due. Termination
+and the scheduled checks use the queue's 8-place system lane, where checks take at most 6
+places so that 2 stay for termination and the Wire; the tasks an account has waiting do not hold up its
+termination or its scheduled check. Checkout, portal and reconciliation a reader asks for
+use the 4-place billing lane, where one client network holds at most two places, and a full
+billing lane refuses with 429 `billing_queue_busy` ("Many billing requests are waiting.").
+All billing tasks run one at a time in the runner's own billing place, so no search or
+company lookup delays a checkout, a portal page or a termination.
+The queue keeps at most 64 retained receipts per owner and a default reserve of 16 billing
+termination receipts (hard maximum 96). Completed history does not spend active
+capacity, and an owner's receipt limit never removes billing receipts.
 
 After the generic runner observes terminal completion, billing records the
 outcome in its existing private operation. A bounded startup/before-claim check
