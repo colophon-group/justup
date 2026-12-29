@@ -57,7 +57,8 @@ def approving(kind):
     return replaced("api.env", BUILDS["first"][2], BUILDS[kind][2])
 
 SWITCH = "JUSTUP_STRIPE_TEST_BILLING_ENABLED"
-NOT_SELLING = {**replaced("api.env", f"{SWITCH}=true", f"{SWITCH}=false"),
+NOT_SELLING = {**approving("withoutPlus"),
+               "api.env": approving("withoutPlus")["api.env"].replace(f"{SWITCH}=true".encode(), f"{SWITCH}=false".encode()),
                "runner.json": json.dumps({key: value for key, value in json.loads(CONFIG["runner.json"]).items() if key != "stripeBilling"}).encode()}
 
 
@@ -244,7 +245,7 @@ class DeployTest(unittest.TestCase):
     def with_backup(self, sells=True):
         """A deployed release with a live database, a set of the day and the latest journal."""
         self.install()
-        self.deploy(0, config=CONFIG if sells else NOT_SELLING)
+        self.deploy(0) if sells else self.deploy_kind("withoutPlus", config=NOT_SELLING)
         for name, content in {"preview.sqlite": database("live"), "preview.sqlite-wal": b"live log", "deletion-journal.jsonl": b"live journal"}.items():
             (self.volume / ("journal" if name.endswith(".jsonl") else "state") / name).write_bytes(content)
         for directory, names in {SET: tuple(tool.SET_FILES), "journal": ("manifest.json", "manifest.sig", "deletion-journal.jsonl")}.items():
@@ -2008,12 +2009,12 @@ class DeployTest(unittest.TestCase):
                 with self.assertRaisesRegex(tool.Refused, "not new"):
                     tool.handle(self.host, ["create-database", *extracted], "", None)
                 self.commands.clear()
-                self.deploy(0, config=CONFIG if sells else NOT_SELLING)
+                self.deploy(0) if sells else self.deploy_kind("withoutPlus", config=NOT_SELLING)
                 self.assertEqual((self.started(), self.ask("status")["database"]), ([], "live"))
                 self.billing = {"restoredBilling": "checked" if sells else "skipped"}
                 self.ask("check-billing" if sells else "skip-billing")
                 status = self.ask("status")
-                self.assertEqual((status["current"]["buildId"], status["previous"], status["activating"], status["restoreUnfinished"]), (RELEASES[0][1], None, False, False))
+                self.assertEqual((status["current"]["buildId"], status["previous"], status["activating"], status["restoreUnfinished"]), (RELEASES[0][1] if sells else BUILDS["withoutPlus"][1], None, False, False))
                 self.assertIn(tool.SERVICES, self.started())
                 with self.assertRaisesRegex(tool.Refused, "leave out the extracted one"):
                     restore(*extracted)
@@ -2022,7 +2023,7 @@ class DeployTest(unittest.TestCase):
         restore = self.lost_host()
         self.stripe = "found"
         self.assertIn("so the configuration needs the key", restore(*self.extracted)["next"])
-        self.deploy(0, config=NOT_SELLING)
+        self.deploy_kind("withoutPlus", config=NOT_SELLING)
         with self.assertRaisesRegex(tool.Refused, "people may have paid"):
             self.ask("skip-billing")
         self.assertEqual(self.started(), [])
@@ -2156,7 +2157,7 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "send check-billing"):
             self.ask("skip-billing")
         # Neither a configuration without the key nor another restore changes that.
-        self.deploy(1, config=NOT_SELLING)
+        self.deploy_kind("withoutPlus", config=NOT_SELLING)
         with self.assertRaisesRegex(tool.Refused, "had a Stripe key when it was restored"):
             self.ask("skip-billing")
         with self.assertRaisesRegex(tool.Refused, "people may have paid.*Deploy a configuration with the key"):
@@ -2178,7 +2179,7 @@ class DeployTest(unittest.TestCase):
             with self.subTest(stripe):
                 self.setUp()
                 self.with_backup()
-                self.deploy(1, config=NOT_SELLING)
+                self.deploy_kind("withoutPlus", config=NOT_SELLING)
                 self.stripe, self.billing = stripe, self.failure("stripe_key_missing") if stripe == "unknown" else {"restoredBilling": "skipped"}
                 if stripe == "unknown":
                     with self.assertRaisesRegex(tool.Refused, "people may have paid while it had one, so Justup stays stopped"):

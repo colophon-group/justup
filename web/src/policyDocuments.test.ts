@@ -75,11 +75,11 @@ for (const plus of SETS) {
   });
 
   test(`${set}: every language names the providers in use and no other company or unfinished product`, () => {
-    const absent = /OpenAI|Codex|ChatGPT|Google|Apple|Microsoft|LinkedIn|App Store|Managed Payments/;
+    const absent = /OpenAI|Codex|ChatGPT|Anthropic|Claude|Apple|Microsoft|LinkedIn|App Store|Managed Payments/;
     const unfinished = /(?<!\p{L})(test(?! or carry out a restore)|preview|beta|trial|invit\p{L}*|coming soon|Testversion|Vorschau|Einladung\p{L}*|demnächst|essai|aperçu|bientôt|prova|anteprima|prossimamente|prueba|próximamente)(?!\p{L})/iu;
     for (const locale of POLICY_LOCALES) {
       const providers = policyCopy(locale, plus)["privacy.hosting.processors"];
-      for (const provider of ["Cloudflare", "Hetzner", "Anthropic", "TypeSafe", "Resend", ...plus ? ["Stripe"] : []]) assert.ok(providers.includes(provider), `${locale}: ${provider}`);
+      for (const provider of ["Cloudflare", "Hetzner", "Google", "TypeSafe", "Resend", ...plus ? ["Stripe"] : []]) assert.ok(providers.includes(provider), `${locale}: ${provider}`);
       for (const [key, value] of shown(locale, plus)) {
         assert.doesNotMatch(value, absent, `${locale}: ${key}`);
         assert.doesNotMatch(value, unfinished, `${locale}: ${key}`);

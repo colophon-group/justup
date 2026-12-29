@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { PLUS, POLICY_DATE, policySections, policyVersion } from '../../web/policies/content.ts';
+import { PLUS, POLICY_DATE, policySections, policyVersion, postalAddress } from '../../web/policies/content.ts';
 
 // Static public notices need no accounts, API or JavaScript.
 const locales = ['en', 'de', 'fr', 'it', 'es'];
@@ -23,7 +23,7 @@ for (const locale of locales) {
       await expect(page.locator('meta[name="justup-policy-plus"]')).toHaveAttribute('content', String(PLUS));
       await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
       await expect(page.locator('main')).toContainText('Viktor Shcherbakov');
-      await expect(page.locator('main')).toContainText("Route d'Oron 5, 1010 Lausanne, Switzerland");
+      await expect(page.locator('main')).toContainText(postalAddress(locale));
       await expect(page.getByRole('link', { name: 'business@colophon-group.org', exact: true }).first()).toHaveAttribute('href', 'mailto:business@colophon-group.org');
       await expect(page.locator('.policy-languages a')).toHaveCount(5);
       await expect(page.locator('.policy-section')).toHaveCount(policySections(kind, PLUS).length);
