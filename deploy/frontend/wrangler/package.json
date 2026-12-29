@@ -1,7 +1,7 @@
 {
   "name": "justup-wrangler",
   "private": true,
-  "description": "The pinned Cloudflare command that deploy/frontend/site.mjs runs. Separate from the application's packages.",
+  "description": "The pinned Cloudflare command that deploy/frontend/site.mjs and deploy/outside-check/outside-check.mjs run. Separate from the application's packages.",
   "dependencies": {
     "wrangler": "4.156.0"
   }

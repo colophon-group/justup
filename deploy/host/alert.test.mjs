@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { CHECKS, readHealth } from '../frontend/health.mjs';
 import { FOOT, OPERATOR_EVENTS, PROBLEMS, UNSTARTED_MS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
 import { HOUR, MINUTE, host, refusal, start } from './alert-test-helper.mjs';
 
@@ -42,7 +43,7 @@ test('refused sweeps are told at once, every day with the latest numbers and at 
 test('problems that last share one mail a day, which a failed attempt or a restart in between does not use up', async t => {
   const site = await host(t), tunnel = site.units['justup-preview-tunnel.service'];
   site.fresh = true; site.maxDaily = 6;
-  site.health.maintenanceOk = false; assert.equal((await site.look()).length, 1);
+  site.health.failing = ['maintenance']; assert.equal((await site.look()).length, 1);
   await site.look(5 * 60); tunnel.active = 'inactive';
   assert.equal((await site.look())[0].subject, 'Justup: New: the tunnel to the site is down (1 more wrong)');
   // The older one is due first and takes the other with it. The most serious one names the mail.
@@ -69,7 +70,7 @@ test('problems that last share one mail a day, which a failed attempt or a resta
 
 test('a problem that is away for a moment stays in the daily mail and starts none', async t => {
   const site = await host(t), tunnel = site.units['justup-preview-tunnel.service'];
-  site.fresh = true; tunnel.active = 'inactive'; site.health.maintenanceOk = false; await site.look();
+  site.fresh = true; tunnel.active = 'inactive'; site.health.failing = ['maintenance']; await site.look();
   await site.look(23 * 60 + 30); tunnel.active = 'active'; await site.look();
   const [mail] = await site.look(25);
   assert.match(mail.text, /tunnel\.service is not running\.[^\n]*\nNot seen since 2026-01-01 23:40 UTC, but not long enough to be over\./u);
@@ -85,8 +86,8 @@ test('every problem says what readers notice and what to do, and a mail that get
   site.free = { [site.volume]: 1, '/': 1 }; site.unreadable = true; site.signIn = { enabled: false, resumesAt: null };
   site.runnerLog = '{"event":"sign_in_mail_quota_exhausted"}\n{"event":"sign_in_mail_failed"}\n{"event":"sign_in_mail_unused","period":"2026-01-01"}';
   site.log = '{"event":"backup","status":"failed","error":"backup_no_room","roomBeside":1}'; site.events.push({ event: 'person_check_unavailable', reason: 'invalid-input-secret' });
-  Object.assign(site.health, { ready: false, journalOk: false, maintenanceOk: false, spendOk: false, storageOk: false, sweepOk: false, journalSetAsideUntil: start + 24 * HOUR });
-  await site.look();
+  Object.assign(site.health, { ready: false, failing: Object.keys(CHECKS), journalSetAsideUntil: start + 24 * HOUR });
+  site.outsideSeenAt = start; await site.look(); await site.look(65);
   site.silent = true; site.health = null; await site.look();
   const mark = join(site.volume, '.activating');
   await writeFile(mark, ''); await utimes(mark, start / 1000 - 3600, start / 1000 - 3600);
@@ -271,12 +272,40 @@ test('a site without an answer is a problem, and leaves the ingest as it was', a
   assert.match((await site.ends())[0].text, /^site is well again/u);
 });
 
-test('what the API reports about itself is told by kind', async t => {
-  const site = await host(t);
-  for (const [field, words] of [['journalOk', /^deletion journal cannot be written/u], ['maintenanceOk', /^maintenance fails[^]*maintenance_failed/u], ['spendOk', /^model providers are not all in use/u], ['storageOk', /^database has used three quarters.*storage_reserved/u], ['sweepOk', /^last accepted sweep left out many postings/u]]) {
-    site.health[field] = false;
-    assert.match((await site.look())[0].text, words);
+test('every part that the API checks itself is told by its name, from the health answer as it is read', async t => {
+  const words = { deletionJournal: /^deletion journal cannot be written/u, maintenance: /^maintenance fails[^]*maintenance_failed/u, spend: /^model providers are not all in use/u,
+    storage: /^database has used three quarters.*storage_reserved/u, sweep: /^last accepted sweep left out many postings/u, futurePart: /^unnamed part futurePart reports a problem/u };
+  for (const part of [...Object.keys(CHECKS), 'futurePart']) {
+    const site = await host(t), at = new Date(start).toISOString(), well = Object.fromEntries(Object.keys(CHECKS).map(key => [key, { ok: true }])), run = { status: 'succeeded', finishedAt: at, error: null };
+    const read = changed => readHealth('https://site.example.test', async () => Response.json({ ready: true, coverage: { verifiedAt: at, current: true, stale: false }, ingest: { lastRun: run, lastSuccess: run }, watchers: { since: at, outside: at, host: at }, ...well, ...changed }));
+    site.health = await read({}); assert.deepEqual(await site.look(), []);
+    site.health = await read({ [part]: { ok: false } }); const [mail, ...more] = await site.look();
+    assert.match(mail.text, words[part]); assert.deepEqual(more, []);
+    site.health = null; const [silent] = await site.look(); assert.doesNotMatch(silent.text, words[part]); assert.doesNotMatch(silent.text, /well again/u);
   }
+});
+
+test('an outside check that gives no sign for an hour is told, but not because the site was away', async t => {
+  const site = await host(t), since = site.now; site.fresh = true; site.outsideSeenAt = since;
+  for (let looks = 0; looks < 12; looks++) assert.deepEqual(await site.look(), []);
+  await site.look(); const [mail] = await site.look(); assert.match(mail.text, /^the outside check has given no sign for more than an hour[^]*justup-outside-check/u);
+  // Each restart of the API forgets the last sighting, which neither ends the silence nor starts it again.
+  site.outsideSeenAt = 'never';
+  for (const looks of [10, 10, 40]) { site.apiSince = site.now; for (let look = 0; look < looks; look++) assert.deepEqual(await site.look(), []); }
+  site.outsideSeenAt = null; assert.match((await site.ends())[0].text, /^the outside check is well again/u);
+  const away = await host(t); away.fresh = true; await away.look(); const { health } = away; away.health = null; away.fresh = false; for (let looks = 0; looks < 24; looks++) await away.look();
+  away.fresh = true;
+  away.health = health; away.outsideSeenAt = start; assert.deepEqual(await away.look(), []); away.outsideSeenAt = null; for (let looks = 0; looks < 15; looks++) assert.deepEqual(await away.look(), []);
+});
+
+test('the host names itself only while its mails are accepted, and the same text is another mail on another day', async t => {
+  const site = await host(t); await site.look(); assert.equal(site.named, 'host');
+  site.broken = true; site.health.ready = false; await assert.rejects(site.look()); assert.equal(site.named, 'host'); await assert.rejects(site.look()); assert.equal(site.named, null);
+  site.broken = false; await site.look(); await site.look(); assert.equal(site.named, 'host');
+  // A refused mail keeps its text, and its ID within a day.
+  const ids = async at => { const other = await host(t); other.now = at; other.broken = true; other.free[other.volume] = 400e6; await assert.rejects(other.look()); await assert.rejects(other.look()); return other.attempts.map(({ id }) => id); };
+  const [first, second] = await ids(start + 60 * MINUTE); assert.equal(first, second);
+  const late = await ids(start + 24 * HOUR - 10 * MINUTE); assert.notEqual(late[0], late[1]);
 });
 
 test('a damaged journal that was set aside is told with the time it is deleted', async t => {
@@ -425,7 +454,7 @@ test('codes that are back at the second look were not gone', async () => {
 });
 
 test('one lost request is not a problem', async () => {
-  const ok = { ok: true }, answer = { ready: true, coverage: { stale: false }, ingest: { lastRun: null, lastSuccess: null }, deletionJournal: ok, maintenance: ok, spend: ok, storage: ok, sweep: ok };
+  const ok = { ok: true }, answer = { ready: true, coverage: { stale: false }, ingest: { lastRun: null, lastSuccess: null }, deletionJournal: ok, maintenance: ok, spend: ok, storage: ok, sweep: ok, watchers: { since: '2026-01-01T00:00:00Z', outside: null, host: null } };
   let calls = 0, waits = 0;
   const lose = count => ({ request: async () => { if (++calls <= count) throw new TypeError('lost'); return Response.json(answer); }, wait: async () => { waits++; } });
   assert.equal((await patientHealth('https://site.example.test', lose(1))).ready, true);
@@ -512,20 +541,20 @@ test('keys of the check that are missing while sign-in is open are told until th
 test('a sweep that left out many postings is told once while its numbers change, and its end', async t => {
   const site = await host(t); site.fresh = true;
   assert.deepEqual(await site.look(), [], 'An API that does not say it has no problem');
-  Object.assign(site.health, { sweepOk: false, storageOk: true, lastSuccess: { failed: 30, found: 1000 } });
+  Object.assign(site.health, { failing: ['sweep'], lastSuccess: { failed: 30, found: 1000 } });
   const [mail] = await site.look();
   assert.equal(mail.subject, 'Justup: New: many postings are left out');
   assert.match(mail.text, /^last accepted sweep left out many postings as unusable\. These were 30 of 1000\. The site works/u);
   for (let failed = 31; failed < 50; failed++) { site.health.lastSuccess = { failed, found: 1000 }; assert.deepEqual(await site.look(60), []); }
-  site.health.sweepOk = true;
+  site.health.failing = [];
   assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: Over: many postings are left out']);
-  site.health.storageOk = false;
+  site.health.failing = ['storage'];
   assert.match((await site.look())[0].text, /^database has used three quarters of its allowed size; .*storage_reserved\. Readers notice nothing yet\./u);
 });
 
 test('every subject counts all that is wrong, and what a mail does not describe is named', async t => {
   const site = await host(t); site.fresh = true;
-  site.health.maintenanceOk = false; await site.look();
+  site.health.failing = ['maintenance']; await site.look();
   site.units['justup-preview-tunnel.service'].active = 'inactive';
   const [mail] = await site.look();
   assert.equal(mail.subject, 'Justup: New: the tunnel to the site is down (1 more wrong)');
@@ -540,12 +569,12 @@ test('every subject counts all that is wrong, and what a mail does not describe 
 test('a clock that was ahead delays neither the daily mail nor the end of a problem', async t => {
   const site = await host(t); site.fresh = true;
   site.runnerLog = '{"event":"sign_in_mail_limit_near","period":"2026-03"}\n{"event":"sign_in_mail_unused","period":"2026-03-01"}';
-  site.health.maintenanceOk = false; site.now += 60 * 24 * HOUR; assert.equal((await site.look()).length, 1);
+  site.health.failing = ['maintenance']; site.now += 60 * 24 * HOUR; assert.equal((await site.look()).length, 1);
   site.runnerLog = ''; site.now -= 60 * 24 * HOUR; await site.look();
   const state = JSON.parse(await readFile(join(site.volume, 'alert/state.json'), 'utf8'));
   assert.ok(state.problems.maintenance.toldAt <= site.now && state.codeMail.unusedUntil <= site.now + 48 * HOUR && state.codeMail.limits['2026-03'].until <= site.now + 31 * 24 * HOUR);
   assert.match((await site.look(24 * 60)).map(({ subject }) => subject).join(), /Still wrong/u);
-  site.health.maintenanceOk = true;
+  site.health.failing = [];
   assert.match((await site.ends()).map(({ subject }) => subject).join(), /Over/u);
 });
 
@@ -573,7 +602,7 @@ test('an account that recovers and fails again is told again, at once for anothe
 
 test('a second fault of the same kind is told, with its name', async t => {
   const site = await host(t), failed = service => ({ event: 'maintenance_failed', service, error: 'reader@example.org' }), halted = (provider, reason) => ({ event: 'provider_halted', provider, reason, since: 1 });
-  site.fresh = true; site.health.maintenanceOk = site.health.spendOk = false;
+  site.fresh = true; site.health.failing = ['maintenance', 'spend'];
   site.events.push(failed('searches'), halted('anthropic', 'provider_auth'), halted('reader@example.org', 'x'));
   const [first] = await site.look();
   assert.match(first.text, /are not all in use: anthropic provider_auth is off until an operator clears it\./u); assert.match(first.text, /maintenance fails for searches, so/u); assert.doesNotMatch(first.text, /reader@/u);
@@ -583,8 +612,8 @@ test('a second fault of the same kind is told, with its name', async t => {
   assert.match((await site.look())[0].text, /^maintenance fails for account_deletions, searches, so/u);
   site.events.push(halted('typesafe', 'usage_overrun'));
   assert.match((await site.look())[0].text, /anthropic provider_auth, typesafe usage_overrun is off/u);
-  site.health.maintenanceOk = site.health.spendOk = true; await site.ends();
-  site.health.maintenanceOk = false; site.events.push(failed('visitor'));
+  site.health.failing = []; await site.ends();
+  site.health.failing = ['maintenance']; site.events.push(failed('visitor'));
   assert.match((await site.look())[0].text, /^maintenance fails for visitor, so/u);
 });
 
@@ -681,7 +710,7 @@ test('journalctl finds the events between ordinary lines, in order and once', { 
   const look = async () => {
     await settled();
     const mails = [];
-    await check({ volume: site.volume, now: site.now += 5 * MINUTE, maxDaily: 50, free: () => 20e9, signIn: async () => site.signIn, health: async () => site.health, send: async mail => mails.push(mail),
+    await check({ volume: site.volume, now: site.now += 5 * MINUTE, maxDaily: 50, free: () => 20e9, signIn: async () => site.signIn, health: async () => ({ watchers: { since: 0, outside: site.now, host: site.now }, ...site.health }), send: async mail => mails.push(mail),
       command: (program, ...args) => program.endsWith('systemctl') ? Object.entries(site.units).map(([id, unit]) => `Id=${id}\nActiveState=${unit.active}\nSubState=${unit.sub}\nNRestarts=0`).join('\n\n')
         : run('journalctl', `--identifier=${tag}`, ...args.filter(arg => !/^--(?:unit|namespace)=/u.test(arg))) });
     return mails.map(({ text }) => text);
@@ -710,9 +739,9 @@ test('a site that was never open is told as closed once, and every other fault a
   const [mail] = await site.look();
   assert.equal(mail.subject, 'Justup: New: sign-in and search are closed'); assert.match(mail.text, /is expected and is not mailed again/u);
   for (let hour = 0; hour < 72; hour++) assert.deepEqual(await site.look(60), []);
-  site.health.maintenanceOk = false; assert.equal((await site.look())[0].subject, 'Justup: New: expired data is not deleted');
+  site.health.failing = ['maintenance']; assert.equal((await site.look())[0].subject, 'Justup: New: expired data is not deleted');
   const [daily] = await site.look(24 * 60); assert.equal(daily.subject, 'Justup: Still wrong: expired data is not deleted'); assert.doesNotMatch(daily.text, /closed/u);
-  site.health.maintenanceOk = true; assert.equal((await site.ends())[0].subject, 'Justup: Over: expired data is not deleted');
+  site.health.failing = []; assert.equal((await site.ends())[0].subject, 'Justup: Over: expired data is not deleted');
   // Open, but without codes: that is a fault, and is repeated.
   site.signIn = { enabled: false, closed: false, resumesAt: null };
   assert.equal((await site.look())[0].subject, 'Justup: New: nobody can sign in'); assert.equal((await site.look(24 * 60))[0].subject, 'Justup: Still wrong: nobody can sign in');
@@ -729,7 +758,7 @@ test('a site that was open and is closed again is told every day, ranked where t
   site.signIn = OPEN; assert.deepEqual(await hours(site, 24), []);
   site.signIn = SHUT; assert.deepEqual(await hours(site, 5 * 24), again);
   assert.match(site.mails[0].text, /^sign-in codes cannot be requested, because sign-in and search are closed again\. Listings stay visible, but nobody can sign in or search\.\nWhat to do: Unless you closed it, or new notices wait for approval, send `status`, then `open <build-id>`\.\n/u);
-  site.health.maintenanceOk = false; assert.equal((await site.look())[0].subject, 'Justup: New: expired data is not deleted (1 more wrong)');
+  site.health.failing = ['maintenance']; assert.equal((await site.look())[0].subject, 'Justup: New: expired data is not deleted (1 more wrong)');
   assert.equal((await hours(site, 24))[0], 'Justup: Still wrong: sign-in and search are closed again (1 more wrong)');
 });
 

@@ -72,9 +72,10 @@ node deploy/frontend/site.mjs rollback <version-id>
 - `notices` needs no credential. It compares the served privacy and usage notices with the release in every language.
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
   [ingest sweep](../../docs/job-data.md) and the age of the listings, counted from the source's last change
-  ([freshness](../../docs/job-data.md#freshness)). A recent sweep with old listings means that the source stands still. It exits with 1 when the last ingest run failed or was refused, the API no
-  longer calls the listings current or has paused them, the API or runner is not ready, or the host has another address
-  than the site.
+  ([freshness](../../docs/job-data.md#freshness)). A recent sweep with old listings means that the source stands still.
+  It exits with 1 when the last ingest run failed or was refused, the API no longer calls the listings current or has
+  paused them, the API or runner is not ready, the host has another address than the site, or a part that the API checks
+  itself reports a problem. It names each part.
 - `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
   one that served before the active release at the same address, never one that was itself rolled back. It refuses a version
   that was deployed for another address, or does not say for which. It reads the last ten versions and
