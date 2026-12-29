@@ -212,9 +212,9 @@ for (const budget of [true, false]) test(`4,000 unchecked postings above known m
 });
 
 test('only postings that pass the filters are sent, each once for all readers of a condition', async (t) => {
-  const cities = ['Bern', 'Paris', 'Rome'], place = (i) => ({ locations: [{ name: cities[i % 3], workplace: i % 2 ? 'remote' : 'onsite' }] });
+  const cities = ['2661552', '2988507', '3169070'], place = (i) => ({ locations: [{ id: cities[i % 3], workplace: i % 2 ? 'remote' : 'onsite' }] });
   const s = setup(t, { jobs: Array.from({ length: 120 }, (_, i) => posting(i, place(i))), matching: { batchSize: 5 } });
-  const searches = [['one', 'search-1', { locations: ['Bern'] }], [s.signIn('two'), 'search-2', { workplaces: ['remote'] }], [s.signIn('visitor:three'), 'search-3', { locations: ['Bern'], workplaces: ['remote'] }]];
+  const searches = [['one', 'search-1', { locations: ['2661552'] }], [s.signIn('two'), 'search-2', { workplaces: ['remote'] }], [s.signIn('visitor:three'), 'search-3', { locations: ['2661552'], workplaces: ['remote'] }]];
   for (const [owner, search, filters] of searches) s.save({ owner, search, filters });
   // All three read at once, so their checks take turns.
   const places = new Map();

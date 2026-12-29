@@ -17,12 +17,25 @@ const LETTERS={ß:'ss',ø:'o',æ:'ae',œ:'oe',ł:'l',đ:'d',ð:'d',þ:'th',ı:'i
 // Words after which a place is likely. Italian and Spanish "a" is not here, because it is also the English article.
 // Then the codes that readers also write small.
 const PLACE_PREPOSITIONS=new Set(['in','near','nach','bei','à','en']),LOWER_CASE_CODES=new Set(['uk','eu']);
+// A shorter name begins too many other words, and a longer ending is no form of the name.
+const INFLECTED_LETTERS=4,MAX_INFLECTION=20;
+// "Jobs in Italien" is the country. "En italien" is the language, so "en" is not here.
+const COUNTRY_PREPOSITIONS=new Set(['in','nach']);
 const ORDINARY_WORDS=new Set(JSON.parse(readFileSync(new URL('./data/ordinary-words.json',import.meta.url),'utf8')));
+// How adjectives of a country begin, in the five languages: "canad" in Canadian, canadien and canadese.
+const ADJECTIVES=JSON.parse(readFileSync(new URL('./data/country-adjectives.json',import.meta.url),'utf8')),MAX_ENDING=6;
+// Words between a place and what it lies in: "Georgia in the US", "Londres au Canada".
+const JOINING_WORDS=new Set('in the of im der den en au aux a la le les dans nel nella negli del de des'.split(' '));
+/** The group that stands for no limit at all. */
+export const WORLDWIDE='9';
 
 // The word that tells a region from the city of its name, as a label writes it, and all that a reader may write.
 const REGION={en:'region',de:'Region',fr:'région',it:'regione',es:'región'};
 const REGION_WORDS=new Set(('region state province canton county department prefecture governorate bundesstaat staat provinz kanton bundesland land departement '
   +'prafektur praefektur gouvernement etat gouvernorat regione stato provincia cantone dipartimento prefettura governatorato estado departamento prefectura gobernacion').split(' '));
+// "State Zurich" is no English name of a region, and "Berlin land" or "Zurich department" begins another word.
+const LINKED_REGION_WORDS=new Set(['state','county','department']);
+const TRAILING_REGION_WORDS=new Set('region state province canton county prefecture governorate'.split(' '));
 const LINKING_WORDS=new Set('of the de du des d del della di la le l von der'.split(' '));
 
 /** A name as it is compared: without case, accents and punctuation. */
@@ -33,6 +46,24 @@ export function foldPlaceName(text) {
 const german=name=>name.normalize('NFC').replace(/[äöüÄÖÜ]/g,letter=>({ä:'ae',ö:'oe',ü:'ue'})[letter.toLowerCase()]);
 /** Every form a name is found by. German also writes "Köln" as "Koeln". */
 const forms=name=>/[äöüÄÖÜ\u0308]/.test(name)?[foldPlaceName(name),foldPlaceName(german(name))]:[foldPlaceName(name)];
+let languages=null;
+/** The folded names of all languages with a code of two letters, in the five languages, and of Swiss German. */
+function languageNames() {
+  if(languages)return languages;
+  const letters=[...'abcdefghijklmnopqrstuvwxyz'],codes=[...letters.flatMap(one=>letters.map(two=>one+two)),'gsw'];
+  // "Schweizerdeutsch" is one word and begins like an adjective of the country.
+  return languages=new Set(LANGUAGES.flatMap(locale=>{
+    const names=new Intl.DisplayNames([locale],{type:'language',fallback:'none'});
+    return codes.map(code=>[code,names.of(code)]).filter(([code,name])=>name&&(code!=='gsw'||name.includes(' '))).map(([,name])=>foldPlaceName(name));
+  }));
+}
+/** Whether the adjectives of a country are also the name of a language, or this one begins such a name in the text: "Swiss German". */
+const isLanguage=(country,word,said)=>[...languageNames()].some(name=>name.includes(' ')?name.startsWith(`${word} `)&&said.includes(` ${name} `):ADJECTIVES[country].some(stem=>name.startsWith(stem)));
+const wordsOf=text=>[...text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)];
+/** Whether a word begins with a capital inside a sentence. */
+const capital=(text,words,at)=>at>0&&/^\p{Lu}/u.test(words[at][0])&&!/[.!?:;\n•]/u.test(text.slice(words[at-1].index+words[at-1][0].length,words[at].index));
+const follows=(words,at,prepositions)=>at>0&&prepositions.has(words[at-1][0].toLowerCase());
+const written=text=>text.normalize('NFC').toLowerCase().trim();
 function hash(text) {
   let value=0x811c9dc5;for(let index=0;index<text.length;index++)value=Math.imul(value^text.charCodeAt(index),0x01000193);return value>>>0;
 }
@@ -86,24 +117,27 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     for(;index[low]<wanted+ROW_LIMIT;low++){const row=index[low]-wanted;if(namesOf(row).some(name=>forms(name).includes(form)))rows.push(row);}
     return rows;
   }
-  /** The regions of a name with the word for one: "Province of Quebec", "Lagos State", "Kanton Zürich". */
+  /** The regions of a name with the word for one: "Province of Quebec", "Lagos State", "Kanton Zürich", "Zurich (canton)". */
   function regionsOf(text) {
-    let words=foldPlaceName(text).split(' ');
-    if(REGION_WORDS.has(words[0])){words=words.slice(1);while(LINKING_WORDS.has(words[0])&&words.length>1)words=words.slice(1);}
-    else if(REGION_WORDS.has(words.at(-1)))words=words.slice(0,-1);
-    else return [];
-    return rowsOf(words.join(' ')).filter(row=>types[row]===REGION_TYPE);
+    const words=[...text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)],folded=words.map(([word])=>foldPlaceName(word)),last=words.length-1;
+    const end=at=>words[at].index+words[at][0].length,gap=at=>text.slice(end(at),words[at+1].index);
+    let name=null;
+    if(last>0&&REGION_WORDS.has(folded[0])){
+      let first=1;while(first<last&&LINKING_WORDS.has(folded[first]))first++;
+      if((first>1||!LINKED_REGION_WORDS.has(folded[0]))&&words.slice(0,first).every((_,at)=>/^[\s'’]+$/u.test(gap(at))))name=text.slice(words[first].index);
+    }else if(last>0&&(/^\s*\($/u.test(gap(last-1))?REGION_WORDS:TRAILING_REGION_WORDS).has(folded[last])&&/^\s*[\s(]$/u.test(gap(last-1)))name=text.slice(0,end(last-1));
+    return name===null?[]:rowsOf(foldPlaceName(name)).filter(row=>types[row]===REGION_TYPE);
   }
   /** The rows of a name, or the regions if it holds the word for one. */
   const namedRows=text=>{const rows=rowsOf(foldPlaceName(text));return rows.length?rows:regionsOf(text);};
+  const answersTo=(row,part)=>codesOf(row).includes(part.toUpperCase())||namesOf(row).some(value=>forms(value).includes(foldPlaceName(part)));
   // "Portland, OR": what follows a comma or stands in brackets names a place around the first. Codes count only here.
   // Names have commas and brackets of their own, as "Andreas, Man (Île)" has, so each one is tried as the division.
   function qualified(text) {
-    const names=(row,part)=>codesOf(row).includes(part.toUpperCase())||namesOf(row).some(value=>forms(value).includes(foldPlaceName(part)));
     for(const {index} of [...text.matchAll(/[,(]/g)].reverse()){
       const name=text.slice(0,index).trim(),rest=text.slice(index+1).replace(/\)\s*$/,'').trim(),parts=rest.split(/[,()]/).map(part=>part.trim()).filter(Boolean);
-      const rows=parts.length?namedRows(name).filter(row=>{const outer=ancestors(row);
-        return [[rest],parts].some(around=>around.every(part=>outer.some(place=>names(place,part))));}):[];
+      const rows=parts.length?[...new Set([...rowsOf(foldPlaceName(name)),...regionsOf(name)])].filter(row=>{const outer=ancestors(row);
+        return [[rest],parts].some(around=>around.every(part=>outer.some(place=>answersTo(place,part))));}):[];
       if(rows.length)return {name,rows};
     }
     return {name:text,rows:[]};
@@ -127,11 +161,19 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     return (left.length<2?left:rows.filter(row=>left.includes(row)||types[row]===CITY&&main.has(row)))
       .sort((one,other)=>populations[other]-populations[one]||one-other);
   }
+  /** The places that have this label in one of `locales`. */
+  const labelled=(rows,text,locales)=>rows.filter(row=>locales.some(locale=>written(label(idOf(row),locale))===written(text)));
   function meanings(text) {
-    const whole=namedRows(text),{name,rows}=whole.length?{name:text,rows:whole}:qualified(text),left=settle(rows,foldPlaceName(name));
+    const whole=namedRows(text),{name,rows}=whole.length?{name:text,rows:whole}:qualified(text),settled=settle(rows,foldPlaceName(name));
+    let left=settled;
+    if(/[,(]/.test(text)){
+      // A label means the place that has it, the English one first. It is also how a reader writes, and leaves out no region: "Quebec, Canada" is the province too.
+      const own=labelled(rows,text,['en']),exact=own.length?own:labelled(rows,text,LANGUAGES);
+      if(exact.length&&!settled.some(row=>types[row]===REGION_TYPE&&settled.some(other=>types[other]===CITY)))left=exact;
+    }
     if(left.length<2||/^[\x00-\x7f]*$/.test(name))return left;
     // A name written with its accents means first the places written the same: "Münster" is not Munster in Ireland.
-    const written=value=>value.normalize('NFC').toLowerCase().trim(),same=row=>namesOf(row).some(value=>written(value)===written(name));
+    const same=row=>namesOf(row).some(value=>written(value)===written(name));
     return [...left.filter(same),...left.filter(row=>!same(row))];
   }
 
@@ -141,6 +183,7 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     return {id:values[0],type:PLACE_TYPES[types[row]],population:populations[row]||null,
       names:Object.fromEntries(LANGUAGES.map((locale,column)=>[locale,values[NAMES+column]]).filter(([,name])=>name))};
   }
+  const has=id=>rowOf(id)!==-1;
   /** The region, if any, and the country of a place. */
   function parentsOf(id) {const row=rowOf(id);return row===-1?[]:ancestors(row).map(idOf);}
   /** ISO 3166-1, null for groups, areas and the few countries without a code. */
@@ -165,18 +208,53 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     const rows=meanings(text.trim());return {ids:rows.slice(0,MAX_MEANINGS).map(idOf),total:rows.length};
   }
   /**
+   * Whether a word of a text, folded as `form`, is the name of a language rather than of a place: "German" is also a region on the Isle of Man, "Russe" a city.
+   * The shown name of a country is the country where it is written as a place: "Jobs in Italien".
+   */
+  function isSpoken(form,text,words,at) {
+    if(!languageNames().has(form))return false;
+    const country=rowsOf(form).some(row=>types[row]===COUNTRY&&LANGUAGES.some(locale=>foldPlaceName(nameOf(row,locale))===form));
+    return !country||!(capital(text,words,at)||follows(words,at,COUNTRY_PREPOSITIONS));
+  }
+  /** Whether a folded text has a word that begins with the name and is no place: "Berliner", "europaweit", "Latin American", but not "Indiana" for India. */
+  function inflects(said,form) {
+    if(form.length-form.lastIndexOf(' ')-1<INFLECTED_LETTERS)return false;
+    for(let at=said.indexOf(` ${form}`);at!==-1;at=said.indexOf(` ${form}`,at+1)){
+      const word=said.slice(at+1,said.indexOf(' ',at+1+form.length));let place=word===form||word.length>form.length+MAX_INFLECTION;
+      // Nor "Nigerian" for Niger: another name is the longer beginning.
+      for(let end=form.length+1;end<=word.length&&!place;end++)place=[word.slice(0,end),word.slice(word.lastIndexOf(' ')+1,end)].some(name=>rowsOf(name).length>0);
+      if(!place)return true;
+    }
+    return false;
+  }
+  /** How surely a text holds a folded name as whole words. A code of two letters in small letters is one only after "in": "jobs in us". */
+  function holds(words,said,form) {
+    if(form.length<2||!said.includes(` ${form} `))return 0;
+    if(form.length>2||LOWER_CASE_CODES.has(form)||words.some(([word])=>word===form.toUpperCase()))return 2;
+    const before=at=>words[at]?.[0].toLowerCase();
+    return words.some(([word],at)=>foldPlaceName(word)===form&&(before(at-1)==='in'||before(at-1)==='the'&&before(at-2)==='in'))?2:1;
+  }
+  /** How surely a text names a place by this name: 2, or 1 when the word is also a language or only begins with the name, or 0. */
+  function names(text,name) {
+    const form=foldPlaceName(name),said=` ${foldPlaceName(text)} `,words=wordsOf(text),held=holds(words,said,form);
+    if(!held)return form&&inflects(said,form)?1:0;
+    if(held<2||!languageNames().has(form)||form.includes(' '))return held;
+    // A capital is not enough here: "Commercial, Italien courant" is the language.
+    return words.some(([word],at)=>foldPlaceName(word)===form&&follows(words,at,COUNTRY_PREPOSITIONS)&&!isSpoken(form,text,words,at))?2:1;
+  }
+  /**
    * The names of places in a text, each with what it can mean, strongest first: ordinary words last, then by size. A word
    * such as "can" or "Bank" counts only where the text marks it as a place. Still each is only a hint.
    */
   function mentioned(text) {
-    const query=text.slice(0,MAX_QUERY),words=[...query.matchAll(/[\p{L}\p{N}\p{M}]+/gu)],folded=words.map(([word])=>foldPlaceName(word));
+    const query=text.slice(0,MAX_QUERY),words=wordsOf(query),folded=words.map(([word])=>foldPlaceName(word));
     const used=new Set(),found=new Map(),known=new Map();
-    // Capitalised inside a sentence, or after a preposition of place.
-    const marked=at=>at>0&&(PLACE_PREPOSITIONS.has(words[at-1][0].toLowerCase())||/^\p{Lu}/u.test(words[at][0])&&!/[.!?:;\n•]/u.test(query.slice(words[at-1].index+words[at-1][0].length,words[at].index)));
+    // An ordinary word counts with a capital inside a sentence or after a preposition of place. A language has a capital anywhere in English.
+    const marked=(at,ordinary)=>follows(words,at,PLACE_PREPOSITIONS)||ordinary&&capital(query,words,at);
     for(let size=MAX_NAME_WORDS;size>0;size--)for(let first=0;first+size<=words.length;first++){
       const last=words[first+size-1],form=size===1?folded[first]:folded.slice(first,first+size).join(' ');
-      const ordinary=size===1&&ORDINARY_WORDS.has(form);
-      if(size===1&&(form.length<3&&words[first][0]!==words[first][0].toUpperCase()&&!LOWER_CASE_CODES.has(form)||ordinary&&!marked(first)))continue;
+      const spoken=size===1&&isSpoken(form,query,words,first),ordinary=spoken||size===1&&ORDINARY_WORDS.has(form);
+      if(size===1&&(form.length<3&&words[first][0]!==words[first][0].toUpperCase()&&!LOWER_CASE_CODES.has(form)||ordinary&&!marked(first,!spoken)))continue;
       let taken=false;for(let at=first;at<first+size;at++)taken||=used.has(at);if(taken)continue;
       const end=last.index+last[0].length,open=query.slice(words[first].index,end),name=/\([^)]*$/.test(open)&&query[end]===')'?`${open})`:open;
       if(!known.has(name))known.set(name,meanings(name));
@@ -186,7 +264,44 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     }
     const size=({rows})=>types[rows[0]]===GROUP||types[rows[0]]===AREA?Infinity:populations[rows[0]];
     return [...found.values()].sort((one,other)=>one.ordinary-other.ordinary||(size(other)>size(one)?1:size(other)<size(one)?-1:0)).slice(0,MAX_MENTIONS)
-      .map(({name,rows})=>({name,places:rows.slice(0,MAX_MEANINGS).map(row=>({label:label(idOf(row)),type:PLACE_TYPES[types[row]]}))}));
+      .map(({name,rows})=>({name,places:rows.slice(0,MAX_MEANINGS).map(row=>({id:idOf(row),label:label(idOf(row)),type:PLACE_TYPES[types[row]]}))}));
+  }
+  /**
+   * How surely a text names the one place that a value means, also with its parts apart or a country as an adjective: 2 when it does, 1 when
+   * it may mean something else, 0 when a part of the value is not named. "Canadian jobs, London only" may mean the other
+   * London, and "German jobs" the language.
+   */
+  function states(text,value,id) {
+    const row=rowOf(id);if(row===-1)return 0;
+    const said=` ${foldPlaceName(text)} `,all=wordsOf(text),words=new Set(all.map(([word])=>word)),says=form=>holds(all,said,form);
+    const inflected=place=>namesOf(place).some(name=>forms(name).some(form=>inflects(said,form)));
+    /** The words of the text that are an adjective of this country. */
+    const adjectives=place=>types[place]!==COUNTRY?[]:(ADJECTIVES[isoOf(place)]??[]).flatMap(stem=>{
+      const found=[];
+      for(let at=said.indexOf(` ${stem}`);at!==-1;at=said.indexOf(` ${stem}`,at+1)){
+        const end=said.indexOf(' ',at+1+stem.length),word=said.slice(at+1,end);
+        // "Indiana" is a place of its own and no adjective of India.
+        if(end-at-1-stem.length<=MAX_ENDING&&(word===stem||!rowsOf(word).length))found.push(word);
+      }
+      return found;
+    });
+    const spoken=row=>namesOf(row).flatMap(forms).filter(says);
+    const [name,...around]=value.split(/[,()]/).map(part=>part.trim()).filter(part=>part&&!REGION_WORDS.has(foldPlaceName(part)));
+    if(!around.length){
+      const found=adjectives(row);
+      return !found.length?Number(inflected(row)):found.some(word=>!ORDINARY_WORDS.has(word)&&!isLanguage(isoOf(row),word,said))?2:1;
+    }
+    const inner=[foldPlaceName(name),...spoken(row)].filter(says);
+    const outer=around.map(part=>ancestors(row).filter(place=>answersTo(place,part)).flatMap(place=>[...words.has(part)?[foldPlaceName(part)]:[],...spoken(place),...adjectives(place)]));
+    // A part that is only the beginning of a word, or a code that may be the word "us", leaves the place in doubt.
+    const doubtful=found=>found.every(form=>says(form)===1);
+    if(!inner.length&&!inflected(row)||outer.some((found,at)=>!found.length&&!ancestors(row).some(place=>answersTo(place,around[at])&&inflected(place))))return 0;
+    if(!inner.length||outer.some(doubtful))return 1;
+    const alone=meanings(name);if(alone.length===1&&alone[0]===row)return 2;
+    // "London in Canada", but not "London or in Canada".
+    return inner.some(one=>outer.flat().some(other=>said.split(` ${one} `).slice(1).some(rest=>{
+      const next=` ${rest}`,at=next.indexOf(` ${other} `);return at!==-1&&next.slice(0,at).split(' ').every(word=>!word||JOINING_WORDS.has(word));
+    })))?2:1;
   }
   /** What postings of these places can carry: groups, areas and cities with listed districts also give their members. */
   function expand(ids) {
@@ -194,11 +309,33 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
       if(seen.has(id))return;
       seen.add(id);const row=rowOf(id);if(row===-1||row<numbered)all.add(id);if(row!==-1)membersOf(row).forEach(add);
     };
-    ids.map(String).forEach(add);return [...all];
+    for(const id of ids.map(String)){
+      add(id);
+      // A search saved before the table had the place finds it under its ID too.
+      if(isSentName(id))find(id.slice(SENT.length)).ids.forEach(add);
+      // A posting can name the place under an ID that the table does not have, or under none.
+      else if(rowOf(id)!==-1)for(const name of namesOf(rowOf(id)))if(find(name).ids.includes(id))all.add(sentName(name));
+    }
+    return [...all];
   }
-  return {size:count,place,parents:parentsOf,countryCode,label,find,mentioned,expand};
+  return {size:count,has,place,parents:parentsOf,countryCode,label,find,mentioned,names,states,expand};
 }
 
 let shared=null;
 /** The one table of this process, read at the first call. */
 export const places=()=>shared??=openPlaces();
+
+const SENT='sent:';
+/** What a posting's place is searched by: the ID of a known one, or else the name the source sent. */
+export function placeValue({id,name}) {
+  return id&&places().has(id)?id:name?sentName(name):null;
+}
+/** The value of a name that the table does not have, null when it holds no letter or digit. */
+export function sentName(name) {const folded=foldPlaceName(name);return folded?SENT+folded:null;}
+export const isSentName=value=>value.startsWith(SENT);
+/** The region and country that a place value also matches. */
+export const widerPlaces=value=>isSentName(value)?[]:places().parents(value);
+/** A place value as a reader or a model sees it. */
+export const placeValueName=(value,locale)=>isSentName(value)?value.slice(SENT.length):places().label(value,locale)??value;
+/** The name of a posting's place: the label of a known one, or else the name the source sent. */
+export const placeName=({id,name},locale)=>(id?places().label(id,locale):null)??name??null;
