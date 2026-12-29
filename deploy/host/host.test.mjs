@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,6 +12,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { describeRelease, packRelease } from '../release/release.mjs';
+import { createDatabase } from '../../server/create-database.mjs';
+import { createConfiguredApplication } from '../../server/main.mjs';
 import { describeNotices } from '../../server/policy-proof.mjs';
 import { exampleSettings, render } from './config.mjs';
 import { probe } from './network-probe.mjs';
@@ -204,6 +206,60 @@ test('systemd accepts the units and rates their exposure', { skip: hasSystemd ? 
     const rated = spawnSync('systemd-analyze', ['security', '--offline=true', '--threshold=30', '--no-pager', join(directory, name)], { encoding: 'utf8' });
     assert.equal(rated.status, 0, `${name}\n${rated.stdout}${rated.stderr}`);
   }
+});
+
+// The shell helpers and delete_account() from the host guide.
+async function deletionCommand() {
+  const blocks = (await readFile(join(here, 'README.md'), 'utf8')).split('```');
+  const helpers = blocks.find(text => text.includes('as_api() {')).replace(/^sh\n/u, '');
+  const definition = blocks.find(text => text.includes('delete_account() {')).replace(/^sh\n/u, '');
+  return { helpers, definition };
+}
+
+test('the guide deletes an account as the API: same user, files, environment and limits', async () => {
+  const { helpers, definition } = await deletionCommand(), api = units.get('justup-preview-api.service').split('\n');
+  const script = `hostname() { :; }\ninstall() { :; }\nsystemd-run() { printf '%s\\n' "$@"; }\n${helpers}\n${definition}\ndelete_account --delete </dev/null`;
+  const { status, stdout, stderr } = spawnSync('bash', ['-c', script], { encoding: 'utf8' });
+  assert.equal(status, 0, stderr);
+  const words = stdout.trimEnd().split('\n'), after = flag => words.filter((_, index) => words[index - 1] === flag);
+  const properties = after('-p'), environment = after('-E');
+  for (const [option, setting] of [['--uid=', 'User='], ['--gid=', 'Group='], ['--slice=', 'Slice=']])
+    assert.ok(api.includes(`${setting}${words.find(word => word.startsWith(option)).slice(option.length)}`), option);
+  assert.ok(properties.includes('PrivateNetwork=yes'));
+  assert.ok(properties.includes('BindPaths=/srv/justup_preview/restore/work:/var/tmp'));
+  for (const property of properties.filter(line => line !== 'PrivateNetwork=yes' && !line.startsWith('BindPaths='))) assert.ok(api.includes(property), property);
+  for (const file of api.filter(line => line.startsWith('EnvironmentFile='))) assert.ok(properties.includes(file), file);
+  assert.deepEqual(environment.map(value => `Environment=${value}`), api.filter(line => line.startsWith('Environment=') && !line.includes('JUSTUP_HOST=') && !line.includes('JUSTUP_PORT=')));
+  assert.ok(api.some(line => line.startsWith(`ExecStart=${words[words.indexOf('server/delete-account.mjs') - 1]} `)));
+});
+
+test('systemd runs that command beside a running API', { skip: isRunner ? false : 'only the CI machine starts units' }, async t => {
+  const volume = await temporary(t), current = join(volume, 'current'), dbPath = join(volume, 'state/preview.sqlite'), journalPath = join(volume, 'journal/deletion-journal.jsonl'), origin = 'https://site.example.test';
+  for (const directory of ['state', 'journal', 'restore/work', 'current/config', 'current/runtime/bin']) await mkdir(join(volume, directory), { recursive: true });
+  await chmod(join(volume, 'state'), 0o2770);
+  await symlink(process.execPath, join(current, 'runtime/bin/node')); await symlink(fileURLToPath(new URL('../../', import.meta.url)), join(current, 'app'));
+  const notices = await describeNotices(path => `${path}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`);
+  const values = exampleSettings(origin, notices), sourceCommit = 'a'.repeat(40), buildId = 'b'.repeat(64);
+  const proof = JSON.stringify({ origin, sourceCommit, assetsSha256: 'c'.repeat(64), ...notices });
+  await writeFile(join(current, 'config/api.env'), render(values).get('api.env'));
+  await writeFile(join(current, 'identity.env'), `JUSTUP_SOURCE_COMMIT=${sourceCommit}\nJUSTUP_BUILD_ID=${buildId}\nJUSTUP_POLICY_ASSET_PROOF=${proof}\n`);
+  const umask = process.umask(0o007); t.after(() => process.umask(umask));
+  createDatabase(dbPath, { sharedState: true, deletionJournalPath: journalPath });
+  const app = await createConfiguredApplication({ config: { servicesEnabled: true, sharedState: true, dbPath, deletionJournalPath: journalPath, allowedOrigin: origin, freeWeekKey: values.get('JUSTUP_FREE_WEEK_KEY') } });
+  t.after(() => app.close());
+  const [leaver, other] = ['leaver@example.test', 'other@example.test'].map(email => app.auth.signIn({ email }));
+  const user = execFileSync('id', ['-un'], { encoding: 'utf8' }).trim(), group = execFileSync('id', ['-gn'], { encoding: 'utf8' }).trim();
+  const { helpers, definition } = await deletionCommand();
+  // On CI the checkout lives under /home, so the symlinked app needs read access there.
+  const setup = `${helpers}\n${definition}`.replaceAll('/srv/justup_preview', volume).replaceAll('justup-preview-state', group)
+    .replace('--uid="$user" --gid="$user"', `--uid=${user} --gid=${group}`).replace('-p ProtectHome=yes', '-p ProtectHome=read-only')
+    .replace('systemd-run ', 'sudo -n systemd-run ');
+  const run = (mode, input) => { const { status, stdout, stderr } = spawnSync('bash', ['-c', `${setup}\ndelete_account ${mode}`], { input, encoding: 'utf8' }); assert.equal(status, 0, `${stdout}${stderr}`); return JSON.parse(stdout); };
+  const { accountId } = run('--find', 'leaver@example.test\n');
+  assert.equal(accountId, leaver.account.id);
+  assert.deepEqual(run('--delete', `leaver@example.test\n${accountId}\n`), { accountId, deletion: 'done' });
+  assert.equal(app.auth.session(leaver.token), null); assert.ok(app.auth.session(other.token));
+  assert.deepEqual(await app.auth.deleteAccount(other.token), { deleted: true });
 });
 
 test('justup-deploy installs, activates, rolls back and refuses against a temporary root', async t => {

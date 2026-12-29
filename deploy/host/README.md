@@ -1457,3 +1457,27 @@ removal --remove posting-and-address <ID> <ID> <postingsAtAddress>
 When the address does not name this one job, use `removal --remove posting-only <ID> <ID>` instead.
 [Removal on request](../../docs/job-data.md#removal-on-request) has the steps, the answers, the other forms, what to repeat after a
 lost host, and what you can tell the person who asked.
+
+## Delete an account by mail
+
+[Delete an account by mail](../../docs/auth.md#delete-an-account-by-mail) says when this may be done and what each answer
+means. In a root shell with the [functions above](#run-a-program-of-a-release), define the command once. It runs the active
+release as the user of the API, with the API's settings:
+
+```sh
+delete_account() {
+  as_api -p MemoryMax=448M \
+    -p EnvironmentFile=/srv/justup_preview/current/config/api.env \
+    -p EnvironmentFile=/srv/justup_preview/current/identity.env \
+    -E JUSTUP_SERVICES_ENABLED=true \
+    $node server/delete-account.mjs "$1"
+}
+```
+
+```sh
+cat | delete_account --find
+cat | delete_account --delete
+```
+
+`cat |` passes on what you paste: press Enter, then Ctrl-D. `--find` takes the address, `--delete` the address and, on
+the next line, the account ID. Do not use `echo … |`: the shell would keep the address in its history.
