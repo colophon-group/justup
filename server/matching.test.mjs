@@ -765,3 +765,48 @@ test('every read walks the narrow table in order and takes only the postings of 
   const whole = reads.filter(({ sql }) => sql.includes('data_json')); assert.ok(whole.length > 0 && whole.length <= 12 + 96);
   for (const { sql } of whole) assert.deepEqual(postingAccess(s.db, sql), ['sqlite_autoindex_justup_jobs_1']);
 });
+
+test('two spellings of one mailbox and a re-registered account share one daily AI filter quarter-cap until 00:00 UTC', async (t) => {
+  const mailboxKey = 'matching-mailbox-key-'.repeat(3);
+  const store = openStore(), { db } = store; t.after(() => store.close());
+  let time = Date.parse('2026-03-10T23:50:00Z');
+  const now = () => time;
+  const viewers = new Map();
+  const signIn = (owner, email) => { viewers.set(owner, { account: { id: owner, email }, access: { kind: 'expired', fullAccess: false } }); return owner; };
+  const feed = createFeed({ db, now }), tasks = createTasks({ db, now }), ownerAuthority = (owner) => viewers.get(owner) ?? null;
+  createIntentService({ db, feed, tasks, now, ownerAuthority });
+  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) }, now, openedAt: () => 0, mailboxKey });
+  const provider = createFakeJevClient({ ledger, now, decide: () => 'accepted' });
+  const descriptions = { read: async () => ({ text: TEXT }) };
+  const service = createMatchingService({ db, feed, tasks, provider, descriptions, ledger, batchSize: 5, ownerAuthority, now });
+  const jobs = postings(20).map((job) => ({ ...job, firstObserved: new Date(time - 3 * DAY_MS).toISOString(), lastObserved: new Date(time).toISOString() }));
+  sweepWindow(store, jobs, time);
+  const save = (owner, search, condition) => db.prepare('INSERT INTO justup_searches(id,owner_id,revision,accepted_json,created_at,updated_at) VALUES(?,?,1,?,?,?)')
+    .run(search, owner, JSON.stringify({ id: search, configuration: { schemaVersion: 1, filters: {}, residualAi: { condition, requirementIds: ['r1'] } } }), time, time);
+  const runOne = async () => { const task = tasks.claim({ workerId: 'w', kinds: ['ai_match'], leaseMs: 30_000 }); assert(task); const r = await service.runTask(task); if (!r.committed) tasks.complete(task.id, task.leaseToken, r); return r; };
+
+  signIn('acc-1', 'foo@proton.me'); signIn('acc-2', 'f.oo+alias@pm.me');
+  // Open share on day 1 (paced 0.50 USD): 40 % = 0.20 USD, quarter = 0.05 USD. Exhaust acc-1's quarter directly.
+  ledger.settle(ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: 'acc-1', tier: 'open', email: 'foo@proton.me' }, amountNanodollars: 50_000_000 }).id, 50_000_000);
+  save('acc-2', 's-2', 'Condition for variant.');
+  service.page({ ownerId: 'acc-2', searchId: 's-2', revision: 1, viewer: viewers.get('acc-2') });
+  assert.equal((await runOne()).output.pause, 'own_checks_used', 'pm.me variant shares the proton.me quarter');
+
+  // Deleting acc-1 removes its account spend row immediately, but a recreated account on the same mailbox still pauses with own_checks_used.
+  service.deleteAccountData('acc-1');
+  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='account' AND scope_key='acc-1'").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='mailbox'").get().n, 1);
+  signIn('acc-3', 'f-o_o@protonmail.ch');
+  save('acc-3', 's-3', 'Condition after deletion.');
+  service.page({ ownerId: 'acc-3', searchId: 's-3', revision: 1, viewer: viewers.get('acc-3') });
+  assert.equal((await runOne()).output.pause, 'own_checks_used', 're-registering the same mailbox on the same UTC day keeps the cap');
+
+  // After 00:00 UTC, matching.cleanup() deletes the mailbox row completely and checks resume.
+  time = Date.parse('2026-03-11T00:00:00Z');
+  service.cleanup();
+  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='mailbox'").get().n, 0);
+  service.page({ ownerId: 'acc-3', searchId: 's-3', revision: 1, viewer: viewers.get('acc-3') });
+  const resumed = await runOne();
+  assert.equal(resumed.output.pause, null);
+  assert.equal(resumed.output.evaluated, 5);
+});

@@ -144,7 +144,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
     const records=createProductRecords({db:store.db,tasks,ownerAuthority:identity.principal});
     const readingPreferences=createReadingPreferencesService({db:store.db,feed,ownerAuthority:identity.principal});
-    const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits,[GEMINI_PROVIDER]:modelLimits},openedAt:createOpeningReader(store.db)});
+    const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits,[GEMINI_PROVIDER]:modelLimits},openedAt:createOpeningReader(store.db),mailboxKey:config.signInMail?.codeKey});
     const jev=jevClient?jevClient({ledger}):createJevProvider({config:config.jev,ledger});
     const client=modelClient?modelClient({ledger}):createModelProvider({config:config.gemini,ledger});
     const research=companyResearch?companyResearch({ledger}):{harness:createHarnessProvider({config:config.harness,ledger})};

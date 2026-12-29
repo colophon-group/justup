@@ -113,7 +113,7 @@ disagree. A heartbeat without a version reports `aiMatching` as unavailable.
 
 `server/spend-ledger.mjs` keeps spend in SQLite, shared by every paid provider:
 `justup_model_spend` holds one row per provider, UTC day, scope (`app`, `visitor`,
-`account`, or the anonymous reader shares `open` and `trial`), owner and workload, with the call count, outstanding reservations
+`account`, `mailbox`, or the anonymous reader shares `open` and `trial`), owner and workload, with the call count, outstanding reservations
 and settled spend in nanodollars. JEV uses provider `typesafe` and workload
 `ai_filter`. The runner reads its limits at startup, in nanodollars:
 
@@ -175,7 +175,11 @@ Every attempt, including a retry, works like this:
    [`clear-halt`](../deploy/host/README.md#justup-deploy).
 
 Visitor and account rows are deleted with the owner; app rows have no identity
-and stay, so deleting an account does not return spend. Rows older than 40 days
+and stay, so deleting an account does not return spend. Today's `mailbox` row
+(a day-salted keyed hash of `mailboxOf(email)`) also survives deletion until
+`00:00 UTC` so deleting and re-registering on the same UTC day does not reset
+the reader's daily part, and cleanup deletes it as soon as the UTC day ends.
+Other rows older than 40 days
 are pruned, which never drops a row the 32-day window counts. A reservation left
 by a crash stays outstanding until pruned, which only ever overstates spend.
 Restoring an older database rolls the ledger back to that backup's spend, so
