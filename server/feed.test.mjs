@@ -34,7 +34,13 @@ test('a public posting names at most three technologies, in source order and wit
   const technologies = ['Go', 'Terraform', 'Kafka', 'AWS'].map((name, index) => ({ id: `technology-${index}`, name }));
   assert.deepEqual(publicJob({ ...posting, technologies }).skills, ['Go', 'Terraform', 'Kafka']);
   assert.deepEqual(publicJob({ ...posting, technologies: [] }).skills, []);
-  assert.deepEqual(publicJob(posting).skills, []);
+  for (const invalid of [undefined, null, 'Go', { name: 'Go' }]) assert.deepEqual(publicJob({ ...posting, technologies: invalid }).skills, []);
+  const messy = [
+    null, undefined, 'Go', { id: '1', name: null }, { id: '2', name: 42 }, { id: '3', name: '' }, { id: '4', name: '   ' },
+    { id: '5', name: ' Go ' }, { id: '6', name: 'Go' }, { id: '7', name: 'Terraform' }, { id: '8', name: 'Terraform ' },
+    { id: '9', name: 'Kafka' }, { id: '10', name: 'AWS' },
+  ];
+  assert.deepEqual(publicJob({ ...posting, technologies: messy }).skills, ['Go', 'Terraform', 'Kafka']);
 });
 test('independent age expiry and sweep age never invent closure', (t) => {
   const { s, feed, add, advance } = setup(t); add([['expiry', 14], ['valid', 3]]);
