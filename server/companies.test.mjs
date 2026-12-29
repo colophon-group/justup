@@ -4,6 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createCompanyService, validateCompanyUrl } from './companies.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { createTasks } from './tasks.mjs';
@@ -478,6 +481,34 @@ test('research from one named website starts a few times an hour per reader and 
   f.advance(3_600_001); f.service.cleanup();
   assert.equal(counted(), 0, 'cleanup removes the hour');
   assert.equal((await ask('neighbour-16', 'net-home')).status, 202, 'an hour later');
+});
+test('a runner in another process never sees a research task before its request', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'company-queue-')); t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const path = join(folder, 'state.sqlite'), db = new DatabaseSync(path), runnerDb = new DatabaseSync(path, { timeout: 0 });
+  t.after(() => { runnerDb.close(); db.close(); });
+  db.exec('PRAGMA journal_mode = WAL');
+  let down = true;
+  const tasks = createTasks({ db }), runnerTasks = createTasks({ db: runnerDb });
+  const service = createCompanyService({ db, feed: { companies: () => ({ items: [] }) }, tasks,
+    model: { resolveCompany: async () => { if (down) throw Error('offline'); return candidate(); } } });
+  const enqueue = tasks.enqueue; let tries = 0;
+  tasks.enqueue = (input) => {
+    const task = enqueue(input); tries++;
+    assert.throws(() => runnerTasks.claim({ workerId: 'runner', place: 'background' }), /locked|busy/i, 'the runner waits for the request');
+    return task;
+  };
+  const ctx = (payload) => ({ method: 'POST', path: '/company-requests', body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
+  const first = await service.route(ctx(body('first')));
+  let lease = runnerTasks.claim({ workerId: 'runner', place: 'background' });
+  assert.equal(lease.id, first.body.task.id);
+  await service.runTask(lease);
+  assert.equal(db.prepare('SELECT status FROM justup_company_requests').get().status, 'unresolved');
+  down = false;
+  const retry = await service.route(ctx(body('retry')));
+  lease = runnerTasks.claim({ workerId: 'runner', place: 'background' });
+  assert.equal(lease.id, retry.body.task.id); assert.equal(tries, 2);
+  await service.runTask(lease);
+  assert.equal(db.prepare('SELECT status FROM justup_company_requests').get().status, 'candidate');
 });
 test('the host limit counts every host research reads first, in the order the resolver takes them', async (t) => {
   const f = fixture(t, { model: { resolveCompany: async () => candidate() } });

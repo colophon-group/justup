@@ -225,13 +225,13 @@ export async function interpretQuery({client,query,prior=null,capabilities,expli
     if(signal?.aborted) return {errorCode:'task_timeout'};
     const stop=proceed();if(stop) return {errorCode:stop};
     const input=intentModelInput({query,prior,capabilities,explicitSearchOptions,presentationLocale,...(attempt?{repair:{diagnostics:result.diagnostics,previous}}:{})});
-    let raw=cache?.get(input)??null;
+    // Only answers the compiler accepted are cached, so a rejected one is asked for again.
+    let raw=cache?.get(input)??null;const known=raw!==null;
     if(!raw){
       try {
         const answer=await client.call({workload:'search_intent',system:INTENT_INSTRUCTIONS,input,schema,subject,signal});
         try{records?.onModelMetric({kind:'search_intent',model:answer.model,promptVersion:INTENT_PROMPT_VERSION,usage:answer.usage,costNanodollars:answer.costNanodollars});}catch{}
         raw=answer.data;
-        cache?.set(input,raw);
       }
       catch(error) {
         // A failed call that was billed still counts in the execution record.
@@ -248,7 +248,7 @@ export async function interpretQuery({client,query,prior=null,capabilities,expli
     }
     result=compileIntent(raw,capabilities,{query});
     try{records?.compilation(result.ok);}catch{}
-    if(result.ok) break;
+    if(result.ok){if(!known)cache?.set(input,raw);break;}
     // Valid bounded model data can accompany field diagnostics in the one new invocation.
     previous=raw;
   }

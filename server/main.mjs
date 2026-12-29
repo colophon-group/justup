@@ -73,7 +73,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
       recordDeletion: journal.record, available: () => maintenance?.accountsClean() === true, report });
     settlePlusSale({ db: store.db, config, now, report });
     const ledger = createSpendLedger({ db: store.db, now });
-    maintenance = createMaintenance({ auth, services, journal, db: store.db, halts: ledger.halts, truncateLog: store.truncateLog, now, report });
+    maintenance = createMaintenance({ auth, tasks, services, journal, db: store.db, halts: ledger.halts, truncateLog: store.truncateLog, now, report });
     maintenance.start();
     // A halt of a provider that the runner does not use stops nothing.
     const spendOk = () => { const used = config.paidProviders?.() ?? null; return !ledger.halts().some((halt) => used === null || used.includes(halt.provider)); };
@@ -125,7 +125,7 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, plusOpenedA
     const plusOpening = statePlusOpening({ db: store.db, plusOpenedAt, now });
     const { createApiServices } = await import('./composition.mjs');
     // The live account's subscription was ended before its deletion was recorded.
-    const { services, auth } = await composeServices({ store, config: { dbPath }, now, serviceFactories: [createApiServices],
+    const { tasks, services, auth } = await composeServices({ store, config: { dbPath }, now, serviceFactories: [createApiServices],
       recordDeletion: () => {}, available: () => false, assertAccountDeletable: false });
     const replay = Object.assign({}, store.replayDeletion, auth.replayDeletion, ...services.map(service => service.replayDeletion));
     // First, so that an interrupted preparation leaves no usable session or paid access.
@@ -138,6 +138,7 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, plusOpenedA
     // A halt inside the backup must not hide that.
     const ledger = createSpendLedger({ db: store.db });
     for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database', { replace: true });
+    tasks.cleanup();
     for (const service of services) service.cleanup?.();
     setMark(store.db, LIVE_MARK);
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,

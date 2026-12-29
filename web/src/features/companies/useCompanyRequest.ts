@@ -1,7 +1,7 @@
 // Keep task identity and idempotency together so a pending lookup can resume safely.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type ApiClient, errorText, isAbortError } from '../../api/client';
-import { pollTask, TaskFailure } from '../../api/tasks';
+import { pollTask, taskOver } from '../../api/tasks';
 import type { CompanyRequest, RequestSubmission } from '../../api/types';
 
 interface PendingLookup { input: string; scope: string | null; key: string; submission?: RequestSubmission }
@@ -64,7 +64,7 @@ export function useCompanyRequest(client: ApiClient, active: boolean, accountEpo
       showRequest(result.request); pending.current = null;
     } catch (failure) {
       if (!operation.valid() || isAbortError(failure)) return;
-      if (failure instanceof TaskFailure) {
+      if (taskOver(failure)) {
         // The lookup is over, also for a reader who leaves while its outcome is read: nothing is left to resume.
         pending.current = null; lookingUp.current = false;
         // A failed lookup leaves its request unresolved with a reason the page words; show that instead of the task error.
