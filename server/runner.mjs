@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { reportRefusal } from './database.mjs';
+import { databaseBusy } from './store.mjs';
 import { PLACES, placeOf, PREEMPTABLE_KINDS } from './tasks.mjs';
 
 export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,leaseMs=30_000,taskTimeoutMs=90_000,graceMs=30_000,settleMs=15_000,pollMs=1000,onMetric=()=>{},onTaskFinished=()=>{},beforeClaim=()=>{}}={}) {
@@ -49,11 +50,12 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
       halts.set(place,()=>stop('runner_stopping'));
       signal?.addEventListener('abort',drain,{once:true});
       timer=setTimeout(()=>stop('task_timeout'),taskTimeoutMs);
-      heartbeat=setInterval(()=>{try{if(!tasks.heartbeat(task.id,task.leaseToken,leaseMs))stop('revision_conflict');}catch{stop('task_interrupted');}},Math.max(250,Math.floor(leaseMs/3)));
+      // A busy database skips one beat; the lease outlasts three.
+      heartbeat=setInterval(()=>{try{if(!tasks.heartbeat(task.id,task.leaseToken,leaseMs))stop('revision_conflict');}catch(error){if(!databaseBusy(error))stop('task_interrupted');}},Math.max(250,Math.floor(leaseMs/3)));
       // Preemptable work (Hiring Wire) yields to waiting work ahead of it in its place; started company lookups finish.
       const preemptable=PREEMPTABLE_KINDS.includes(task.kind)&&typeof tasks.waitingAhead==='function'&&typeof tasks.pauseBackground==='function';
       if(preemptable) {
-        const check=()=>{try{if(!controller.signal.aborted&&tasks.waitingAhead(task.kind))stop('task_preempted');}catch{stop('task_interrupted');}};
+        const check=()=>{try{if(!controller.signal.aborted&&tasks.waitingAhead(task.kind))stop('task_preempted');}catch(error){if(!databaseBusy(error))stop('task_interrupted');}};
         preemption=setInterval(check,Math.min(pollMs,250));check();
       }
       let result;
@@ -92,20 +94,28 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
     for(const place of PLACES)if(await runPlace(place,{signal}))return true;
     return false;
   }
-  // An error of the queue in one place stops the others like a signal, so that
-  // their tasks can end, and then rejects.
+  // A busy database is no work until the next poll. Any other error of the queue
+  // in one place stops the others like a signal, so that their tasks can end,
+  // and then rejects.
   async function run({signal}={}) {
-    tasks.recover();
     const failure=new AbortController(),ending=signal?AbortSignal.any([signal,failure.signal]):failure.signal;
+    const attempt=async work=>{try{return await work();}catch(error){if(databaseBusy(error))return false;failure.abort(error);return false;}};
+    while(!ending.aborted&&!await attempt(()=>(tasks.recover(),true)))await delay(pollMs,undefined,{signal:ending}).catch(()=>{});
     await Promise.all(PLACES.map(async place=>{
-      try{while(!ending.aborted)if(!await runPlace(place,{signal:ending}))await delay(pollMs,undefined,{signal:ending}).catch(()=>{});}
-      catch(error){failure.abort(error);}
+      while(!ending.aborted)if(!await attempt(()=>runPlace(place,{signal:ending})))await delay(pollMs,undefined,{signal:ending}).catch(()=>{});
     }));
     if(failure.signal.aborted)throw failure.signal.reason;
   }
   // Ends the grace of the running tasks at once.
   const stop=()=>{for(const halt of halts.values())halt();};
   return {runOnce,runPlace,run,stop,ready:()=>busy.size<PLACES.length,workerId};
+}
+
+// The one line the entry point prints when the runner stops on an error after it started: the event and a code,
+// never a message, which can hold configuration or data.
+export function failureLine(error) {
+  const code=error?.code==='ERR_SQLITE_ERROR'&&Number.isInteger(error.errcode)?`sqlite_${error.errcode}`:typeof error?.code==='string'&&/^[A-Za-z0-9_]{1,64}$/u.test(error.code)?error.code:'unknown';
+  return JSON.stringify({event:'runner_failed',code});
 }
 
 // CLI bootstrap is a fixed reviewed module. Operator JSON supplies bounded
@@ -116,7 +126,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   for(const name of ['SIGTERM','SIGINT'])process.on(name,()=>{if(shutdown.signal.aborted)runner?.stop();else shutdown.abort();});
   try{const module=await import('./runner-adapter.mjs');deps=await module.createRunnerDependencies();runner=createRunner(deps);await runner.run({signal:shutdown.signal});}
   // Of the startup errors only the AI filter's fixed refusals are printed; others can hold configuration.
-  catch(error){if(!reportRefusal(error))console.error(runner?'Runner stopped after an error of its queue.':error?.code==='jev_not_qualified'?`Runner could not start. ${error.message}`:'Runner could not start.');process.exitCode=1;}
+  catch(error){if(!reportRefusal(error))console.error(runner?failureLine(error):error?.code==='jev_not_qualified'?`Runner could not start. ${error.message}`:'Runner could not start.');process.exitCode=1;}
   // A handler that did not settle must not keep the process alive.
   finally{await deps?.close?.();process.exit();}
 }

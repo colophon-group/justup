@@ -8,7 +8,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createRunner } from './runner.mjs';
+import { createRunner, failureLine } from './runner.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createTasks, WIRE_PAUSE_MS } from './tasks.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
@@ -299,4 +299,25 @@ test('billing work runs in its own place while a search and a lookup are running
   assert.equal(await runner.runOnce(),true,'the billing place is free');
   assert.equal(tasks.get('buyer',checkout.id).status,'succeeded');
   search.finish();lookup.finish();await Promise.all(running);
+});
+test('a busy database is no work until the next poll, a busy heartbeat skips a beat, and another error stops the runner with its code',async()=>{
+  const busy=()=>Object.assign(new Error('database is locked'),{code:'ERR_SQLITE_ERROR',errcode:5});
+  {
+    const q=queue(),claim=q.tasks.claim,heartbeat=q.tasks.heartbeat;let refusals=0,beats=0;
+    q.tasks.claim=input=>{if(refusals++<2)throw busy();return claim(input);};
+    q.tasks.heartbeat=(...a)=>{beats++;if(beats===1)throw busy();return heartbeat(...a);};
+    const shutdown=new AbortController();
+    const runner=createRunner({tasks:q.tasks,pollMs:10,leaseMs:1000,handlers:{search_intent:async()=>{await new Promise(resolve=>setTimeout(resolve,700));shutdown.abort();return {status:'succeeded',output:{searchId:'s'}};}}});
+    await runner.run({signal:shutdown.signal});
+    assert.equal(q.record.status,'succeeded');assert.ok(beats>=2,'the beat after the busy one went through');
+  }
+  {
+    const q=queue();q.tasks.claim=()=>{throw Object.assign(new Error('private path /var/lib/justup'),{code:'ERR_SQLITE_ERROR',errcode:13});};
+    const runner=createRunner({tasks:q.tasks,pollMs:10,handlers:{search_intent:()=>({status:'succeeded'})}});
+    const error=await runner.run({signal:new AbortController().signal}).then(()=>null,cause=>cause);
+    assert.equal(error.errcode,13);
+    assert.equal(failureLine(error),'{"event":"runner_failed","code":"sqlite_13"}');
+    assert.equal(failureLine(Object.assign(new Error('x'),{code:'disk full: /secret'})),'{"event":"runner_failed","code":"unknown"}');
+    assert.equal(failureLine(Object.assign(new Error('x'),{code:'ENOSPC'})),'{"event":"runner_failed","code":"ENOSPC"}');
+  }
 });
