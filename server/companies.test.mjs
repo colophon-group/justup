@@ -546,3 +546,51 @@ test('cleanup removes deleted-request counts after a day', async (t) => {
   f.advance(86_400_001); f.service.cleanup();
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_company_request_deletions').get().n, 0);
 });
+
+test('company research shares one daily quarter-cap across mailbox spellings and account deletion until 00:00 UTC', async (t) => {
+  const { createSpendLedger } = await import('./spend-ledger.mjs');
+  const { GEMINI_PROVIDER, readModelLimits } = await import('./gemini.mjs');
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  let clock = Date.parse('2026-10-31T23:50:00Z');
+  const now = () => clock, mailboxKey = 'company-mailbox-key-'.repeat(3);
+  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, now, openedAt: () => 0, mailboxKey });
+  const tasks = createTasks({ db, now });
+  const accounts = new Map([
+    ['acc-1', { account: { id: 'acc-1', email: 'alice+1@gmail.com' }, access: { kind: 'expired', fullAccess: false } }],
+    ['acc-2', { account: { id: 'acc-2', email: 'a.l.i.c.e@gmail.com' }, access: { kind: 'expired', fullAccess: false } }],
+    ['acc-3', { account: { id: 'acc-3', email: 'carol@gmail.com' }, access: { kind: 'expired', fullAccess: false } }],
+  ]);
+  const model = {
+    available: () => true,
+    async resolveCompany(_input, { subject }) {
+      const r = ledger.reserve({ provider: GEMINI_PROVIDER, workload: 'company_resolution', subject, amountNanodollars: 60_000_000 });
+      ledger.settle(r.id, 60_000_000);
+      return candidate();
+    },
+  };
+  const service = createCompanyService({ db, feed: { companiesNamed: () => [] }, tasks, model, now, ownerAuthority: (id) => accounts.get(id) ?? null });
+  const runRequest = async (ownerId, name, key) => {
+    const created = await service.route({ method: 'POST', path: '/company-requests', body: { input: name, requestKey: key }, viewer: accounts.get(ownerId), accountId: ownerId });
+    assert.equal(created.status, 202);
+    const lease = tasks.claim({ workerId: 'w', kinds: ['company_resolution'] });
+    const outcome = await service.runTask(lease);
+    if (!outcome.committed) tasks.complete(lease.id, lease.leaseToken, outcome);
+    return { ...db.prepare('SELECT status, reason FROM justup_company_requests WHERE id=?').get(created.body.request.id) };
+  };
+  // Open share: 40 % of 0.60 USD = 0.24 USD; quarter is 0.06 USD. acc-1 uses its full quarter in one lookup.
+  assert.deepEqual(await runRequest('acc-1', 'Alpha Corp', 'k1'), { status: 'candidate', reason: null });
+  // Second spelling of the same mailbox hits research_limit_own.
+  assert.deepEqual(await runRequest('acc-2', 'Beta Corp', 'k2'), { status: 'unresolved', reason: 'research_limit_own' });
+  // Deleting acc-1 removes its account spend row, while a newly registered account on the same mailbox still hits research_limit_own.
+  ledger.deleteOwner('acc-1');
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND scope_key='acc-1'").get().n, 0);
+  accounts.set('acc-reborn', { account: { id: 'acc-reborn', email: 'alice+again@googlemail.com' }, access: { kind: 'expired', fullAccess: false } });
+  assert.deepEqual(await runRequest('acc-reborn', 'Gamma Corp', 'k3'), { status: 'unresolved', reason: 'research_limit_own' });
+  // Another mailbox still succeeds.
+  assert.deepEqual(await runRequest('acc-3', 'Delta Corp', 'k4'), { status: 'candidate', reason: null });
+  // After 00:00 UTC, cleanup deletes the mailbox row and the mailbox can research again.
+  clock = Date.parse('2026-11-01T00:00:00Z');
+  ledger.cleanup();
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='mailbox'").get().n, 0);
+  assert.deepEqual(await runRequest('acc-reborn', 'Epsilon Corp', 'k5'), { status: 'candidate', reason: null });
+});

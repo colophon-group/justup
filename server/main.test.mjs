@@ -181,3 +181,48 @@ test('a running application deletes finished task records 30 days after they end
   assert.equal(application.tasks.get('a', finished.id), null);
   assert.equal(application.tasks.get('b', waiting.id).status, 'pending');
 });
+
+test('composed API shares daily search spend per mailbox across spellings and deletion, and maintenance deletes it at 00:00 UTC', async (t) => {
+  const { createConfiguredApplication } = await import('./main.mjs');
+  const { writeFileSync } = await import('node:fs');
+  const { SIGN_IN_CONFIG } = await import('./sign-in-test-helper.mjs');
+  const { syntheticPolicyProof } = await import('./policy-test-fixtures.mjs');
+  const { GEMINI_PROVIDER, readModelLimits } = await import('./gemini.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'justup-mailbox-spend-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statusPath = join(dir, 'runner-status.json'), sourceCommit = 'a'.repeat(40), buildIdentity = 'build-mailbox', origin = 'http://127.0.0.1:18787';
+  let clock = Date.parse('2026-10-31T23:50:00Z');
+  const writeStatus = () => writeFileSync(statusPath, JSON.stringify({ schemaVersion: 1, identity: 'runner', sourceCommit, buildIdentity, ready: true, updatedAt: new Date(clock).toISOString(), capabilities: { search: true, companyRequests: true, aiMatching: false, signInCodes: true } }), { mode: 0o640 });
+  writeStatus();
+  const policy = { privacyUrl: `${origin}/privacy.html`, usageUrl: `${origin}/usage.html`, version: 'v1', reviewed: true };
+  const app = await createConfiguredApplication({ config: { dbPath: ':memory:', servicesEnabled: true, allowedOrigin: origin, allowInsecureLocalhost: true, ...FREE_WEEK_CONFIG, signInCodeKey: SIGN_IN_CONFIG.signInCodeKey,
+    sourceCommit, buildIdentity, runnerStatusPath: statusPath, policiesReviewed: true, policyLocales: { en: policy }, policyAssetProof: syntheticPolicyProof({ origin, sourceCommit, version: 'v1' }) }, now: () => clock });
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  t.after(async () => { app.server.closeAllConnections(); await app.close(); });
+  const base = `http://127.0.0.1:${app.server.address().port}/api/v1`, db = app.store.db;
+  const runnerLedger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, now: () => clock, openedAt: () => null, mailboxKey: SIGN_IN_CONFIG.signInCodeKey });
+  const submit = async (token, requestKey) => {
+    const sess = await (await fetch(`${base}/session`, { headers: { cookie: `justup_session=${token}` } })).json();
+    const res = await fetch(`${base}/searches`, { method: 'POST', headers: { cookie: `justup_session=${token}`, origin, 'content-type': 'application/json', 'x-csrf-token': sess.csrfToken }, body: JSON.stringify({ query: 'Engineer', requestKey }) });
+    return { status: res.status, body: await res.json() };
+  };
+  const first = app.auth.signIn({ email: 'alice+1@gmail.com' });
+  const second = app.auth.signIn({ email: 'a.l.i.c.e@gmail.com' });
+  // Before Plus opens, one account's quarter of search_intent (1.00 USD) is 0.25 USD.
+  runnerLedger.settle(runnerLedger.reserve({ provider: GEMINI_PROVIDER, workload: 'search_intent', subject: { scope: 'account', id: first.account.id, tier: 'trial' }, amountNanodollars: 250_000_000 }).id, 250_000_000);
+  // Second spelling on the same mailbox is refused immediately by the API with 429 search_limit.
+  const variant = await submit(second.token, 'variant-req');
+  assert.equal(variant.status, 429); assert.equal(variant.body.error.code, 'search_limit');
+  // Deleting the first account removes its account-scoped spend rows, while the mailbox row survives until 00:00 UTC.
+  await app.auth.deleteAccount(first.token);
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND scope_key=?").get(first.account.id).n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='mailbox'").get().n, 1);
+  const reborn = app.auth.signIn({ email: 'alice@googlemail.com' });
+  const afterDelete = await submit(reborn.token, 'reborn-req');
+  assert.equal(afterDelete.status, 429); assert.equal(afterDelete.body.error.code, 'search_limit');
+  // After 00:00 UTC, maintenance removes the mailbox row completely and the account can submit again.
+  clock = Date.parse('2026-11-01T00:00:00Z'); writeStatus();
+  app.maintenance.run();
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='mailbox'").get().n, 0);
+  const nextDay = await submit(reborn.token, 'next-day-req');
+  assert.equal(nextDay.status, 202);
+});

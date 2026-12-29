@@ -111,6 +111,14 @@ or a company resolution, of that workload's limit; with the AI filter, of the da
 spending on that kind of work, open reservations included, is below this part; the last request may pass it. The daily
 limits per visitor and account hold as well.
 
+For signed-in accounts, both the reader's quarter of the daily share and the account's daily limit are counted per
+mailbox (`mailboxOf`, the same normal form as sign-in code limits and free weeks). Both the API and the runner key that
+daily row (`scope = 'mailbox'`) with a day-salted HMAC-SHA256 of the mailbox using `JUSTUP_SIGN_IN_CODE_KEY` (domain
+prefix `spend-mailbox:`), storing no email address. Different spellings of one mailbox share one daily part, and
+deleting an account does not reset it: `deleteOwner` deletes every `account`-scoped row immediately while the day's
+`mailbox` row stays until `00:00 UTC`. Cleanup deletes every `mailbox` row and clears every reservation's `mailbox_key`
+as soon as its UTC day has ended (`day < today`), so no mailbox spend record is kept past `00:00 UTC`.
+
 What the Wire spends beyond its part comes off the month or day before the shares are taken, so the shares of readers
 without paid access shrink and the 30 % for paid readers stays 30 % of the rest. Once readers without paid access have
 used more than the smaller shares would allow, the Wire gets its own part and no more.
