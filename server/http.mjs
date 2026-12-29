@@ -177,7 +177,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     };
     try {
       const network = ingressNetwork(req);
-      // Task admission and live-result places compare networks (an IPv4 address or an IPv6 /48) only for equality,
+      // Task admission, company host counts and live-result places compare networks (an IPv4 address or an IPv6 /48) only for equality,
       // so they get a keyed hash, never the address.
       const networkKey = digest(`task-network:${clientSite(network)}`);
       const url = new URL(req.url, origin.origin);
