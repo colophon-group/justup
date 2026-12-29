@@ -29,10 +29,14 @@ async function seeded(t) {
 
 async function host({ root, open, dbPath }) {
   const notices = await describeNotices(path => `<title>${path}</title><meta name="justup-policy-version" content="${VERSION}"><meta name="justup-policy-reviewed" content="true">`);
-  const values = exampleSettings(ORIGIN, notices), files = render(values), unit = await unitEnvironment('justup-preview-api.service');
+  const values = exampleSettings(ORIGIN, notices);
+  // Plus is off sale by default; put it on sale here so checkout is exercised too.
+  values.set('JUSTUP_PLUS_ON_SALE', 'true');
+  values.set('JUSTUP_PLUS_OPENED_AT', new Date(Date.now() + 3_600_000).toISOString().replace(/\.\d{3}Z$/u, 'Z'));
+  const files = render(values), unit = await unitEnvironment('justup-preview-api.service');
   assert.equal(unit.JUSTUP_DB_PATH, RUNNER_BASE.dbPath);
-  // Only the place of the database differs from a host, and with it the access of its group.
-  const config = { ...apiConfig(values, files, unit, { ...RELEASE, proof: { sourceCommit: RELEASE.sourceSha, assetsSha256: 'c'.repeat(64), ...notices } }), dbPath, sharedState: false };
+  // Only the place of the database and its journal differs from a host, and with it the access of its group.
+  const config = { ...apiConfig(values, files, unit, { ...RELEASE, proof: { sourceCommit: RELEASE.sourceSha, assetsSha256: 'c'.repeat(64), ...notices } }), dbPath, deletionJournalPath: undefined, sharedState: false };
   const app = await createConfiguredApplication({ config }); open.push(() => { app.server.closeAllConnections(); return app.close(); });
   await new Promise(done => app.server.listen(0, '127.0.0.1', done));
 
@@ -73,7 +77,7 @@ async function host({ root, open, dbPath }) {
 const identity = ({ sourceCommit, buildIdentity }) => ({ sourceCommit, buildIdentity });
 
 // The routes that a visitor and an account both have, under their own prefix.
-async function searchAndRead(call, work, prefix) {
+async function searchAndRead(call, work, prefix, job) {
   const at = path => `${prefix}${path}`;
   await call('GET', at('/search-options')); await call('GET', at('/workspace')); await call('GET', at('/searches'));
   const created = await call('POST', at('/searches'), { body: { query: 'Designer mentioning a pension', requestKey: 'first' }, status: 202 }), ids = [created.search.id]; await work();
@@ -86,12 +90,10 @@ async function searchAndRead(call, work, prefix) {
   await call('PATCH', at('/searches/:id/options'), { ids, body: { expectedRevision: 2, followedOnly: false, postingLanguages: ['en'] } });
   // The stand-in interprets every text in full, so there is nothing to confirm.
   await call('POST', at('/searches/:id/confirm'), { ids, body: { proposalId: 'none', expectedRevision: 3 }, status: 409 });
-  const [job] = (await call('GET', '/jobs')).items;
   await call('POST', at('/viewed'), { body: { jobId: job.id } });
   const { revision } = await call('GET', at('/workspace'));
   await call('PATCH', at('/workspace'), { body: { expectedRevision: revision, activeSearchId: null, drafts: { new: `Draft of ${prefix || 'the account'}` } } });
   await call('DELETE', at('/searches/:id'), { ids });
-  return job;
 }
 
 // Every route that a guide names, without the prefix, the query and the names of the variable parts.
@@ -109,13 +111,15 @@ test('no route of the API tries to reach another machine', async t => {
   const found = await attemptsDuring(async () => {
     const { db, maintenance, secrets, browser, work, code, signIn, ...api } = await host(data); called = api.called;
     const visitor = browser();
-    const health = await visitor('GET', '/health'); assert.equal(health.ready, true);
+    const health = await visitor('GET', '/health', { headers: { 'X-Justup-Check': 'outside' } }); assert.equal(health.ready, true);
     await visitor('GET', '/version');
     const { capabilities } = await visitor('GET', '/session');
     for (const name of ['search', 'aiMatching', 'companyRequests', 'visitorSearch', 'billing']) assert.equal(capabilities[name], true, `${name} is off, so its routes would show nothing`);
-    const { company } = await searchAndRead(visitor, work, '/visitor');
-    await visitor('GET', '/companies'); await visitor('GET', '/companies/:id', { ids: [company.id] });
-    await visitor('GET', '/companies/:id/positions', { ids: [company.id] }); await visitor('GET', '/companies/:id/report', { ids: [company.id] });
+    const [company] = (await visitor('GET', '/companies')).items;
+    await visitor('GET', '/companies/:id', { ids: [company.id] });
+    const [job] = (await visitor('GET', '/companies/:id/positions', { ids: [company.id] })).items;
+    await visitor('GET', '/companies/:id/report', { ids: [company.id] });
+    await searchAndRead(visitor, work, '/visitor', job);
     const { edition } = await visitor('GET', '/hiring-wire'); await visitor('GET', '/hiring-wire/editions/:id', { ids: [edition.id] });
     // As a visitor who has a kept draft.
     db.prepare("INSERT INTO justup_recovered_drafts SELECT 'kept', id, 'A kept draft', 0 FROM justup_visitors").run();
@@ -124,7 +128,7 @@ test('no route of the API tries to reach another machine', async t => {
     await visitor('DELETE', '/visitor/session');
 
     const plus = browser(); await signIn(plus, PLUS);
-    await searchAndRead(plus, work, '');
+    await searchAndRead(plus, work, '', job);
     await plus('GET', '/preferences', { query: '?languages=de-CH,fr,en' }); await plus('PATCH', '/preferences', { body: { expectedRevision: 0, interfaceLocale: 'en' } });
     const { revision } = await plus('GET', '/follows'); await plus('PATCH', '/follows/:id', { ids: [company.id], body: { followed: true, expectedRevision: revision } });
     await plus('GET', '/account/companies', { query: '?view=followed' }); await plus('GET', '/company-requests');
@@ -141,11 +145,11 @@ test('no route of the API tries to reach another machine', async t => {
     await second('POST', '/session/logout');
 
     const buyer = browser(); await signIn(buyer, NEW_READER);
-    await buyer('POST', '/access/activate'); await buyer('GET', '/account/billing');
+    await buyer('GET', '/account/billing');
     const { operation } = await buyer('POST', '/account/billing/checkout', { body: { plan: 'weekly', requestKey: 'checkout' }, status: 202 });
     await buyer('GET', '/account/billing/operations/:id', { ids: [operation.id] });
     // What the queue records once Stripe has answered.
-    db.prepare("UPDATE justup_billing_operations SET status='failed'").run(); db.prepare("UPDATE justup_billing_accounts SET customer_id='cus_example'").run();
+    db.prepare("UPDATE justup_billing_operations SET status='failed'").run(); db.prepare("UPDATE justup_tasks SET status='failed' WHERE kind LIKE 'billing_%'").run(); db.prepare("UPDATE justup_billing_accounts SET customer_id='cus_example'").run();
     await buyer('POST', '/account/billing/manage', { body: { requestKey: 'manage' }, status: 202 });
     await buyer('POST', '/account/billing/reconcile', { body: { requestKey: 'reconcile' }, status: 202 });
     const event = JSON.stringify({ id: 'evt_example', object: 'event', livemode: false, api_version: STRIPE_API_VERSION, type: 'customer.subscription.updated', data: { object: { id: 'sub_example', object: 'subscription', livemode: false, customer: 'cus_example' } } });
