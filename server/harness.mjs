@@ -63,7 +63,7 @@ function checkedUsage(usage, prices, { empty = false } = {}) {
     if (!price || !plain(row) || !USAGE_KEYS.every((key) => count(row[key]))) throw new ModelError('invalid_output');
     for (const key of USAGE_KEYS) total[key] += row[key];
     costNanodollars += row.inputTokens * price.input + row.outputTokens * price.output + row.cacheReadTokens * price.cacheRead
-      + row.cacheWriteTokens * price.cacheWrite + row.webSearches * prices.webSearchNanodollars;
+      + row.cacheWriteTokens * (price.cacheWrite ?? 0) + row.webSearches * prices.webSearchNanodollars;
   }
   if (!USAGE_KEYS.every((key) => Number.isSafeInteger(total[key])) || !Number.isSafeInteger(costNanodollars)) throw new ModelError('invalid_output');
   return { total, costNanodollars };
@@ -77,13 +77,13 @@ function searchesOf(searches, calls) {
       .map(({ title, url }) => ({ title, url })) }));
 }
 
-export function createHarness({ ledger, adapter, now = Date.now } = {}) {
+export function createHarness({ ledger, adapter, provider = adapter?.provider ?? ANTHROPIC_PROVIDER, now = Date.now } = {}) {
   if (typeof ledger?.reserve !== 'function' || typeof ledger.settle !== 'function' || typeof ledger.status !== 'function' || typeof ledger.halt !== 'function'
       || typeof adapter?.execute !== 'function' || typeof adapter.reservation !== 'function' || typeof adapter.modelFor !== 'function'
       || !plain(adapter.prices?.models) || !count(adapter.prices.webSearchNanodollars) || typeof adapter.version !== 'string') {
     throw new TypeError('A spend ledger and a harness adapter are required.');
   }
-  const available = (workload) => HARNESS_WORKLOADS.includes(workload) && ledger.status(ANTHROPIC_PROVIDER, workload).available;
+  const available = (workload) => HARNESS_WORKLOADS.includes(workload) && ledger.status(provider, workload).available;
 
   async function run(task) {
     const t = checkedTask(task), started = now(), model = adapter.modelFor(t.workload);
@@ -93,7 +93,7 @@ export function createHarness({ ledger, adapter, now = Date.now } = {}) {
       maxWebSearchCalls: t.maxWebSearchCalls, maxOutputTokens: t.maxOutputTokens, signal, timeoutMs: t.timeoutMs };
     const amountNanodollars = adapter.reservation(request);
     let reservation;
-    try { reservation = ledger.reserve({ provider: ANTHROPIC_PROVIDER, workload: t.workload, subject: t.subject, amountNanodollars }); }
+    try { reservation = ledger.reserve({ provider, workload: t.workload, subject: t.subject, amountNanodollars }); }
     catch (e) {
       throw new ModelError(SPEND_CODES.has(e?.code) ? e.code : e?.code === 'invalid_request' ? 'invalid_request' : 'budget_unavailable',
         e?.scope ? { scope: e.scope } : {});
@@ -101,7 +101,7 @@ export function createHarness({ ledger, adapter, now = Date.now } = {}) {
     let outcome, failure = null, priced = null, bound = null;
     try { outcome = await adapter.execute({ ...request, budgetNanodollars: amountNanodollars }); }
     catch (error) {
-      const known = error instanceof ModelError;
+      const known = error instanceof ModelError || (error instanceof Error && error.name === 'ModelError' && typeof error.code === 'string');
       failure = new ModelError(signal.aborted ? 'task_timeout' : known ? error.code : 'provider_unavailable');
       if (known && error.usage !== undefined) failure.usage = error.usage;
       else if (known && count(error.boundNanodollars)) bound = Math.min(error.boundNanodollars, amountNanodollars);
@@ -114,7 +114,7 @@ export function createHarness({ ledger, adapter, now = Date.now } = {}) {
     // bound when it gave one, otherwise the whole reservation.
     const costNanodollars = priced ? priced.costNanodollars : bound ?? amountNanodollars;
     const { overrun } = ledger.settle(reservation.id, costNanodollars);
-    if (failure && HALTING_CODES.has(failure.code)) ledger.halt(ANTHROPIC_PROVIDER, failure.code);
+    if (failure && HALTING_CODES.has(failure.code)) ledger.halt(provider, failure.code);
     const { webSearches = 0, ...usage } = priced?.total ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
     const spent = { model, usage, webSearches, costNanodollars };
     const fail = (code, details = {}) => Object.assign(new ModelError(code, details), { spent });
