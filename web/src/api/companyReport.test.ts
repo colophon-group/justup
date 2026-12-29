@@ -9,7 +9,7 @@ import { createFeed } from '../../../server/feed.mjs';
 // @ts-expect-error Real report compiler proves the projection matches current structured evidence.
 import { createCompanyReports } from '../../../server/company-reports.mjs';
 // @ts-expect-error The browser fixtures are untyped JavaScript shared with Playwright.
-import { companyReportSample, emptySampleCompanyReport, fullCompanyReport, hiringFootprintSample, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport, sourceOnlyCompanyReport, staleCompanyReport, staleCoveredCompanyReport, shortHistoryCompanyReport, unavailableSampleCompanyReport } from '../../../tests/browser/company-report-fixture.mjs';
+import { companyReportSample, emptySampleCompanyReport, fullCompanyReport, hiringFootprintSample, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport, sourceOnlyCompanyReport, pausedCompanyReport, thinCompanyReport, shortHistoryCompanyReport, uncoveredPausedCompanyReport } from '../../../tests/browser/company-report-fixture.mjs';
 
 type Raw = Record<string, any>;
 const ID = 'library';
@@ -195,25 +195,16 @@ test('a pending report has its variant and file number and no numeric field, old
   assert.throws(() => decode(sampled), 'current samples');
 });
 
-test('a stale report keeps whatever days it has; the state is the server\'s call', () => {
-  const value = decode(staleCompanyReport(ID));
-  assert.equal(value.reportState, 'stale');
-  assert.deepEqual(value.listingActivity?.daily.slice(-3), [null, null, null]);
-  assert.equal(decode({ ...full(), reportState: 'stale' }).reportState, 'stale');
-  const raw = full(); raw.listingActivity.daily[370] = null;
-  assert.equal(decode(raw).reportState, 'current');
-});
-
-test('a stale report can have every day covered', () => {
-  const value = decode(staleCoveredCompanyReport(ID));
-  assert.equal(value.reportState, 'stale');
-  assert.ok(value.listingActivity!.daily.slice(-14).every(day => day !== null));
-});
-
-test('the stale report was last checked before its uncovered days', () => {
-  const value = decode(staleCompanyReport(ID));
-  const uncoveredFrom = Date.parse(value.listingActivity!.through) - 3 * 86_400_000;
-  assert.ok(Date.parse(value.sourceChecks.items[0]!.lastVerifiedAt!) < uncoveredFrom);
+test('a report with paused listings keeps its history and holds no sample', () => {
+  const value = decode(pausedCompanyReport(ID)), uncovered = decode(uncoveredPausedCompanyReport(ID));
+  assert.equal(value.freshness?.listings, 'unavailable');
+  assert.equal(value.listingActivity?.daily.length, 371);
+  for (const key of ['hiringRoles', 'reportedSalaries', 'experienceMix', 'workplaceMix', 'roleSalaries', 'skills'] as const)
+    assert.deepEqual(value[key], { state: 'unavailable' }, key);
+  assert.deepEqual(uncovered.listingActivity?.daily.slice(-3), [null, null, null]);
+  assert.throws(() => decode({ ...full(), freshness: { listings: 'unavailable' } }));
+  // One field says that listings are paused.
+  assert.throws(() => decode({ ...full(), reportState: 'stale' }));
 });
 
 test('the sample-state fixtures decode as the states the report shows', () => {
@@ -221,19 +212,39 @@ test('the sample-state fixtures decode as the states the report shows', () => {
   assert.deepEqual([empty.hiringRoles?.state, empty.hiringRoles?.state === 'available' && empty.hiringRoles.sampleSize], ['available', 0]);
   assert.equal(empty.hiringFootprint?.state, 'unknown');
   assert.deepEqual(empty.roleSalaries, { state: 'available', period: 'year', currencies: [] });
-  const unavailable = decode(unavailableSampleCompanyReport(ID));
-  assert.equal(unavailable.reportState, 'current');
-  assert.equal(unavailable.fileNumber, 7);
-  assert.equal(unavailable.listingActivity?.daily.length, 371);
-  for (const key of ['hiringRoles', 'reportedSalaries', 'experienceMix', 'workplaceMix', 'roleSalaries', 'skills'] as const)
-    assert.deepEqual(unavailable[key], { state: 'unavailable' }, key);
   const unpaid = decode(noAnnualSalaryCompanyReport(ID));
   assert.ok(unpaid.reportedSalaries?.state === 'available' && unpaid.reportedSalaries.groups.every(group => group.period !== 'year'));
   assert.deepEqual(unpaid.roleSalaries, { state: 'available', period: 'year', currencies: [] });
   const many = decode(manyRolesCompanyReport(ID));
   assert.ok(many.roleSalaries?.state === 'available');
   assert.equal(many.roleSalaries.currencies[0]!.roles.length, 9);
-  assert.equal(many.hiringFootprint?.countries.length, 7);
+  assert.ok(many.hiringFootprint?.state === 'observed' && many.hiringFootprint.countries.length === 7);
+});
+
+test('each section is withheld by itself, keeps the listing count and carries no figure', () => {
+  const thin = (): Raw => thinCompanyReport(ID), value = decode({ ...thin(), hiringRoles: { ...thin().hiringRoles, items: [{ id: 'x', name: 'PRIVATE_CANARY', count: 1 }] } });
+  const tooFew = { state: 'too_few', sampleSize: 4, minimum: 5 };
+  for (const key of ['hiringRoles', 'experienceMix', 'workplaceMix', 'hiringFootprint'] as const) assert.deepEqual(value[key], tooFew, key);
+  assert.deepEqual(value.reportedSalaries, { ...tooFew, reportedSampleSize: 2 });
+  // Sections that know nothing stay as they are, whether or not the roles are withheld.
+  const nothing = { state: 'available', sampleSize: 4, labelledSampleSize: 0, unknownSampleSize: 4, items: [] };
+  const nowhere = { state: 'unknown', source: 'geonames_place_countries_v1', sampleSize: 4, knownSampleSize: 0, unknownSampleSize: 4, countries: [] };
+  const roles = decode({ ...thin(), experienceMix: nothing, hiringFootprint: nowhere });
+  assert.deepEqual([roles.hiringRoles, roles.experienceMix, roles.workplaceMix, roles.hiringFootprint], [tooFew, nothing, tooFew, nowhere]);
+  assert.deepEqual(decode({ ...thin(), hiringRoles: nothing }).workplaceMix, tooFew);
+  const cases: [string, (v: Raw) => void][] = [
+    ['a sample of the minimum', v => { for (const key of ['hiringRoles', 'experienceMix', 'workplaceMix', 'hiringFootprint', 'reportedSalaries']) v[key] = { ...v[key], sampleSize: 5 }; }],
+    ['no listing', v => { v.hiringRoles.sampleSize = 0; }],
+    ['no minimum', v => { v.hiringRoles = { state: 'too_few', sampleSize: 4 }; }],
+    ['another mix sample', v => { v.workplaceMix = { ...v.workplaceMix, sampleSize: 3 }; }],
+    ['another country sample', v => { v.hiringFootprint = { ...v.hiringFootprint, sampleSize: 3 }; }],
+    ['another salary sample', v => { v.reportedSalaries = { ...v.reportedSalaries, sampleSize: 3 }; }],
+    ['more pay than listings', v => { v.reportedSalaries = { ...v.reportedSalaries, reportedSampleSize: 5 }; }],
+    ['an unavailable mix', v => { v.workplaceMix = { state: 'unavailable' }; }],
+    ['pay per role', v => { v.reportState = 'current'; v.roleSalaries = tooFew; }],
+    ['skills', v => { v.reportState = 'current'; v.skills = tooFew; }],
+  ];
+  for (const [name, change] of cases) { const report = thin(); change(report); assert.throws(() => decode(report), /returned an invalid/, name); }
 });
 
 test('a short history holds only its covered days', () => {
@@ -348,6 +359,15 @@ test('sample bounds follow the whole sweep rather than a fixed retention cap', a
     assert.ok(decoded.hiringRoles?.state === 'available' && decoded.reportedSalaries?.state === 'available');
     assert.equal(decoded.hiringRoles.sampleSize, 1001);
     assert.equal(decoded.reportedSalaries.unknownSampleSize, 1001);
+  } finally { store.close(); }
+});
+test('the server names paused listings in the one field the page reads', async () => {
+  const store = openStore();
+  try {
+    store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), observations: [], jobs: [storedJob('swept', at)] });
+    const later = at + 30 * 3_600_000, feed = createFeed({ db: store.db, now: () => later });
+    const paused = decode(await createCompanyReports({ db: store.db, feed, now: () => later }).report(ID));
+    assert.deepEqual(paused.freshness, { listings: 'unavailable' }); assert.deepEqual(paused.workplaceMix, { state: 'unavailable' });
   } finally { store.close(); }
 });
 test('report client makes one public request for approved sources and structured samples', async () => {

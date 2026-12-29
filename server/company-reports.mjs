@@ -12,6 +12,8 @@ const WEEK = 7 * DAY_MS;
 const CHUNK = 500;
 // Reports kept in memory, a few kilobytes each.
 const KEPT_REPORTS = 256;
+// Without full access, a breakdown of fewer listings than this is left out: it would nearly describe the listings themselves.
+const SMALLEST_BREAKDOWN = 5;
 const METHODOLOGY = Object.freeze({
   version: 'company-hiring-report-v1',
   activity: 'Distinct newly observed listings on the recorded career-page scopes. Missing or interrupted coverage is unknown; listing activity does not measure hires or headcount.',
@@ -163,6 +165,21 @@ function point(snapshot, scopes, start, end) {
     completeScopeCount, scopeCount: scopes.length, reasons: [...reasons].sort() };
 }
 
+// What a reader without full access gets of a report. The report itself is shared by all readers and stays as it is.
+// A section that knows nothing about its listings has nothing to withhold and says so itself.
+function withoutThinBreakdowns(report) {
+  const { hiringRoles, reportedSalaries, experienceMix, workplaceMix, hiringFootprint } = report;
+  if (hiringRoles.state !== 'available') return report;
+  const { sampleSize } = hiringRoles, tooFew = size => size > 0 && size < SMALLEST_BREAKDOWN;
+  if (!tooFew(sampleSize)) return { ...report, reportedSalaries: { ...reportedSalaries,
+    groups: reportedSalaries.groups.map(group => tooFew(group.sampleSize) ? { ...group, min: null, max: null } : group) } };
+  const withheld = { state: 'too_few', sampleSize, minimum: SMALLEST_BREAKDOWN };
+  const mix = section => section.labelledSampleSize > 0 ? withheld : section;
+  return { ...report, hiringRoles: mix(hiringRoles), experienceMix: mix(experienceMix), workplaceMix: mix(workplaceMix),
+    hiringFootprint: hiringFootprint.knownSampleSize > 0 ? withheld : hiringFootprint,
+    reportedSalaries: reportedSalaries.groupedSampleSize > 0 ? { ...withheld, reportedSampleSize: reportedSalaries.reportedSampleSize } : reportedSalaries };
+}
+
 export function createCompanyReports({ db, feed, now = Date.now } = {}) {
   if (!db || !feed?.companyJobs || !feed?.company || typeof now !== 'function') throw new TypeError('Invalid company report configuration.');
   const wireTable = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='hiring_wire_editions'").get());
@@ -266,7 +283,8 @@ export function createCompanyReports({ db, feed, now = Date.now } = {}) {
     if (ctx.method !== 'GET' || !match) return null;
     if ([...ctx.url.searchParams].length) throw problem('invalid_query');
     let id; try { id = decodeURIComponent(match[1]); } catch { throw problem('invalid_input'); }
-    return { status: 200, body: await report(id) };
+    const full = await report(id);
+    return { status: 200, body: ctx.viewer?.access.fullAccess === true ? full : withoutThinBreakdowns(full) };
   }
   return Object.freeze({ report, publicRoute });
 }

@@ -45,7 +45,7 @@ test('without a setup record the coverage state decides, and an imported company
   assert.deepEqual(shown(imported), ['recorded', 'In the company catalogue', 'Listings updated 1 Dec, 09:05 UTC']);
   assert.equal(catalogueStatus(imported, 'de', AT).note, 'Stellenanzeigen aktualisiert: 1. Dez., 09:05 UTC');
   assert.deepEqual(shown({ ...imported, coverage: { ...imported.coverage, verifiedAt: null } }), ['recorded', 'In the company catalogue', null]);
-  assert.deepEqual(shown(company('requested')), ['configuring', 'Identity requested · collection not confirmed', 'Jobs not available yet']);
+  assert.deepEqual(shown(company('requested')), ['configuring', 'In the company catalogue', 'Jobs not available yet']);
   assert.deepEqual(shown(company('monitoring')), ['monitoring', 'Monitoring', 'Company career pages']);
   assert.deepEqual(shown(company(undefined)), ['recorded', 'Coverage not reported', null]);
   assert.deepEqual(catalogueStatus(company('requested'), 'de', AT).note, 'Stellen noch nicht verfügbar');

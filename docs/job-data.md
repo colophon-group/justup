@@ -70,7 +70,7 @@ page, one of these is at least 25 and above its limit:
 - the listed postings of the window that the sweep did not return, or returned with another first observation (such a
   posting is withheld, see [Store](#store)), out of all listed ones: 20%;
 - how far the sweep stays below what the last day leads to expect: 25%. That is the most postings any accepted run listed in the 24 hours
-  up to the last accepted one, without those of them that have grown too old since or that a later, unfinished run found closed. Losses that each stay under 20% add up here. The limit
+  up to the last accepted one, or the run before it if that is longer ago, without those of them that have grown too old since. What a run that ended early has closed counts as lost. Losses that each stay under 20% add up here. The limit
   leaves room for one such loss and for the closures of a day. New postings make up for lost ones, so a loss of about 1% an hour, or
   a little more while postings arrive, is not noticed;
 - the hits that are malformed, out of all hits received: 20%. That is, against the [contract](#source-contract), or without a usable title, company name, address or
@@ -82,13 +82,13 @@ A changed source has codes of its own, because only a changed contract helps ([w
   seniority or pay, so a changed type there would stay under the rule for malformed hits.
 - `source_field_missing`: more than 20%, and at least 25, of the hits lack an always-sent field, or none of at least 1,000 hits has a value for one of the others.
 
-The log line of a refused run has `refused`: the listed postings `stored`, the number `expected` from the last day, the hits `received`, the `distinct` usable postings among them, how many hits were
-`malformed`, and the listed postings that were `missing` or `redated` (returned with another first observation). The unit fails. The next run with a normal answer
-is accepted without an operator; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
+The log line of a refused run has `refused`: the listed postings `stored`, the number `expected` from the last day (less what `closedBefore` counts), the hits `received`, the `distinct` usable postings among them, how many postings were
+`malformed`, each counted once, and the listed postings that were `missing` or `redated` (returned with another first observation), and `closedBefore`: how many postings of the last day runs that ended early have already closed since the last accepted one. The unit fails. The next run with a normal answer
+is accepted without an operator, unless what runs that ended early have closed is itself above the second limit; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
 
 The first two rules are checked before the lookups, so postings that really closed count as missing there; they are checked
-again before the first write. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop <postings>`
-([units](../deploy/ingest/README.md#accept-a-genuine-drop)): the run may lose so many postings by either count, and both rules hold for the rest. The flag lifts neither the rule for malformed hits nor the two codes for a changed source. A run that needed the flag is marked in the run
+again before the first write. An operator accepts a genuine drop for one run with a [request to the host](../deploy/ingest/README.md#accept-a-genuine-drop),
+which starts the ingest with `--accept-drop <postings>`. The run may lose so many postings by either count, and both rules hold for the rest. The number is measured from the last accepted run: it includes what a run that ended early has closed since, so repeating such a run lets no more go. The flag lifts neither the two codes for a changed source nor a `sweep_incomplete` that comes from malformed hits or from an answer shorter than the source's own count, whatever the number. A run that needed the flag is marked in the run
 record (`drop_accepted`), and later runs count the loss of a day from that run on. That includes a loss whose closures an earlier run wrote before it ended early.
 It does not relist redated postings either: each stays hidden until its stored row is deleted, up to 16 days later.
 
@@ -113,8 +113,8 @@ Each step is a short transaction. It treats its postings completely, [search row
 sees every posting whole, some already as in this run and some still as in the last one. A step takes as many records as
 fit in about 100 ms, at most 5,000, and the run pauses after it for as long as it took, at least 100 ms, so that the API and the runner get the write lock.
 
-A run that ends in the middle leaves its finished steps. The next run compares again and writes what is still different; its `new` then does not
-count what the earlier one had already stored. A run that started before another run ended, or that is overtaken by a later one while it
+A run that ends in the middle leaves its finished steps. The next run compares again and writes what is still different; its `new` and `closed` then
+count only what was left to write. A run that started before another run ended, or that is overtaken by a later one while it
 writes, stops with `stale_import`. A company report computed during the steps can count postings of both runs; it is replaced after the next successful run.
 
 A posting that did not change is not written, so observation times are not stored per posting: the run record holds
@@ -131,7 +131,7 @@ search host each. The runner paces the description host the same way ([descripti
 - **Advertised limits.** Every response is read for `RateLimit` and `RateLimit-Policy` (IETF drafts),
   `RateLimit-Limit`/`-Remaining`/`-Reset` and `X-RateLimit-Limit`/`-Remaining`/`-Reset`. A limit with a window
   lowers the host's rate to that limit. When the remaining allowance is 0, the next request waits for the reset.
-- **Slow answers.** An answer that takes longer than 2.5 seconds, about twice the usual 1.2, is followed by a pause as long as the answer took.
+- **Slow answers.** An answer that takes longer than 2.5 seconds, against the usual 1.75, is followed by a pause as long as the answer took.
   The source then works for the ingest at most half the time, until its answers are quick again. The same pause follows a failed attempt that took
   that long, such as a timeout.
 - **Refusals.** A 429 or a 403 ends the run at once, with `source_rate_limited` or `source_refused`. The next run is the next
@@ -155,11 +155,15 @@ A run sends requests for at most 50 minutes: until 5 minutes before `JUSTUP_INGE
 The 5 minutes are room for the [writes](#staging-and-writing). Nothing in the run interrupts them. The unit stops the process after 60 minutes; the
 finished steps stay, the run leaves no record of itself, and the next one writes the rest.
 
-| Postings | Pages | Sweep at 1.2 s a page | Slowest page that still fits |
+| Postings | Pages | Sweep at 1.75 s a page | Slowest page that still fits |
 | --- | --- | --- | --- |
-| 309,234 | 1,237 | 25 minutes | 2.4 s |
-| 367,092 | 1,469 | 29 minutes | 2.0 s |
-| 600,000 | 2,400 | 48 minutes | 1.25 s |
+| 309,234 | 1,237 | 36 minutes | 2.4 s |
+| 367,092 | 1,469 | 43 minutes | 2.0 s |
+| 600,000 | 2,400 | 70 minutes: does not fit | 1.25 s |
+
+1.75 seconds is the average over a window of 309,000 postings, worked out from ten requests for five pages between the
+first and the last. Later pages take longer, up to 2 seconds. At the average pace a run reads at most about 428,000
+postings; a larger window fails with `timeout`, although the store accepts 600,000.
 
 The lookups take one request per 100 closed postings from the same time.
 
@@ -201,7 +205,8 @@ readers, who could not sign in with a full database. Both leave the steps finish
 again without help once enough postings have grown too old.
 
 `GET /api/v1/health` reports the last run and the last successful run under `ingest`, and `storage:{ok}`, which is false
-from 1.5 GiB in use. Pages that deletions freed do not count: they are filled again.
+from 1.5 GiB in use. Pages that deletions freed do not count: they are filled again. `sweep:{ok}` is false when `failed` of the last
+successful run is at least 25 and above 2.5% of `found`: the run was accepted, but those postings are missing from the listings.
 
 ## Sources
 

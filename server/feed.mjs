@@ -103,10 +103,11 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     return companyRows(sourceCompanyIds(db, [companyId]), { ...bounds(null, at), position, limit })
       .map((row) => ({ ...JSON.parse(row.data_json), companyId }));
   }
-  // Which of these postings this reader may see.
-  function visibleIds(ids, { viewer = null } = {}) {
+  // Which of these postings this reader may see. `whileStale` also answers for
+  // listings that are out of date, which no page shows until the next sweep.
+  function visibleIds(ids, { viewer = null, whileStale = false } = {}) {
     const at = now();
-    if (coverageAt(at).stale) return new Set();
+    if (!whileStale && coverageAt(at).stale) return new Set();
     return new Set(db.prepare(`SELECT id FROM justup_jobs ${BY_ID} WHERE id IN (SELECT value FROM json_each($ids)) AND ${SHOWN}`)
       .all({ ...bounds(viewer, at), ids: JSON.stringify(ids) }).map((row) => row.id));
   }

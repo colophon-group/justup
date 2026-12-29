@@ -1,5 +1,5 @@
 // Public paths identify public documents. Workspace navigation stays in one mounted app.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { parseInterfaceLocale, type InterfaceLocale } from '../i18n/locales.ts';
 export type { InterfaceLocale } from '../i18n/locales.ts';
 export type Route =
@@ -55,18 +55,29 @@ export function openPage(href: string) {
   navigate(href);
   if (readRoute(location.pathname, location.hash).page !== 'jobs') window.scrollTo({ top: 0, behavior: 'instant' });
 }
-export function useRoute(initialRoute?: Route): Route {
+/** Where the reader left a page that stays mounted behind the others. */
+interface Place { scroll: number; focused: HTMLElement | null }
+const kept = (page: Route['page']) => page === 'jobs' || page === 'companies' ? page : null;
+/** `returnFocus` holds the control that was focused in the page being returned to, until the page change has given it the focus. */
+export function useRoute(initialRoute?: Route): { route: Route; returnFocus: MutableRefObject<HTMLElement | null> } {
   const [route, setRoute] = useState(() => initialRoute ?? readRoute(location.pathname, location.hash));
   const current = useRef(route);
-  const workspaceScroll = useRef(0);
+  const places = useRef<Partial<Record<'jobs' | 'companies', Place>>>({}), returnFocus = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    const update = () => {
+    const update = (event?: Event) => {
       const next = readRoute(location.pathname, location.hash);
-      if (current.current.page === 'jobs' && next.page !== 'jobs') workspaceScroll.current = window.scrollY;
-      const returning = current.current.page !== 'jobs' && next.page === 'jobs';
+      const left = kept(current.current.page), entered = kept(next.page), changed = current.current.page !== next.page;
+      if (changed && left) {
+        // Once the page is hidden the focus is gone.
+        const active = document.activeElement;
+        places.current[left] = { scroll: window.scrollY, focused: active instanceof HTMLElement && active.closest('#main') ? active : null };
+      }
+      // The workspace always opens where it was left. The catalogue does so for the browser's Back and Forward; a link opens it at its top.
+      const place = changed && (entered === 'jobs' || entered && event?.isTrusted) ? places.current[entered] : undefined;
+      if (changed) returnFocus.current = place?.focused ?? null;
       current.current = next;
       setRoute(next);
-      if (returning) requestAnimationFrame(() => window.scrollTo({ top: workspaceScroll.current, behavior: 'instant' }));
+      if (place || changed && entered === 'jobs') requestAnimationFrame(() => window.scrollTo({ top: place?.scroll ?? 0, behavior: 'instant' }));
     };
     const click = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -90,5 +101,5 @@ export function useRoute(initialRoute?: Route): Route {
       document.removeEventListener('click', click);
     };
   }, []);
-  return route;
+  return { route, returnFocus };
 }

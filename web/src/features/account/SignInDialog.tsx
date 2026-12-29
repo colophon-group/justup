@@ -27,7 +27,7 @@ export interface SignInDialogProps {
   /** Runs before the code is confirmed, while the visitor still owns their workspace. */
   onBeforeAuthenticate?: ((signal: AbortSignal) => Promise<void>) | undefined;
   /** The server accepted the code sent to this address: closes the dialog and reads the new session. */
-  onSignedIn: (email: string) => Promise<void>;
+  onSignedIn: (email: string, created: boolean) => Promise<void>;
   onAuthenticationRecovery: (email: string) => Promise<void>;
 }
 
@@ -91,9 +91,9 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
       await onBeforeAuthenticate?.(action.signal);
       if (!action.valid()) return;
       codeSent = true;
-      await client.signIn(code, action.signal);
+      const created = await client.signIn(code, action.signal);
       if (!action.valid()) return;
-      await onSignedIn(codeFor);
+      await onSignedIn(codeFor, created);
     } catch (error) {
       if (codeSent && action.valid() && maybeDone(error)) {
         // The code may have been used although the reply was lost. Read the

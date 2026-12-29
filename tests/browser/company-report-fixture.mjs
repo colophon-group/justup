@@ -30,8 +30,8 @@ export const hiringFootprintSample = {
   countries: [{ code: 'CH', count: 3 }, { code: 'JP', count: 1 }, { code: 'TV', count: 1 }],
 };
 
-// Synthetic reports for every company report element and state: full, pending, stale, short history, an empty
-// sample, unavailable samples, no annual salaries and more roles than the salary rows show.
+// Synthetic reports for every company report element and state: full, pending, paused, short history, an empty
+// sample, no annual salaries and more roles than the salary rows show.
 const DAY = 86_400_000;
 const REPORT_AS_OF = '2026-11-01T12:00:00.000Z';
 const ACTIVITY_THROUGH = '2026-11-01T00:00:00.000Z';
@@ -79,21 +79,11 @@ export function fullCompanyReport(companyId) {
 export function pendingCompanyReport(companyId) {
   return { companyId, asOf: REPORT_AS_OF, sourceChecks: { state: 'unavailable', items: [] }, monitoringSince: null, reportState: 'pending', fileNumber: 12 };
 }
-// Coverage stopped three days ago: the latest days are uncovered and the career page was last checked before them.
-export function staleCompanyReport(companyId) {
-  const report = fullCompanyReport(companyId);
-  report.sourceChecks.items[0].lastVerifiedAt = '2026-10-28T18:00:00.000Z';
-  return { ...report, reportState: 'stale', listingActivity: listingActivity(400, 3) };
-}
-// The server has marked the report stale although every day so far is covered: the figures still pause.
-export function staleCoveredCompanyReport(companyId) {
-  return { ...fullCompanyReport(companyId), reportState: 'stale' };
-}
 // Ten days of history: no chart range and no previous-week baseline.
 export function shortHistoryCompanyReport(companyId) {
   return { ...fullCompanyReport(companyId), listingActivity: listingActivity(10) };
 }
-// The sample is available but holds no listing: every figure reads "No recent sample".
+// The sample is available but holds no listing: every figure reads "No recent data".
 export function emptySampleCompanyReport(companyId) {
   const report = fullCompanyReport(companyId);
   const none = { sampleSize: 0, labelledSampleSize: 0, unknownSampleSize: 0, items: [] };
@@ -106,14 +96,26 @@ export function emptySampleCompanyReport(companyId) {
     roleSalaries: { state: 'available', period: 'year', currencies: [] },
     skills: { state: 'available', sampleSize: 0, items: [] } };
 }
-// A named report whose listing sample is unavailable: the chart stays, the sample figures do not.
-export function unavailableSampleCompanyReport(companyId) {
+// Four listings, as a reader without full access gets them.
+export function thinCompanyReport(companyId) {
+  const tooFew = { state: 'too_few', sampleSize: 4, minimum: 5 };
+  return { ...companyReportSample(companyId), hiringRoles: tooFew, experienceMix: tooFew, workplaceMix: tooFew, hiringFootprint: tooFew,
+    reportedSalaries: { ...tooFew, reportedSampleSize: 2 } };
+}
+// The server serves no listings because no recent sweep was accepted. The history stays; every sample is unavailable.
+export function pausedCompanyReport(companyId) {
   const report = fullCompanyReport(companyId);
   const unavailable = { state: 'unavailable' };
   return { ...report, freshness: { listings: 'unavailable' },
     hiringRoles: unavailable, reportedSalaries: unavailable, experienceMix: unavailable, workplaceMix: unavailable,
     hiringFootprint: { state: 'unknown', source: 'geonames_place_countries_v1', sampleSize: 0, knownSampleSize: 0, unknownSampleSize: 0, countries: [] },
     roleSalaries: unavailable, skills: unavailable };
+}
+// Paused three days ago: the latest days are uncovered and the career page was last checked before them.
+export function uncoveredPausedCompanyReport(companyId) {
+  const report = pausedCompanyReport(companyId);
+  report.sourceChecks.items[0].lastVerifiedAt = '2026-10-28T18:00:00.000Z';
+  return { ...report, listingActivity: listingActivity(400, 3) };
 }
 // Pay is reported only by the hour and the month, so no annual range exists per role.
 export function noAnnualSalaryCompanyReport(companyId) {

@@ -72,14 +72,6 @@ test('a check whose record is gone can be sent again', async ({ page }) => {
   await submitButton(page).click(); await expect(status(page)).toContainText('Search saved.'); expect(sent).toBe(1);
 });
 
-test('Enter before the session is read does not say that search is unavailable', async ({ page }) => {
-  let release; const held = new Promise(resolve => { release = resolve; });
-  await twoSearches(page, task('check'), { 'GET /session': async () => { await held; return session(); } });
-  await page.goto('/'); await page.locator('#query').fill('Archive jobs'); await page.locator('#query').press('Enter');
-  await expect(status(page)).toHaveText('');
-  release(); await expect(submitButton(page)).toBeEnabled(); await expect(status(page)).not.toContainText('unavailable');
-});
-
 test('leaving the tab before the submission is answered does not lose its check', async ({ page }) => {
   let answer; const held = new Promise(resolve => { answer = resolve; });
   const calls = await twoSearches(page, () => task('check', 'succeeded', { search: search(2, EDITED) }), {

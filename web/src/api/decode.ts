@@ -15,7 +15,10 @@ import type {
   CompanyListingActivity,
   CompanyReport,
   CompanyRoleSalaries,
+  CompanyRoleSample,
+  CompanySalarySample,
   CompanySkills,
+  CompanyTooFewListings,
   CompanyRequest,
   CompanyRequestReason,
   CompanyPositionsPage,
@@ -250,7 +253,7 @@ function decodeReportLayoutFields(
     return {};
   }
   const reportState = o.reportState;
-  if (reportState !== "current" && reportState !== "pending" && reportState !== "stale") return fail("company report state");
+  if (reportState !== "current" && reportState !== "pending") return fail("company report state");
   if (reportState === "pending" && NUMERIC_FIELDS.some(key => o[key] !== undefined)) fail("pending company report");
   const result: Pick<CompanyReport, "reportState" | "fileNumber" | "listingActivity" | "roleSalaries" | "skills"> = { reportState };
   if (o.fileNumber !== undefined) {
@@ -285,7 +288,8 @@ function decodeRoleSalaries(
   value: unknown, samples: Pick<CompanyReport, "hiringRoles" | "reportedSalaries">,
 ): CompanyRoleSalaries {
   const pay = record(value, "salaries by role"), roles = samples.hiringRoles;
-  if (!roles || !samples.reportedSalaries || pay.state !== roles.state) return fail("salaries by role sample");
+  // Pay per role and skills are breakdowns too, so neither can stand beside withheld roles or pay.
+  if (!roles || roles.state === "too_few" || !samples.reportedSalaries || samples.reportedSalaries.state === "too_few" || pay.state !== roles.state) return fail("salaries by role sample");
   if (roles.state === "unavailable") return { state: "unavailable" };
   // decodeCompanySamples gives the role and salary samples the same state.
   const salaries = samples.reportedSalaries as AvailableSalaries;
@@ -320,7 +324,7 @@ function decodeRoleSalaries(
 }
 function decodeSkills(value: unknown, roles: CompanyReport["hiringRoles"]): CompanySkills {
   const skills = record(value, "skills sample");
-  if (!roles || skills.state !== roles.state) return fail("skills sample");
+  if (!roles || roles.state === "too_few" || skills.state !== roles.state) return fail("skills sample");
   if (roles.state === "unavailable") return { state: "unavailable" };
   const sampleSize = sampleCount(skills.sampleSize, "skills sample size");
   if (sampleSize !== roles.sampleSize) fail("skills sample size");
@@ -342,16 +346,23 @@ function sampleCount(value: unknown, label: string): number {
   const result = count(value, label);
   return result <= COMPANY_SAMPLE_LIMIT ? result : fail(label);
 }
+// The server's answer in place of a breakdown of few listings. Each section is judged by itself, over the one sample of the report.
+function decodeTooFew(value: Record<string, unknown>, expectedSampleSize = value.sampleSize): CompanyTooFewListings {
+  const sampleSize = sampleCount(value.sampleSize, "withheld sample size"), minimum = sampleCount(value.minimum, "withheld sample minimum");
+  if (value.state !== "too_few" || !sampleSize || sampleSize >= minimum || sampleSize !== expectedSampleSize) fail("withheld sample");
+  return { state: "too_few", sampleSize, minimum };
+}
 function decodeListingMix<Item extends { count: number }>(
   value: unknown, roles: NonNullable<CompanyReport["hiringRoles"]>, maxItems: number,
   entry: (value: Record<string, unknown>, count: number) => Item,
   key: (item: Item) => string,
   allowOverlap: boolean,
-): { state: "unavailable" } |
+): CompanyTooFewListings | { state: "unavailable" } |
   { state: "available"; sampleSize: number; labelledSampleSize: number; unknownSampleSize: number; items: Item[] } {
   const mix = record(value, "company listing mix");
-  if (mix.state !== roles.state) fail("company listing mix freshness");
+  if (roles.state === "unavailable" ? mix.state !== "unavailable" : mix.state !== "available" && mix.state !== "too_few") fail("company listing mix freshness");
   if (roles.state === "unavailable") return { state: "unavailable" };
+  if (mix.state === "too_few") return decodeTooFew(mix, roles.sampleSize);
   const sampleSize = sampleCount(mix.sampleSize, "listing mix sample size");
   const labelledSampleSize = sampleCount(mix.labelledSampleSize, "labelled listing mix sample");
   const unknownSampleSize = sampleCount(mix.unknownSampleSize, "unlabelled listing mix sample");
@@ -393,13 +404,14 @@ function decodeCompanyListingMixes(o: Record<string, unknown>, roles: CompanyRep
 }
 function decodeHiringFootprint(value: unknown, roles: CompanyReport["hiringRoles"]): CompanyHiringFootprint {
   const footprint = record(value, "hiring footprint");
+  if (roles && roles.state !== "unavailable" && footprint.state === "too_few") return decodeTooFew(footprint, roles.sampleSize);
   const source = "geonames_place_countries_v1";
   const sampleSize = sampleCount(footprint.sampleSize, "country sample size");
   const knownSampleSize = sampleCount(footprint.knownSampleSize, "known country sample size");
   const unknownSampleSize = sampleCount(footprint.unknownSampleSize, "unknown country sample size");
   const state = knownSampleSize > 0 ? "observed" : "unknown";
   if (!roles || footprint.source !== source || footprint.state !== state
-      || sampleSize !== (roles.state === "available" ? roles.sampleSize : 0)
+      || sampleSize !== (roles.state === "unavailable" ? 0 : roles.sampleSize)
       || knownSampleSize + unknownSampleSize !== sampleSize) fail("hiring footprint evidence");
   const entries: unknown[] = Array.isArray(footprint.countries) && footprint.countries.length <= 249
     ? footprint.countries : fail("country sample");
@@ -450,12 +462,17 @@ function decodeCompanySamples(o: Record<string, unknown>, asOf: string): Pick<Co
     // Unavailable evidence can never supply a numeric claim, even if a response contains stale numbers.
     return { ...common, freshness: { listings: "unavailable" }, hiringRoles: { state: "unavailable" }, reportedSalaries: { state: "unavailable" } };
   }
-  if (roles.state !== "available" || salaries.state !== "available" || !importGeneration || !importVerifiedAt
+  const sampled = [roles, salaries].every(({ state }) => state === "available" || state === "too_few");
+  if (!sampled || !importGeneration || !importVerifiedAt
       || Date.parse(importVerifiedAt) > at || (sampleObservedThrough && Date.parse(sampleObservedThrough) > at)) fail("company sample freshness");
   const sampleSize = sampleCount(roles.sampleSize, "company sample size");
-  const labelledSampleSize = sampleCount(roles.labelledSampleSize, "labelled role sample"), unknownRoleSampleSize = sampleCount(roles.unknownSampleSize, "unlabelled role sample");
-  if (labelledSampleSize + unknownRoleSampleSize !== sampleSize || sampleCount(salaries.sampleSize, "salary sample size") !== sampleSize
-      || (sampleSize === 0) !== (sampleObservedFrom === null)) fail("company sample denominator");
+  if (sampleCount(salaries.sampleSize, "salary sample size") !== sampleSize || (sampleSize === 0) !== (sampleObservedFrom === null)) fail("company sample denominator");
+  return { ...common, freshness: { listings: "fresh" }, hiringRoles: decodeRoleSample(roles, sampleSize), reportedSalaries: decodeSalarySample(salaries, sampleSize) };
+}
+function decodeRoleSample(roles: Record<string, unknown>, sampleSize: number): CompanyRoleSample {
+  if (roles.state === "too_few") return decodeTooFew(roles, sampleSize);
+  const labelledSampleSize = sampleCount(roles.labelledSampleSize, "labelled role sample"), unknownSampleSize = sampleCount(roles.unknownSampleSize, "unlabelled role sample");
+  if (labelledSampleSize + unknownSampleSize !== sampleSize) fail("company sample denominator");
   const roleEntries: unknown[] = Array.isArray(roles.items) && roles.items.length <= sampleSize ? roles.items : fail("company role sample");
   const roleIds = new Set<string>();
   const items = roleEntries.map(value => {
@@ -465,7 +482,13 @@ function decodeCompanySamples(o: Record<string, unknown>, asOf: string): Pick<Co
     roleIds.add(id); return { id, name, count };
   });
   if (items.reduce((sum, item) => sum + item.count, 0) !== labelledSampleSize) fail("company role sample denominator");
-  const reportedSampleSize = sampleCount(salaries.reportedSampleSize, "reported salary sample"), groupedSampleSize = sampleCount(salaries.groupedSampleSize, "grouped salary sample");
+  return { state: "available", sampleSize, labelledSampleSize, unknownSampleSize, items };
+}
+function decodeSalarySample(salaries: Record<string, unknown>, sampleSize: number): CompanySalarySample {
+  const reportedSampleSize = sampleCount(salaries.reportedSampleSize, "reported salary sample");
+  if (salaries.state === "too_few") return reportedSampleSize > 0 && reportedSampleSize <= sampleSize
+    ? { ...decodeTooFew(salaries, sampleSize), reportedSampleSize } : fail("company salary sample denominator");
+  const groupedSampleSize = sampleCount(salaries.groupedSampleSize, "grouped salary sample");
   const incompleteSampleSize = sampleCount(salaries.incompleteSampleSize, "incomplete salary sample"), unknownSampleSize = sampleCount(salaries.unknownSampleSize, "unreported salary sample");
   if (reportedSampleSize + unknownSampleSize !== sampleSize || groupedSampleSize + incompleteSampleSize !== reportedSampleSize) fail("company salary sample denominator");
   const salaryEntries: unknown[] = Array.isArray(salaries.groups) && salaries.groups.length <= groupedSampleSize ? salaries.groups : fail("company salary groups");
@@ -477,9 +500,7 @@ function decodeCompanySamples(o: Record<string, unknown>, asOf: string): Pick<Co
     units.add(unit); return { currency, period, sampleSize, min, max };
   });
   if (groups.reduce((sum, item) => sum + item.sampleSize, 0) !== groupedSampleSize) fail("company salary group denominator");
-  return { ...common, freshness: { listings: "fresh" },
-    hiringRoles: { state: "available", sampleSize, labelledSampleSize, unknownSampleSize: unknownRoleSampleSize, items },
-    reportedSalaries: { state: "available", sampleSize, reportedSampleSize, groupedSampleSize, incompleteSampleSize, unknownSampleSize, groups } };
+  return { state: "available", sampleSize, reportedSampleSize, groupedSampleSize, incompleteSampleSize, unknownSampleSize, groups };
 }
 function decodeCompanySetup(value: unknown): CompanySetup {
   const o = record(value, "company setup");
@@ -762,7 +783,6 @@ export function decodeJob(value: unknown): Job {
       "employment types",
     ),
     salary: decodeSalary(o.salary),
-    ...(o.viewed == null ? {} : { viewed: flag(o.viewed, "viewed state") }),
     ...(o.isNew == null ? {} : { isNew: flag(o.isNew, "arrival state") }),
   };
 }
