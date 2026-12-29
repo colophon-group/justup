@@ -398,7 +398,7 @@ test('old sets make room for a new one, but the newest that can be restored stay
 
 test('a database of 2 GiB fits beside its newest set on the volume', () => {
   const MIB = 1024 ** 2;
-  // What is free of the 8 GiB beside the releases, Claude Code, the database and one set.
+  // What is free of the 8 GiB beside the releases, the database and one set.
   assert.ok(bytesForNewSet(2048 * MIB) <= 4130 * MIB);
   // A small database still leaves room for the next sweep.
   assert.ok(bytesForNewSet(100 * MIB) >= 1024 * MIB);

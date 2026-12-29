@@ -87,10 +87,10 @@ test('health shows and the log names a failing cleanup and a halted provider whi
   const before = await health(); assert.equal(before.status, 200); assert.equal(before.ready, true);
   assert.deepEqual(before.maintenance, { ok: false }); assert.deepEqual(before.spend, { ok: true });
   assert.deepEqual(events.map(({ event, service }) => [event, service]), [['maintenance_failed', 'searches']]);
-  createSpendLedger({ db: application.store.db, now: () => Date.parse('2026-12-22T11:00:00Z') }).halt('anthropic', 'provider_limit');
+  createSpendLedger({ db: application.store.db, now: () => Date.parse('2026-12-22T11:00:00Z') }).halt('gemini', 'provider_limit');
   const after = await health(); assert.equal(after.status, 200); assert.equal(after.ready, true);
   assert.deepEqual(after.spend, { ok: false });
-  used = ['typesafe']; assert.deepEqual((await health()).spend, { ok: true }, 'the runner does not use this provider'); used = ['typesafe', 'anthropic']; assert.deepEqual((await health()).spend, { ok: false });
+  used = ['typesafe']; assert.deepEqual((await health()).spend, { ok: true }, 'the runner does not use this provider'); used = ['typesafe', 'gemini']; assert.deepEqual((await health()).spend, { ok: false });
 });
 
 test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects unsafe setup', async (t) => {
@@ -145,13 +145,13 @@ test('disk restore preparation invalidates sessions while preserving durable ide
   const signedUp=application.auth.signIn({email:'durable@example.test'});
   const task=application.tasks.enqueue({ownerId:signedUp.account.id,kind:'search_intent',requestKey:'durable-task',payload:{query:'A synthetic query'}});
   application.store.db.prepare('VACUUM INTO ?').run(restored);await application.close();
-  assert.deepEqual(await prepareRestoredDatabase({plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath:restored,journalPath:deletionJournalPath(path),now:()=>clock}),{schemaVersion:SCHEMA_VERSION,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe','anthropic'],plusOpening:{backup:FREE_WEEK_CONFIG.plusOpenedAt,stated:FREE_WEEK_CONFIG.plusOpenedAt}});
+  assert.deepEqual(await prepareRestoredDatabase({plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath:restored,journalPath:deletionJournalPath(path),now:()=>clock}),{schemaVersion:SCHEMA_VERSION,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe','gemini'],plusOpening:{backup:FREE_WEEK_CONFIG.plusOpenedAt,stated:FREE_WEEK_CONFIG.plusOpenedAt}});
   // The CLI prepares a restore with only the live path, without the serving configuration or its secrets.
   const cli=join(dir,'cli.sqlite');rmSync(cli,{force:true});
   const before=new DatabaseSync(restored);before.exec(`VACUUM INTO '${cli}'`);before.close();
   const entry=new URL('./main.mjs',import.meta.url).pathname,run=(env,file)=>spawnSync(process.execPath,[entry,'--prepare-restored-db',file,'--plus-opened-at',FREE_WEEK_CONFIG.plusOpenedAt],{env:{PATH:process.env.PATH,...env},encoding:'utf8',timeout:30_000});
   const prepared=run({JUSTUP_DB_PATH:path},cli);
-  assert.equal(prepared.status,0,prepared.stderr);assert.deepEqual(JSON.parse(prepared.stdout),{schemaVersion:SCHEMA_VERSION,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:0,spendHalted:['typesafe','anthropic'],plusOpening:{backup:FREE_WEEK_CONFIG.plusOpenedAt,stated:FREE_WEEK_CONFIG.plusOpenedAt}});
+  assert.equal(prepared.status,0,prepared.stderr);assert.deepEqual(JSON.parse(prepared.stdout),{schemaVersion:SCHEMA_VERSION,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:0,spendHalted:['typesafe','gemini'],plusOpening:{backup:FREE_WEEK_CONFIG.plusOpenedAt,stated:FREE_WEEK_CONFIG.plusOpenedAt}});
   assert.match(run({},cli).stderr,/JUSTUP_DB_PATH/);
   assert.match(run({JUSTUP_DB_PATH:path},path).stderr,/separate restored/);
   clock+=365*86400000;

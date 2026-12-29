@@ -23,7 +23,7 @@ commands, models, provider paths or schemas.
 
 Wire defaults to disabled. The optional queue `hiringWire` configuration is
 absent, `{enabled:false}` or `{enabled:true}`; any other key is rejected. An
-enabled Wire without a model client (no `anthropic` runner configuration) keeps
+enabled Wire without a model client (no `gemini` runner configuration) keeps
 editions unpublished as `dependency_unavailable`.
 
 The optional queue-only `sourceCoverage` is exactly
@@ -84,7 +84,7 @@ scheduler; reviewed configuration and release evidence are required.
 ## Verification and release boundary
 
 The integration suite uses real SQLite with a deterministic synthetic source and
-the real editorial and model client over the fake Messages API. It verifies
+the real editorial and model client over the fake Gemini API. It verifies
 enabled weekly publication, restart and crash-gap idempotence, default disabled
 behavior, zero editorial calls without source or model client, bounded retries,
 rejected facts and editorial answers, private configuration separation,

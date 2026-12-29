@@ -1,7 +1,7 @@
-// Development and CI stand-in for the Claude Messages API. It answers the real
+// Development and CI stand-in for the Google Gemini API. It answers the real
 // request shape behind the ordinary client and spend ledger, with no network:
 // the adapter, its ledger reservations and its output checks all run as live.
-import { createModelClient, MODELS, readModelLimits, WORKLOADS } from './anthropic.mjs';
+import { createModelClient, GEMINI_PROVIDER, MODELS, readModelLimits, WORKLOADS } from './gemini.mjs';
 import { WIRE_LOCALES } from '../shared/hiring-wire-phrase.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { localInterpretation } from './local-providers.mjs';
@@ -40,29 +40,36 @@ const workloadOf = (schema) => (schema?.required ?? []).includes('items') ? 'hir
 
 // answers: {search_intent?(input, {signal}), hiring_wire?(...)} returning the
 // output data or throwing providerError(...). Usage is a quarter of the bytes.
-export function fakeMessagesFetch({ answers = {}, onRequest = () => {} } = {}) {
-  return async (_url, { body, signal } = {}) => {
+export function fakeGeminiFetch({ answers = {}, onRequest = () => {} } = {}) {
+  return async (url, { body, signal } = {}) => {
     if (signal?.aborted) throw signal.reason ?? new Error('aborted');
     const request = JSON.parse(body);
     onRequest(request);
-    const workload = workloadOf(request.output_config?.format?.schema);
-    const input = JSON.parse(request.messages[0].content[0].text);
+    const workload = workloadOf(request.generationConfig?.responseJsonSchema);
+    const input = JSON.parse(request.contents[0].parts[0].text);
+    const modelMatch = /\/([^/?]+):generateContent$/u.exec(String(url));
+    const model = modelMatch ? decodeURIComponent(modelMatch[1]) : FAKE_MODEL;
     let data;
     try { data = await (answers[workload] ?? DEFAULT_ANSWERS[workload])(input, { signal }); }
     catch (error) {
       if (!error?.providerStatus) throw error;
-      return Response.json({ type: 'error', error: { type: error.providerType, message: error.message } }, { status: error.providerStatus });
+      return Response.json({ error: { code: error.providerStatus, status: error.providerType, message: error.message } }, { status: error.providerStatus });
     }
     const text = JSON.stringify(data);
-    return Response.json({ id: 'msg_fake', type: 'message', role: 'assistant', model: request.model,
-      content: [{ type: 'text', text }], stop_reason: 'end_turn',
-      usage: { input_tokens: Math.ceil(Buffer.byteLength(body) / 4), output_tokens: Math.ceil(Buffer.byteLength(text) / 4) } });
+    return Response.json({
+      modelVersion: model,
+      candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text }] } }],
+      usageMetadata: {
+        promptTokenCount: Math.ceil(Buffer.byteLength(body) / 4),
+        candidatesTokenCount: Math.ceil(Buffer.byteLength(text) / 4),
+      },
+    });
   };
 }
 
 // ledger: the spend ledger, or a db to keep one with the default limits.
 export function createFakeModelClient({ ledger, db, answers, onRequest, now } = {}) {
-  ledger ??= createSpendLedger({ db, limits: { anthropic: readModelLimits({}) } });
-  return createModelClient({ ledger, apiKey: 'fake-model-development-key', fetch: fakeMessagesFetch({ answers, onRequest }), now,
+  ledger ??= createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) } });
+  return createModelClient({ ledger, apiKey: 'fake-model-development-key', fetch: fakeGeminiFetch({ answers, onRequest }), now,
     sleep: async () => {}, models: FAKE_MODELS, catalogue: FAKE_CATALOGUE });
 }

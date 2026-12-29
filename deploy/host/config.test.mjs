@@ -6,7 +6,7 @@ import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symli
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readAnthropicApiKey, readModelChoice, readModelLimits, WORKLOADS } from '../../server/anthropic.mjs';
+import { readGeminiApiKey, readModelChoice, readModelLimits, WORKLOADS } from '../../server/gemini.mjs';
 import { descriptionConfigFromEnv } from '../../server/descriptions.mjs';
 import { CURRENT_TTL_MS, SWEEP_TTL_MS } from '../../server/feed.mjs';
 import { ingestConfigFromEnv } from '../../server/ingest.mjs';
@@ -90,7 +90,7 @@ test('the list holds exactly the settings the code reads', async () => {
   const api = listed('api.env'); assert.ok(api.delete('JUSTUP_NOTICES_SHA256'));
   assert.match(await readFile(new URL('./justup-deploy', import.meta.url), 'utf8'), /api\.get\("JUSTUP_NOTICES_SHA256"\)/u);
   assert.deepEqual([...api].sort(), settings(readBy(FULL, configFromEnv)));
-  assert.deepEqual([...listed('runner.env')].sort(), settings(readBy(FULL, readModelLimits, readModelChoice, readJevLimits, descriptionConfigFromEnv, readAnthropicApiKey, readJevApiKey)));
+  assert.deepEqual([...listed('runner.env')].sort(), settings(readBy(FULL, readModelLimits, readModelChoice, readJevLimits, descriptionConfigFromEnv, readGeminiApiKey, readJevApiKey)));
   assert.deepEqual([...listed('alert.env')].sort(), settings(readBy(FULL, alertConfigFromEnv)));
   assert.deepEqual([...listed('backup.env')].sort(), settings(readBy(FULL, backupSettings)));
   assert.deepEqual([...listed('ingest.env')].sort(), settings(readBy({}, ingestConfigFromEnv)));
@@ -143,7 +143,7 @@ test('what is switched off is not written, and its values are not needed', async
   assert.deepEqual(rest, RUNNER_BASE);
   assert.equal(signInMail.codeKey, OFF.JUSTUP_SIGN_IN_CODE_KEY);
   assert.equal(await readFile(join(directory, 'runner.env'), 'utf8'), '');
-  assert.ok(report.notUsed.includes('ANTHROPIC_API_KEY'));
+  assert.ok(report.notUsed.includes('GEMINI_API_KEY'));
   const switched = SETTINGS.filter(({ when }) => when).map(({ name }) => name);
   await checkConfig(release, (await write(without(OFF, ...switched))).directory, options);
 });
@@ -163,14 +163,14 @@ test('an incomplete set names every missing setting and writes nothing', async (
 
 test('a contradictory, unknown or malformed setting is refused by name', async () => {
   const cases = [
-    [{ JUSTUP_CLAUDE_ENABLED: 'false' }, /^JUSTUP_HIRING_WIRE_ENABLED is on, but needs JUSTUP_CLAUDE_ENABLED/u],
+    [{ JUSTUP_GEMINI_ENABLED: 'false' }, /^JUSTUP_HIRING_WIRE_ENABLED is on, but needs JUSTUP_GEMINI_ENABLED/u],
     [{ JUSTUP_NOTICES_SHA256: 'd'.repeat(64) }, /^JUSTUP_NOTICES_SHA256 is not the text of this release/u],
     [{ JUSTUP_POLICY_LOCALES: locales('another-version') }, /^JUSTUP_POLICY_LOCALES does not approve .* en, de, fr, it, es$/u],
     [{ JUSTUP_ORIGIN: 'https://other.example.test', JUSTUP_POLICY_LOCALES: FULL.JUSTUP_POLICY_LOCALES.replaceAll(ORIGIN, 'https://other.example.test') }, /^JUSTUP_ORIGIN is not the publicOrigin/u],
     [{ JUSTUP_POLICY_ASSET_PROOF: '{}' }, /^JUSTUP_POLICY_ASSET_PROOF is not a setting of a host/u],
     [{ JUSTUP_ALLOW_LOCAL_HTTP: 'true' }, /^JUSTUP_ALLOW_LOCAL_HTTP is not a setting of a host/u],
     [{ JUSTUP_ORIGN: ORIGIN }, /^JUSTUP_ORIGN is not a setting of a host/u],
-    [{ JUSTUP_CLAUDE_ENABLED: 'yes' }, /^JUSTUP_CLAUDE_ENABLED must be true or false/u],
+    [{ JUSTUP_GEMINI_ENABLED: 'yes' }, /^JUSTUP_GEMINI_ENABLED must be true or false/u],
     [{ JUSTUP_MAIL_MAX_DAILY: '0' }, /^JUSTUP_MAIL_MAX_DAILY must be a whole number/u],
     [{ JUSTUP_POLICY_LOCALES: FULL.JUSTUP_POLICY_LOCALES.replace('"it"', '"xx"') }, /^JUSTUP_POLICY_LOCALES is refused/u],
     // Fine alone, but the fallback goes to a language without an approval.
@@ -196,7 +196,7 @@ test('a value the services refuse is refused by the name of its setting', async 
     // The bounds of createFeed and createAuth.
     JUSTUP_SWEEP_TTL_MS: String(day + 1), JUSTUP_CURRENT_TTL_MS: String(day + 1),
     JUSTUP_STRIPE_TEST_OFFERS: offers({ weekly: { priceId: 'price_week', currency: 'USD', amount: 300 } }),
-    JUSTUP_ANTHROPIC_MONTHLY_LIMIT_NANODOLLARS: '46000000000', JUSTUP_ANTHROPIC_SEARCH_MODEL: 'another-model', JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: '5000000000',
+    JUSTUP_GEMINI_MONTHLY_LIMIT_NANODOLLARS: '46000000000', JUSTUP_GEMINI_SEARCH_MODEL: 'another-model', JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: '5000000000',
     JUSTUP_INGEST_KEY_URL: 'http://source.example.test', JUSTUP_INGEST_DEADLINE_MS: '300000', JUSTUP_DESCRIPTION_ORIGIN: 'http://assets.example.test', JUSTUP_ALERT_MAX_DAILY: '1',
   };
   for (const [name, value] of Object.entries(wrong)) {
@@ -243,7 +243,7 @@ test('a value of the wrong form is refused by name and not printed', async () =>
     JUSTUP_SIGN_IN_CODE_KEY: ['short-value'], JUSTUP_FREE_WEEK_KEY: ['short-value'], JUSTUP_FREE_WEEK_PREVIOUS_KEY: ['short-value'], JUSTUP_PLUS_OPENED_AT: ['2026-12-31', '2027-01-15T08:00:00+01:00'], JUSTUP_SIGN_IN_RESEND_API_KEY: ['short'],
     JUSTUP_STRIPE_TEST_ACCOUNT_ID: ['cus_wrongkind'], JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID: ['prod_wrongkind'],
     JUSTUP_STRIPE_TEST_WEBHOOK_SECRET: ['whsec_short'], JUSTUP_STRIPE_TEST_API_KEY: ['rk_live_wrongmode', 'sk_test_wrongkind'],
-    ANTHROPIC_API_KEY: ['short-claude-key'], TYPESAFE_API_KEY: ['seven77'], JUSTUP_ALERT_EMAIL: ['nobody', 'nobody@host'], JUSTUP_ALERT_RESEND_API_KEY: ['short'],
+    GEMINI_API_KEY: ['short-gemini-key'], TYPESAFE_API_KEY: ['seven77'], JUSTUP_ALERT_EMAIL: ['nobody', 'nobody@host'], JUSTUP_ALERT_RESEND_API_KEY: ['short'],
     JUSTUP_BACKUP_RECIPIENT: ['AGE-SECRET-KEY-1WRONGHALF'], JUSTUP_BACKUP_ENDPOINT: ['https://storage.example.test'], JUSTUP_BACKUP_ACCESS_KEY_ID: ['short-id'], JUSTUP_BACKUP_SECRET_ACCESS_KEY: ['short-secret'], TUNNEL_TOKEN: ['short-token'],
   };
   assert.deepEqual(Object.keys(wrong).sort(), SETTINGS.filter(({ pattern }) => pattern).map(({ name }) => name).sort());
@@ -279,7 +279,7 @@ test('the check finds hand edits, open files and links', async () => {
   assert.match((await edit('api.env', text => text.replace('acct_example', 'acct_other')))[0], /^JUSTUP_STRIPE_TEST_ACCOUNT_ID differs between api\.env and runner\.json/u);
   assert.match((await edit('api.env', text => `${text}JUSTUP_ORIGIN=${ORIGIN}\n`))[0], /^JUSTUP_ORIGIN is in api\.env twice/u);
   assert.match((await edit('tunnel.env', text => `${text}TYPESAFE_API_KEY=example-filter-key\n`))[0], /^TYPESAFE_API_KEY does not belong in tunnel\.env/u);
-  assert.match((await edit('runner.env', text => `${text}JUSTUP_ANTHROPIC_DAILY_LIMIT_NANODOLLARS=1200000000\n`))[0], /^api\.env does not hold exactly/u);
+  assert.match((await edit('runner.env', text => `${text}JUSTUP_GEMINI_DAILY_LIMIT_NANODOLLARS=1200000000\n`))[0], /^api\.env does not hold exactly/u);
   assert.match((await edit('runner.json', text => text.replace('{', '{"matching":{},')))[0], /^runner\.json does not hold exactly/u);
   assert.match((await edit('api.env', text => text.replace(/^JUSTUP_CSRF_SECRET=.*\n/mu, '')))[0], /^JUSTUP_CSRF_SECRET is missing/u);
   await chmod(join(directory, 'api.env'), 0o640);

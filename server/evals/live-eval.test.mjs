@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { ANTHROPIC_PROVIDER } from '../anthropic.mjs';
+import { GEMINI_PROVIDER } from '../gemini.mjs';
 import { createFakeModelClient, fakeWireItem } from '../model-fake.mjs';
 import { createCompanyResolver } from '../company-resolution.mjs';
 import { createFakeCompanyResearch } from '../harness-fake.mjs';
@@ -23,7 +23,7 @@ const intentCases = readCases('intent').cases;
 
 function setup(t, ceilingNanodollars = 1_000_000_000, answers) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { [ANTHROPIC_PROVIDER]: ceilingLimits(ceilingNanodollars) } });
+  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: ceilingLimits(ceilingNanodollars) } });
   let calls = 0;
   return { db, ledger, client: createFakeModelClient({ ledger, answers, onRequest: () => calls++ }), calls: () => calls };
 }
@@ -192,7 +192,8 @@ test('company resolution is scored for the official domain, ambiguity and verifi
   const stopped = await evaluateCompanies({ model: { available: () => true, resolveCompany: async () => { throw Object.assign(new Error('x'), { code: 'budget_exhausted' }); } }, db });
   assert.equal(stopped.status, 'interrupted'); assert.equal('mostlyFailing' in stopped, false);
   // The local fake research resolves every typed name, ambiguous ones included, through the real checks and ledger.
-  const research = createFakeCompanyResearch({ db }), meter = companyMeter();
+  const companyLedger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: ceilingLimits(2_000_000_000) } });
+  const research = createFakeCompanyResearch({ ledger: companyLedger }), meter = companyMeter();
   let refused = 0;
   const fetchPage = meter.watchFetch(async (url, options) => {
     if (refused++ === 0) throw Object.assign(new Error('refused'), { code: 'invalid_output', reason: 'status 403' });
@@ -236,27 +237,23 @@ test('the Wire check passes an edition naming the largest change and fails a bus
 
 test('the command line takes a bounded ceiling, never runs live in CI and reads no key on a dry run', async (t) => {
   assert.deepEqual(parseArguments(['intent']), { evaluation: 'intent', ceilingNanodollars: 1_000_000_000, dryRun: false, saveTo: null });
-  assert.deepEqual(parseArguments(['intent', '--provider=gemini']), { evaluation: 'intent', ceilingNanodollars: 1_000_000_000, dryRun: false, saveTo: null, provider: 'gemini' });
-  assert.deepEqual(parseArguments(['company', '--provider', 'gemini']), { evaluation: 'company', ceilingNanodollars: 1_000_000_000, dryRun: false, saveTo: null, provider: 'gemini' });
+  assert.deepEqual(parseArguments(['company']), { evaluation: 'company', ceilingNanodollars: 2_000_000_000, dryRun: false, saveTo: null });
   assert.equal(parseArguments(['wire', '--ceiling-usd=0.25', '--dry-run']).ceilingNanodollars, 250_000_000);
-  for (const argv of [[], ['jev'], ['matching', '--ceiling-usd=0.31'], ['matching', '--record', '--dry-run'], ['matching', '--record', '--development'], ['matching', '--provider=gemini'], ['intent', '--provider=other'], ['intent', '--provider'], ['intent', '--record'], ['intent', '--save-to=relative'], ['intent', '--ceiling-usd=6'], ['intent', '--ceiling-usd=0'], ['intent', '--ceiling-usd=0.0000000001'], ['intent', '--key=x']]) assert.throws(() => parseArguments(argv), /Usage/u);
-  await assert.rejects(runLiveEval(['intent'], { env: { CI: 'true', ANTHROPIC_API_KEY: 'k'.repeat(40) } }), /never run in CI/u);
+  for (const argv of [[], ['jev'], ['matching', '--ceiling-usd=0.31'], ['matching', '--record', '--dry-run'], ['matching', '--record', '--development'], ['intent', '--provider=gemini'], ['intent', '--record'], ['intent', '--save-to=relative'], ['intent', '--ceiling-usd=6'], ['intent', '--ceiling-usd=0'], ['intent', '--ceiling-usd=0.0000000001'], ['intent', '--key=x']]) assert.throws(() => parseArguments(argv), /Usage/u);
+  await assert.rejects(runLiveEval(['intent'], { env: { CI: 'true', GEMINI_API_KEY: 'k'.repeat(40) } }), /never run in CI/u);
   await assert.rejects(runLiveEval(['company'], { env: { CI: 'true' } }), /never run in CI/u);
-  await assert.rejects(runLiveEval(['company', SAVE], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40) } }), /Claude Code executable is not configured/u);
-  await assert.rejects(runLiveEval(['company', SAVE], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40), JUSTUP_CLAUDE_CODE_PATH: '/nonexistent/claude' } }), /Claude Code executable is not configured/u);
-  await assert.rejects(runLiveEval(['intent', '--provider=gemini', SAVE], { env: {} }), /GEMINI_API_KEY/u);
-  await assert.rejects(runLiveEval(['company', '--provider', 'gemini', SAVE], { env: {} }), /GEMINI_API_KEY/u);
+  await assert.rejects(runLiveEval(['company', SAVE], { env: {} }), /GEMINI_API_KEY/u);
   const company = await runLiveEval(['company', '--dry-run'], { env: { CI: 'true' } });
   assert.equal(company.model, 'fake-model'); assert.equal(company.toolVersion, 'fake-harness'); assert.equal(company.cases.length, 42);
   await assert.rejects(runLiveEval(['intent'], { env: {} }), /need --save-to/u);
-  await assert.rejects(runLiveEval(['intent', SAVE], { env: {} }), /ANTHROPIC_API_KEY/u);
+  await assert.rejects(runLiveEval(['intent', SAVE], { env: {} }), /GEMINI_API_KEY/u);
   const dry = await runLiveEval(['intent', '--dry-run'], { env: { CI: 'true' } });
   assert.equal(dry.dryRun, true); assert.equal(dry.model, 'fake-model'); assert.equal(dry.cases.length, 32);
 
-  // Live --provider=gemini path runs against injected fetch and records spend in the gemini ledger.
+  // Live Gemini path runs against injected fetch and records spend in the gemini ledger.
   const outDir = mkdtempSync(join(tmpdir(), 'justup-gemini-eval-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
-  const geminiIntent = await runLiveEval(['intent', '--provider=gemini', `--save-to=${outDir}`], {
+  const geminiIntent = await runLiveEval(['intent', `--save-to=${outDir}`], {
     env: { GEMINI_API_KEY: 'AIzaTestKey-0123456789abcdef' },
     fetch: async (_url, init) => {
       const body = JSON.parse(init.body);

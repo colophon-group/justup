@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { ANTHROPIC_PROVIDER } from '../anthropic.mjs';
+import { GEMINI_PROVIDER } from '../gemini.mjs';
 import { capabilitiesFrom, interpretQuery, INTENT_PROMPT_VERSION } from '../intent.mjs';
 import { compileWireSnapshot, wireCandidates } from '../hiring-wire-facts.mjs';
 import { createHiringWireEditorial, WIRE_PROFILE, WIRE_PROMPT_VERSION } from '../hiring-wire-editorial.mjs';
@@ -40,14 +40,14 @@ export function meteredClient(client) {
 }
 
 // The amount the ledger holds for the provider, settled and still reserved, and any halt.
-export function ledgerSpend(db, provider = ANTHROPIC_PROVIDER) {
+export function ledgerSpend(db, provider = GEMINI_PROVIDER) {
   const row = db.prepare("SELECT coalesce(sum(settled_nano),0) settled, coalesce(sum(reserved_nano),0) reserved FROM justup_model_spend WHERE provider=? AND scope='app'").get(provider);
   const halt = db.prepare('SELECT reason FROM justup_model_spend_halts WHERE provider=?').get(provider);
   return { recordedNanodollars: row.settled + row.reserved, halt: halt?.reason ?? null };
 }
 
 const percentile = (sorted, p) => sorted.length ? sorted[Math.ceil(sorted.length * p) - 1] : null;
-function measurements(observations, meter, db, provider = ANTHROPIC_PROVIDER) {
+function measurements(observations, meter, db, provider = GEMINI_PROVIDER) {
   const latency = observations.map((row) => row.latencyMs).sort((a, b) => a - b);
   const totals = meter?.totals() ?? { calls: null, usage: null, costNanodollars: null };
   const { recordedNanodollars, halt } = ledgerSpend(db, provider);
@@ -159,7 +159,7 @@ export function scoreIntent(expected, outcome, language = 'en') {
 
 // client: the model client on a ledger in db. Every case runs through the
 // production interpretation: one call, the compiler and at most one repair.
-export async function evaluateIntent({ client, db, provider = ANTHROPIC_PROVIDER, signal } = {}) {
+export async function evaluateIntent({ client, db, provider = GEMINI_PROVIDER, signal } = {}) {
   const manifest = readCases('intent'), meter = meteredClient(client);
   const { observations, interruption } = await runCases(manifest, signal, async (entry) => {
     // The input a runner task sends for a search with default options, in an interface of the query's language.
@@ -250,7 +250,7 @@ export function companyMeter() {
 
 // model: the queue's company resolution ({available, resolveCompany}).
 // meter: its companyMeter, when it reaches a model.
-export async function evaluateCompanies({ model, db, meter = null, modelName, toolVersion = null, provider = ANTHROPIC_PROVIDER, signal } = {}) {
+export async function evaluateCompanies({ model, db, meter = null, modelName, toolVersion = null, provider = GEMINI_PROVIDER, signal } = {}) {
   const manifest = readCases('company');
   const { observations, interruption } = await runCases(manifest, signal, async (entry) => {
     let outcome;
@@ -308,7 +308,7 @@ function wireSnapshot() {
 // One editorial per run. An edition passes when publication would accept it and
 // it names the company with the largest change. The phrases are in the report for
 // a reader to judge; consistency compares the companies and metrics only.
-export async function evaluateWire({ client, db, runs = 3, provider = ANTHROPIC_PROVIDER, signal } = {}) {
+export async function evaluateWire({ client, db, runs = 3, provider = GEMINI_PROVIDER, signal } = {}) {
   const meter = meteredClient(client), { period, facts } = compileWireSnapshot(wireSnapshot(), { periodEnd: WIRE_END, now: WIRE_AT });
   const largest = Math.max(...facts.map((fact) => Math.abs(fact.change)));
   // The items as the model wrote them, to show those publication leaves out.

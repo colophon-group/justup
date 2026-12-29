@@ -603,15 +603,15 @@ test('an account that recovers and fails again is told again, at once for anothe
 test('a second fault of the same kind is told, with its name', async t => {
   const site = await host(t), failed = service => ({ event: 'maintenance_failed', service, error: 'reader@example.org' }), halted = (provider, reason) => ({ event: 'provider_halted', provider, reason, since: 1 });
   site.fresh = true; site.health.failing = ['maintenance', 'spend'];
-  site.events.push(failed('searches'), halted('anthropic', 'provider_auth'), halted('reader@example.org', 'x'));
+  site.events.push(failed('searches'), halted('gemini', 'provider_auth'), halted('reader@example.org', 'x'));
   const [first] = await site.look();
-  assert.match(first.text, /are not all in use: anthropic provider_auth is off until an operator clears it\./u); assert.match(first.text, /maintenance fails for searches, so/u); assert.doesNotMatch(first.text, /reader@/u);
-  site.events.push(failed('searches'), halted('anthropic', 'provider_auth'));
+  assert.match(first.text, /are not all in use: gemini provider_auth is off until an operator clears it\./u); assert.match(first.text, /maintenance fails for searches, so/u); assert.doesNotMatch(first.text, /reader@/u);
+  site.events.push(failed('searches'), halted('gemini', 'provider_auth'));
   assert.deepEqual(await site.look(), [], 'Written again after a restart');
   site.events.push(failed('account_deletions'));
   assert.match((await site.look())[0].text, /^maintenance fails for account_deletions, searches, so/u);
   site.events.push(halted('typesafe', 'usage_overrun'));
-  assert.match((await site.look())[0].text, /anthropic provider_auth, typesafe usage_overrun is off/u);
+  assert.match((await site.look())[0].text, /gemini provider_auth, typesafe usage_overrun is off/u);
   site.health.failing = []; await site.ends();
   site.health.failing = ['maintenance']; site.events.push(failed('visitor'));
   assert.match((await site.look())[0].text, /^maintenance fails for visitor, so/u);

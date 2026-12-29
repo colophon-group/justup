@@ -1026,7 +1026,7 @@ class DeployTest(unittest.TestCase):
             ": JUSTUP_CSRF_SECRET is missing in api.env$": replaced("api.env", "JUSTUP_CSRF_SECRET=", "# "),
             "JUSTUP_CSRF_SECRT is not a setting of api.env, JUSTUP_CSRF_SECRET is missing": replaced("api.env", "JUSTUP_CSRF_SECRET=", "JUSTUP_CSRF_SECRT="),
             "TUNNEL_TOKEN is missing in tunnel.env": {**CONFIG, "tunnel.env": b"TUNNEL_TOKEN=\n"},
-            "ANTHROPIC_API_KEY is missing in runner.env": replaced("runner.env", "ANTHROPIC_API_KEY=", "# "),
+            "GEMINI_API_KEY is missing in runner.env": replaced("runner.env", "GEMINI_API_KEY=", "# "),
             "JUSTUP_MAIL_MAX_DAILY is missing in runner.json": without("signInMail", "maxDaily"),
             "JUSTUP_SIGN_IN_CODE_KEY is missing in runner.json, JUSTUP_SIGN_IN_RESEND_API_KEY is missing in runner.json": {**CONFIG, "runner.json": json.dumps({key: value for key, value in runner.items() if key != "signInMail"}).encode()},
             "JUSTUP_STRIPE_TEST_BILLING_ENABLED is missing in runner.json": {**CONFIG, "runner.json": json.dumps({key: value for key, value in runner.items() if key != "stripeBilling"}).encode()},
@@ -1299,32 +1299,6 @@ class DeployTest(unittest.TestCase):
         verbs = [command[1:] for command in self.commands if command[0] == "systemctl"]
         for unit in tool.SERVICES:
             self.assertLess(verbs.index(("reset-failed", unit)), verbs.index(("restart", *tool.SERVICES)))
-
-    def test_only_the_pinned_claude_program_is_installed(self):
-        program, content = self.root / "download", b"synthetic claude program"
-        program.write_bytes(content)
-        pin = {"version": "9.9.9", "sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
-        installed = self.root / "srv/justup_preview/claude/claude"
-        with mock.patch.object(tool, "CLAUDE", pin):
-            with self.assertRaisesRegex(tool.Refused, "install first"):
-                tool.handle(self.host, ["install-claude", str(program)], "", None)
-            self.install()
-            tool.handle(self.host, ["install-claude", str(program)], "", None)
-            self.assertEqual(installed.read_bytes(), content)
-            self.assertEqual(installed.stat().st_mode & 0o7777, 0o755)
-            for other in (content[::-1], content + b"x"):
-                program.write_bytes(other)
-                with self.assertRaisesRegex(tool.Refused, "Not Claude Code 9.9.9"):
-                    tool.handle(self.host, ["install-claude", str(program)], "", None)
-            program.write_bytes(content)
-            self.free = 1024
-            with self.assertRaisesRegex(tool.Refused, "lacks room"):
-                tool.handle(self.host, ["install-claude", str(program)], "", None)
-        self.assertEqual(installed.read_bytes(), content)
-        self.assertEqual([path.name for path in installed.parent.iterdir()], ["claude"])
-        self.assertRegex(tool.CLAUDE["sha256"], "^[0-9a-f]{64}$")
-        with self.assertRaises(tool.Refused):
-            tool.handle(self.host, [], f"install-claude {program}", None)
 
     def test_a_stalled_upload_ends(self):
         reader, writer = os.pipe()
@@ -2075,7 +2049,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(self.ask("status")["restoreUnfinished"])
         # Nothing else starts it: not a new installation of the units, an ingest, or another restore that is refused.
         self.install()
-        for words in ("accept-drop 10 5", "clear-halt anthropic provider_auth"):
+        for words in ("accept-drop 10 5", "clear-halt gemini provider_auth"):
             with self.assertRaisesRegex(tool.Refused, "A restore has not ended"):
                 self.ask(words)
         for words in ("start-ingest", "start-backups restored"):
@@ -2692,8 +2666,8 @@ class DeployTest(unittest.TestCase):
     def test_a_halt_is_cleared_by_provider_and_reason(self):
         self.with_backup()
         self.answer = {"event": "clear_halt", "cleared": True}
-        self.assertEqual(self.ask("clear-halt anthropic provider_auth"), self.answer)
-        self.assertEqual(self.commands[-1][-3:], ("clear-halt", "anthropic", "provider_auth"))
+        self.assertEqual(self.ask("clear-halt gemini provider_auth"), self.answer)
+        self.assertEqual(self.commands[-1][-3:], ("clear-halt", "gemini", "provider_auth"))
 
     def test_logs_name_a_justup_service_and_hide_what_visitors_asked_for(self):
         self.with_backup()
@@ -2843,7 +2817,7 @@ class DeployTest(unittest.TestCase):
         self.ready = ("preview.sqlite", "deletion-journal.jsonl")
         self.ask(f"restore {SET} {SET} never")
         self.answer = {"cleared": True}
-        self.ask("clear-halt anthropic restored_database")
+        self.ask("clear-halt gemini restored_database")
         sandboxes = {tuple(word for word in command if word.startswith("--")): command for command in self.commands if command[0] == "systemd-run"}
         self.assertGreater(len(sandboxes), 3)
         settings = self.root / "settings.env"
@@ -2952,7 +2926,7 @@ class DeployTest(unittest.TestCase):
 
     def test_a_remote_request_cannot_install_or_pass_other_commands(self):
         for words in ("", "install /tmp/x " + "a" * 64, "status; id", "deploy", "open", "open ABC", "close now", "rollback", "rollback now", "deploy ABC", "status\n", "logs api\n",
-                      "clear-halt anthropic provider_auth --help", "clear-halt --db provider_auth", "restore ../state ../state", "accept-drop justup-ingest justup-ingest", "accept-drop -1 5"):
+                      "clear-halt gemini provider_auth --help", "clear-halt --db provider_auth", "restore ../state ../state", "accept-drop justup-ingest justup-ingest", "accept-drop -1 5"):
             with self.subTest(words), self.assertRaisesRegex(tool.Refused, "Send one of"):
                 tool.handle(self.host, [], words, None)
 

@@ -24,20 +24,19 @@ Local tests (`model-eval.test.mjs`, `live-eval.test.mjs`, `matching-eval.test.mj
 ## Run a live evaluation
 
 The live evaluation is a local command, never run in CI: it refuses a live run when `CI` is set. With the
-development key in `ANTHROPIC_API_KEY`, and for `company` the absolute path of a Claude Code binary
-(2.1.286 or newer) in `JUSTUP_CLAUDE_CODE_PATH`. `matching` reads `TYPESAFE_API_KEY` instead:
+development key in `GEMINI_API_KEY` (Paid Tier). `matching` reads `TYPESAFE_API_KEY` instead:
 
 ```sh
 node server/evals/live-eval-cli.mjs intent [--ceiling-usd=1] --save-to=<directory>
 node server/evals/live-eval-cli.mjs wire [--ceiling-usd=1] --save-to=<directory>
-node server/evals/live-eval-cli.mjs company [--ceiling-usd=1] --save-to=<directory>
+node server/evals/live-eval-cli.mjs company [--ceiling-usd=2] --save-to=<directory>
 node server/evals/live-eval-cli.mjs matching [--ceiling-usd=0.3] [--development] [--record] --save-to=<directory>
 ```
 
 | Evaluation | Runs | Passes when |
 | --- | --- | --- |
 | `intent` | The 30 cases of `intent-cases-v1.json` and the two repeats, each through `interpretQuery` (one call, the compiler, at most one repair) against a fixed catalogue, with default search options and an interface in the query's language, as a runner task sends them | Accuracy, unsafe acceptance, dropped requirements and p95 latency meet the thresholds in the case file |
-| `company` | The 22 cases of `company-cases-v1.json` and two more runs of each case without a domain, 42 runs, through `resolveCompanyIdentity`: the Claude Code harness for discovery and the grounded decision, and the trusted fetcher for official pages | Every case passes in most of its runs (`mostlyFailing` is empty), and accuracy over all 42 runs, guessed ambiguous names, unverified candidates and p95 latency meet the thresholds in the case file |
+| `company` | The 22 cases of `company-cases-v1.json` and two more runs of each case without a domain, 42 runs, through `resolveCompanyIdentity`: the Gemini harness with Google Search grounding for discovery and the grounded decision, and the trusted fetcher for official pages | Every case passes in most of its runs (`mostlyFailing` is empty), and accuracy over all 42 runs, guessed ambiguous names, unverified candidates and p95 latency meet the thresholds in the case file |
 | `wire` | Three editorials over one synthetic week of nine companies, more than an edition holds; one company has the largest change and is neither the busiest nor first by name. Names hold punctuation, number words and an instruction, and two companies were in an earlier edition | Every edition passes the publication checks and names the company with the largest change. The report holds the phrases, and under `dropped` the items publication would leave out, for a reader to judge |
 
 A case fails on a filter value it does not ask for, a dropped requirement, an AI condition of the wrong
@@ -79,7 +78,7 @@ The ceiling is 0.30 USD, by default and at most.
 ### Spend and output
 
 Each run spends through its own in-memory spend ledger whose every limit equals the ceiling (default 1 USD,
-at most 5 USD), so the adapter refuses the first request that would cross it and the run ends as
+2 USD for `company`, at most 5 USD), so the adapter refuses the first request that would cross it and the run ends as
 `interrupted`. A live run needs `--save-to`, an absolute directory outside
 this checkout, checked with links followed. It writes a file there before its first request and replaces it with the output at the end, passed or
 failed, so every run leaves a trace. The output is JSON, also on stdout: the verdict, each case's outcome, for `company` the `commit` measured (a live run refuses to start with uncommitted changes), each repeated case's runs, passes and consistency (`repeats`), p50 and p95

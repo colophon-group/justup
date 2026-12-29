@@ -34,7 +34,7 @@ code in their directory: [web](../web/README.md), [server](../server/README.md),
 | [Reading preferences](reading-preferences.md) | Follows, posting-language options and interface language. |
 | [Live results](live-results.md) | Server-Sent Events for result arrivals and reconnects. |
 | [Motion](motion-design.md) | Result reveal, new-row marking and reduced motion. |
-| [Model tasks](models.md) | The Claude adapter for search and Hiring Wire, the Claude Code harness for company lookup, and their spend limits. |
+| [Model tasks](models.md) | The Google Gemini adapter for search, Hiring Wire and company lookup, and its spend limits. |
 | [Residual matching](matching.md) | The JEV filter that runs after ordinary filters. |
 | [Job data](job-data.md) | The hourly job ingest from Jobseek and when jobs are shown. |
 | [Places](places.md) | The table of countries, regions, cities and metro areas, and how a place name is understood. |

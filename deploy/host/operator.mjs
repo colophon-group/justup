@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { connectDatabase } from '../../server/database.mjs';
 import { recordProvenDeletion, takeOverDeletions, withdrawProvenDeletion } from '../../server/deletion-journal.mjs';
-import { ANTHROPIC_PROVIDER } from '../../server/anthropic.mjs';
+import { GEMINI_PROVIDER } from '../../server/gemini.mjs';
 import { JEV_PROVIDER } from '../../server/jev.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { findStripe, restore, soldIn } from './restore.mjs';
@@ -23,7 +23,7 @@ export function openingDate(word) {
 // Clears a halt only when the operator names its reason, so a halt nobody has read stays. The totals are for comparing
 // the ledger with the provider's console.
 export function clearHalt({ dbPath, provider, reason }) {
-  if (![ANTHROPIC_PROVIDER, JEV_PROVIDER].includes(provider)) throw Object.assign(new Error('Unknown provider.'), { code: 'unknown_provider' });
+  if (![GEMINI_PROVIDER, JEV_PROVIDER].includes(provider)) throw Object.assign(new Error('Unknown provider.'), { code: 'unknown_provider' });
   const db = connectDatabase(dbPath);
   try {
     return { event: 'clear_halt', provider, ...createSpendLedger({ db }).clearHalt(provider, reason) };

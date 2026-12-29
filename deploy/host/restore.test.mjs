@@ -283,7 +283,7 @@ test('an opened backup never passes over a live journal that may be its own, wha
 
 test('a halt inside the backup does not hide that the database was restored', async t => {
   const site = host(t);
-  site.running(start, ({ db }) => createSpendLedger({ db }).halt('anthropic', 'provider_auth'));
+  site.running(start, ({ db }) => createSpendLedger({ db }).halt('gemini', 'provider_auth'));
   await site.backUp(start);
   await site.restore(start + HOUR);
   assert.deepEqual(site.halts(), ['restored_database', 'restored_database']);
@@ -321,12 +321,12 @@ test('the replaced database leaves with the backups', async t => {
 
 test('a halt is cleared by its reason only', t => {
   const site = host(t), dbPath = join(site.state, DATABASE);
-  site.running(start, ({ db }) => createSpendLedger({ db }).halt('anthropic', 'provider_auth'));
-  assert.deepEqual((({ cleared, reason }) => ({ cleared, reason }))(clearHalt({ dbPath, provider: 'anthropic', reason: 'usage_overrun' })), { cleared: false, reason: 'provider_auth' });
-  assert.equal(clearHalt({ dbPath, provider: 'anthropic', reason: 'provider_auth' }).cleared, true);
+  site.running(start, ({ db }) => createSpendLedger({ db }).halt('gemini', 'provider_auth'));
+  assert.deepEqual((({ cleared, reason }) => ({ cleared, reason }))(clearHalt({ dbPath, provider: 'gemini', reason: 'usage_overrun' })), { cleared: false, reason: 'provider_auth' });
+  assert.equal(clearHalt({ dbPath, provider: 'gemini', reason: 'provider_auth' }).cleared, true);
   assert.deepEqual(site.halts(), []);
   assert.throws(() => clearHalt({ dbPath, provider: 'another', reason: 'provider_auth' }), { code: 'unknown_provider' });
   rmSync(dbPath);
-  assert.throws(() => clearHalt({ dbPath, provider: 'anthropic', reason: 'provider_auth' }), { code: 'database_missing' });
+  assert.throws(() => clearHalt({ dbPath, provider: 'gemini', reason: 'provider_auth' }), { code: 'database_missing' });
   assert.ok(!existsSync(dbPath));
 });
