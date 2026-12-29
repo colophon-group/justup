@@ -465,8 +465,10 @@ def check_config(shipped: dict, config: dict) -> None:
         found = runner.get(section)
         return found if not key else found.get(key) if isinstance(found, dict) else None
 
+    off_values = {entry["name"]: (None, "", entry.get("off", "false"), False) for entry in shipped["settings"]}
+
     def is_on(name):
-        return any(value(name, file, path) not in (None, "", "false", False) for entry, file, path in known if entry["name"] == name)
+        return any(value(name, file, path) not in off_values[name] for entry, file, path in known if entry["name"] == name)
 
     for file, environment in environments.items():
         names = {entry["name"] for entry, place, _ in known if place == file}
@@ -1412,7 +1414,7 @@ class Host:
 
     def sells(self, slot: Path) -> bool:
         billing = json.loads((slot / "config/runner.json").read_text()).get("stripeBilling")
-        return isinstance(billing, dict) and billing.get("enabled") is True
+        return isinstance(billing, dict) and billing.get("mode") in ("test", "live")
 
     def check_billing(self) -> dict:
         """Finish a restore that a failed comparison, an error or a restart of the host has left with everything stopped."""

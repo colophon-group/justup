@@ -15,7 +15,7 @@ import {openStore} from './store.mjs';
 import {createRunner} from './runner.mjs';
 import {DEFAULT_LANES} from './tasks.mjs';
 import {composeRunnerDependencies,createBillingRunnerHooks} from './runner-adapter.mjs';
-import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
+import {bindStripeScope,createStripeBillingRunner,stripeBillingFromEnv,validateStripeBillingConfig} from './stripe-billing.mjs';
 import {connect} from 'node:net';
 import {request as httpRequest} from 'node:http';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
@@ -30,33 +30,33 @@ const ORIGIN='https://site.example.test';
 const SIGN_IN_CONFIG_WITH_BILLING={...SIGN_IN_CONFIG,readiness:()=>({...SIGN_IN_CONFIG.readiness(),capabilities:{signInCodes:true,stripeBilling:true}})};
 const list=data=>({object:'list',has_more:false,data});
 const hash=value=>createHash('sha256').update(value).digest('hex');
-function catalogPrice(line,id=`price_${line.plan}`){
-  return {id,object:'price',livemode:false,active:true,type:'recurring',billing_scheme:'per_unit',unit_amount:line.amount,currency:line.currency,
+function catalogPrice(line,id=`price_${line.plan}`,livemode=false){
+  return {id,object:'price',livemode,active:true,type:'recurring',billing_scheme:'per_unit',unit_amount:line.amount,currency:line.currency,
     lookup_key:line.lookupKey,custom_unit_amount:null,transform_quantity:null,
     recurring:{interval:line.interval,interval_count:1,usage_type:'licensed',trial_period_days:null}};
 }
-async function fixture(t,{storage={},hooks={},catalogue=PRICES}={}) {
-  let at=Date.parse('2026-11-01T15:00:00.000Z');const now=()=>at;
-  const base={enabled:true,accountId:'acct_Sandbox',portalConfigurationId:'bpc_Justup',origin:ORIGIN};
+async function fixture(t,{storage={},hooks={},catalogue=PRICES,mode='test'}={}) {
+  let at=Date.parse('2026-11-01T15:00:00.000Z');const now=()=>at,live=mode==='live',cs=live?'cs_live':'cs_test',marker=live?'live_':'test_';
+  const base={mode,accountId:'acct_Sandbox',portalConfigurationId:'bpc_Justup',origin:ORIGIN};
   const config={...FREE_WEEK_CONFIG,plusOnSale:true,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
     allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),
     stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},personCheck:SIGN_IN_CONFIG.personCheck,readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
   databaseFile(config.dbPath,{now});
   const events=[],report=event=>events.push(event);let app=await createApplication({config,now,report});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
   const state={customer:null,checkouts:[],subscription:null,invoice:null,intent:null,charge:null,calls:[],customerKeys:[],terminationKeys:[],unavailable:false,
-    prices:catalogue.filter(line=>line.current).map(line=>catalogPrice(line)),portalConfig:null};
+    prices:catalogue.filter(line=>line.current).map(line=>catalogPrice(line,`price_${line.plan}`,live)),portalConfig:null};
   function called(name){state.calls.push(name);if(state.unavailable)throw Object.assign(new Error('synthetic private failure'),{code:'provider_unavailable'});}
   const client={
     async lookupActivePrice(lookupKey){called('price');if(hooks.lookupPrice)return hooks.lookupPrice(lookupKey);return list(structuredClone(state.prices.filter(price=>price.active&&price.lookup_key===lookupKey)));},
-    async createCustomer(billingReference,options){called('customer-create');state.customerKeys.push(options.idempotencyKey);state.customer??={id:'cus_Owner',object:'customer',livemode:false,metadata:{justup_reference:billingReference}};await hooks.customer?.(options);return structuredClone(state.customer);},
+    async createCustomer(billingReference,options){called('customer-create');state.customerKeys.push(options.idempotencyKey);state.customer??={id:'cus_Owner',object:'customer',livemode:live,metadata:{justup_reference:billingReference}};await hooks.customer?.(options);return structuredClone(state.customer);},
     async retrieveCustomer(){called('customer-read');return structuredClone(state.customer);},
-    async createCheckout(fields){called('checkout-create');await hooks.checkout?.();const identifier=`cs_test_Owner${state.checkouts.length||''}`,value={id:identifier,object:'checkout.session',livemode:false,mode:'subscription',status:'open',customer:fields.customer,client_reference_id:fields.client_reference_id,
+    async createCheckout(fields){called('checkout-create');await hooks.checkout?.();const identifier=`${cs}_Owner${state.checkouts.length||''}`,value={id:identifier,object:'checkout.session',livemode:live,mode:'subscription',status:'open',customer:fields.customer,client_reference_id:fields.client_reference_id,
       metadata:{justup_reference:fields['metadata[justup_reference]']},expires_at:Number(fields.expires_at),url:`https://checkout.stripe.com/c/pay/${identifier}#synthetic`,subscription:null,line_price:fields['line_items[0][price]']};state.checkouts.unshift(value);return structuredClone(value);},
     async retrieveCheckout(identifier){called('checkout-read');return structuredClone(state.checkouts.find(value=>value.id===identifier));},
-    async retrievePortalConfiguration(){called('portal-config');if(state.portalConfig)return structuredClone(state.portalConfig);const portal={id:'bpc_Justup',object:'billing_portal.configuration',livemode:false,active:true,...portalFields(config.stripeBilling.origin)};if(state.cardUpdate===false)portal.features.payment_method_update.enabled=false;return portal;},
-    async createPortal(fields){called('portal-create');return {id:'bps_Owner',object:'billing_portal.session',livemode:false,customer:fields.customer,configuration:fields.configuration,url:'https://billing.stripe.com/p/session/test_Synthetic'};},
+    async retrievePortalConfiguration(){called('portal-config');if(state.portalConfig)return structuredClone(state.portalConfig);const portal={id:'bpc_Justup',object:'billing_portal.configuration',livemode:live,active:true,...portalFields(config.stripeBilling.origin)};if(state.cardUpdate===false)portal.features.payment_method_update.enabled=false;return portal;},
+    async createPortal(fields){called('portal-create');return {id:'bps_Owner',object:'billing_portal.session',livemode:live,customer:fields.customer,configuration:fields.configuration,url:state.portalUrl??`https://billing.stripe.com/p/session/${marker}Synthetic`};},
     async retrieveSubscription(identifier){called('subscription-read');await hooks.subscription?.();return structuredClone(state.previousSubscription?.id===identifier?state.previousSubscription:state.subscription);},
-    async retrieveInvoice(identifier){called('invoice-read');if(identifier==='in_Unpaid')return {id:identifier,object:'invoice',livemode:false,customer:'cus_Owner',status:'open',attempt_count:1,hosted_invoice_url:'https://invoice.stripe.com/i/acct_Sandbox/test_Synthetic?s=ap'};return structuredClone(state.invoices?.[identifier]??state.invoice);},
+    async retrieveInvoice(identifier){called('invoice-read');if(identifier==='in_Unpaid')return {id:identifier,object:'invoice',livemode:live,customer:'cus_Owner',status:'open',attempt_count:1,hosted_invoice_url:`https://invoice.stripe.com/i/acct_Sandbox/${marker}Synthetic?s=ap`};return structuredClone(state.invoices?.[identifier]??state.invoice);},
     async retrievePaymentIntent(identifier){called('intent-read');return structuredClone(state.intents?.[identifier]??state.intent);},
     async retrieveCharge(identifier){called('charge-read');const charge=structuredClone(state.charges?.[identifier]??state.charge);await hooks.charge?.();return charge;},
     async everyOpenCheckout(){called('open-checkouts');return structuredClone(state.checkouts.filter(value=>value.status==='open'));},
@@ -71,7 +71,7 @@ async function fixture(t,{storage={},hooks={},catalogue=PRICES}={}) {
     async stopInvoice({id,status},options){called('invoice-stop');await hooks.stopInvoice?.(options);const invoice=[...Object.values(state.invoices??{}),state.invoice].find(value=>value.id===id);assert.equal(status,invoice.status);if(status==='open')invoice.status='void';if(status==='draft')invoice.auto_advance=false;},
     async cancelSubscription(){called('subscription-cancel');state.subscription.status='canceled';await hooks.cancelled?.();return structuredClone(state.subscription);},
   };
-  const queueConfig={...config,stripeBilling:{...base,apiKey:'rk_test_Synthetic'}};
+  const queueConfig={...config,stripeBilling:config.stripeBilling?.mode&&config.stripeBilling.mode!=='off'?{...base,apiKey:live?'rk_live_Synthetic':'rk_test_Synthetic'}:{mode:'off'}};
   let queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report,catalogue});
   // The account has accepted the current Terms, as every account made in the browser has.
   const signIn=email=>app.auth.signIn({email,acceptance:JSON.stringify(policyScopes(config).en)}),owner=signIn('person@example.test');endFreeWeek(app.store.db,owner.account.id);
@@ -82,17 +82,17 @@ async function fixture(t,{storage={},hooks={},catalogue=PRICES}={}) {
   async function settle(){api.refreshAvailability();let count=0;for(;;){queue.scheduleChecks();if(!app.store.db.prepare("SELECT 1 FROM justup_tasks WHERE status='pending'").get())return count;await work();if(++count>20)throw new Error('The queue never becomes idle.');}}
   function paid(priceOverrides={}){
     const reference=state.customer.metadata.justup_reference,seconds=at/1000,weekly=currentPrice('weekly',catalogue);
-    const price={...catalogPrice(weekly,'price_Weekly'),...priceOverrides};
+    const price={...catalogPrice(weekly,'price_Weekly',live),...priceOverrides};
     const amount=price.unit_amount,currency=price.currency;
-    state.subscription={id:'sub_Owner',object:'subscription',livemode:false,customer:'cus_Owner',metadata:{justup_reference:reference},collection_method:'charge_automatically',status:'active',cancel_at_period_end:false,latest_invoice:'in_Paid',
+    state.subscription={id:'sub_Owner',object:'subscription',livemode:live,customer:'cus_Owner',metadata:{justup_reference:reference},collection_method:'charge_automatically',status:'active',cancel_at_period_end:false,latest_invoice:'in_Paid',
       items:list([{id:'si_Owner',object:'subscription_item',subscription:'sub_Owner',quantity:1,price,current_period_start:seconds-10,current_period_end:seconds+604790}])};
-    state.invoice={id:'in_Paid',object:'invoice',livemode:false,customer:'cus_Owner',status:'paid',currency,collection_method:'charge_automatically',billing_reason:'subscription_create',parent:{type:'subscription_details',subscription_details:{subscription:'sub_Owner'}},
+    state.invoice={id:'in_Paid',object:'invoice',livemode:live,customer:'cus_Owner',status:'paid',currency,collection_method:'charge_automatically',billing_reason:'subscription_create',parent:{type:'subscription_details',subscription_details:{subscription:'sub_Owner'}},
       amount_due:amount,amount_paid:amount,amount_remaining:0,pre_payment_credit_notes_amount:0,post_payment_credit_notes_amount:0,
-      lines:list([{id:'il_Owner',object:'line_item',livemode:false,quantity:1,amount,currency,parent:{type:'subscription_item_details',subscription_item_details:{subscription:'sub_Owner',subscription_item:'si_Owner',proration:false}},
+      lines:list([{id:'il_Owner',object:'line_item',livemode:live,quantity:1,amount,currency,parent:{type:'subscription_item_details',subscription_item_details:{subscription:'sub_Owner',subscription_item:'si_Owner',proration:false}},
         pricing:{type:'price_details',price_details:{price:price.id}},period:{start:seconds-10,end:seconds+604790}}]),
-      payments:list([{id:'inpay_Owner',object:'invoice_payment',livemode:false,status:'paid',invoice:'in_Paid',amount_paid:amount,currency,payment:{type:'payment_intent',payment_intent:'pi_Owner'}}])};
-    state.intent={id:'pi_Owner',object:'payment_intent',livemode:false,customer:'cus_Owner',status:'succeeded',currency,amount,amount_received:amount,latest_charge:'ch_Owner'};
-    state.charge={id:'ch_Owner',object:'charge',livemode:false,customer:'cus_Owner',payment_intent:'pi_Owner',currency,amount,amount_captured:amount,amount_refunded:0,paid:true,captured:true,refunded:false,disputed:false,status:'succeeded'};
+      payments:list([{id:'inpay_Owner',object:'invoice_payment',livemode:live,status:'paid',invoice:'in_Paid',amount_paid:amount,currency,payment:{type:'payment_intent',payment_intent:'pi_Owner'}}])};
+    state.intent={id:'pi_Owner',object:'payment_intent',livemode:live,customer:'cus_Owner',status:'succeeded',currency,amount,amount_received:amount,latest_charge:'ch_Owner'};
+    state.charge={id:'ch_Owner',object:'charge',livemode:live,customer:'cus_Owner',payment_intent:'pi_Owner',currency,amount,amount_captured:amount,amount_refunded:0,paid:true,captured:true,refunded:false,disputed:false,status:'succeeded'};
     if(state.checkouts[0]){state.checkouts[0].status='complete';state.checkouts[0].subscription='sub_Owner';}
   }
   // Stripe has moved the subscription to its next period, whose invoice has the given status.
@@ -103,11 +103,11 @@ async function fixture(t,{storage={},hooks={},catalogue=PRICES}={}) {
     const number=Object.keys(state.invoices??{}).length+1,ids=[state.invoice.id,state.intent.id,state.charge.id];
     state.invoices={...state.invoices,[state.invoice.id]:state.invoice};state.intents={...state.intents,[state.intent.id]:state.intent};state.charges={...state.charges,[state.charge.id]:state.charge};
     const next=value=>JSON.parse(ids.reduce((text,identifier)=>text.replaceAll(identifier,`${identifier.split('_')[0]}_Period${number}`),JSON.stringify(value)));
-    state.invoice={...next(state.invoice),status,attempt_count:status==='draft'?0:1,hosted_invoice_url:'https://invoice.stripe.com/i/acct_Sandbox/test_Synthetic?s=ap',billing_reason:'subscription_cycle'};state.invoice.lines.data[0].period=period;state.intent=next(state.intent);state.charge=next(state.charge);
+    state.invoice={...next(state.invoice),status,attempt_count:status==='draft'?0:1,hosted_invoice_url:`https://invoice.stripe.com/i/acct_Sandbox/${marker}Synthetic?s=ap`,billing_reason:'subscription_cycle'};state.invoice.lines.data[0].period=period;state.intent=next(state.intent);state.charge=next(state.charge);
     state.subscription.latest_invoice=state.invoice.id;
   }
   const access=()=>app.auth.accessForAccount(owner.account.id);
-  function notification(identifier='evt_First',object=state.subscription,type='customer.subscription.updated',created=at/1000){const event={id:identifier,object:'event',livemode:false,api_version:STRIPE_API_VERSION,type,created,data:{object:structuredClone(object)}};
+  function notification(identifier='evt_First',object=state.subscription,type='customer.subscription.updated',created=at/1000,eventLivemode=live){const event={id:identifier,object:'event',livemode:eventLivemode,api_version:STRIPE_API_VERSION,type,created,data:{object:structuredClone(object)}};
     const body=Buffer.from(JSON.stringify(event)),timestamp=Math.floor(at/1000),signature=`t=${timestamp},v1=${createHmac('sha256',config.stripeBilling.webhookSecret).update(`${timestamp}.`).update(body).digest('hex')}`;
     return {body,signature};}
   function realRunner({observe=true,maintenance=true,onFinished=()=>{},handler}={}){return createRunner({tasks:app.tasks,handlers:{billing_terminate:handler??queue.runTask},
@@ -557,11 +557,26 @@ test('one account holds at most 32 unfinished bodies, and others are not affecte
   do{status=await next();}while(status===429);assert.equal(status,404);
 });
 
-test('API and queue roles reject live keys, extra fields and removed offer settings',async t=>{
+test('API and queue roles enforce mode/key matching, reject sk_live_, extra fields and legacy enabled/offers settings',async t=>{
   const f=await fixture(t);
-  for(const bad of [{...f.queueConfig.stripeBilling,apiKey:'sk_live_Unsafe'},{...f.queueConfig.stripeBilling,apiKey:'rk_live_Unsafe'},
-    {...f.queueConfig.stripeBilling,unexpected:true},{...f.queueConfig.stripeBilling,offers:{weekly:{priceId:'price_W',currency:'usd',amount:300},monthly:{priceId:'price_M',currency:'usd',amount:1000}}}])assert.throws(()=>validateStripeBillingConfig(bad));
+  const liveQueue={...f.queueConfig.stripeBilling,mode:'live',apiKey:'rk_live_Synthetic'};
+  assert.deepEqual(validateStripeBillingConfig(liveQueue),liveQueue);
+  assert.deepEqual(validateStripeBillingConfig({mode:'off'}),{mode:'off'});
+  assert.deepEqual(validateStripeBillingConfig({mode:'off'},{role:'api'}),{mode:'off'});
+  for(const bad of [
+    {...f.queueConfig.stripeBilling,apiKey:'sk_live_Unsafe'},{...f.queueConfig.stripeBilling,apiKey:'rk_live_Unsafe'},
+    {...liveQueue,apiKey:'sk_live_Unsafe'},{...liveQueue,apiKey:'rk_test_Unsafe'},{...liveQueue,apiKey:'sk_test_Unsafe'},
+    {enabled:true,accountId:'acct_Sandbox',portalConfigurationId:'bpc_Justup',origin:ORIGIN,apiKey:'rk_test_Legacy'},
+    {enabled:false},{mode:'off',accountId:'acct_Sandbox'},{...f.queueConfig.stripeBilling,mode:'sandbox'},
+    {...f.queueConfig.stripeBilling,unexpected:true},{...f.queueConfig.stripeBilling,offers:{weekly:{priceId:'price_W',currency:'usd',amount:300},monthly:{priceId:'price_M',currency:'usd',amount:1000}}},
+  ])assert.throws(()=>validateStripeBillingConfig(bad));
   assert.throws(()=>validateStripeBillingConfig({...f.config.stripeBilling,apiKey:'rk_test_NotApi'},{role:'api'}));
+  // stripeBillingFromEnv: absent or off -> {mode:'off'}, test/live valid, any other word fails.
+  assert.deepEqual(stripeBillingFromEnv({}),{mode:'off'});
+  assert.deepEqual(stripeBillingFromEnv({JUSTUP_STRIPE_MODE:'off'}),{mode:'off'});
+  const envBase={JUSTUP_ORIGIN:ORIGIN,JUSTUP_STRIPE_ACCOUNT_ID:'acct_Env',JUSTUP_STRIPE_PORTAL_CONFIGURATION_ID:'bpc_Env',JUSTUP_STRIPE_WEBHOOK_SECRET:'whsec_synthetic_endpoint_secret_value'};
+  for(const mode of ['test','live'])assert.equal(stripeBillingFromEnv({...envBase,JUSTUP_STRIPE_MODE:mode}).mode,mode);
+  for(const bad of ['','true','false','sandbox','LIVE'])assert.throws(()=>stripeBillingFromEnv({...envBase,JUSTUP_STRIPE_MODE:bad}));
   assert.deepEqual(f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing.offers,[
     {plan:'weekly',currency:'usd',amount:300,interval:'week'},{plan:'monthly',currency:'usd',amount:1000,interval:'month'}]);
 });
@@ -1038,7 +1053,7 @@ test('a closing account gets its customer back for termination',async t=>{
 test('the comparison command reads the runner configuration and names what is missing',async t=>{
   const f=await durableFixture(t),live=f.config.dbPath;f.start();f.api.pauseRestoredSubscriptions();
   const run=(args,stripeBilling=f.queueConfig.stripeBilling)=>restoredBillingCommand({args,env:{JUSTUP_DB_PATH:live},readConfig:async()=>({dbPath:live,stripeBilling}),createClient:()=>f.client,now:f.now});
-  await assert.rejects(run([]),/Usage/);await assert.rejects(run(['--check'],{enabled:false}),/no Stripe key/);
+  await assert.rejects(run([]),/Usage/);await assert.rejects(run(['--check'],{mode:'off'}),/no Stripe key/);
   await assert.rejects(restoredBillingCommand({args:['--check'],env:{}}),/Runner configuration is unavailable/);
   assert.deepEqual(await run(['--check']),{restoredBilling:'checked',customersLinked:0,subscriptionsLinked:0,unmatchedSubscriptions:[],unmatchedCustomers:[]});
   assert.deepEqual(await run(['--skip']),{restoredBilling:'skipped'});
@@ -1814,4 +1829,116 @@ test('portal creation checks portalDiffers and rejects a configuration with subs
     assert.equal(result.errorCode,'billing_configuration_mismatch',label);
     assert.equal(f.state.calls.includes('portal-create'),false,label);
   }
+});
+
+test('live mode runs checkout (cs_live_), portal (with and without live_ marker), webhooks, disputes and deletion, while rejecting test-mode events',async t=>{
+  const f=await fixture(t,{mode:'live'});
+  assert.equal(f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing.mode,'live');
+  const checkout=f.start('live-checkout');await f.work();
+  const ready=f.api.handleBilling(f.ctx(undefined,`/account/billing/operations/${checkout.body.operation.id}`,'GET')).body.operation;
+  assert.equal(ready.status,'ready');assert.equal(ready.url,'https://checkout.stripe.com/c/pay/cs_live_Owner#synthetic');
+  f.paid();
+  // A rightly signed event of the other mode (livemode: false) is rejected with 400 and stores nothing.
+  const beforeCheck=f.app.store.db.prepare('SELECT next_check_at FROM justup_billing_accounts').get().next_check_at;
+  assert.throws(()=>f.api.handleWebhook(f.notification('evt_WrongMode',{...f.state.subscription,livemode:false},'customer.subscription.updated',f.now()/1000,false)),{code:'provider_mode_mismatch',status:400});
+  assert.equal(f.app.store.db.prepare('SELECT next_check_at FROM justup_billing_accounts').get().next_check_at,beforeCheck);
+  // Live webhook (livemode: true) triggers reconciliation and grants paid access.
+  assert.equal(f.api.handleWebhook(f.notification('evt_LivePaid')).status,200);
+  await f.settle();assert.equal(f.access().kind,'paid');
+  // Portal works with live_ prefix and with an unprefixed opaque token.
+  for(const [requestKey,url] of [['portal-live','https://billing.stripe.com/p/session/live_Synthetic'],['portal-opaque','https://billing.stripe.com/p/session/opaqueToken-1_2']]){
+    f.state.portalUrl=url;
+    const op=f.api.handleBilling(f.ctx({requestKey},'/account/billing/manage')).body.operation;await f.work();
+    const view=f.api.handleBilling(f.ctx(undefined,`/account/billing/operations/${op.id}`,'GET')).body.operation;
+    assert.equal(view.status,'ready');assert.equal(view.url,url);
+  }
+  // Dispute with livemode: true stops renewal at period end.
+  assert.equal(f.api.handleWebhook(f.notification('evt_LiveDispute',{id:'du_Live',object:'dispute',livemode:true,charge:'ch_Owner'},'charge.dispute.created')).status,200);
+  f.state.charge.disputed=true;await f.settle();assert.equal(f.access().kind,'cancelled');
+  // Account deletion succeeds with livemode: true proof.
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});
+  await f.settle();
+  assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token),{deleted:true});
+});
+
+test('API in live mode and queue in test mode disagree in configurationHash and run no operation',async t=>{
+  const f=await fixture(t,{mode:'live'});
+  const dir=mkdtempSync(join(tmpdir(),'justup-mode-mismatch-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const dbPath=databaseFile(join(dir,'state.sqlite'),{now:f.now});
+  const baseApi={mode:'live',accountId:'acct_One',portalConfigurationId:'bpc_Justup',origin:ORIGIN,webhookSecret:'whsec_synthetic_endpoint_secret_value'};
+  const apiConfig={...FREE_WEEK_CONFIG,plusOnSale:true,dbPath,sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
+    allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',
+    policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),
+    stripeBilling:baseApi,personCheck:SIGN_IN_CONFIG.personCheck,readiness:()=>({capabilities:{stripeBilling:true}})};
+  const app=await createApplication({config:apiConfig,now:f.now});t.after(()=>app.close());
+  const api=app.services.find(s=>s.stripeBilling);
+  const person=app.auth.signIn({email:'mismatch@example.test',acceptance:JSON.stringify(policyScopes(apiConfig).en)});endFreeWeek(app.store.db,person.account.id);
+  api.handleBilling({method:'POST',path:'/account/billing/checkout',url:new URL(`${ORIGIN}/api/v1/account/billing/checkout`),body:{plan:'weekly',requestKey:'cross-mode'},accountId:person.account.id,sessionHash:hash(person.token),interfaceLocale:'en'});
+  let called=false;
+  const runner=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:{...apiConfig,stripeBilling:{mode:'test',accountId:'acct_One',portalConfigurationId:'bpc_Justup',origin:ORIGIN,apiKey:'rk_test_Synthetic'}},now:f.now,client:{lookupActivePrice:async()=>{called=true;}}});
+  const task=app.tasks.claim({workerId:'mismatch',kinds:runner.kinds,leaseMs:90_000});assert.ok(task);
+  const result=await runner.runTask(task);
+  assert.equal(result.status,'failed');assert.equal(result.errorCode,'processing_unavailable');assert.equal(called,false);
+});
+
+test('bindStripeScope enforces the four scope rules, concurrent startup, refusal without mutation, deletion then live, and off refusal',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'justup-scope-guard-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const dbPath=databaseFile(join(dir,'scope.sqlite'));
+  const makeConfig=(stripeBilling)=>({...FREE_WEEK_CONFIG,plusOnSale:false,dbPath,sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
+    allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',
+    policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),
+    stripeBilling,personCheck:SIGN_IN_CONFIG.personCheck,readiness:()=>({capabilities:{stripeBilling:true}})});
+  const apiBilling=(mode,accountId='acct_One')=>mode==='off'?{mode:'off'}:{mode,accountId,portalConfigurationId:'bpc_Justup',origin:ORIGIN,webhookSecret:'whsec_synthetic_endpoint_secret_value'};
+  const queueBilling=(mode,accountId='acct_One')=>mode==='off'?{mode:'off'}:{mode,accountId,portalConfigurationId:'bpc_Justup',origin:ORIGIN,apiKey:mode==='live'?'rk_live_Synthetic':'rk_test_Synthetic'};
+  const readScope=db=>db.prepare('SELECT mode,stripe_account_id FROM justup_billing_scope WHERE id=1').get();
+
+  // Rule 2: empty database switches freely between test, live and accounts; off starts and changes nothing.
+  let app=await createApplication({config:makeConfig(apiBilling('off'))});
+  assert.equal(readScope(app.store.db),undefined);await app.close();
+  app=await createApplication({config:makeConfig(apiBilling('test','acct_TestA'))});
+  assert.deepEqual({...readScope(app.store.db)},{mode:'test',stripe_account_id:'acct_TestA'});
+  // Rule 1 + two processes starting together (API + runner) agree on scope.
+  createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:makeConfig(queueBilling('test','acct_TestA'))});
+  await app.close();
+  // Empty DB switches from test/acct_TestA to live/acct_LiveA and back to test/acct_TestA.
+  app=await createApplication({config:makeConfig(apiBilling('live','acct_LiveA'))});
+  assert.deepEqual({...readScope(app.store.db)},{mode:'live',stripe_account_id:'acct_LiveA'});await app.close();
+  app=await createApplication({config:makeConfig(apiBilling('test','acct_TestA'))});
+  assert.deepEqual({...readScope(app.store.db)},{mode:'test',stripe_account_id:'acct_TestA'});
+
+  // Insert an unterminated billing account WITHOUT customer_id: off is refused, mode switch still allowed.
+  const person=app.auth.signIn({email:'nocust@example.test'});
+  app.store.db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES(?,'ref-nocust','en','p')").run(person.account.id);
+  const scopeBefore=readScope(app.store.db);
+  await app.close();
+  await assert.rejects(createApplication({config:makeConfig(apiBilling('off'))}),{code:'billing_mode_changed',message:/JUSTUP_PLUS_ON_SALE=false/});
+  const runnerStore=openStore(dbPath);
+  try{
+    assert.throws(()=>createStripeBillingRunner({db:runnerStore.db,config:makeConfig(queueBilling('off'))}),{code:'billing_mode_changed',message:/JUSTUP_PLUS_ON_SALE=false/});
+    assert.deepEqual({...readScope(runnerStore.db)},{...scopeBefore});
+    // Now attach a customer_id: switching to live or another account is refused without mutating scope.
+    runnerStore.db.prepare("UPDATE justup_billing_accounts SET customer_id='cus_Sandbox1' WHERE account_id=?").run(person.account.id);
+    assert.throws(()=>bindStripeScope(runnerStore.db,queueBilling('live','acct_TestA')),{code:'billing_mode_changed',message:/This database holds customers of Stripe test acct_TestA\./});
+    assert.throws(()=>bindStripeScope(runnerStore.db,queueBilling('test','acct_TestB')),{code:'billing_mode_changed',message:/This database holds customers of Stripe test acct_TestA\./});
+    assert.throws(()=>bindStripeScope(runnerStore.db,queueBilling('off')),{code:'billing_mode_changed',message:/JUSTUP_PLUS_ON_SALE=false/});
+    assert.deepEqual({...readScope(runnerStore.db)},{mode:'test',stripe_account_id:'acct_TestA'});
+    // Rule 3: pre-existing DB with customer_id and no scope row -> live refused (no row written), test stores it.
+    runnerStore.db.exec('DELETE FROM justup_billing_scope');
+    assert.throws(()=>bindStripeScope(runnerStore.db,queueBilling('live','acct_LiveA')),{code:'billing_mode_changed'});
+    assert.equal(readScope(runnerStore.db),undefined);
+    bindStripeScope(runnerStore.db,queueBilling('test','acct_TestA'));
+    assert.deepEqual({...readScope(runnerStore.db)},{mode:'test',stripe_account_id:'acct_TestA'});
+    // Termination proven row allows `off` to start without mutating anything.
+    runnerStore.db.prepare('UPDATE justup_billing_accounts SET closing_revision=1,termination_revision=1,termination_verified_at=1000 WHERE account_id=?').run(person.account.id);
+    bindStripeScope(runnerStore.db,{mode:'off'});
+    // Deleting the sandbox customer row lets `live` start and claim the scope (Rule 2).
+    runnerStore.db.prepare('DELETE FROM justup_billing_accounts WHERE account_id=?').run(person.account.id);
+    bindStripeScope(runnerStore.db,queueBilling('live','acct_LiveA'));
+    assert.deepEqual({...readScope(runnerStore.db)},{mode:'live',stripe_account_id:'acct_LiveA'});
+    // Live DB with live customer refuses test and refuses another live account.
+    runnerStore.db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,customer_id,locale,policy_key) VALUES(?,'ref-live','cus_Live1','en','p')").run(person.account.id);
+    assert.throws(()=>bindStripeScope(runnerStore.db,queueBilling('test','acct_LiveA')),{code:'billing_mode_changed',message:/This database holds customers of Stripe live acct_LiveA\./});
+    assert.throws(()=>bindStripeScope(runnerStore.db,queueBilling('live','acct_LiveB')),{code:'billing_mode_changed',message:/This database holds customers of Stripe live acct_LiveA\./});
+    assert.deepEqual({...readScope(runnerStore.db)},{mode:'live',stripe_account_id:'acct_LiveA'});
+  }finally{runnerStore.close();}
 });

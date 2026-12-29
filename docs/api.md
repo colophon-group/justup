@@ -5,11 +5,11 @@ read_when: Connecting the browser or another client, or adding a backend route.
 
 # API
 
-The API serves Jobseek imports, [accounts](auth.md), search interpretation, optional residual matching, reading preferences, live result delivery, company requests, public company reports and Hiring Wire editions under `/api/v1`. [Stripe test billing](account-billing.md) defaults off. The API does not write to the crawler.
+The API serves Jobseek imports, [accounts](auth.md), search interpretation, optional residual matching, reading preferences, live result delivery, company requests, public company reports and Hiring Wire editions under `/api/v1`. [Stripe billing](account-billing.md) defaults off. The API does not write to the crawler.
 
 ## Runtime boundary
 
-The authenticated `/account/billing` routes expose approved test offers, private hosted operations and current reconciliation. Only the exact raw signed `POST /billing/stripe/webhook` bypasses browser Origin/CSRF; the edge must preserve `Stripe-Signature` and raw body there. Account deletion with a provider binding returns a pending/unavailable error until provider termination is confirmed, then erases every owned row atomically. [Billing contracts](account-billing.md) define the exact DTOs, role-specific keys, foreign-key compatibility guard and retention. No live key or payment is accepted.
+The authenticated `/account/billing` routes expose approved offers, private hosted operations and current reconciliation. Only the exact raw signed `POST /billing/stripe/webhook` bypasses browser Origin/CSRF; the edge must preserve `Stripe-Signature` and raw body there. Account deletion with a provider binding returns a pending/unavailable error until provider termination is confirmed, then erases every owned row atomically. [Billing contracts](account-billing.md) define the exact DTOs, role-specific keys, database scope guard, foreign-key compatibility guard and retention. Live mode accepts only a restricted key (`rk_live_`).
 
 The API uses Node.js 24 ES modules, built-in HTTP/crypto/SQLite and one bounded runner. SQLite stores accounts, searches, requests and task state. No additional database service or auth vendor is used.
 

@@ -1,12 +1,13 @@
 // Bounded fixed-origin account provider protocols. Read before changing email
-// delivery, Stripe test isolation or raw-body webhook signature verification.
+// delivery, Stripe mode isolation or raw-body webhook signature verification.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import site from '../deploy/frontend/site.json' with { type: 'json' };
 import { stripeChargeId } from './stripe-billing-protocol.mjs';
 
 export const STRIPE_API_VERSION='2026-10-28.endive';
-// A full or restricted key of a sandbox. Live keys never match.
-export const STRIPE_TEST_KEY=/^[rs]k_test_[A-Za-z0-9_]{1,256}$/;
+// Sandbox keys may be full or restricted; live mode accepts only a restricted key.
+const STRIPE_KEYS={test:/^[rs]k_test_[A-Za-z0-9_]{1,256}$/,live:/^rk_live_[A-Za-z0-9_]{1,256}$/};
+export const stripeKeyFits=(mode,key)=>Object.hasOwn(STRIPE_KEYS,mode)&&typeof key==='string'&&STRIPE_KEYS[mode].test(key);
 // The notices name the same address (web/policies/content.ts).
 export const MAIL_FROM=`Justup <${site.mailSender}>`;
 const MAX_RESPONSE=32_768, TIMEOUT_MS=5_000;
@@ -139,7 +140,8 @@ export function readStripeSignature(signature,now=Date.now) {
   if(timestamp===null||!signatures.length||!Number.isSafeInteger(at)||Math.abs(at-Number(timestamp)*1000)>300_000)throw failure('invalid_provider_signature',400);
   return {timestamp,signatures};
 }
-export function verifyStripeWebhook({body,signature,secret,now=Date.now}={}) {
+export function verifyStripeWebhook({body,signature,secret,mode,now=Date.now}={}) {
+  if(!['test','live'].includes(mode))throw failure('provider_mode_mismatch',400);
   if(!Buffer.isBuffer(body)||body.length===0||body.length>262_144
       ||typeof secret!=='string'||secret.length<16||secret.length>512||typeof now!=='function')throw failure('invalid_provider_signature',400);
   const {timestamp,signatures}=readStripeSignature(signature,now);
@@ -148,13 +150,14 @@ export function verifyStripeWebhook({body,signature,secret,now=Date.now}={}) {
   if(!valid)throw failure('invalid_provider_signature',400);
   let event;try{event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));}catch{throw failure('invalid_provider_signature',400);}
   if(!plain(event))throw failure('invalid_provider_signature',400);
-  if(event.livemode!==false)throw failure('provider_mode_mismatch',400);
+  if(event.livemode!==(mode==='live'))throw failure('provider_mode_mismatch',400);
   return event;
 }
 
-export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
-  if(typeof apiKey!=='string'||!STRIPE_TEST_KEY.test(apiKey))throw failure('provider_mode_mismatch',503);
+export function createStripeClient({mode,apiKey,accountId,fetchImpl=fetch}={}) {
+  if(!stripeKeyFits(mode,apiKey))throw failure('provider_mode_mismatch',503);
   if(!identifier(accountId,'acct')||typeof fetchImpl!=='function')throw failure();
+  const live=mode==='live',checkoutPrefix=live?'cs_live':'cs_test';
   const headers={Authorization:`Bearer ${apiKey}`,'Stripe-Version':STRIPE_API_VERSION};
   async function request(path,{method='GET',fields,idempotencyKey,signal,maxResponse,maxEntries=32}={}){
     const account=await requestJson(fetchImpl,'https://api.stripe.com/v1/account',{method:'GET',headers},{signal});
@@ -167,8 +170,8 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     }
     const result=await requestJson(fetchImpl,`https://api.stripe.com/v1/${path}`,{method,headers:supplied,...(body===undefined?{}:{body})},{signal,maxResponse});
     if(result.object==='list'){
-      if(!Array.isArray(result.data)||result.data.length>maxEntries||typeof result.has_more!=='boolean'||result.data.some(value=>value?.livemode!==false))throw failure('provider_mode_mismatch');
-    }else if(result.livemode!==false)throw failure('provider_mode_mismatch');
+      if(!Array.isArray(result.data)||result.data.length>maxEntries||typeof result.has_more!=='boolean'||result.data.some(value=>value?.livemode!==live))throw failure('provider_mode_mismatch');
+    }else if(result.livemode!==live)throw failure('provider_mode_mismatch');
     return result;
   }
   // `has_more` stays true when the bound was reached, so a caller never takes a partial list for a complete one.
@@ -196,16 +199,16 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     async retrieveCustomer(id,options){requireId(id,'cus');return owned(await request(`customers/${id}`,options),'customer',id);},
     async retrievePaymentIntent(id,options){requireId(id,'pi');return owned(await request(`payment_intents/${id}`,options),'payment_intent',id);},
     async retrieveCharge(id,options){if(!stripeChargeId(id))throw failure('invalid_input',400);return owned(await request(`charges/${id}`,options),'charge',id);},
-    async retrieveCheckout(id,options){requireId(id,'cs_test');return owned(await request(`checkout/sessions/${id}`,options),'checkout.session',id);},
+    async retrieveCheckout(id,options){requireId(id,checkoutPrefix);return owned(await request(`checkout/sessions/${id}`,options),'checkout.session',id);},
     async retrievePortalConfiguration(id,options){requireId(id,'bpc');return owned(await request(`billing_portal/configurations/${id}`,options),'billing_portal.configuration',id);},
     async createCustomer(billingReference,options){
       if(typeof billingReference!=='string'||!/^[A-Za-z0-9_-]{32,128}$/.test(billingReference))throw failure('invalid_input',400);
       const result=await request('customers',{...optionsFor(options,{'metadata[justup_reference]':billingReference}),method:'POST'});
       if(result.object!=='customer'||!identifier(result.id,'cus')||result.metadata?.justup_reference!==billingReference)throw failure();return result;
     },
-    async createCheckout(fields,options){const result=await request('checkout/sessions',{...optionsFor(options,fields),method:'POST'});if(result.object!=='checkout.session'||!identifier(result.id,'cs_test'))throw failure();return result;},
+    async createCheckout(fields,options){const result=await request('checkout/sessions',{...optionsFor(options,fields),method:'POST'});if(result.object!=='checkout.session'||!identifier(result.id,checkoutPrefix))throw failure();return result;},
     async createPortal(fields,options){const result=await request('billing_portal/sessions',{...optionsFor(options,fields),method:'POST'});if(result.object!=='billing_portal.session'||!identifier(result.id,'bps'))throw failure();return result;},
-    async expireCheckout(id,options){requireId(id,'cs_test');return owned(await request(`checkout/sessions/${id}/expire`,{...options,method:'POST'}),'checkout.session',id);},
+    async expireCheckout(id,options){requireId(id,checkoutPrefix);return owned(await request(`checkout/sessions/${id}/expire`,{...options,method:'POST'}),'checkout.session',id);},
     async cancelSubscription(id,options){requireId(id,'sub');return owned(await request(`subscriptions/${id}`,{...options,method:'DELETE',fields:{invoice_now:'false',prorate:'false'}}),'subscription',id);},
     /** Makes sure that an unpaid invoice of an ended subscription is never collected. Stripe would still take a payment
         on the page of an open one, and leaves a draft in place, which it does not let anyone delete. */

@@ -45,13 +45,13 @@ account. Check these by eye in the Dashboard: the public business name, the supp
 
 ## Settings
 
-The server accepts Stripe's test mode only. It finds the current prices by their lookup keys in `server/plus-catalogue.mjs`, so no price ID setting is entered. These are its [billing settings](../../docs/account-billing.md):
+The server accepts `JUSTUP_STRIPE_MODE` set to `off`, `test` or `live`. It finds the current prices by their lookup keys in `server/plus-catalogue.mjs`, so no price ID setting is entered. These are its [billing settings](../../docs/account-billing.md):
 
 | Output of `apply` | Setting |
 | --- | --- |
-| Stripe account | `JUSTUP_STRIPE_TEST_ACCOUNT_ID` |
-| The secret file | `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET` |
-| portal configuration | `JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID` |
+| Stripe account | `JUSTUP_STRIPE_ACCOUNT_ID` |
+| The secret file | `JUSTUP_STRIPE_WEBHOOK_SECRET` |
+| portal configuration | `JUSTUP_STRIPE_PORTAL_CONFIGURATION_ID` |
 
 ## Live mode
 

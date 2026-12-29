@@ -38,7 +38,7 @@ function setup(t, { maxDaily = 1010, maxMonthly = 31_310, path } = {}) {
   t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
   let at = OPENING - 10 * DAY; const now = () => at, provider = resend(now), events = [];
   const auth = createAuth({ db, now, config: { freeWeekKey: FREE_WEEK_CONFIG.freeWeekKey }, recordDeletion: () => {} });
-  const stripeBilling = { enabled: true };
+  const stripeBilling = { mode: 'test' };
   const sale = (plusOnSale, when = at) => settlePlusSale({ db, now: () => when, config: { stripeBilling, plusOnSale, plusOpenedAt: OPENED_AT } });
   const mailer = () => createSignInMailer({ db, now, client: provider.client, ...instantClock(), config: { codeKey: SIGN_IN_CONFIG.signInCodeKey, maxDaily, maxMonthly, alertReserveDaily: 10, alertReserveMonthly: 310 } });
   let codes, opening; const start = () => { codes = mailer(); opening = createOpeningMailer({ db, mailer: codes, now, logger: event => events.push(event) }); };

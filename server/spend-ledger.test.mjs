@@ -642,7 +642,7 @@ test('API and runner ledgers sharing one database switch to shares when Plus ope
   assert.equal(check(reader('open', 'a3'), 100_000_000), null);
 
   // Putting Plus on sale for a future date still ahead changes nothing until that moment arrives.
-  settlePlusSale({ db: apiDb, config: { plusOpenedAt: '2026-06-01T12:00:00Z', plusOnSale: true, stripeBilling: { enabled: true } }, now: () => time });
+  settlePlusSale({ db: apiDb, config: { plusOpenedAt: '2026-06-01T12:00:00Z', plusOnSale: true, stripeBilling: { mode: 'test' } }, now: () => time });
   assert.equal(check(visitor('v2')), 'visitors');
   assert.equal(check(reader('open', 'a3'), 100_000_000), null);
 

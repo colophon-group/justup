@@ -31,12 +31,12 @@ const notices = await describeNotices(path => page(path));
 const proof = { sourceCommit: COMMIT, assetsSha256: 'b'.repeat(64), ...notices };
 // Every switch on, and every setting given that has no fallback.
 const FULL = Object.fromEntries(exampleSettings(ORIGIN, proof));
-const OFF = Object.fromEntries(Object.entries(FULL).map(([name, value]) => [name, value === 'true' && name !== 'JUSTUP_POLICIES_REVIEWED' ? 'false' : value]));
+const OFF = Object.fromEntries(Object.entries(FULL).map(([name, value]) => [name, name === 'JUSTUP_STRIPE_MODE' ? 'off' : value === 'true' && name !== 'JUSTUP_POLICIES_REVIEWED' ? 'false' : value]));
 let temporary, release, count = 0;
 // The recorded evaluation pass of the AI filter belongs to the repository, not to these settings.
 const options = { commit: COMMIT, qualify: () => {} };
 const place = async () => { const parent = join(temporary, `case-${++count}`); await mkdir(parent); return join(parent, 'config'); };
-const write = async env => { const directory = await place(); return { directory, report: await writeConfig(release, directory, { env, ...options }) }; };
+const write = async (env, extra = {}) => { const directory = await place(); return { directory, report: await writeConfig(release, directory, { env, ...options, ...extra }) }; };
 const problemsOf = async promise => { try { await promise; } catch (error) { assert.ok(error instanceof Unfit, error.stack); return error.problems; } return []; };
 const without = (env, ...names) => Object.fromEntries(Object.entries(env).filter(([name]) => !names.includes(name)));
 
@@ -116,6 +116,7 @@ test('the fallbacks in the list are the ones the code uses', () => {
 test('a complete set opens the site in every language, in private files that pass the check', async () => {
   const { directory, report } = await write(FULL);
   assert.equal(report.noticesApproved, true);
+  assert.equal(report.payments, 'live');
   assert.deepEqual((await readdir(directory)).sort(), [...FILES].sort());
   assert.equal((await stat(directory)).mode & 0o777, 0o700);
   for (const file of FILES) assert.equal((await stat(join(directory, file))).mode & 0o777, 0o600);
@@ -140,14 +141,40 @@ test('the switch and the opening date of Plus go to the API, which stores the da
 
 test('what is switched off is not written, and its values are not needed', async () => {
   const { directory, report } = await write(OFF);
+  assert.equal(report.payments, 'off');
   // Sign-in has no switch, so its mail stays.
   const { signInMail, ...rest } = JSON.parse(await readFile(join(directory, 'runner.json'), 'utf8'));
   assert.deepEqual(rest, RUNNER_BASE);
   assert.equal(signInMail.codeKey, OFF.JUSTUP_SIGN_IN_CODE_KEY);
   assert.equal(await readFile(join(directory, 'runner.env'), 'utf8'), '');
   assert.ok(report.notUsed.includes('GEMINI_API_KEY'));
+  assert.ok(report.notUsed.includes('JUSTUP_STRIPE_API_KEY'));
   const switched = SETTINGS.filter(({ when }) => when).map(({ name }) => name);
-  await checkConfig(release, (await write(without(OFF, ...switched))).directory, options);
+  const offReport = await checkConfig(release, (await write(without(OFF, ...switched))).directory, options);
+  assert.equal(offReport.payments, 'off');
+});
+
+test('test payments require --allow-test-payments on both write and check, and mode must match key', async () => {
+  const staging = { ...FULL, JUSTUP_STRIPE_MODE: 'test', JUSTUP_STRIPE_API_KEY: 'rk_test_example' };
+  assert.match((await problemsOf(writeConfig(release, await place(), { env: staging, ...options })))[0], /--allow-test-payments/u);
+  const { directory, report } = await write(staging, { allowTestPayments: true });
+  assert.equal(report.payments, 'test');
+  assert.equal(JSON.parse(await readFile(join(directory, 'runner.json'), 'utf8')).stripeBilling.mode, 'test');
+  assert.match((await problemsOf(checkConfig(release, directory, options)))[0], /--allow-test-payments/u);
+  assert.deepEqual(await checkConfig(release, directory, { ...options, allowTestPayments: true }), report);
+  // Key/mode mismatches are refused by the server validator.
+  for (const mismatched of [
+    { ...FULL, JUSTUP_STRIPE_MODE: 'live', JUSTUP_STRIPE_API_KEY: 'rk_test_example' },
+    { ...FULL, JUSTUP_STRIPE_MODE: 'test', JUSTUP_STRIPE_API_KEY: 'rk_live_example' },
+  ]) {
+    const problems = await problemsOf(writeConfig(release, await place(), { env: mismatched, ...options, allowTestPayments: true }));
+    assert.ok(problems.some(problem => /JUSTUP_STRIPE_MODE, JUSTUP_STRIPE_API_KEY are refused by the server/u.test(problem)), String(problems));
+  }
+  // CLI flag handling.
+  const cli = fileURLToPath(new URL('./config.mjs', import.meta.url));
+  const badFlag = spawnSync(process.execPath, [cli, 'write', '--unknown', release, await place()], { encoding: 'utf8', env: { PATH: process.env.PATH, ...staging } });
+  assert.equal(badFlag.status, 1);
+  assert.match(badFlag.stderr, /--allow-test-payments/u);
 });
 
 test('an incomplete set names every missing setting and writes nothing', async () => {
@@ -178,7 +205,7 @@ test('a contradictory, unknown or malformed setting is refused by name', async (
     // Fine alone, but the fallback goes to a language without an approval.
     [{ JUSTUP_POLICY_LOCALES: FULL.JUSTUP_POLICY_LOCALES.replace('"reviewed":true', '"reviewed":false'), JUSTUP_POLICY_FALLBACKS: '{"it":"en"}' }, /do not fit together: JUSTUP_POLICY_LOCALES, JUSTUP_POLICY_FALLBACKS$/u],
     // Plus is sold only with billing on, and from an opening date on.
-    [{ JUSTUP_PLUS_ON_SALE: 'true', JUSTUP_STRIPE_TEST_BILLING_ENABLED: 'false', JUSTUP_PLUS_OPENED_AT: '2026-01-15T08:00:00Z' }, /^JUSTUP_PLUS_ON_SALE is on, but needs JUSTUP_STRIPE_TEST_BILLING_ENABLED$/u],
+    [{ JUSTUP_PLUS_ON_SALE: 'true', JUSTUP_STRIPE_MODE: 'off', JUSTUP_PLUS_OPENED_AT: '2026-01-15T08:00:00Z' }, /^JUSTUP_PLUS_ON_SALE is on, but needs JUSTUP_STRIPE_MODE$/u],
     [{ JUSTUP_PLUS_ON_SALE: 'true' }, /^JUSTUP_PLUS_ON_SALE is refused by the server/u],
     [{ JUSTUP_PLUS_ON_SALE: 'true', JUSTUP_PLUS_OPENED_AT: '2999-01-15T08:00:00Z' }, /^JUSTUP_PLUS_ON_SALE, JUSTUP_PLUS_OPENED_AT are refused by the server/u],
     [{ JUSTUP_PLUS_OPENED_AT: '2026-02-30T08:00:00Z' }, /^JUSTUP_PLUS_OPENED_AT is refused by the server/u],
@@ -242,8 +269,8 @@ test('a value of the wrong form is refused by name and not printed', async () =>
     JUSTUP_ORIGIN: ['https://site.example.test/', 'http://site.example.test'], JUSTUP_NOTICES_SHA256: ['ABCDEF'.repeat(11)],
     JUSTUP_TRUSTED_INGRESS_SECRET: ['A'.repeat(42), `${'A'.repeat(42)}B`], JUSTUP_CSRF_SECRET: ['short-value'], JUSTUP_CURSOR_SECRET: ['short-value'],
     JUSTUP_SIGN_IN_CODE_KEY: ['short-value'], JUSTUP_FREE_WEEK_KEY: ['short-value'], JUSTUP_FREE_WEEK_PREVIOUS_KEY: ['short-value'], JUSTUP_PLUS_OPENED_AT: ['2026-12-31', '2027-01-15T08:00:00+01:00'], JUSTUP_SIGN_IN_RESEND_API_KEY: ['short'],
-    JUSTUP_STRIPE_TEST_ACCOUNT_ID: ['cus_wrongkind'], JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID: ['prod_wrongkind'],
-    JUSTUP_STRIPE_TEST_WEBHOOK_SECRET: ['whsec_short'], JUSTUP_STRIPE_TEST_API_KEY: ['rk_live_wrongmode', 'sk_test_wrongkind'],
+    JUSTUP_STRIPE_MODE: ['true', 'sandbox'], JUSTUP_STRIPE_ACCOUNT_ID: ['cus_wrongkind'], JUSTUP_STRIPE_PORTAL_CONFIGURATION_ID: ['prod_wrongkind'],
+    JUSTUP_STRIPE_WEBHOOK_SECRET: ['whsec_short'], JUSTUP_STRIPE_API_KEY: ['sk_live_wrongkind', 'sk_test_wrongkind'],
     GEMINI_API_KEY: ['short-gemini-key'], TYPESAFE_API_KEY: ['seven77'], JUSTUP_ALERT_EMAIL: ['nobody', 'nobody@host'], JUSTUP_ALERT_RESEND_API_KEY: ['short'],
     JUSTUP_BACKUP_RECIPIENT: ['AGE-SECRET-KEY-1WRONGHALF'], JUSTUP_BACKUP_ENDPOINT: ['https://storage.example.test'], JUSTUP_BACKUP_ACCESS_KEY_ID: ['short-id'], JUSTUP_BACKUP_SECRET_ACCESS_KEY: ['short-secret'], TUNNEL_TOKEN: ['short-token'],
   };
@@ -277,7 +304,7 @@ test('the check finds hand edits, open files and links', async () => {
   const { directory } = await write(FULL);
   const edit = async (file, change) => { const copy = await place(); await cp(directory, copy, { recursive: true, preserveTimestamps: true }); await writeFile(join(copy, file), change(await readFile(join(copy, file), 'utf8'))); return problemsOf(checkConfig(release, copy, options)); };
   assert.deepEqual(await edit('api.env', text => `# a note\n${text}`), []);
-  assert.match((await edit('api.env', text => text.replace('acct_example', 'acct_other')))[0], /^JUSTUP_STRIPE_TEST_ACCOUNT_ID differs between api\.env and runner\.json/u);
+  assert.match((await edit('api.env', text => text.replace('acct_example', 'acct_other')))[0], /^JUSTUP_STRIPE_ACCOUNT_ID differs between api\.env and runner\.json/u);
   assert.match((await edit('api.env', text => `${text}JUSTUP_ORIGIN=${ORIGIN}\n`))[0], /^JUSTUP_ORIGIN is in api\.env twice/u);
   assert.match((await edit('tunnel.env', text => `${text}TYPESAFE_API_KEY=example-filter-key\n`))[0], /^TYPESAFE_API_KEY does not belong in tunnel\.env/u);
   assert.match((await edit('runner.env', text => `${text}JUSTUP_GEMINI_DAILY_LIMIT_NANODOLLARS=1200000000\n`))[0], /^api\.env does not hold exactly/u);
