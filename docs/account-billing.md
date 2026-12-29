@@ -149,8 +149,9 @@ account has waiting do not hold up its scheduled check or its deletion. An accou
 finds no place in the shared queue is tried again after a minute, after the others.
 
 When an account's checks or its termination fail three times in a row, the API or the
-runner writes `billing_check_unresolved` with the account ID and the reason to stderr, once
-until a check succeeds again or the program restarts. While Stripe cannot be reached every
+runner writes `billing_check_unresolved` with the account ID and the reason to stderr. For
+the same reason that line comes again after a day while the failures go on; a success in between
+does not bring it forward. Another reason is written at once, and a restart writes the line once more. While Stripe cannot be reached every
 account fails, so with the reason `billing_unavailable` each program names one account an hour.
 
 ### What a check decides
@@ -176,6 +177,12 @@ checked again at commit.
 A check that is waiting, running or failing leaves the last settled access in place,
 within the same limits. The access, the finished check and the next check time are written
 together. A new subscription gives access only once its payment is confirmed.
+
+Prices are charged in their own currency: the checkout switches conversion off, and the Stripe account must too
+([catalogue](../deploy/stripe/README.md)). When Stripe lets a reader pay in another currency anyway, the invoice, the
+payment and the charge still carry the amounts of our price, and `presentment_details` names what the reader saw. The
+check uses the first and never the second, so the reader has access. The runner writes `payment_in_local_currency` with
+the account and subscription ID, once per subscription until it restarts, because Stripe keeps that currency for its renewals.
 
 When a subscription has ended, the check voids each of its open invoices, so that their pages take
 no late payment, and switches off the collection of a draft. Account deletion does the same.
@@ -273,8 +280,8 @@ the deletion journal, whether or not the reader comes back. `billing_termination
 has nothing more to do; asking again finishes at once when the proof exists.
 The queue repeats a failed termination by itself, after a minute and then after twice as
 long each time, up to an hour, so a subscription is cancelled even if the reader does not
-come back. A deletion still unfinished after a day is written to stderr as
-`account_deletion_overdue`, and a subscription the reader started during the deletion, which is
+come back. A deletion whose termination is still not proven after a day is written to stderr as
+`account_deletion_overdue` each day until it is proven, and a subscription the reader started during the deletion, which is
 cancelled, as `payment_during_deletion`, so that the operator can refund it. That line is written before the cancellation and again when it has to be repeated. The attempts do not depend on the configured prices, portal or origin.
 Retries inspect the actual queue task, preserve a live lease and reuse the same
 termination operation, with new provider idempotency keys, after an exhausted or missing

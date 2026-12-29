@@ -2177,6 +2177,12 @@ class DeployTest(unittest.TestCase):
             self.ingest_log = line(refused)
             with self.assertRaisesRegex(tool.Refused, "no drop to accept"):
                 self.ask("accept-drop 1000 700")
+        # These are still at the source, and accepting the run would hide them.
+        self.ingest_log = line({"stored": 1000, "received": 990, "malformed": 0, "missing": 10, "redated": 400})
+        before = len(self.commands)
+        with self.assertRaisesRegex(tool.Refused, "400 only have another first observation and 10 are missing"):
+            self.ask("accept-drop 1000 990")
+        self.assertFalse([command for command in self.commands[before:] if command[:2] == ("systemctl", "start")])
         refused = {"stored": 1000, "received": 700, "malformed": 0, "missing": 300, "redated": 5}
         self.ingest_log = line(refused)
         with self.assertRaisesRegex(tool.Refused, "1000 stored and 700 received"):
