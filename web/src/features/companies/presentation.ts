@@ -97,7 +97,7 @@ export function catalogueEndLine(view: CatalogueView, query: string): MessageKey
 /** The request note in the Requested view: its priority grant, then the day it was made. */
 export function requestNotes(request: { priority?: 'premium' | 'standard' | undefined; createdAt?: string | undefined }, locale: InterfaceLocale): string[] {
   const notes: string[] = [];
-  if (request.priority) notes.push(translate(locale, request.priority === 'premium' ? 'Plus priority' : 'Standard request'));
+  if (request.priority) notes.push(translate(locale, request.priority === 'premium' ? 'Priority request' : 'Standard request'));
   const created = request.createdAt ? new Date(request.createdAt) : null;
   if (created && Number.isFinite(created.getTime()))
     notes.push(translate(locale, 'Requested {date}', { date: new Intl.DateTimeFormat(formattingLocale(locale), { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(created) }));

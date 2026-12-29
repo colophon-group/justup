@@ -75,21 +75,36 @@ ingest, the backup and their timers, a release activation that was cut off, the 
 the public site. It mails the operator through Resend, from the same address as account mail.
 
 - One mail when a problem starts or changes, and one when it has been away for 90 minutes. A problem that comes back
-  sooner is still the same and is not told again. Problems found together share a mail.
-- For the ingest: one mail at the first failed, refused or overdue sweep, one reminder when the listings are 12 hours
-  old, and one after a newer sweep is accepted. Listings that grow old while a run is in progress are judged when it ends.
+  sooner is still the same. Problems found together share a mail.
+- Whatever is still wrong a day after it was told is told again, every day until it ends. That mail lists everything that
+  is wrong, with the time each problem was first seen and the latest log line, so there is one such mail a day. A mail that
+  was not accepted counts as not sent, and the next look tries again.
+- The subject says `New`, `Over` or `Still wrong`, the most serious problem of that kind and how many more are wrong. Those
+  that a mail does not describe are named in one line.
+  Each problem comes with what readers notice and what to do. `PROBLEMS` in `alert.mjs` holds these texts, in the order of
+  seriousness.
+- For the ingest: a failed, refused or overdue sweep, until a newer one is accepted, and a host whose timer has run for two
+  hours without any run ever starting. When the listings are then paused, that is another mail. Listings that grow old while a run is in progress are judged when it ends.
 - For the ingest, an accepted sweep of a source that stands still counts as none once the API calls the listings
   out of date.
-- For sign-in: when the site stops offering codes, when 80% and when all of the code mails of a day or month are used,
+- For sign-in: when the site stops offering codes, when sign-in and search are closed (before the first opening once, neither repeated nor counted with what is wrong; once `.was-open` is on the volume, like any other problem and again after each opening), when 80% and when all of the code mails of a day or month are used,
   when Resend refuses mail for its quota, and when the runner gave up a code mail.
+- For the check of a person at sign-in: missing keys while sign-in is open and a secret key that Cloudflare does not accept,
+  at once, and an answer that does not come, when it is still missing an hour later. New readers then get no code. The log does not say when the check works
+  again, so this counts as over a day after the last failure.
+- For made-up addresses: when a day has at least ten sign-in codes that nobody used, and they are a third of the code mails or
+  more, until the end of the next day. Justup cannot see returned mail, because its key can only send, so a few returned mails among many good ones show
+  only on the [Metrics page](https://resend.com/metrics) of Resend, which allows less than 4%.
 - For Stripe: what only an operator can settle there, such as a payment that arrived while the account was being deleted
-  and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them.
+  and has to be refunded. The mail names the Stripe IDs, each once however often the log repeats it, or the
+  number of accounts and where to find them, told again at once for another reason and each day while the problem lasts.
 - For the log of the database: when the API could not [empty it](#the-database-log-is-not-emptied) for an hour, and when it works again.
 - `OPERATOR_EVENTS` in `alert.mjs` lists the events of the last two; one that is written to the log and not in the list reaches nobody. A mail that cannot
   go out today goes out later, also when the log line is deleted by then.
 - For what the API says about itself: a deletion journal that cannot be written, a damaged one that lies aside and when
   it is deleted, failing maintenance, and a model provider
-  that is off until an operator clears it. The log names the part.
+  that is off until an operator clears it. The mail names each part that the log names, and a further
+  one gives another mail.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB, and when the database has used
   [three quarters of its allowed size](../ingest/README.md#when-the-database-is-nearly-full).
 - For an accepted ingest that left out many postings as unusable, by the [rule of the health answer](../../docs/job-data.md#run-log).
@@ -113,12 +128,13 @@ What the five-minute look found and told is kept in `/srv/justup_preview/alert/s
 no mail can be sent, every look tries again and `justup-alert.service` is `failed` in `status`; then one mail tells what is
 wrong by that time. When the state itself cannot be read or stored, for example on a full volume, a mail lists everything
 that is wrong, up to six times a day and at most half as often as the daily limit allows. These mails are not counted in the
-lost state, so on the day it breaks the host can send its daily limit and half as many again: 9 mails instead of 6.
+lost state, so on the day it breaks the host can send its daily limit and half as many again: 9 mails instead of 6. When the file was lost after
+the mails of a day, the count of that day starts again; with the mails about deployments that is 21 at worst, more than the 15 of
+the reserve.
 
 A backup problem ends only with a run that succeeded. Another failure is told as a changed problem, and a run that was
 stopped, for example for its memory, as stopped. When the newest set that can be restored is more than 27 hours old, that is
-a problem too: a set is taken every day, up to three hours later than the day before. While a backup problem lasts, a daily
-mail says when the last set that can be restored is deleted.
+a problem too: a set is taken every day, up to three hours later than the day before. Each of these mails says when the last set that can be restored is deleted.
 
 ### The database log is not emptied
 
@@ -139,6 +155,19 @@ keeps text that readers deleted. A stuck reader fills the volume in one to two d
 - `sqlite_13`: the volume is full. Look at `status` and the sizes in `/srv/justup_preview`. Restarting the API does not help
   until there is room.
 - Another number is an [SQLite result code](https://sqlite.org/rescode.html), such as 10 for an error of the disk.
+
+### Codes of a failed backup
+
+| Code | What happened | What to do |
+| --- | --- | --- |
+| `invalid_settings` | The address or the keys of the bucket, or the public key, are missing or wrong. Copies stay on the host only. | Compare `backup.env` with [the setup](#set-up-the-keys-and-the-bucket). |
+| `invalid_signing_key` | The signing key cannot be read. No new set is made, and the journal copy is unsigned. | Install the key again as in [the setup](#set-up-the-keys-and-the-bucket). |
+| `journal_copy_failed` | The deletion journal could not be read, does not match the database, or could not be copied. New sets cannot be restored without it. | Look for a mail about the journal, and at the free space. |
+| `journal_upload_failed`, `backup_upload_failed` | R2 did not take the journal or the set. It stays on the host and the next run tries again. | Look at the state of Cloudflare, then at the bucket's key. |
+| `backup_copy_failed` | The database could not be copied, or the copy did not pass its check. | Look at the free space. If it goes on, treat the database as damaged: keep the last good set and see [Restore](#restore). |
+| `backup_no_room` | The new set would not fit, so none was made. | Free space on the volume or make it larger. |
+| `unsent_set_deleted` | An old set was deleted for room before it was sent to R2. The new one was made. | Find out why sets are not sent. |
+| `backup_expiry_failed` | Old sets could not be deleted, so they stay longer than seven days. | Delete them in `backups/` as root. |
 
 ## Backups
 
@@ -353,22 +382,36 @@ above, into `opened/set` and `opened/journal`, and starts the API on them. `back
 synthetic data:
 
 ```sh
-mkdir opened/drill
-export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=http://127.0.0.1:8787 JUSTUP_ALLOW_LOCAL_HTTP=true
-export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
-node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
-cp opened/journal/deletion-journal.jsonl opened/drill/
-cp opened/set/preview.sqlite opened/drill/restored.sqlite
-node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite
-mv opened/drill/restored.sqlite opened/drill/preview.sqlite
-node server/restored-billing.mjs --skip
-node server/main.mjs &
-curl -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-IP: 127.0.0.1' http://127.0.0.1:8787/api/v1/health
-kill %1 && rm -r opened
+(
+  set -e
+  export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=https://drill.example
+  export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
+  export JUSTUP_STRIPE_TEST_BILLING_ENABLED=true JUSTUP_STRIPE_TEST_ACCOUNT_ID=acct_drill JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID=bpc_drill
+  export JUSTUP_STRIPE_TEST_WEBHOOK_SECRET=whsec_$(printf 'A%.0s' $(seq 16))
+  export JUSTUP_STRIPE_TEST_OFFERS='{"weekly":{"priceId":"price_week","currency":"usd","amount":300},"monthly":{"priceId":"price_month","currency":"usd","amount":1000}}'
+  rm -rf opened/drill
+  mkdir opened/drill
+  node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
+  cp opened/journal/deletion-journal.jsonl opened/drill/
+  cp opened/set/preview.sqlite opened/drill/restored.sqlite
+  node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite --plus-opened-at <plusOpenedAt>
+  mv opened/drill/restored.sqlite opened/drill/preview.sqlite
+  node server/restored-billing.mjs --skip
+  node server/main.mjs &
+  curl --retry 10 --retry-delay 1 --retry-connrefused -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-IP: 127.0.0.1' \
+    http://127.0.0.1:8787/api/v1/health || :
+  kill $!
+)
 ```
 
-The drill has worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people:
-delete `opened` and the downloaded objects at once.
+`<plusOpenedAt>` is when Plus [opened](../../docs/account-billing.md#open-and-close-the-sale), as `2026-01-15T08:00:00Z`, or `never` when it has not opened yet, also when the opening is planned. The billing settings are invented: the API does not
+start without any when somebody in the backup has begun to buy, and it asks Stripe for nothing. The drill ends at the first
+command that fails, before the API starts, and can be repeated. It has worked when the answer has
+`"deletionJournal":{"ok":true}`. The files hold the data of real people: delete `opened` and the downloaded objects at once.
+
+```sh
+rm -r opened
+```
 
 ### Restore
 
@@ -377,8 +420,13 @@ than its database, repair that first: a restore that is refused starts the old d
 healthy, the whole site stays stopped.
 
 ```sh
-ssh justup-deploy@<host> restore <set> <set>
+ssh justup-deploy@<host> restore <set> <set> <plus-opened-at>
 ```
+
+`<plus-opened-at>` says when Plus [opened](../../docs/account-billing.md#open-and-close-the-sale), as `2026-01-15T08:00:00Z`, or is `never`, also when the opening is only planned. A backup
+can be older than the opening, so there is no default. A word that is neither, or a time to come, is refused before anything
+stops. `never` is refused with `plus_has_opened` when the backup or the present database knows somebody who has begun to buy; the old database then runs again,
+unless an earlier restore has not ended; then Justup stays stopped.
 
 `justup-deploy` copies the set and the latest journal to where only root and the restore can reach them and checks the
 room, all before it stops anything. The restore then checks signature, age and content, repeats the deletions from the
@@ -394,7 +442,7 @@ Put a later copy back or, when there is none, [recover the journal](../../server
 `check-billing`, which starts Justup again.
 
 The same request sent again, after a lost answer for example, is refused: it would take away what was written since. To do
-it on purpose, add the time `endedAt` of `lastRestore` in `status`: `restore <set> <set> <time>`.
+it on purpose, add the time `endedAt` of `lastRestore` in `status`: `restore <set> <set> <plus-opened-at> <time>`.
 
 A refused restore ends with one of these words:
 
@@ -479,7 +527,7 @@ After losing the host:
    ```sh
    ssh root@<host> install -d -m 700 /srv/justup_preview/restore
    scp -r opened/set opened/journal root@<host>:/srv/justup_preview/restore/
-   ssh root@<host> justup-deploy restore-opened <backupPublicKey> /root/justup-release <build-id>
+   ssh root@<host> justup-deploy restore-opened <backupPublicKey> /root/justup-release <build-id> <plus-opened-at>
    ssh root@<host> rm -r /root/justup-release /root/justup-release.tar.gz
    ```
 
@@ -528,7 +576,8 @@ back every account, search and company request that people deleted after the set
 order it, and the site stays closed until step 8. Work as root on the host, in one shell with the
 [functions above](#run-a-program-of-a-release):
 
-1. [Stop Justup](#stop-justup).
+1. Send [`close`](#close-the-site) first, then [stop Justup](#stop-justup). Even when `close` is refused because the API is not
+   healthy, the release stays marked closed.
 2. Bring the set to `restore/`. On the same host, take it from the volume:
 
    ```sh
@@ -661,7 +710,9 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    `--new-deletion-journal` a second time in this attempt.
 
 5. Prepare a copy, which repeats these deletions, ends all sessions, pauses paid access and halts both model providers, and put it in
-   place. The copy is made by SQLite, because after a killed process the newest changes are only in the `-wal`. When a command
+   place. In place of `<plusOpenedAt>` write when Plus [opened](../../docs/account-billing.md#open-and-close-the-sale), as
+   `2026-01-15T08:00:00Z`, or `never` when it has not opened yet, also when the opening is planned. The set can be older than the
+   opening, so nothing else knows it. `plusOpening` in the answer shows the date in the set and the one you wrote. The copy is made by SQLite, because after a killed process the newest changes are only in the `-wal`. When a command
    fails, the ones after it do not run. First prepare it:
 
    ```sh
@@ -671,11 +722,12 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
        const { DatabaseSync } = require("node:sqlite"), path = process.env.JUSTUP_DB_PATH;
        new DatabaseSync(path, { readOnly: true }).prepare("VACUUM INTO ?").run(path.replace(/preview\.sqlite$/u, "restored.sqlite"));' &&
      as_api /bin/chmod 660 $state/restored.sqlite &&
-     as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite
+     as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite --plus-opened-at <plusOpenedAt>
    ```
 
    `deletionsRepeated` in the answer must be the number after `In the set:` in step 4. **With another number do not go on:** the
-   database in `state/` is unchanged, so look at the lines again and prepare again. With the right number, put the copy in place:
+   database in `state/` is unchanged, so look at the lines again and prepare again. When the preparation fails, for example because
+   the date is refused, repeat only this step: the undo would put the deletions written in step 4 aside too. With the right number, put the copy in place:
 
    ```sh
    : ${state:?} ${aside:?} && stopped && as_api /bin/sh -euc '
@@ -688,8 +740,8 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
 
 6. Compare the database with Stripe, and handle everything the answer lists as
    [Operate backups](../../server/README.md#operate-backups) says. The API does not start before this has completed. When
-   `restoreUnfinished` in `status` is false, the command only compares and starts nothing. When it is true, send
-   [`close`](#close-the-site) first, because the command then ends that restore and starts Justup:
+   `restoreUnfinished` in `status` is false, the command only compares and starts nothing. When it is true, it ends that
+   restore and starts Justup, still closed:
 
    ```sh
    ssh justup-deploy@<host> check-billing
@@ -712,8 +764,8 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    `systemctl start justup-backup.service`. Never restore a set or a journal from before the new journal: it brings back accounts
    deleted since. The bucket keeps such copies for up to five days.
 8. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
-   `justup-deploy start-backups restored`, and clear the halts of both model providers as after every [restore](#restore). The
-   first import can need an operator, as [above](#restore).
+   `justup-deploy start-backups restored`, clear the halts of both model providers as after every [restore](#restore), and
+   send `open <build-id>` as after [new notices](#new-notices). The first import can need an operator, as [above](#restore).
 9. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
    files on the owner's machine.
 
@@ -781,10 +833,10 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can l
 | `open <build-id>` | Opens sign-in and search of the running release ([steps](#new-notices)). |
 | `close` | [Closes](#close-the-site) them. |
 | `logs <service> [<lines>]` | Prints the last 200, or up to 999, log lines of `api`, `runner`, `tunnel`, `ingest`, `alert` or `backup`, or of `audit`. |
-| `restore <set> <set> [<time>]` | [Restores](#restore) a backup of this host. The time is needed only to repeat the last restore. |
+| `restore <set> <set> <plus-opened-at> [<time>]` | [Restores](#restore) a backup of this host. `<plus-opened-at>` is when Plus opened, or `never`. The time is needed only to repeat the last restore. |
 | `check-billing` | Finishes a restore that has left Justup stopped: compares the database with Stripe and starts the services. With an entry in `unmatchedSubscriptions` the site [comes back closed](#restore). With no restore open it only compares again, and says so. |
 | `skip-billing` | The same without a comparison, when the restore could not find out whether anybody paid. Refused otherwise. |
-| `accept-drop <stored> <received>` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete` and these numbers. |
+| `accept-drop <stored> <received>` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete` and these numbers, and when more of the listings were `redated` than `missing`. |
 | `clear-halt <provider> <reason>` | Lets `anthropic` or `typesafe` work again after a [halt](../../docs/models.md#spend-limits). With another reason than the recorded one it clears nothing and prints the reason and the ledger's totals. |
 | `company <command>` | Works on the [queue of requested companies](../../scripts/company-requests/README.md): `pending [<limit>]`, `published [<limit>]`, `monitoring-requests <company> [<after-request>]`, `record-monitoring <company> <source-company>`, `make-private <company> <source-company> <revision>` and `update <company> <revision> <state> <reason>`. `record-monitoring` reads the approval from standard input. |
 | `status` | Prints the releases, whether sign-in and search are `open`, unit states, backups, the state of the database, the last restore that has ended and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. `restoreUnfinished` is true from the start of a restore until everything runs again and its copies are deleted. `differsFromInstalled` names the units and host files that a release has in another version than the host; such a release may not run. |
@@ -1055,6 +1107,9 @@ be read by its service. `check` in place of `write` repeats all of this for exis
 node deploy/host/config.mjs check release <private-directory>/config
 ```
 
+Neither sees the live database, so both accept a `JUSTUP_PLUS_OPENED_AT` that is already past. The API refuses it when no opening date is
+stored yet, or when the sale begins with it: set a later one, run `write` and deploy again ([sale](../../docs/account-billing.md#open-and-close-the-sale)).
+
 | File | Read by |
 | --- | --- |
 | `api.env` | The API; `justup-deploy` reads the origin, the ingress secret and the approved notices. |
@@ -1269,7 +1324,7 @@ while no restore is open, and start none before the last command has succeeded:
    ```
 
 `restore` refuses a set from before the change with `signature_invalid`. As root, copy it to
-`/srv/justup_preview/restore/set` and use `justup-deploy restore-opened <old backupPublicKey>`. When the old key has leaked, its
+`/srv/justup_preview/restore/set` and use `justup-deploy restore-opened <old backupPublicKey> <plus-opened-at>`. When the old key has leaked, its
 signature proves nothing by itself: use only a set that never left the host, or an object that the bucket shows as stored
 before the leak.
 

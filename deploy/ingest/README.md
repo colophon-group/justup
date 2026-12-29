@@ -95,7 +95,7 @@ that replaces it, then release. Taking an optional field out also takes its valu
 ### `sweep_incomplete`, mostly `redated`
 
 `refused` in the log line counts more `redated` than `missing` postings: the source changed when it first saw them. The
-flag would hide these postings for up to 16 days instead of listing them again. Jobseek has to restore the dates. If it
+flag would hide these postings for up to 16 days instead of listing them again, and `accept-drop` refuses it. Jobseek has to restore the dates. If it
 cannot, how to import the new ones needs a decision and a release.
 
 ### `sweep_incomplete`, mostly `malformed`

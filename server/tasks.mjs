@@ -16,9 +16,9 @@ const RETRYABLE_TASK_ERRORS = new Set(['dependency_unavailable', 'provider_unava
 const TERMINAL = new Set(['succeeded', 'warning', 'failed', 'cancelled']);
 const KIND = /^[a-z][a-z0-9_.-]{0,63}$/;
 const WIRE_KIND = 'hiring_wire', WIRE_OWNER = '__hiring_wire__';
-// Background work runs only while nothing of an earlier rank waits, and yields
-// when such work arrives: company research, then the Hiring Wire. Every other kind ranks 0.
-export const BACKGROUND_KINDS = Object.freeze(['company_resolution', WIRE_KIND]);
+// Claim priority: foreground work (0), then company research (1), then the Hiring Wire (2).
+// Only Hiring Wire yields once started; a started company lookup runs to completion.
+export const PREEMPTABLE_KINDS = Object.freeze([WIRE_KIND]);
 const RANK = "CASE kind WHEN 'company_resolution' THEN 1 WHEN 'hiring_wire' THEN 2 ELSE 0 END";
 // A preempted edition waits this long, so interruptions in quick succession do not each start a paid model call.
 export const WIRE_PAUSE_MS = 10 * 60_000;
@@ -132,18 +132,18 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
     };
     return db.isTransaction ? work() : transaction(db, work);
   }
-  // Whether a pending task ranks ahead of the given kind.
+  // Whether a pending task ranks ahead of a preemptable kind (only Hiring Wire, rank 2).
   function waitingAhead(kind) {
-    const rank = BACKGROUND_KINDS.indexOf(kind) + 1;
+    const rank = kind === WIRE_KIND ? 2 : 0;
     return !!db.prepare(`SELECT 1 FROM justup_tasks WHERE status='pending' AND ${RANK}<? LIMIT 1`).get(rank);
   }
-  // Called after the runner has awaited the cancelled background task. It goes
-  // back to the queue, an edition marked so that it waits; a preemption is not an attempt.
+  // Called after the runner has awaited a cancelled Hiring Wire task. It goes
+  // back to the queue marked so that it waits; a preemption is not an attempt.
   function pauseBackground(id, leaseToken) {
-    return db.prepare(`UPDATE justup_tasks SET status='pending',error_code=CASE kind WHEN 'hiring_wire' THEN 'task_preempted' END,attempts=max(attempts-1,0),
+    return db.prepare(`UPDATE justup_tasks SET status='pending',error_code='task_preempted',attempts=max(attempts-1,0),
       output_json=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?
-      WHERE id=? AND kind IN (${BACKGROUND_KINDS.map(() => '?').join(',')}) AND status='running' AND lease_token=? AND lease_until>?`)
-      .run(now(),id,...BACKGROUND_KINDS,leaseToken,now()).changes === 1;
+      WHERE id=? AND kind=? AND status='running' AND lease_token=? AND lease_until>?`)
+      .run(now(), id, WIRE_KIND, leaseToken, now()).changes === 1;
   }
   // These helpers deliberately do not open transactions: auth and feature deletion
   // compose them inside their existing transaction, making late completions inert.

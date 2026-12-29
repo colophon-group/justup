@@ -17,7 +17,7 @@ import { bindRunnerConfig } from '../../server/runner-adapter.mjs';
 import { SITE } from '../frontend/site.mjs';
 import { POLICY_PROOF } from '../release/build.mjs';
 import { verifyRelease } from '../release/release.mjs';
-import { alertConfigFromEnv } from './alert.mjs';
+import { alertConfigFromEnv, maxWithoutState } from './alert.mjs';
 import { backupSettings } from './backup.mjs';
 import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } from './settings.mjs';
 
@@ -117,7 +117,7 @@ async function refusedFile(values, unit, release) {
   const files = render(values);
   const starts = {
     'api.env': async () => {
-      const config = { ...apiConfig(values, files, unit, release), dbPath: ':memory:', sharedState: false, runnerStatusPath: '/nonexistent/runner-status.json' };
+      const config = { ...apiConfig(values, files, unit, release), dbPath: ':memory:', acceptPastOpening: true, sharedState: false, runnerStatusPath: '/nonexistent/runner-status.json' };
       await (await createConfiguredApplication({ config })).close();
     },
     'runner.env': () => {
@@ -162,7 +162,7 @@ async function serverProblems(values, release, qualify) {
   }
   // Sign-in codes leave this reserve of the shared mail plan, so it has to hold every other sender.
   if (!problems.length) {
-    const daily = alertConfigFromEnv(Object.fromEntries(values)).maxDaily + CHANGE_MAX_DAILY;
+    const { maxDaily } = alertConfigFromEnv(Object.fromEntries(values)), daily = maxDaily + maxWithoutState(maxDaily) + CHANGE_MAX_DAILY;
     for (const [name, least] of [['JUSTUP_MAIL_ALERT_RESERVE_DAILY', daily], ['JUSTUP_MAIL_ALERT_RESERVE_MONTHLY', 31 * daily]]) {
       if (Number(values.get(name)) < least) problems.push(`${name} must be at least ${least}, for every mail that is not a sign-in code`);
     }

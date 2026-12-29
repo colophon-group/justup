@@ -7,6 +7,7 @@ import {stripeEventReference,stripeOffer,stripeReturnUrl,stripeCheckoutFields,st
   STRIPE_GIVE_UP_MS,stripeSettledPeriod,stripeRequiredStop,stripeSubscriptionLive,stripeEntitlementSnapshot,stripeTerminationReady} from './stripe-billing-protocol.mjs';
 import {tidy} from './maintenance.mjs';
 import {createEntitlements} from './entitlements.mjs';
+import {refuseUnlessOnSale} from './plus-sales.mjs';
 import {problem,transaction} from './store.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -134,14 +135,22 @@ function retryCheck(db,owner,at,reason,unresolved){
   db.prepare('UPDATE justup_billing_accounts SET check_failures=? WHERE account_id=?').run(failures,owner);
   unresolved(owner,failures,reason,at);
 }
-// What each process has told the operator; a restart tells what is still wrong once more.
+// Writes what an operator has to settle for an account: at once for another reason, and each day while it lasts, because the log
+// is deleted within a week. Success does not reset the day. Each process remembers this alone, so a restart writes it once more.
+// The operator mail (deploy/host/alert.mjs) forgets an account in less than a day, so that it tells each daily line.
+function createDailyReport(report){
+  const told=new Map();
+  return (event,at)=>{
+    for(const [accountId,last] of told)if(Math.abs(at-last.at)>=DAILY_MS)told.delete(accountId);
+    const last=told.get(event.accountId);if(last&&last.reason===event.reason)return false;
+    told.set(event.accountId,{reason:event.reason,at});tell(report,event);return true;
+  };
+}
 function createUnresolvedReport(report){
-  const told=new Set();let outageAt=-Infinity;
+  const tellDaily=createDailyReport(report);let outageAt=-Infinity;
   return (accountId,failures,reason,at)=>{
-    if(failures===1)told.delete(accountId);
-    if(failures<REPORT_AFTER||told.has(accountId)||reason==='billing_unavailable'&&at-outageAt<OUTAGE_REPORT_MS)return;
-    if(reason==='billing_unavailable')outageAt=at;
-    told.add(accountId);tell(report,{event:'billing_check_unresolved',accountId,reason});
+    if(failures<REPORT_AFTER||reason==='billing_unavailable'&&Math.abs(at-outageAt)<OUTAGE_REPORT_MS)return;
+    if(tellDaily({event:'billing_check_unresolved',accountId,reason},at)&&reason==='billing_unavailable')outageAt=at;
   };
 }
 function tell(report,event){try{report(event);}catch{ /* Reporting cannot stop billing. */ }}
@@ -288,7 +297,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
     });
   }
   function start(ctx,kind) {
-    current(ctx);if(!enabled())fail();
+    current(ctx);if(kind==='checkout')refuseUnlessOnSale(config);if(!enabled())fail();
     const required=kind==='checkout'?['plan','requestKey']:['requestKey'];if(!exact(ctx.body,required)||!requestKey(ctx.body.requestKey)||kind==='checkout'&&!['weekly','monthly'].includes(ctx.body.plan))fail('invalid_input',400);
     const fingerprint=hash(JSON.stringify({kind,plan:ctx.body.plan??null})),policy=admission.processingPolicy(ctx.interfaceLocale);
     return transaction(db,()=>{
@@ -345,10 +354,12 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
   // Accounts whose confirmed deletion waits for nothing but the deletion itself.
   function terminatedAccounts(){return db.prepare(`SELECT account_id FROM justup_billing_accounts WHERE closing_revision>0 AND termination_revision=closing_revision
     AND termination_verified_at IS NOT NULL ORDER BY termination_verified_at LIMIT 32`).all().map(row=>row.account_id).filter(owner=>!hasTerminationReceipt(db,owner));}
-  // A deletion that takes longer than a day is told to the operator once by each API process.
-  const overdue=new Set();
-  function reportOverdue(){for(const {account_id:accountId} of db.prepare("SELECT account_id FROM justup_billing_operations WHERE kind='terminate' AND created_at<=?").all(now()-DAILY_MS))
-    if(!overdue.has(accountId)){overdue.add(accountId);tell(report,{event:'account_deletion_overdue',accountId});}}
+  // A deletion that waits for Stripe for longer than a day is told to the operator each day. When the end of the
+  // subscription is proven, only the deletion itself can fail, which maintenance reports.
+  const tellOverdue=createDailyReport(report);
+  function reportOverdue(){for(const {account_id:accountId} of db.prepare(`SELECT o.account_id FROM justup_billing_operations o JOIN justup_billing_accounts a ON a.account_id=o.account_id
+    WHERE o.kind='terminate' AND o.created_at<=? AND (a.termination_verified_at IS NULL OR a.termination_revision IS NOT a.closing_revision)`).all(now()-DAILY_MS))
+    tellOverdue({event:'account_deletion_overdue',accountId},now());}
   function deleteAccountData(owner){if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='auth_accounts' AND type='table'").get())return;
     for(const table of ['justup_billing_charges','justup_billing_operations'])db.prepare(`DELETE FROM ${table} WHERE account_id=?`).run(owner);
     db.prepare('DELETE FROM justup_billing_accounts WHERE account_id=?').run(owner);}
@@ -380,7 +391,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
       const active=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind IN ('checkout','portal') ORDER BY created_at DESC,id DESC LIMIT 1").get(ctx.accountId);
       const activeCheckout=active?.kind==='checkout'&&active.expires_at>now()&&['pending','running'].includes(active.status);
       return {status:200,body:{billing:{available,mode:configured?'test':null,offers:configured?['weekly','monthly'].map(plan=>({plan,currency:settings.offers[plan].currency,amount:settings.offers[plan].amount,interval:plan==='weekly'?'week':'month'})):[],
-        closing,canCheckout:available&&!closing&&!activeCheckout&&!currentCheckout(db,binding).blocked&&!purchaseObstacle(db,ctx.accountId,now()),
+        closing,canCheckout:available&&config.plusOnSale===true&&!closing&&!activeCheckout&&!currentCheckout(db,binding).blocked&&!purchaseObstacle(db,ctx.accountId,now()),
         canManage:available&&!closing&&Boolean(binding?.customer_id),operation:active?view(active):null,termination:operation?view(operation):null}}};
     }
     const match=/^\/account\/billing\/operations\/([a-f0-9-]{36})$/.exec(ctx.path);

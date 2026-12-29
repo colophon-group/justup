@@ -14,7 +14,7 @@ test('accepted server searches show actual source links and warnings without a g
   await expect(page.locator('.posting-link')).toHaveAttribute('href', 'https://employer.test/careers/1'); await capture(page, 'desktop-results');
   await page.locator('.job-company').click(); await expect(page.getByRole('heading', { name: 'Test Library', exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: '← Back to search' })).toBeVisible(); await capture(page, 'desktop-company-report'); expect(calls.some(call => call.key.includes('/viewed/'))).toBe(false);
-  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
+  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual(['justup.signed-in-before']);
 });
 
 test('Enter before the session is known searches once it is, unless the text is edited; it never calls search unavailable', async ({ page }) => {
@@ -128,6 +128,8 @@ for (const done of [true, false]) test(`a deletion whose answer is lost ${done ?
   } else {
     await expect(page.locator('#delete-account-status')).not.toBeEmpty(); await expect(page.locator('#delete-code')).toHaveValue(CODE); await expect(page.locator('#confirmation')).toBeEmpty();
   }
+  // The browser forgets that somebody signed in only with the account.
+  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual(done ? [] : ['justup.signed-in-before']);
 });
 
 test('the code step ends with the code, ten minutes after the request, on a page that stays open', async ({ page }) => {
@@ -154,6 +156,19 @@ for (const [state, current, text] of [
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();
   await expect(page.locator('#delete-account-title')).toBeVisible();
   const line = page.locator('#delete-account-subscription'); if (text) await expect(line).toHaveText(text); else await expect(line).toHaveCount(0);
+});
+
+test('a deletion that finishes later removes the mark of a sign-in once the account is gone', async ({ page }) => {
+  let state = 'open';
+  const message = 'Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.', mark = () => page.evaluate(() => localStorage.getItem('justup.signed-in-before'));
+  await mockApi(page, { ...saved, 'GET /session': () => session(state === 'gone' ? { user: null } : state === 'closing' ? { access: { ...access.visitor, kind: 'pending', billingEnabled: true, description: 'Your account is being deleted.' } } : {}),
+    'DELETE /account': () => { state = 'closing'; return { status: 409, body: { error: { code: 'billing_termination_pending', message } } }; } });
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1); expect(await mark()).toBe('true');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();
+  await requestDeletionCode(page); await enterDeletionCode(page);
+  await expect(page.locator('#delete-account-status')).toContainText(message);
+  await page.reload(); await expect(page.locator('.account-initials')).toBeVisible(); expect(await mark()).toBe('deletion-sent');
+  state = 'gone'; await page.reload(); await expect(page.locator('#header-sign-in')).toBeVisible(); expect(await mark()).toBeNull();
 });
 
 test('a deletion the server refuses says so without asking who is signed in', async ({ page }) => {
@@ -384,6 +399,7 @@ test('logout and deletion mutations send the JSON object required by the HTTP bo
   await page.getByRole('button', { name: 'Delete Library desk' }).click(); await page.locator('#confirm-delete-search').click(); await expect(page.getByRole('tab', { name: 'Library desk' })).toHaveCount(0);
   await page.getByRole('link', { name: 'Companies', exact: true }).click(); await page.getByRole('link', { name: 'Request a company +' }).click(); await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click(); await page.getByRole('button', { name: 'Not this company' }).click(); await expect(page.locator('#request-query')).toBeVisible();
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click(); await expect(page.locator('#header-sign-in')).toBeVisible();
+  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual(['justup.signed-in-before']);
   for (const key of ['DELETE /searches/search-1', 'DELETE /company-requests/request-1', 'POST /session/logout']) {
     const call = calls.find(item => item.key === key); expect(call, key).toBeTruthy(); expect(call.headers['content-type']).toBe('application/json'); expect(call.body).toEqual({}); expect(call.headers['x-csrf-token']).toBe('test-only-csrf');
   }

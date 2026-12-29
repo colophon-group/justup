@@ -11,7 +11,7 @@ import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { CODE_TTL_MS, createSignInCodes, createSignInMailer, prepareRestoredSignIn, validateSignInMailConfig } from './sign-in-codes.mjs';
 import { deletionJournalPath } from './database.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
-import { createCodeMailbox, instantClock, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
+import { createCodeMailbox, FREE_WEEK_CONFIG, instantClock, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
 
 const ORIGIN = 'https://justup.example', EMAIL = 'reader@example.test', START = Date.parse('2026-12-22T09:00:00Z'), HOUR = 3_600_000;
@@ -59,7 +59,7 @@ test('codes are random digits stored only as a keyed hash, and no account exists
   const stored = JSON.stringify(row), last = [...codes].at(-1);
   assert.ok(!stored.includes(last)); assert.ok(!stored.includes(b.jar.get('__Host-justup_code')));
   const confirmed = await b.confirm(last);
-  assert.equal(confirmed.status, 201); assert.equal(confirmed.body.user.email, EMAIL); assert.equal(confirmed.body.access.kind, 'ready');
+  assert.equal(confirmed.status, 201); assert.equal(confirmed.body.user.email, EMAIL); assert.equal(confirmed.body.access.kind, 'free');
   assert.equal(s.count('justup_sign_in_challenges'), 0);
 });
 
@@ -367,6 +367,25 @@ test('a restarted runner sends a new code for a request it was sending', async t
   assert.equal(sent.length, 2); assert.notEqual(sent[0].mailId, sent[1].mailId); assert.notEqual(sent[0].code, sent[1].code);
 });
 
+test('many codes that nobody used are logged once a day, without an address, and ordinary use is not', async t => {
+  const events = [], s = await setup(t, { mailbox: { logger: event => events.push(event) } }), b = s.browser(), store = createSignInCodes({ db: s.db, now: s.now, config: SIGN_IN_CONFIG });
+  const unused = () => events.filter(({ event }) => event === 'sign_in_mail_unused'), codes = () => s.db.prepare('SELECT codes FROM justup_sign_in_unused').get()?.codes ?? 0;
+  const code = async (who, email) => { assert.equal((await who.request(email)).status, 202); return s.mailbox.codeFor(email); };
+  await b.session();
+  // A second code for one address, and a code that is used, are ordinary.
+  await code(b, EMAIL); assert.equal((await b.confirm(await code(b, EMAIL))).status, 201); assert.equal(codes(), 0);
+  // One browser that goes from address to address hides nothing.
+  const c = s.browser('192.0.2.77'); await c.session();
+  for (let i = 0; i < 9; i++) await code(c, `made-up-${i}@example.test`);
+  assert.equal(codes(), 8);
+  s.advance(CODE_TTL_MS); store.cleanup(); assert.equal(codes(), 9);
+  await s.mailbox.mailer.sendPending(); assert.deepEqual(unused(), []);
+  await code(c, 'made-up-9@example.test'); s.advance(CODE_TTL_MS); store.cleanup();
+  for (let i = 0; i < 3; i++) await s.mailbox.mailer.sendPending();
+  assert.deepEqual(unused(), [{ event: 'sign_in_mail_unused', period: '2026-12-22', unused: 10, sends: 12 }]);
+  s.advance(48 * HOUR); store.cleanup(); assert.equal(codes(), 0);
+});
+
 test('a mail that never leaves is logged without its address', async t => {
   const loop = mailLoop(t, async () => { throw new Error('reader-0@example.test rejected'); });
   await loop.mailer.sendPending(); assert.deepEqual(loop.states(), ['failed']); assert.deepEqual(loop.events, [{ event: 'sign_in_mail_failed', reason: 'provider_unavailable' }]);
@@ -396,7 +415,7 @@ test('no address, code, cookie or challenge identity reaches logs, errors or URL
 test('restore preparation ends every outstanding code', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-codes-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const live = databaseFile(join(dir, 'live.sqlite'), { now: () => START }), s = await setup(t, { config: { dbPath: live } }), b = s.browser(), restored = join(dir, 'restored.sqlite'); await b.signIn(); await b.request(); await s.mailbox.codeFor(EMAIL);
-  s.db.prepare('VACUUM INTO ?').run(restored); await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(live), now: s.now });
+  s.db.prepare('VACUUM INTO ?').run(restored); await prepareRestoredDatabase({ plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath: restored, journalPath: deletionJournalPath(live), now: s.now });
   const db = new DatabaseSync(restored); t.after(() => db.close());
   for (const [table, left] of [['justup_sign_in_challenges', 0], ['auth_sessions', 0], ['auth_accounts', 1]]) assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n, left, table);
 });
@@ -408,4 +427,19 @@ test('restore preparation counts half of each mail limit as used, or more if the
   assert.deepEqual(usage(), { '2026-12-22': 1, '2026-12-23': 500, '2026-12': 15_500 });
   db.exec("UPDATE justup_sign_in_mail_usage SET sends=700 WHERE period='2026-12-23'"); prepareRestoredSignIn(db, START + 24 * HOUR);
   assert.equal(usage()['2026-12-23'], 700);
+});
+
+test('the free week ends in a living session, which ends 30 days after the sign-in however much it is used', async t => {
+  const s = await setup(t), b = s.browser(), day = 86_400_000, start = s.now();
+  const signedIn = await b.signIn(), session = async () => (await b.session()).body;
+  assert.equal(signedIn.body.expiresAt, new Date(start + 30 * day).toISOString());
+  assert.match(signedIn.cookies.find(value => value.startsWith('__Host-justup_session=')), /; Max-Age=2592000$/);
+  s.advance(7 * day - 1); assert.deepEqual([(await session()).access.kind, (await session()).access.fullAccess], ['free', true]);
+  s.advance(1); const ended = await session();
+  assert.deepEqual(ended.user, signedIn.body.user); assert.equal(ended.expiresAt, signedIn.body.expiresAt);
+  assert.deepEqual([ended.access.kind, ended.access.ended, ended.access.fullAccess, ended.access.description], ['expired', 'free_period', false, 'Your free period has ended.']);
+  s.advance(23 * day - 1); assert.deepEqual((await session()).user, signedIn.body.user);
+  s.advance(1); assert.equal((await session()).user, null);
+  // A new sign-in after that is no new week either.
+  const again = await b.signIn(); assert.equal(again.status, 200); assert.equal(again.body.access.kind, 'expired');
 });

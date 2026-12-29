@@ -237,6 +237,19 @@ test('a background pause compares the live lease, never resurrects a task and is
   const lease=tasks.claim({workerId:'worker',leaseMs:1000});advance(1001);
   assert.equal(tasks.pauseBackground(cancelled.id,lease.leaseToken),false);
 });
+test('company research is not preemptable, while waiting company research still ranks ahead of Wire', t => {
+  const {tasks}=setup(t);
+  const company=tasks.enqueue(input({kind:'company_resolution',requestKey:'company'}));
+  assert.equal(tasks.waitingAhead('hiring_wire'),true);
+  const lease=tasks.claim({workerId:'worker'});
+  assert.equal(lease.id,company.id);
+  tasks.enqueue(input({kind:'search_intent',requestKey:'search'}));
+  assert.equal(tasks.waitingAhead('company_resolution'),false);
+  assert.equal(tasks.pauseBackground(company.id,lease.leaseToken),false);
+  const running=tasks.get('a',company.id);
+  assert.equal(running.status,'running');
+  assert.equal(running.attempts,1);
+});
 test('an expired Wire lease is recovered like any other task',t=>{
   const {tasks,advance}=setup(t);
   const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));tasks.claim({workerId:'worker',leaseMs:1000});

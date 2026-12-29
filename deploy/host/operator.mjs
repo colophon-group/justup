@@ -12,6 +12,14 @@ import { findStripe, restore, soldIn } from './restore.mjs';
 
 const VOLUME = '/srv/justup_preview';
 
+// The word of a restore that says when Plus opened. justup-deploy has checked it before it stopped anything.
+export function openingDate(word) {
+  if (word === 'never') return null;
+  const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(word) ? new Date(word) : new Date(NaN);
+  if (!(at.getTime() > 0) || at.toISOString() !== word.replace('Z', '.000Z')) throw Object.assign(new Error('The opening date is not one.'), { code: 'opening_date_invalid' });
+  return word;
+}
+
 // Clears a halt only when the operator names its reason, so a halt nobody has read stays. The totals are for comparing
 // the ledger with the provider's console.
 export function clearHalt({ dbPath, provider, reason }) {
@@ -45,7 +53,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     let result;
     const live = `${VOLUME}/journal/deletion-journal.jsonl`, dbPath = `${VOLUME}/state/preview.sqlite`;
     const backup = { state: `${VOLUME}/state`, work: '/var/tmp', name: args[0], publicKey: args[1] };
-    if (command === 'restore' && args.length === 2) result = await restore({ ...backup, live });
+    if (command === 'restore' && args.length === 3) result = await restore({ ...backup, plusOpenedAt: openingDate(args[2]), live });
     else if (command === 'find-stripe' && args.length === 2) result = { stripe: await findStripe(backup) };
     else if (command === 'stripe-customers' && !args.length) result = { stripe: soldIn(dbPath) ? 'found' : 'none' };
     else if (command === 'clear-halt' && args.length === 2) result = clearHalt({ dbPath, provider: args[0], reason: args[1] });

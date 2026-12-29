@@ -177,10 +177,10 @@ test('real invalid refinement preserves accepted criteria, rows and raw text thr
   await expect(page.locator('#query')).toHaveValue(raw);
   expect(runtime.db.prepare('SELECT revision,accepted_json FROM justup_searches').get()).toEqual({ revision: original.revision, accepted_json: original.accepted_json });
   await login(page); await expect(page.locator('#query')).toHaveValue(raw);
-  await expect(page.locator('#hidden-matches-title')).toHaveText('1 recent match hidden');
-  const session = await (await page.request.get(runtime.origin + '/api/v1/session')).json(); expect(session.access.fullAccess).toBe(false);
+  await expect(page.locator('[data-job="withheld-private"]')).toBeVisible();
+  const session = await (await page.request.get(runtime.origin + '/api/v1/session')).json(); expect(session.access.fullAccess).toBe(true);
   const response = await page.request.get(`${runtime.origin}/api/v1/searches/${original.id}/results?revision=1`);
-  expect(response.headers()['x-robots-tag'].split(/,\s*/)).toContain('noindex'); expect(await response.text()).not.toContain('withheld-private');
+  expect(response.headers()['x-robots-tag'].split(/,\s*/)).toContain('noindex'); expect(await response.text()).toContain('withheld-private');
   expect(runtime.modelCalls()).toBe(3);
   expect(runtime.calls.filter(call => call.method === 'POST' && call.path === '/api/v1/searches')).toHaveLength(0);
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click();

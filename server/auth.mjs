@@ -4,11 +4,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { normalizedEmail } from './account-provider-clients.mjs';
 import { createEntitlements } from './entitlements.mjs';
+import { createFreeWeekRecords } from './free-week.mjs';
 import { POLICY_LOCALES, policyScopes } from './policies.mjs';
 import { clearSignInChallenges, prepareRestoredSignIn } from './sign-in-codes.mjs';
 
 const MAX_TIMESTAMP = 8_640_000_000_000_000;
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// The privacy notice names these days, so no setting changes them.
+export const SESSION_DAYS = 30;
 const ERROR_DETAILS = {
   invalid_input: [400, 'Invalid account input.'],
   code_expired: [410, 'The code has expired.'],
@@ -36,9 +38,9 @@ function publicAccount(row) {
 // Identifies a session in private tables without storing its token.
 export const sessionHash = token => digest(token).toString('hex');
 
-export function createAuth({ db, config = {}, now = Date.now, deleteAccountData = () => {}, recordDeletion = () => {},
+export function createAuth({ db, config = {}, now = Date.now, freeWeeks = createFreeWeekRecords({ db, config, now }), deleteAccountData = () => {}, recordDeletion = () => {},
   billingEventVerifier = null, onAccessTransition, beforeAccountDelete = () => true }) {
-  const sessionTtlMs = config.sessionTtlMs ?? SESSION_TTL_MS;
+  const sessionTtlMs = config.sessionTtlMs ?? SESSION_DAYS * 86_400_000;
   if (!Number.isSafeInteger(sessionTtlMs) || sessionTtlMs < 1 || sessionTtlMs > MAX_TIMESTAMP
       || typeof now !== 'function' || typeof deleteAccountData !== 'function' || typeof recordDeletion !== 'function' || typeof beforeAccountDelete !== 'function') {
     throw new TypeError('Invalid authentication configuration.');
@@ -69,7 +71,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     ) STRICT;
   `);
 
-  const entitlements = createEntitlements({ db, now, billingEventVerifier, onAccessTransition });
+  const entitlements = createEntitlements({ db, now, freeWeeks, billingEventVerifier, onAccessTransition });
   const byEmail = db.prepare('SELECT * FROM auth_accounts WHERE email = ?');
   const accountEmail = db.prepare('SELECT email FROM auth_accounts WHERE id = ?');
   const sessionRow = db.prepare(`
@@ -161,6 +163,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
           if (JSON.stringify(policyScopes(config)[scope.locale]) !== acceptance) throw failure('code_expired');
           insertAcceptance.run(account.id, timestamp, scope.version, scope.locale, scope.reviewedLocale, acceptance);
         }
+        entitlements.startFreeWeek(account.id, email, timestamp);
       }
       const previous = tokenHash(previousToken);
       if (previous) removeSession.run(previous);
@@ -239,13 +242,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     return { sessionsDeleted: removeAllSessions.run().changes };
   }
 
-  function activateFreePeriod(token) {
-    const current = session(token);
-    if (!current) throw failure('unauthenticated');
-    return entitlements.activateFreePeriod(current.account.id);
-  }
-
   return { acceptPolicy, signIn, session, logout, deleteAccount, finishDeletion, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
-    activateFreePeriod, accessForAccount: entitlements.accessForAccount,
+    accessForAccount: entitlements.accessForAccount,
     applyBillingEvent: entitlements.applyBillingEvent };
 }
