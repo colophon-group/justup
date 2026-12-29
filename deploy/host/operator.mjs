@@ -1,9 +1,10 @@
 // The operator commands that work on the application database. justup-deploy starts it in a sandbox as the API's user,
 // without a network and without settings. It prints one JSON line; nothing else about a failure leaves it.
-import { realpathSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { connectDatabase } from '../../server/database.mjs';
-import { recordProvenDeletion } from '../../server/deletion-journal.mjs';
+import { recordProvenDeletion, takeOverDeletions, withdrawProvenDeletion } from '../../server/deletion-journal.mjs';
 import { ANTHROPIC_PROVIDER } from '../../server/anthropic.mjs';
 import { JEV_PROVIDER } from '../../server/jev.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
@@ -27,6 +28,17 @@ export function recordDeletion({ dbPath, journalPath, id }) {
   try { return { event: 'record_deletion', ...recordProvenDeletion({ db, path: journalPath, id }) }; } finally { db.close(); }
 }
 
+export function withdrawDeletion({ dbPath, journalPath, id }) {
+  const db = connectDatabase(dbPath, { state: 'any', readOnly: true });
+  try { return { event: 'withdraw_deletion', ...withdrawProvenDeletion({ db, path: journalPath, id }) }; } finally { db.close(); }
+}
+
+export function takeOver({ dbPath, journalPath, directory }) {
+  const from = readdirSync(directory).filter(name => /^begun-[A-Za-z0-9_.:-]+\.jsonl$/u.test(name)).sort().map(name => join(directory, name));
+  const db = connectDatabase(dbPath, { state: 'any', readOnly: true });
+  try { return { event: 'take_over_deletions', ...takeOverDeletions({ db, path: journalPath, from }) }; } finally { db.close(); }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [command, ...args] = process.argv.slice(2);
   try {
@@ -38,6 +50,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     else if (command === 'stripe-customers' && !args.length) result = { stripe: soldIn(dbPath) ? 'found' : 'none' };
     else if (command === 'clear-halt' && args.length === 2) result = clearHalt({ dbPath, provider: args[0], reason: args[1] });
     else if (command === 'record-deletion' && args.length === 1) result = recordDeletion({ dbPath, journalPath: live, id: args[0] });
+    else if (command === 'withdraw-deletion' && args.length === 1) result = withdrawDeletion({ dbPath, journalPath: live, id: args[0] });
+    else if (command === 'take-over-deletions' && !args.length) result = takeOver({ dbPath, journalPath: live, directory: '/var/tmp' });
     else throw Object.assign(new Error('Unknown command.'), { code: 'unknown_command' });
     console.log(JSON.stringify(result));
   } catch (error) {

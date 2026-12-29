@@ -16,7 +16,7 @@ import { checkDatabase } from '../../server/database.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { finish, openStore, transaction } from '../../server/store.mjs';
 import { generatedJobs, searchState, seededRandom, WINDOW_AT } from '../../server/fixtures/window-store.mjs';
-import { recordDeletion } from './operator.mjs';
+import { recordDeletion, takeOver, withdrawDeletion } from './operator.mjs';
 import { KEPT_SETS, backUp, backupSettings, bytesForNewSet, createList, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
 import { DATABASE, JOURNAL, PACKED, checkSet, packDatabase, readManifest, reading, unpackDatabase, writeManifest } from './backup-set.mjs';
 
@@ -665,6 +665,14 @@ async function restorable(t, ids) {
       assert.equal(block(heading, 'record-deletion').trim(), 'justup-deploy record-deletion <account-id>');
       return recordDeletion({ dbPath: join(site.state, DATABASE), journalPath: site.journalPath, id }).deletionsToRepeat;
     },
+    withdrawn: id => {
+      assert.equal(block(heading, 'withdraw-deletion').trim(), 'justup-deploy withdraw-deletion <account-id>');
+      return withdrawDeletion({ dbPath: join(site.state, DATABASE), journalPath: site.journalPath, id }).deletionsToRepeat;
+    },
+    takenOver: () => {
+      assert.equal(block('Undo an unfinished restore', 'take-over-deletions').trim(), 'justup-deploy take-over-deletions');
+      return takeOver({ dbPath: join(site.state, DATABASE), journalPath: site.journalPath, directory: join(site.volume, 'restore') });
+    },
     aside: prefix => readdirSync(join(site.volume, 'restore')).filter(name => name.startsWith(prefix)),
     accounts: () => reading(join(site.state, DATABASE), db => db.prepare('SELECT id FROM auth_accounts ORDER BY id').all().map(({ id }) => id)) };
 }
@@ -724,7 +732,7 @@ test('in a new shell without the functions, no step of the restore without a jou
   const { run, site, accounts } = await restorable(t, ['stays']), text = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
   const part = text.slice(text.indexOf('\n### When the journal is lost everywhere\n'), text.indexOf('\n## justup-deploy\n'));
   const steps = [...part.matchAll(/^ *```sh\n([^]*?)^ *```$/gmu)].map(([, script]) => script).filter(script => /\$\{?(?:state|aside)\b/u.test(script));
-  assert.equal(steps.length, 9);
+  assert.equal(steps.length, 8);
   for (const step of steps) {
     assert.notEqual(run(step, '').status, 0, step);
     assert.deepEqual([accounts(), readdirSync(join(site.volume, 'restore')), readdirSync(join(site.volume, 'journal'))], [['stays'], [], []]);
@@ -732,27 +740,28 @@ test('in a new shell without the functions, no step of the restore without a jou
 });
 
 test('before the deletions are repeated, the guide shows each one with its account in the set', async t => {
-  const { block, works, site, bring, check, place, start, prepare, found, accounts } = await restorable(t, ['again', 'gone', 'stays']);
+  const { block, works, site, bring, check, place, start, prepare, found, withdrawn, accounts } = await restorable(t, ['again', 'gone', 'stays']);
   // What the guide reads is the set, not the database that was there.
   site.store.db.exec("UPDATE auth_accounts SET email=id||'@changed-since.test'");
   works(bring); works(check); works(place); works(start);
-  const show = () => works(block('NOT IN THE SET')).trim().split('\n').map(line => line.replace(/^\S+Z /u, '')), withdraw = id => works(block('{"kept"').replace('<id>', id));
+  const show = () => works(block('NOT IN THE SET')).trim().split('\n').map(line => line.replace(/^\S+Z /u, ''));
   assert.deepEqual(show(), ['In the set: 0']);
   for (const id of ['gone', 'stays', 'again']) found(id);
   writeFileSync(site.journalPath, '{"at":1,"kind":"account","id":"unknown"}\n', { flag: 'a' });
-  assert.deepEqual(show(), ['account gone gone@example.test', 'account stays stays@example.test', 'account again again@example.test', 'account unknown NOT IN THE SET', 'In the set: 3']);
+  assert.deepEqual(show(), ['account gone operator gone@example.test', 'account stays operator stays@example.test', 'account again operator again@example.test', 'account unknown justup NOT IN THE SET', 'In the set: 3']);
   assert.match(works(prepare), /"deletionsRepeated":3/u);
-  // Two wrong lines are withdrawn, and one deletion is undone and then repeated.
-  for (const id of ['stays', 'unknown', 'again']) withdraw(id);
+  // A Justup-recorded line cannot be withdrawn; operator lines can, and one can be recorded again.
+  assert.throws(() => withdrawn('unknown'), { code: 'recorded_by_justup' });
+  for (const id of ['stays', 'again']) withdrawn(id);
   found('again');
-  assert.deepEqual(show(), ['account gone gone@example.test', 'account again again@example.test', 'In the set: 2']);
+  assert.deepEqual(show(), ['account gone operator gone@example.test', 'account unknown justup NOT IN THE SET', 'account again operator again@example.test', 'In the set: 2']);
   assert.match(works(prepare), /"deletionsRepeated":2/u);
   works(block('rm -f preview.sqlite-wal'));
   assert.deepEqual(accounts(), ['stays']);
 });
 
 test('an unfinished restore without any journal is undone without deleting a database, and the next attempt keeps the deletions that were found', async t => {
-  const { block, undoing, run, works, site, bring, check, place, start, prepare, finish, undo, found, aside, accounts } = await restorable(t, ['gone', 'stays']);
+  const { block, undoing, run, works, site, bring, check, place, start, prepare, finish, undo, found, withdrawn, takenOver, aside, accounts } = await restorable(t, ['gone', 'stays']);
   works(bring); works(check); works(place);
   rmSync(join(site.volume, 'restore/work/set', DATABASE));
   assert.notEqual(run(start).status, 0);
@@ -777,22 +786,16 @@ test('an unfinished restore without any journal is undone without deleting a dat
   works(check);
   writeFileSync(join(site.volume, 'running'), 'justup-preview-api.service\n'); assert.notEqual(run(place).status, 0); rmSync(join(site.volume, 'running'));
   assert.deepEqual(aside('old'), []);
-  works(place); works(start); found('gone');
+  // Attempt 1 adds a wrong line (`stays`) and withdraws it with the command; it must not come back in attempt 2.
+  works(place); works(start); found('gone'); found('stays'); withdrawn('stays');
   // The names of what goes aside have the second in them.
   rmSync(join(site.volume, 'restore', aside('refused-')[0]), { recursive: true });
   works(undo); works(check); works(place);
   const refused = run(start);
   assert.notEqual(refused.status, 0); assert.match(refused.stdout, /does not fit this database is there and stays/u);
   works(undoing('mv -T /srv/justup_preview/journal/')); rmSync(join(site.state, DATABASE)); works(start);
-  // An earlier attempt left the same deletion, and a line that was cut off is none. A `kept` would take back every deletion before it.
-  const again = undoing('begun-*.jsonl'), begun = join(site.volume, 'restore', aside('begun-')[0]), secret = join(site.volume, 'root-only');
-  writeFileSync(join(site.volume, 'restore/begun-20260101T000000Z.jsonl'), readFileSync(begun, 'utf8') + '{"kept":"gone"}\n{"at":1,"ki');
-  // A service could have left a link to what only root may read.
-  writeFileSync(secret, '{"at":1,"kind":"account","id":"secret"}\n'); const link = join(site.volume, 'restore/begun-20260101T000001Z.jsonl'), before = readFileSync(site.journalPath, 'utf8');
-  symlinkSync(secret, link);
-  assert.notEqual(run(again).status, 0); assert.equal(readFileSync(site.journalPath, 'utf8'), before);
-  rmSync(link);
-  assert.equal(works(again).trim(), '1');
+  assert.deepEqual(takenOver(), { event: 'take_over_deletions', added: 1, deletionsToRepeat: 1, unreadableLines: {} });
+  assert.deepEqual(takenOver(), { event: 'take_over_deletions', added: 0, deletionsToRepeat: 1, unreadableLines: {} });
   assert.match(works(prepare), /"deletionsRepeated":1/u);
   works(finish);
   assert.deepEqual([accounts(), aside('old'), aside('replaced-').length], [['stays'], [], 1]);

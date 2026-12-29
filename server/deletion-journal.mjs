@@ -3,7 +3,7 @@
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
-import { refusal } from './database.mjs';
+import { LIVE_MARK, refusal } from './database.mjs';
 import { locked } from './maintenance.mjs';
 import { problem, transaction } from './store.mjs';
 
@@ -38,7 +38,9 @@ function readBytes(path, { anyLinks = false } = {}) {
     return readFileSync(fd);
   } finally { closeSync(fd); }
 }
-const isEntry = line => exact(line, 'at,kind,id') && Number.isSafeInteger(line.at) && Object.hasOwn(TABLES, line.kind) && ID.test(line.id);
+const isEntry = line => (exact(line, 'at,kind,id') || exact(line, 'at,kind,id,by') && line.by === 'operator')
+  && Number.isSafeInteger(line.at) && Object.hasOwn(TABLES, line.kind) && ID.test(line.id);
+const entryLine = ({ at, kind, id, by }) => (by ? { at, kind, id, by } : { at, kind, id });
 const keep = (entries, id) => { for (const entry of entries) if (entry.id === id) entry.kept = true; };
 function read(path, options) {
   const text = readBytes(path, options).toString('utf8');
@@ -56,20 +58,26 @@ function read(path, options) {
   } catch { throw Object.assign(new Error('The deletion journal is damaged.'), { code: 'deletion_journal_damaged' }); }
 }
 
+function parseLines(bytes, entries) {
+  let unreadable = 0;
+  for (const part of bytes.toString('utf8').split('\n')) {
+    if (!part) continue;
+    let line; try { line = JSON.parse(part); } catch { line = null; }
+    if (exact(line, 'kept') && typeof line.kept === 'string') keep(entries, line.kept);
+    else if (isEntry(line)) entries.push({ ...line, kept: false });
+    else if (!(exact(line, 'journal,since') && ID.test(line.journal) && Number.isSafeInteger(line.since))) unreadable++;
+  }
+  return unreadable;
+}
+
 // The deletions in a damaged journal, and how many of its lines cannot be read. A second name of the file, which a restore
 // that was cut off leaves, does not matter here. A file that cannot be read at all is an error, not an empty journal.
 function salvage(path) {
   const entries = [];
-  let bytes, unreadable = 0;
+  let bytes;
   try { bytes = readBytes(path, { anyLinks: true }); }
   catch (error) { throw new Error(`The present deletion journal cannot be read (${error.code ?? 'not a regular file'}), so nothing was changed. Repair that first.`, { cause: error }); }
-  for (const part of bytes.toString('utf8').split('\n')) {
-    if (!part) continue;
-    let line; try { line = JSON.parse(part); } catch { line = null; }
-    if (exact(line, 'kept')) keep(entries, line.kept);
-    else if (isEntry(line)) entries.push({ ...line, kept: false });
-    else if (!exact(line, 'journal,since')) unreadable++;
-  }
+  const unreadable = parseLines(bytes, entries);
   return { bytes, entries: entries.filter(entry => !entry.kept), unreadable };
 }
 
@@ -105,7 +113,7 @@ function writeWhole(path, content, put = renameSync) {
   } finally { rmSync(temporary, { force: true }); }
 }
 const place = (path, { journal, since, entries }, put) =>
-  writeWhole(path, [{ journal, since }, ...entries.map(({ at, kind, id }) => ({ at, kind, id }))].map(line => `${JSON.stringify(line)}\n`).join(''), put);
+  writeWhole(path, [{ journal, since }, ...entries.map(entryLine)].map(line => `${JSON.stringify(line)}\n`).join(''), put);
 
 // The same for the journal in use, and it lasts once this returns.
 function write(path, state) { place(path, state, renameSync); syncDirectory(dirname(path)); }
@@ -297,9 +305,51 @@ export function recordProvenDeletion({ db, path, id, now = Date.now }) {
   if (!ID.test(id) || !stored(db, entry)) refuse('unknown_account');
   if (deletions.some(known => known.kind === entry.kind && known.id === id)) refuse('already_recorded');
   const { bytes, entries } = read(path), at = Math.max(now(), readNote(db).seen_at + SEEN_WINDOW_MS + 1, entries.at(-1)?.at ?? 0);
-  writeWhole(path, Buffer.concat([readBytes(path).subarray(0, bytes), Buffer.from(`${JSON.stringify({ at, ...entry })}\n`)]));
+  writeWhole(path, Buffer.concat([readBytes(path).subarray(0, bytes), Buffer.from(`${JSON.stringify({ at, ...entry, by: 'operator' })}\n`)]));
   syncDirectory(dirname(path));
   return { deletionsToRepeat: deletionsToReplay({ db, path }).deletions.length };
+}
+
+// Takes back a proven deletion that an operator recorded, while the account is still in the database. Refuses any ID with an
+// open entry that Justup recorded itself, so a real deletion cannot be undone.
+export function withdrawProvenDeletion({ db, path, id }) {
+  const refuse = code => { throw Object.assign(new Error('The deletion was not withdrawn.'), { code }); };
+  deletionsToReplay({ db, path });
+  const { bytes, entries } = read(path), open = entries.filter(entry => !entry.kept && entry.id === id);
+  if (!open.length) refuse('not_recorded');
+  if (open.some(entry => entry.by !== 'operator')) refuse('recorded_by_justup');
+  if (!stored(db, { kind: 'account', id })) refuse('unknown_account');
+  writeWhole(path, Buffer.concat([readBytes(path).subarray(0, bytes), Buffer.from(`${JSON.stringify({ kept: id })}\n`)]));
+  syncDirectory(dirname(path));
+  return { deletionsToRepeat: deletionsToReplay({ db, path }).deletions.length };
+}
+
+// Replays journals of undone attempts in the order of their names so that withdrawals resolve across attempts, and adds what
+// remains to the present journal of a placed set. Never touches a live database or adds kept lines to the present journal.
+export function takeOverDeletions({ db, path, from }) {
+  const refuse = code => { throw Object.assign(new Error('The deletions were not taken over.'), { code }); };
+  if (db.prepare('PRAGMA application_id').get().application_id === LIVE_MARK) refuse('database_is_live');
+  deletionsToReplay({ db, path });
+  const entries = [], unreadableLines = {};
+  const ordered = [...from].sort((a, b) => (basename(a) < basename(b) ? -1 : basename(a) > basename(b) ? 1 : 0));
+  for (const file of ordered) {
+    const count = parseLines(readBytes(file), entries);
+    if (count) unreadableLines[basename(file)] = count;
+  }
+  const current = read(path), open = new Set(current.entries.filter(entry => !entry.kept).map(({ kind, id }) => `${kind} ${id}`));
+  const byKey = new Map();
+  for (const entry of entries) {
+    if (entry.kept) continue;
+    const key = `${entry.kind} ${entry.id}`;
+    if (open.has(key)) continue;
+    if (!byKey.has(key) || byKey.get(key).by && !entry.by) byKey.set(key, entry);
+  }
+  const added = [...byKey.values()];
+  if (added.length) {
+    writeWhole(path, Buffer.concat([readBytes(path).subarray(0, current.bytes), Buffer.from(added.map(entry => `${JSON.stringify(entryLine(entry))}\n`).join(''))]));
+    syncDirectory(dirname(path));
+  }
+  return { added: added.length, deletionsToRepeat: deletionsToReplay({ db, path }).deletions.length, unreadableLines };
 }
 
 // Whether the database noted a deletion that this journal lacks. It reads only the note, so an unreadable record elsewhere in

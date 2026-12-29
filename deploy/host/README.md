@@ -620,8 +620,8 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    Other deletions cannot be found. The owner decides before the site opens how the people with an account are told that
    something they deleted may be back.
 
-   This prints every deletion that step 5 will repeat, with the address of its account, and at the end how many of them are in the
-   set:
+   This prints every deletion that step 5 will repeat, with who added it and the address of its account, and at the end how many of
+   them are in the set:
 
    ```sh
    as_api $node --no-warnings -e '
@@ -631,24 +631,29 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
      }
      const names = { account: "email FROM auth_accounts", search: "id FROM justup_searches", company_request: "id FROM justup_company_requests", recovered_draft: "id FROM justup_recovered_drafts" };
      let present = 0;
-     for (const { at, kind, id, withdrawn } of lines) {
+     for (const { at, kind, id, by, withdrawn } of lines) {
        if (withdrawn) { continue; }
        const row = db.prepare(`SELECT ${names[kind]} WHERE id = ?`).get(id);
        if (row) { present++; }
-       console.log(new Date(at).toISOString(), kind, id, row ? row.email ?? "in the set" : "NOT IN THE SET");
+       console.log(new Date(at).toISOString(), kind, id, by ?? "justup", row ? row.email ?? "in the set" : "NOT IN THE SET");
      }
      console.log("In the set:", present);'
    ```
 
-   Each line that you added, in this attempt or an undone one, must show the account of its request or number. `NOT IN THE SET` at
-   such a line means a wrong ID. Withdraw a wrong line, as the API's user, and add the right one:
+   Each `operator` line, from this attempt or an undone one, must show the account of its request or number. Withdraw a wrong one
+   and add the right one:
 
    ```sh
-   echo '{"kept":"<id>"}' | as_api /bin/sh -c 'cat >> "$JUSTUP_DELETION_JOURNAL_PATH"'
+   justup-deploy withdraw-deletion <account-id>
    ```
 
-   Lines that you did not add were recorded by Justup itself: never withdraw them. Run the first command again after every change,
-   and go on only when it is right.
+   Lines marked `justup` were recorded by Justup itself, and `withdraw-deletion` refuses them with `recorded_by_justup`. It also
+   refuses an ID that is not recorded or no longer in the database. Run the list command again after every change, and go on only
+   when it is right.
+
+   When a command says that the journal is damaged, undo and begin again with the check of the set. Move the journal out as
+   `begun-…`; `take-over-deletions` then takes every line that can be read and prints how many cannot. Do not run
+   `--new-deletion-journal` a second time in this attempt.
 
 5. Prepare a copy, which repeats these deletions, ends all sessions, pauses paid access and halts both model providers, and put it in
    place. The copy is made by SQLite, because after a killed process the newest changes are only in the `-wal`. When a command
@@ -747,15 +752,16 @@ from step 4. Only then, move it out before the next attempt:
 : ${aside:?} && stopped && mv -T /srv/justup_preview/journal/deletion-journal.jsonl $aside/begun-$(date -u +%Y%m%dT%H%M%SZ).jsonl
 ```
 
-After step 3 of the next attempt, add the deletions of all these files to the new journal once, and do not look for them again. The
-command prints how many lines it added; step 4's list then shows which of them are in the set. The files are read as the API's user, who could
-have put a link in their place:
+After step 3 of the next attempt, take over the deletions of all these files into the new journal once, and do not look for
+them again:
 
 ```sh
-: ${aside:?} && stopped && hand_over $aside/begun-*.jsonl && as_api /bin/sh -euc '
-  grep -hE "^\{\"at\":.*\}$" /var/tmp/begun-*.jsonl > /var/tmp/found || [ $? = 1 ]
-  sort -u /var/tmp/found | tee -a "$JUSTUP_DELETION_JOURNAL_PATH" | wc -l'
+justup-deploy take-over-deletions
 ```
+
+It replays the `begun-…` files in order of their names so that a deletion withdrawn in an earlier attempt stays withdrawn,
+adds what remains, and prints `added`, `deletionsToRepeat` and any `unreadableLines` by file name. Look at any file with
+unreadable lines before going on; step 4's list then shows every deletion that is in the set.
 
 ## justup-deploy
 
