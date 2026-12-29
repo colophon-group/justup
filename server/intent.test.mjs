@@ -467,3 +467,34 @@ test('a catalogue with only full-or-part-time postings offers full time and part
   assert.deepEqual(offered(['full_or_part']),['full_time','part_time']);
   assert.deepEqual(offered(['contract','full_or_part','full_time']),['contract','full_time','part_time']);
 });
+
+test('two spellings of one mailbox and a re-registered account share one daily search quarter-cap until 00:00 UTC',async t=>{
+  const mailboxKey='intent-mailbox-key-'.repeat(3),store=openStore(),{db}=store;t.after(()=>store.close());
+  let clock=Date.parse('2026-10-31T23:50:00Z');
+  const limits={...readModelLimits({}),workloadDailyNanodollars:{search_intent:10_000_000,hiring_wire:10_000_000}};
+  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:limits},now:()=>clock,openedAt:()=>0,mailboxKey});
+  const client=createFakeModelClient({ledger,now:()=>clock,answers:{search_intent:async()=>output({titleAny:['backend']})}});
+  const feed=createFeed({db,now:()=>clock,cursorSecret:'x'.repeat(32)}),tasks=createTasks({db,now:()=>clock});
+  sweepWindow(store,[{sourceUrl:'https://example.org/a',active:true,reserved:false,hasContent:true,lastObserved:new Date(clock-600_000).toISOString(),salary:null,...job('a'),evidence:{source:'jobseek_public'}}],clock-600_000);
+  const accounts=new Map([['acc-1',{account:{id:'acc-1',email:'alice+one@gmail.com'},access:{kind:'expired',fullAccess:false}}],
+    ['acc-2',{account:{id:'acc-2',email:'a.l.i.c.e@gmail.com'},access:{kind:'expired',fullAccess:false}}],
+    ['acc-3',{account:{id:'acc-3',email:'bob@gmail.com'},access:{kind:'expired',fullAccess:false}}]]);
+  const service=createIntentService({db,feed,tasks,now:()=>clock,client,ownerAuthority:id=>accounts.get(id)??null,
+    budget:({subject})=>ledger.check({provider:GEMINI_PROVIDER,workload:'search_intent',subject,amountNanodollars:1})});
+  const submit=(owner,query,requestKey)=>service.route({method:'POST',path:'/searches',url:new URL('https://preview.example/api/v1/searches'),body:{query,requestKey},accountId:owner,viewer:accounts.get(owner)});
+  // Open share is 40 % of 10M = 4M; quarter is 1M. Seed 1M of spend on acc-1 so its quarter is reached.
+  ledger.settle(ledger.reserve({provider:GEMINI_PROVIDER,workload:'search_intent',subject:{scope:'account',id:'acc-1',tier:'open',email:'alice+one@gmail.com'},amountNanodollars:1_000_000}).id,1_000_000);
+  // A second spelling of the same mailbox is refused at API submission with 429 search_limit.
+  await assert.rejects(submit('acc-2','Backend jobs','k-variant'),e=>e.code==='search_limit'&&e.status===429&&e.retryAfter>0);
+  // Deleting acc-1 wipes its account row, while a re-registered account on the same mailbox still hits the cap.
+  ledger.deleteOwner('acc-1');
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND scope_key='acc-1'").get().n,0);
+  accounts.set('acc-reborn',{account:{id:'acc-reborn',email:'alice+reborn@googlemail.com'},access:{kind:'expired',fullAccess:false}});
+  await assert.rejects(submit('acc-reborn','Backend jobs','k-reborn'),e=>e.code==='search_limit'&&e.status===429);
+  // A different mailbox still submits and runs cleanly.
+  const other=await submit('acc-3','Backend jobs','k-bob');assert.equal(other.status,202);
+  // After 00:00 UTC, cleanup deletes the mailbox row and the mailbox can search again.
+  clock=Date.parse('2026-11-01T00:00:00Z');ledger.cleanup();
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='mailbox'").get().n,0);
+  assert.equal((await submit('acc-reborn','Backend jobs','k-next-day')).status,202);
+});

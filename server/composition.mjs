@@ -80,7 +80,7 @@ export function createApiServices(deps){
   // The API holds no key. Its ledger knows the model limits, to refuse a search the
   // runner could not afford; the AI filter's limits stay with the runner. Scans take
   // the classifier version the runner publishes; the API never chooses one.
-  const ledger=createSpendLedger({db:deps.db,limits:{[GEMINI_PROVIDER]:config.modelLimits??readModelLimits({})},openedAt:createOpeningReader(deps.db)});
+  const ledger=createSpendLedger({db:deps.db,limits:{[GEMINI_PROVIDER]:config.modelLimits??readModelLimits({})},now,openedAt:createOpeningReader(deps.db),mailboxKey:config.signInCodeKey});
   const searchBudget=({subject})=>ledger.check({provider:GEMINI_PROVIDER,workload:'search_intent',subject,amountNanodollars:typicalReservationNanodollars('search_intent',config.modelChoice)});
   const runnerClassifier=()=>{const status=runner();return status.capabilities.aiMatching?status.classifierVersion:null;};
   const matching=createMatchingService({...deps,...ownership,readingPreferences,config:apiConfig,ledger,readOnlyProvider:true,runnerClassifier});
