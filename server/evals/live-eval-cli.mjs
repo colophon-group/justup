@@ -23,6 +23,7 @@ import { createHarness } from '../harness.mjs';
 import { createFakeCompanyResearch } from '../harness-fake.mjs';
 import { createJevClient, JEV_PROVIDER, readJevApiKey } from '../jev.mjs';
 import { createFakeJevClient } from '../jev-fake.mjs';
+import { applySchema } from '../schema.mjs';
 import { createSpendLedger } from '../spend-ledger.mjs';
 import { companyMeter, evaluateCompanies, evaluateIntent, evaluateWire } from './live-eval.mjs';
 import { evaluateMatching, passRecord, readMatchingCases } from './matching-eval.mjs';
@@ -101,6 +102,7 @@ export async function runLiveEval(argv, { env = process.env, signal, fetch, sour
   const commit = record ? source() : null;
   let companyCommit = null;
   const db = new DatabaseSync(':memory:');
+  applySchema(db);
   try {
     const ledgerProvider = evaluation === 'matching' ? JEV_PROVIDER : GEMINI_PROVIDER;
     const ledger = createSpendLedger({ db, limits: { [ledgerProvider]: ceilingLimits(ceilingNanodollars) }, openedAt: () => null });

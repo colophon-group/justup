@@ -94,16 +94,6 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > JEV_MAX_CANDIDATES
       || !Number.isInteger(lookahead) || lookahead < 12 || lookahead > 48
       || !Number.isInteger(workMs) || workMs < 1 || workMs > 60_000) throw new TypeError('Invalid matching bounds.');
-  db.exec(`
-    -- Scheduling only. Losing a row costs nothing but a restart from the newest posting.
-    CREATE TABLE IF NOT EXISTS justup_match_work (
-      owner_id TEXT NOT NULL, search_id TEXT NOT NULL, cohort TEXT NOT NULL CHECK (cohort IN ('visible','hidden')),
-      revision INTEGER NOT NULL, condition_id INTEGER NOT NULL,
-      generation TEXT NOT NULL, -- the sweep last read
-      delivered_at INTEGER, delivered_id TEXT, -- the lowest row the reader has fetched
-      read_at INTEGER NOT NULL, task_id TEXT, pause_code TEXT, retry_at INTEGER, updated_at INTEGER NOT NULL,
-      PRIMARY KEY (owner_id, search_id, cohort)
-    ) STRICT, WITHOUT ROWID;`);
   const verdicts = createVerdicts({ db, now, generation: () => feed.generation() });
   const tx = (work) => db.isTransaction ? work() : transaction(db, work);
   // Reads that must agree: a sweep in another process can end between two of them.

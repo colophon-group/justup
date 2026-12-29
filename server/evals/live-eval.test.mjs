@@ -8,6 +8,7 @@ import { createFakeModelClient, fakeWireItem } from '../model-fake.mjs';
 import { createCompanyResolver } from '../company-resolution.mjs';
 import { createFakeCompanyResearch } from '../harness-fake.mjs';
 import { createSpendLedger } from '../spend-ledger.mjs';
+import { applySchema } from '../schema.mjs';
 import { readCases } from './model-eval.mjs';
 import { companyMeter, evaluateCompanies, evaluateIntent, evaluateWire, ledgerSpend, negatesTerm } from './live-eval.mjs';
 import { ceilingLimits, committedCheckout, parseArguments, runLiveEval } from './live-eval-cli.mjs';
@@ -23,7 +24,7 @@ const FIELDS = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'wo
 const intentCases = readCases('intent').cases;
 
 function setup(t, ceilingNanodollars = 1_000_000_000, answers) {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: ceilingLimits(ceilingNanodollars) }, openedAt: () => null });
   let calls = 0;
   return { db, ledger, client: createFakeModelClient({ ledger, answers, onRequest: () => calls++ }), calls: () => calls };

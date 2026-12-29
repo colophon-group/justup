@@ -49,10 +49,6 @@ export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,s
     editorial=createHiringWireEditorial({client});
   }
   const service=createHiringWireService({db,tasks,now,source,editorial});
-  db.exec(`CREATE TABLE IF NOT EXISTS hiring_wire_schedule (
-    period_end TEXT PRIMARY KEY,task_id TEXT,attempts INTEGER NOT NULL CHECK(attempts BETWEEN 0 AND 3),
-    next_attempt INTEGER NOT NULL,outcome TEXT NOT NULL
-  ) STRICT;`);
   const scheduled=end=>db.prepare('SELECT * FROM hiring_wire_schedule WHERE period_end=?').get(end);
   async function beforeClaim() {
     if(hiringWire?.enabled!==true)return {state:'disabled'};

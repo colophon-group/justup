@@ -12,6 +12,7 @@ import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_MAX_CANDIDATES
 import { createFakeJevClient, fakeJevFetch } from '../jev-fake.mjs';
 import { assertJevQualified, JEV_QUALIFICATION, LANGUAGES, qualificationProblems, REQUIRED_CALLS, ROUNDS } from '../jev-qualification.mjs';
 import { createSpendLedger } from '../spend-ledger.mjs';
+import { applySchema } from '../schema.mjs';
 import { ceilingLimits, committedSource, MATCHING_CEILING_USD, MEASURED_FILES, parseArguments, runLiveEval } from './live-eval-cli.mjs';
 import { evaluateMatching, matchingBatches, passRecord, readMatchingCases, validateMatchingCases } from './matching-eval.mjs';
 
@@ -27,7 +28,7 @@ const postings = suite.conditions.flatMap((entry) => entry.postings);
 
 // decide(posting, round) answers for the model.
 async function evaluate(t, decide = (posting) => posting.expected, { ceiling = 300_000_000, cases = suite, ...options } = {}) {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: ceilingLimits(ceiling) }, openedAt: () => null }), seen = new Map();
   const byText = new Map(cases.conditions.flatMap((entry) => entry.postings.map((row) => [row.descriptionText, row])));
   const client = createFakeJevClient({ ledger, decide: ({ descriptionText }) => {

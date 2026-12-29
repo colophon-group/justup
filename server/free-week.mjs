@@ -23,12 +23,6 @@ export function validateFreeWeekConfig(config) {
 
 export function createFreeWeekRecords({ db, config = {}, now = Date.now, report } = {}) {
   validateFreeWeekConfig(config);
-  // Without row numbers, which would keep the order in which the weeks began.
-  db.exec(`CREATE TABLE IF NOT EXISTS access_free_week_uses (
-    address_hash BLOB PRIMARY KEY CHECK(length(address_hash) = 32),
-    key_id TEXT NOT NULL,
-    ends_at INTEGER NOT NULL
-  ) STRICT, WITHOUT ROWID;`);
   // The current key first. Only it writes.
   const keys = [config.freeWeekKey, config.freeWeekPreviousKey].filter(key => key !== undefined).map(key => ({ key, id: keyId(key) }));
   const use = db.prepare('SELECT ends_at FROM access_free_week_uses WHERE address_hash=? AND ends_at>?');

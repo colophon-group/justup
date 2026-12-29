@@ -221,39 +221,6 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
   if (!db || !feed?.companiesNamed || !tasks?.enqueue || typeof recordDeletion !== 'function') throw new TypeError('Invalid company service configuration.');
   const maxPerOwner = config.maxCompanyRequestsPerOwner ?? 32;
   if (!Number.isSafeInteger(maxPerOwner) || maxPerOwner < 1 || maxPerOwner > 96) throw new TypeError('Invalid company request limit.');
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_company_requests (
-    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, input_text TEXT NOT NULL, domain TEXT, career_url TEXT, scope TEXT,
-    fingerprint TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','candidate','clarification','unresolved','accepted')),
-    candidate_json TEXT, preview_revision INTEGER NOT NULL, clarification TEXT, task_id TEXT, created_at INTEGER NOT NULL,
-    accept_key TEXT, UNIQUE(owner_id,fingerprint)
-  ) STRICT;
-  CREATE INDEX IF NOT EXISTS justup_company_requests_owner ON justup_company_requests(owner_id);
-  CREATE TABLE IF NOT EXISTS justup_company_request_keys (
-    owner_id TEXT NOT NULL, request_key TEXT NOT NULL, input_json TEXT NOT NULL, request_id TEXT NOT NULL,
-    PRIMARY KEY(owner_id,request_key)
-  ) STRICT;
-  CREATE TABLE IF NOT EXISTS justup_company_evidence (
-    request_id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,preview_revision INTEGER NOT NULL,provenance_json TEXT NOT NULL
-  ) STRICT;
-  CREATE TABLE IF NOT EXISTS justup_company_request_tasks (
-    owner_id TEXT NOT NULL,request_id TEXT NOT NULL,task_id TEXT NOT NULL,PRIMARY KEY(owner_id,request_id,task_id)
-  ) STRICT;
-  INSERT OR IGNORE INTO justup_company_request_tasks SELECT owner_id,id,task_id FROM justup_company_requests WHERE task_id IS NOT NULL;
-  CREATE TABLE IF NOT EXISTS justup_company_request_deletions (owner_id TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;
-  CREATE INDEX IF NOT EXISTS justup_company_request_deletions_owner ON justup_company_request_deletions(owner_id,created_at);
-  CREATE TABLE IF NOT EXISTS justup_company_host_asks (owner_id TEXT NOT NULL, network_key TEXT, host TEXT NOT NULL, asked_at INTEGER NOT NULL) STRICT;
-  CREATE INDEX IF NOT EXISTS justup_company_host_asks_owner ON justup_company_host_asks(owner_id,host,asked_at);
-  CREATE INDEX IF NOT EXISTS justup_company_host_asks_network ON justup_company_host_asks(network_key,host,asked_at);`);
-  transaction(db,()=>{
-    // Earlier requests have no acceptance-time proof; never infer it from today's access.
-    const columns = new Set(db.prepare('PRAGMA table_info(justup_company_requests)').all().map(column => column.name));
-    if(!columns.has('acceptance_priority'))
-      db.exec("ALTER TABLE justup_company_requests ADD COLUMN acceptance_priority TEXT NOT NULL DEFAULT 'standard' CHECK(acceptance_priority IN ('premium','standard'))");
-    if (!columns.has('monitoring_boards_json')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_boards_json TEXT');
-    if (!columns.has('monitoring_started_at')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_started_at INTEGER');
-    // Why research ended unresolved without a model answer, as a code the browser words.
-    if (!columns.has('reason')) db.exec(`ALTER TABLE justup_company_requests ADD COLUMN reason TEXT CHECK(reason IN (${REQUEST_REASONS.map(reason => `'${reason}'`).join(',')}))`);
-  });
   // However a research task fails for good, its request stops waiting, so the same input can be requested again.
   tasks.onTerminalFailure?.('company_resolution', (task) => {
     db.prepare("UPDATE justup_company_requests SET status='unresolved',candidate_json=NULL,clarification=NULL,reason=?,preview_revision=preview_revision+1 WHERE owner_id=? AND task_id=? AND status='pending'")

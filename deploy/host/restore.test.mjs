@@ -51,8 +51,8 @@ function host(t) {
   };
   return self;
 }
-const mark = (db, value) => { db.exec('CREATE TABLE IF NOT EXISTS mark(value TEXT)'); db.prepare('INSERT INTO mark VALUES(?)').run(value); };
-const marks = db => db.prepare('SELECT value FROM mark').all().map(row => row.value);
+const mark = (db, value) => { db.prepare('INSERT INTO justup_companies(id,name,newest_posting_at) VALUES(?,?,1)').run(value, value); };
+const marks = db => db.prepare('SELECT id FROM justup_companies ORDER BY id').all().map(row => row.id);
 
 test('a set is prepared with the live journal, which stays where it is', async t => {
   const site = host(t);
@@ -68,7 +68,7 @@ test('a set is prepared with the live journal, which stays where it is', async t
 
 test('never is refused for a backup that knows somebody who has begun to buy, before the backup is prepared', async t => {
   const site = host(t);
-  site.running(start, ({ db }) => db.exec("CREATE TABLE justup_billing_accounts(account_id TEXT, customer_id TEXT, subscription_id TEXT); INSERT INTO justup_billing_accounts VALUES('a',NULL,NULL)"));
+  site.running(start, ({ db }) => db.exec("INSERT INTO auth_accounts(id,email,created_at) VALUES('a','a@example.test',1); INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('a','ref-a','en','p')"));
   await site.backUp(start);
   await assert.rejects(site.restore(start + HOUR, { plusOpenedAt: openingDate('never') }), { code: 'plus_has_opened' });
   assert.equal(existsSync(site.ready), false);
@@ -78,7 +78,7 @@ test('never is refused for a backup from before the opening while the present da
   const site = host(t), never = { plusOpenedAt: openingDate('never') };
   site.running(start, () => {});
   await site.backUp(start);
-  site.running(start + HOUR, ({ db }) => db.exec("CREATE TABLE justup_billing_accounts(account_id TEXT, customer_id TEXT, subscription_id TEXT); INSERT INTO justup_billing_accounts VALUES('a',NULL,NULL)"));
+  site.running(start + HOUR, ({ db }) => db.exec("INSERT INTO auth_accounts(id,email,created_at) VALUES('a','a@example.test',1); INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('a','ref-a','en','p')"));
   await assert.rejects(site.restore(start + HOUR, never), { code: 'plus_has_opened' });
   assert.equal(existsSync(site.ready), false);
   // A database that cannot be read says nothing.
@@ -164,7 +164,7 @@ test('a present database with an unreadable table says nothing against a complet
     site.running(start, () => {});
     await site.backUp(start);
     site.running(start + HOUR, ({ db, remove }) => {
-      db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL,browser_secret BLOB NOT NULL DEFAULT (randomblob(16)),browsers_known_from INTEGER NOT NULL DEFAULT 0) STRICT; INSERT INTO auth_accounts(id,email,created_at) VALUES('account-stays','stays@example.test',1)");
+      db.exec("INSERT INTO auth_accounts(id,email,created_at) VALUES('account-stays','stays@example.test',1)");
       remove('account-gone');
     });
     await site.backUp(start + HOUR);
@@ -299,8 +299,7 @@ test('before a restore without a Stripe key, the set and the present database ar
     return found;
   };
   // The tables of server/stripe-billing.mjs that name Stripe.
-  site.running(start, ({ db }) => db.exec(`CREATE TABLE justup_billing_accounts(account_id TEXT, customer_id TEXT, subscription_id TEXT);
-    CREATE TABLE justup_billing_operations(id TEXT); INSERT INTO justup_billing_accounts VALUES('a',NULL,NULL)`));
+  site.running(start, ({ db }) => db.exec("INSERT INTO auth_accounts(id,email,created_at) VALUES('a','a@example.test',1); INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('a','ref-a','en','p')"));
   another.running(start, () => {});
   await site.backUp(start);
   assert.equal(await look(), 'none');

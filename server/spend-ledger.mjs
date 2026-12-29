@@ -102,26 +102,8 @@ export function createSpendLedger({ db, limits = {}, now = Date.now, openedAt, m
   if (configured.size && typeof openedAt !== 'function') throw new TypeError('An opening-date reader is required with spend limits.');
   if (openedAt !== undefined && typeof openedAt !== 'function') throw new TypeError('Invalid opening-date reader.');
   if (mailboxKey !== undefined && !validKey(mailboxKey)) throw new TypeError('Invalid mailbox key.');
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_model_spend (
-    provider TEXT NOT NULL, day INTEGER NOT NULL, scope TEXT NOT NULL, scope_key TEXT NOT NULL, workload TEXT NOT NULL,
-    calls INTEGER NOT NULL, reserved_nano INTEGER NOT NULL, settled_nano INTEGER NOT NULL,
-    PRIMARY KEY(provider,day,scope,scope_key,workload)) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_model_spend_owner ON justup_model_spend(scope_key) WHERE scope<>'app';
-    CREATE TABLE IF NOT EXISTS justup_model_spend_reservations (
-    id TEXT PRIMARY KEY, provider TEXT NOT NULL, day INTEGER NOT NULL, workload TEXT NOT NULL,
-    scope TEXT, scope_key TEXT, amount_nano INTEGER NOT NULL, created_at INTEGER NOT NULL,
-    tier TEXT CHECK(tier IN ('open','trial')), mailbox_key TEXT) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_model_spend_reservations_owner ON justup_model_spend_reservations(scope_key) WHERE scope_key IS NOT NULL;
-    CREATE TABLE IF NOT EXISTS justup_model_spend_halts (
-    provider TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;`);
-  let emailStatement = null;
-  function accountEmail(id) {
-    if (!emailStatement) {
-      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='auth_accounts'").get()) return null;
-      emailStatement = db.prepare('SELECT email FROM auth_accounts WHERE id=?');
-    }
-    return emailStatement.get(id)?.email ?? null;
-  }
+  const emailStatement = db.prepare('SELECT email FROM auth_accounts WHERE id=?');
+  const accountEmail = (id) => emailStatement.get(id)?.email ?? null;
   const mailboxHash = (day, email) => createHmac('sha256', mailboxKey).update(`spend-mailbox:${day}:${mailboxOf(email)}`).digest('hex');
   function mailboxKeyOf(subject, day) {
     if (mailboxKey === undefined || subject?.scope !== 'account') return null;

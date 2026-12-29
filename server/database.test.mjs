@@ -79,6 +79,7 @@ test('every program refuses a database that is not live with one line, and leave
     'a database without tables': ['database_other_release', path => sql(path, 'PRAGMA user_version = 1; PRAGMA user_version = 0')],
     'an older release': ['database_other_release', copy(live, `PRAGMA user_version = ${SCHEMA_VERSION - 1}`)],
     'a newer release': ['database_other_release', copy(live, `PRAGMA user_version = ${SCHEMA_VERSION + 1}`)],
+    'a modified schema': ['database_wrong_schema', path => { createDatabase(path); sql(path, 'DROP TABLE justup_companies'); }],
     'a backup': ['database_not_live', copy(backup)],
     'half a backup beside an old log': ['database_not_live', path => { copyFileSync(backup, path); truncateSync(path, 40_960); writeFileSync(`${path}-wal`, 'old log'); }],
   };
@@ -86,6 +87,8 @@ test('every program refuses a database that is not live with one line, and leave
     for (const [program, args] of Object.entries(PROGRAMS)) {
       // The one command that also takes a backup, before its preparation.
       if (program === 'new journal' && cause === 'database_not_live') continue;
+      // --delete requires the API service environment before opening SQLite.
+      if (program === 'delete account' && cause === 'database_wrong_schema') continue;
       const side = folder(t), home = join(side, 'state'), path = join(home, NAME); mkdirSync(home, { mode: 0o700 });
       build(path);
       const before = picture(home);
@@ -97,12 +100,12 @@ test('every program refuses a database that is not live with one line, and leave
 
 test('every connection overwrites what it deletes', t => {
   const path = join(folder(t), NAME); createDatabase(path);
-  const first = connectDatabase(path); first.exec("CREATE TABLE probe(text TEXT); INSERT INTO probe VALUES('deleted by a command')"); first.close();
+  const first = connectDatabase(path); first.exec("INSERT INTO justup_companies(id,name,newest_posting_at) VALUES('probe','deleted by a command',1)"); first.close();
   assert.ok(readFileSync(path).includes('deleted by a command'));
-  const second = connectDatabase(path); second.exec('DELETE FROM probe'); second.close();
+  const second = connectDatabase(path); second.exec("DELETE FROM justup_companies WHERE id='probe'"); second.close();
   assert.equal(readFileSync(path).includes('deleted by a command'), false);
   const reader = connectDatabase(path, { readOnly: true });
-  assert.throws(() => reader.exec("INSERT INTO probe VALUES('x')"), /readonly/); reader.close();
+  assert.throws(() => reader.exec("INSERT INTO justup_companies(id,name,newest_posting_at) VALUES('x','x',1)"), /readonly/); reader.close();
 });
 
 test('no other file uses SQLite', () => {
@@ -197,7 +200,7 @@ test('a log beside a new or prepared database that has none is refused, and its 
   const path = join(folder(t), NAME); createDatabase(path);
   writeFileSync(`${path}-wal`, 'old log'); assert.throws(() => openStore(path), { code: 'database_has_old_wal' });
   assert.equal(readFileSync(`${path}-wal`, 'utf8'), 'old log'); rmSync(`${path}-wal`);
-  const store = openStore(path); store.db.exec('CREATE TABLE probe(id INTEGER)');
+  const store = openStore(path); store.db.exec("INSERT INTO justup_companies(id,name,newest_posting_at) VALUES('probe','probe',1)");
   assert.ok(existsSync(`${path}-wal`)); openStore(path).close(); store.close();
 });
 
@@ -225,12 +228,12 @@ test('a database that another opening holds locked for a moment is still opened'
 test('a live database undoes its own cut-off write', t => {
   const home = folder(t), path = join(home, NAME), kept = join(home, 'kept'); createDatabase(path);
   // The state after a kill in the middle of a write: a changed file, and the journal that undoes the change.
-  const db = new DatabaseSync(path); db.exec('CREATE TABLE probe(text TEXT)'); db.exec('PRAGMA cache_size = 1; PRAGMA cache_spill = 1; BEGIN');
-  for (let i = 0; i < 400; i++) db.prepare('INSERT INTO probe VALUES(?)').run('x'.repeat(4000));
+  const db = new DatabaseSync(path); db.exec('PRAGMA cache_size = 1; PRAGMA cache_spill = 1; BEGIN');
+  for (let i = 0; i < 400; i++) db.prepare('INSERT INTO justup_companies(id,name,newest_posting_at) VALUES(?,?,1)').run(`p-${i}`, 'x'.repeat(4000));
   copyFileSync(path, kept); copyFileSync(`${path}-journal`, `${kept}-journal`); db.exec('ROLLBACK'); db.close();
   copyFileSync(kept, path); copyFileSync(`${kept}-journal`, `${path}-journal`);
   const store = openStore(path);
-  assert.equal(store.db.prepare('SELECT count(*) AS count FROM probe').get().count, 0);
+  assert.equal(store.db.prepare('SELECT count(*) AS count FROM justup_companies').get().count, 0);
   assert.equal(store.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok'); store.close();
 });
 
@@ -260,8 +263,8 @@ test('a backup refused for its journal is unchanged and can be prepared later', 
 test('the mark is not set while another connection keeps it out of the file', t => {
   const path = join(folder(t), NAME); createDatabase(path);
   const store = openStore(path), reader = openStore(path); t.after(() => { reader.close(); store.close(); });
-  store.db.exec('CREATE TABLE probe(id INTEGER)'); reader.db.exec('BEGIN'); reader.db.prepare('SELECT count(*) FROM justup_jobs').get();
-  store.db.exec('INSERT INTO probe VALUES(1)');
+  reader.db.exec('BEGIN'); reader.db.prepare('SELECT count(*) FROM justup_jobs').get();
+  store.db.exec("INSERT INTO justup_companies(id,name,newest_posting_at) VALUES('probe','probe',1)");
   assert.throws(() => setMark(store.db, 0), /locked|Another program/);
   assert.equal(header(path).mark, LIVE_MARK);
 });

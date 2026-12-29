@@ -77,17 +77,6 @@ export function readMonitoringApproval(raw, now) {
     company:value.company === null ? null : reviewedCompany(value.company), receipts, requests:value.requests};
 }
 
-export function initializeCompanyMonitoring(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_company_monitoring (
-    board_id TEXT PRIMARY KEY, company_id TEXT NOT NULL, source_company_id TEXT NOT NULL,
-    scope_revision TEXT NOT NULL, sha256 TEXT NOT NULL, observed_at INTEGER NOT NULL,
-    verified_at INTEGER, expires_at INTEGER,
-    CHECK((verified_at IS NULL AND expires_at IS NULL)
-      OR (verified_at IS NOT NULL AND expires_at IS NOT NULL AND verified_at<=observed_at AND observed_at<expires_at))
-  ) STRICT;
-  CREATE INDEX IF NOT EXISTS justup_company_monitoring_company ON justup_company_monitoring(company_id);`);
-}
-
 export function monitoringStatus(rows, at, bindings = null) {
   if (bindings !== null && !bindings.length) return null;
   const selected = bindings === null ? rows : bindings.flatMap(([boardId, revision]) => {

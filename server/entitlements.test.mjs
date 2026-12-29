@@ -8,6 +8,7 @@ import { createProductRecords } from './product-records.mjs';
 import { createTasks } from './tasks.mjs';
 import { accessTier, createAccessReader } from './entitlements.mjs';
 import { createFeed } from './feed.mjs';
+import { applySchema } from './schema.mjs';
 import { openStore } from './store.mjs';
 import { FREE_WEEK_CONFIG, endFreeWeek, openPlus } from './sign-in-test-helper.mjs';
 
@@ -17,6 +18,7 @@ const DAY = 86_400_000;
 // Without `freeWeek`, a registered account has already used its week.
 function fixture(t, options = {}) {
   const db = new DatabaseSync(':memory:');
+  applySchema(db);
   let at = START,records;
   openPlus(db); const auth = createAuth({ db, now: () => at, config: FREE_WEEK_CONFIG,
     billingEventVerifier: options.billingEventVerifier ?? (async (event) => event),
@@ -258,9 +260,10 @@ test('grants survive restore and a failed deletion, and erasure removes them', a
   assert.deepEqual(rows(), [[], [], []]);
 });
 
-test('a read-only lookup without entitlement tables grants no access', t => {
+test('a read-only lookup without entitlement rows grants no access', t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  db.exec("CREATE TABLE auth_accounts (id TEXT PRIMARY KEY) STRICT; INSERT INTO auth_accounts VALUES ('reader')"); openPlus(db);
+  applySchema(db);
+  db.exec("INSERT INTO auth_accounts (id, email, created_at) VALUES ('reader', 'reader@example.test', 1)"); openPlus(db);
   const read = createAccessReader({ db, now: () => START });
   assert.equal(read('reader').fullAccess, false);
   assert.equal(read('missing'), null);
@@ -268,6 +271,7 @@ test('a read-only lookup without entitlement tables grants no access', t => {
 
 test('without a billing adapter no event grants access', async t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  applySchema(db);
   openPlus(db); const auth = createAuth({ db, config: FREE_WEEK_CONFIG, now: () => START });
   const { account, token } = auth.signIn({ email: 'tester@example.test' }); endFreeWeek(db, account.id);
   await assert.rejects(auth.applyBillingEvent({ accountId: account.id }), { code: 'billing_unavailable', status: 503 });
