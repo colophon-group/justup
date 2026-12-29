@@ -17,9 +17,11 @@ export type AccessState =
   | { kind: 'plus'; renews: boolean; until: string | null }
   /** A renewal failed and the paid period is over: the subscription exists and waits for a payment. */
   | { kind: 'payment-due' }
+  /** A subscription exists, and whether its period is paid is being checked. */
+  | { kind: 'payment-check'; description: string | null }
   | { kind: 'free-period-ended' }
   | { kind: 'paid-ended' }
-  /** Any other account state (such as a payment being checked): only the server's description. */
+  /** Any other account state (such as an account being deleted): only the server's description. */
   | { kind: 'other'; description: string | null };
 
 /**
@@ -34,10 +36,12 @@ export function accessState(session: Session | null): AccessState {
   if (!session?.user) return { kind: 'guest', freeWeek: offersFreeWeek(session) };
   const access = session.access, until = access.until ?? null;
   const plan = accountPlan(access);
-  if (plan === 'plus') return { kind: 'plus', renews: access.kind === 'paid', until };
+  // While a period is being billed, `until` is only the limit of that wait. The reader who cancelled pays for all of it.
+  if (plan === 'plus') return { kind: 'plus', renews: access.kind === 'paid' && !access.renewalStopped, until: access.renewalStopped && access.billedUntil !== undefined ? access.billedUntil : until };
   if (plan === 'open-ended') return { kind: 'open-ended' };
   if ((plan === 'free-week' || plan === 'welcome-month') && until) return { kind: 'free-period', legacy: plan === 'welcome-month', until, paymentDue: access.paymentDue === true };
   if (access.kind === 'past_due') return { kind: 'payment-due' };
+  if (access.kind === 'pending' && access.subscribed) return { kind: 'payment-check', description: access.description ?? null };
   if (access.kind === 'expired' && access.ended === 'free_period') return { kind: 'free-period-ended' };
   if (access.kind === 'expired' && access.ended === 'paid') return { kind: 'paid-ended' };
   return { kind: 'other', description: access.description ?? null };
@@ -75,6 +79,7 @@ export function accessText(state: AccessState, plusOnSale: boolean, locale: Inte
     ].filter(Boolean).join(' ') || null };
     case 'plus': return { heading: t('Justup Plus'), body: dated(state.renews ? 'Renews on {date}.' : 'Access continues until {date}.', state.until) };
     case 'payment-due': return { heading: t('Justup Plus'), body: t('Your last payment failed. Update your payment method to get full access back.') };
+    case 'payment-check': return { heading: t('Justup Plus'), body: state.description ? translateNotice(locale, state.description) : null };
     case 'free-period-ended': return !plusOnSale ? { heading: null, body: delayedAccessText('free_period', locale) } : { heading: t('Free period ended'), body: t('Your searches and followed companies stay saved. Subscribe to see the latest matches.') };
     case 'paid-ended': return !plusOnSale ? { heading: null, body: delayedAccessText('paid', locale) } : { heading: t('Paid access ended'), body: t('Your searches and followed companies stay saved. Subscribe to see the latest matches.') };
     case 'other': return { heading: null, body: state.description ? translateNotice(locale, state.description) : null };
