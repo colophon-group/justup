@@ -12,6 +12,7 @@ import {noDeletionJournal} from './deletion-journal.mjs';
 import {refuseUnlessOnSale} from './plus-sales.mjs';
 import {problem,transaction} from './store.mjs';
 import {TASK_ERROR_CODES,readerAdmission} from './tasks.mjs';
+import {createTermsAcceptance} from './terms-acceptance.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const exact=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).sort().join(',')===[...keys].sort().join(',');
@@ -262,7 +263,7 @@ const UNKNOWN_CUSTOMER_MS=30*86_400_000;
 // These can follow a deletion or an operator's refund and charge nobody.
 const CLOSING_EVENTS=['customer.subscription.deleted','checkout.session.expired','invoice.voided','invoice.marked_uncollectible','charge.refunded'];
 
-export function createStripeBillingApi({db,tasks,config={},now=Date.now,availability=()=>false,processingAvailability,recordDeletion=noDeletionJournal,report=()=>{}}={}) {
+export function createStripeBillingApi({db,tasks,config={},now=Date.now,terms=createTermsAcceptance({db,config,now}),availability=()=>false,processingAvailability,recordDeletion=noDeletionJournal,report=()=>{}}={}) {
   initialize(db);const settings=validateStripeBillingConfig(config.stripeBilling,{role:'api'}),configured=settings?.enabled===true;
   if(configured&&settings.origin!==config.allowedOrigin)fail();
   const admission=createProcessingAdmission({db,config,now,availability:processingAvailability});
@@ -323,7 +324,9 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
   function start(ctx,kind) {
     // A cancellation is accepted whenever billing is configured, and waits for the queue. Everything else can lead to a charge.
     const cancel=kind==='cancel_renewal';current(ctx,{cleanup:cancel});if(kind==='checkout')refuseUnlessOnSale(config);if(cancel?!configured:!enabled())fail();
-    const required=kind==='checkout'?['plan','requestKey']:['requestKey'];if(!exact(ctx.body,required)||!requestKey(ctx.body.requestKey)||kind==='checkout'&&!['weekly','monthly'].includes(ctx.body.plan))fail('invalid_input',400);
+    const {acceptance,...input}=ctx.body??{},required=kind==='checkout'?['plan','requestKey']:['requestKey'];
+    if(acceptance!==undefined&&(kind!=='checkout'||acceptance?.locale!==ctx.interfaceLocale)||!exact(input,required)||!requestKey(ctx.body.requestKey)||kind==='checkout'&&!['weekly','monthly'].includes(ctx.body.plan))fail('invalid_input',400);
+    const notices=acceptance===undefined?null:terms.declared(acceptance);
     const fingerprint=hash(JSON.stringify({kind,plan:ctx.body.plan??null})),policy=admission.processingPolicy(ctx.interfaceLocale),renewal=RENEWAL_KINDS.includes(kind);
     return transaction(db,()=>{
       current(ctx,{cleanup:cancel});const prior=db.prepare('SELECT * FROM justup_billing_operations WHERE account_id=? AND kind=? AND request_key=?').get(ctx.accountId,kind,ctx.body.requestKey);
@@ -346,6 +349,8 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
         .run(cancel?1:0,cancel&&open.includes(hash(`subscription:${binding.subscription_id}`))?binding.subscription_id:null,ctx.accountId);
       // A check that has not started yet will read the same state as another one.
       const waiting=kind==='reconcile'?waitingCheck(db,ctx.accountId):renewal?renewalUnderWay(db,ctx.accountId,kind):null;if(waiting)return waiting;
+      // Buying needs the current Terms: accepted before, or with this request.
+      if(kind==='checkout'){if(notices)terms.record(ctx.accountId,notices);if(!terms.accepted(ctx.accountId))fail('terms_acceptance_required',409);}
       if(kind==='cancel_renewal'){
         // A cancellation is never refused by the limit. Above it, another press gets the last one and the account is checked now.
         const last=repeatedCancellation(db,ctx.accountId,now());if(last){requestCheck(db,ctx.accountId,now());return last;}
@@ -395,6 +400,8 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
     });
     fail('billing_termination_pending',409);
   }
+  // True from a confirmed deletion until the account is gone.
+  const deletionConfirmed=accountId=>accountRow(db,accountId)?.closing_revision>0;
   // Closes the account of a restored backup again. The queue then ends its billing, and the API deletes it.
   function replayClosing(owner){
     if(!liveOwner(db,owner)||accountRow(db,owner)?.closing_revision>0)return;
@@ -461,7 +468,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
     if(ctx.method==='POST'&&ctx.path==='/account/billing/resume-renewal')return {status:202,body:{operation:view(start(ctx,'resume_renewal'))}};
     fail('not_found',404);
   }
-  return {name:'billing',stripeBilling:true,receivesWebhooks:configured,handleBilling,checkWebhook,handleWebhook,prepareDeletion,assertDeletionReady,terminatedAccounts,deleteAccountData,replayDeletion:{account_closing:replayClosing},pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
+  return {name:'billing',stripeBilling:true,receivesWebhooks:configured,handleBilling,checkWebhook,handleWebhook,prepareDeletion,deletionConfirmed,assertDeletionReady,terminatedAccounts,deleteAccountData,replayDeletion:{account_closing:replayClosing},pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
     capabilities:()=>({billing:enabled(),cancelRenewal:configured}),refreshAvailability:admission.refreshAvailability};
 }
 

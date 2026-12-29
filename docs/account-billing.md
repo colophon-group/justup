@@ -16,7 +16,7 @@ email, return URL, account override or arbitrary Stripe fields.
 | Route | Body and result |
 | --- | --- |
 | `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,cancelling,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from approved test configuration, in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. `cancelling` is true while an accepted cancellation has not reached Stripe. |
-| `POST /api/v1/account/billing/checkout` | Exactly `{plan:"weekly"|"monthly",requestKey}`; returns `202 {operation}`, or 409 `plus_not_on_sale` while [Plus is not on sale](#open-and-close-the-sale). The queue checks the actual approved test price before creating one hosted subscription checkout. |
+| `POST /api/v1/account/billing/checkout` | `{plan:"weekly"|"monthly",requestKey}` and optionally `acceptance`, the [declaration known from sign-in](auth.md); returns `202 {operation}`, or 409 `plus_not_on_sale` while [Plus is not on sale](#open-and-close-the-sale). The queue checks the actual approved test price before creating one hosted subscription checkout. |
 | `POST /api/v1/account/billing/manage` | Exactly `{requestKey}`; returns `202 {operation}` for the approved isolated hosted portal. The portal configuration must forbid subscription/price changes and allow cancellation at period end. |
 | `POST /api/v1/account/billing/cancel-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Stops the renewal; see [Cancel and resume](#cancel-and-resume). |
 | `POST /api/v1/account/billing/resume-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Takes a cancellation back while the subscription runs. |
@@ -46,6 +46,11 @@ else. The same plan again takes the open session over while it has more than fiv
 checkout replaces it: the queue expires the open session before it creates the next. If the reader has already
 paid, the operation fails with `billing_reconcile_required`. From the moment the queue asks for the expiry, the
 old URL is not given out again.
+
+A checkout needs the current Terms. When the account has accepted no current version and the request brings no
+`acceptance` of one, the answer is `409 terms_acceptance_required` and nothing is stored. The membership page then
+shows the declaration and sends it with the same request key. The acceptance is stored in the transaction that
+creates the operation.
 
 An operation is `{id,kind,status,url,expiresAt,retryAfterMs,error}`. Kinds are
 `checkout`, `portal`, `reconcile`, `cancel_renewal`, `resume_renewal` and `terminate`; status is `pending`, `ready` or

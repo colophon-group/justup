@@ -36,6 +36,12 @@ test('a refused run is a problem while listings are still served', async () => {
   assert.deepEqual(health, { healthy: false, lastSweepAgeMinutes: 42, listingsAgeMinutes: 57, problems: ['The last ingest run failed: sweep_incomplete'] });
 });
 
+test('a person check that does not work is a problem', async () => {
+  const at = personCheck => check({ ready: true, coverage: { verifiedAt, current: true, stale: false }, ingest: { lastRun: recent, lastSuccess: recent }, personCheck });
+  assert.deepEqual((await at({ ok: false, reason: 'not_configured' })).problems, ['New browsers get no sign-in code, because the check that a person asks does not work: not_configured']);
+  assert.equal((await at({ ok: true, reason: 'not_configured' })).healthy, true);
+});
+
 test('listings that the API no longer calls current are a problem before they pause', async () => {
   const at = coverage => check({ ready: true, coverage: { verifiedAt, ...coverage }, ingest: { lastRun: recent, lastSuccess: recent } });
   assert.deepEqual((await at({ current: false, stale: false })).problems, ['Listings are no longer current: the last change read from the source is 57 minutes old.']);
@@ -86,6 +92,8 @@ const INFORMATION = {
   // The times, the reason and the counts of a run. Its status and the end of the accepted one are judged.
   'ingest.lastRun': ['startedAt', 'finishedAt', 'error', 'found', 'seen', 'new', 'updated', 'closed', 'failed', 'newestSourceAt'],
   'ingest.lastSuccess': ['status', 'startedAt', 'error', 'found', 'seen', 'new', 'updated', 'closed', 'failed', 'newestSourceAt'],
+  // Names the reason when `personCheck.ok` is false, or `not_configured` while sign-in is closed.
+  personCheck: ['reason'],
 };
 const informs = path => INFORMATION[path.slice(0, -1).join('.')]?.includes(path.at(-1)) === true;
 
@@ -108,7 +116,8 @@ test('every field of the real answer is judged or known to name no fault', async
     const changed = structuredClone(sent); path.slice(0, -1).reduce((value, key) => value[key], changed)[path.at(-1)] = fault[1]; judged.push(name);
     assert.equal(await judge(changed).then(({ healthy }) => healthy, () => false), false, `${name} is sent by the API and has no place in health.mjs`);
   }
-  assert.deepEqual(judged.filter(name => name.endsWith('.ok')).sort(), Object.keys(CHECKS).map(part => `${part}.ok`).sort(), 'CHECKS in health.mjs has to name exactly the parts that the API sends');
+  assert.ok(judged.includes('personCheck.ok'), 'personCheck.ok must be judged by health.mjs');
+  assert.deepEqual(judged.filter(name => name.endsWith('.ok') && name !== 'personCheck.ok').sort(), Object.keys(CHECKS).map(part => `${part}.ok`).sort(), 'CHECKS in health.mjs has to name exactly the parts that the API sends');
 });
 
 test('an accepted sweep without a usable time is an error, not a healthy site', async () => {

@@ -655,6 +655,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         dialog={dialog}
         onDialogChange={setDialog}
         onSignIn={openSignIn}
+        onSessionRefresh={refreshSession}
         onDeletionCheck={deletionCheck}
         onSignedIn={signedIn}
         onAuthenticationRecovery={recoverAuthentication}
