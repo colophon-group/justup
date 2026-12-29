@@ -172,11 +172,11 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
     await page.clock.runFor(10_000); expect(reads).toBe(1); await page.keyboard.press('Escape');
     for (let count = 2; count <= 5; count++) {
       const response = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
-      await page.clock.runFor(2000); await expect.poll(() => reads).toBe(count);
+      await page.clock.runFor(3000); await expect.poll(() => reads).toBe(count);
       if (count === 3) {
         // Route entry does not acknowledge consumption. Another timer tick must
         // skip this deliberately held response without consuming another read.
-        await page.clock.runFor(2000); expect(reads).toBe(3);
+        await page.clock.runFor(3000); expect(reads).toBe(3);
         await expect(page.locator('#hidden-matches-title')).toHaveText(title(1));
         release();
       }
@@ -186,7 +186,7 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
       await expect(page.locator('#hidden-matches-title')).toHaveText(title(count - 1));
     }
     // The fifth read brought the last change; 30 more follow. A tick during a read in flight is skipped.
-    await expect.poll(async () => { await page.clock.runFor(2000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(35);
+    await expect.poll(async () => { await page.clock.runFor(3000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(35);
     await page.waitForTimeout(200); await page.clock.runFor(10_000); expect(reads).toBe(35);
     await expect(page.locator('[data-job="job-2"]')).toHaveCount(0);
     expect(await page.locator('[data-job="job-1"]').evaluate(row => window.originalHiddenRow === row)).toBe(true);
@@ -197,7 +197,7 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
     await page.clock.runFor(120); await expect(page.locator('#hidden-matches-title')).toHaveText(title(4));
     await expect(page.locator('#refresh-results')).toBeEnabled(); expect(reads).toBe(36);
     const resumed = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
-    await page.clock.runFor(2000); await (await resumed).finished();
+    await page.clock.runFor(3000); await (await resumed).finished();
     await expect(page.locator('#hidden-matches-title')).toHaveText(title(4)); expect(reads).toBe(37);
   } finally { release(); }
 });
@@ -213,8 +213,8 @@ test('the page says that hidden matches are being checked only while it keeps as
   // Hidden postings wait until the visible ones are checked.
   await page.goto('/'); await expect(notice).toHaveText(resting); await page.clock.runFor(10_000); expect(reads).toBe(1);
   state = 'exhausted'; await page.reload(); await expect(notice).toHaveText(checking);
-  await expect.poll(async () => { await page.clock.runFor(2000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(32);
-  await expect.poll(async () => { await page.clock.runFor(2000); return notice.textContent(); }, { timeout: 10_000, intervals: [100] }).toBe(resting);
+  await expect.poll(async () => { await page.clock.runFor(3000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(32);
+  await expect.poll(async () => { await page.clock.runFor(3000); return notice.textContent(); }, { timeout: 10_000, intervals: [100] }).toBe(resting);
   await page.clock.runFor(10_000); expect(reads).toBe(32);
   await page.locator('#refresh-results').click(); await page.clock.runFor(120); await expect(notice).toHaveText(checking);
 });
@@ -226,7 +226,7 @@ test('a failed hidden metadata read keeps rows, reports unavailable and waits fo
     'GET /visitor/searches/search-1/results': () => ++reads === 2 ? { abort: true } : { ...completed([visibleJob(1)]), hiddenMatches: reads === 1 ? { status: 'pending', count: null } : { status: 'exact', count: 0 } },
   });
   await page.goto('/'); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
-  await page.clock.runFor(2000); await expect(page.locator('#hidden-matches-status')).toHaveText('The recent hidden-match count is unavailable.');
+  await page.clock.runFor(3000); await expect(page.locator('#hidden-matches-status')).toHaveText('The recent hidden-match count is unavailable.');
   await expect(page.locator('[data-job="job-1"]')).toBeVisible();
   await page.clock.runFor(10_000); expect(reads).toBe(2);
   const recovered = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
@@ -247,7 +247,7 @@ test('a held hidden metadata reply waits for pointer release and settling withou
   });
   try {
     await page.goto('/'); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
-    await page.clock.runFor(2200); await arrived;
+    await page.clock.runFor(3200); await arrived;
     await page.locator('[data-job="job-1"]').evaluate(row => {
       row.scrollIntoView({ block: 'start' }); row.querySelector('.posting-link').focus({ preventScroll: true });
       window.hiddenAnchor = { row, top: row.getBoundingClientRect().top, link: document.activeElement };
@@ -255,7 +255,7 @@ test('a held hidden metadata reply waits for pointer release and settling withou
     });
     release(); await page.waitForLoadState('networkidle');
     await expect(page.locator('#hidden-matches-status')).toHaveText('Checking recent hidden matches…');
-    await page.clock.runFor(2000); await expect(page.locator('#hidden-matches-status')).toBeVisible();
+    await page.clock.runFor(3000); await expect(page.locator('#hidden-matches-status')).toBeVisible();
     await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })));
     await expect(page.locator('#hidden-matches-status')).toBeVisible();
     await page.clock.runFor(120); await expect(page.locator('#hidden-matches-status')).toHaveCount(0);
@@ -279,10 +279,10 @@ test('keyboard opening the language picker stages an in-flight hidden reply unti
   });
   try {
     await page.goto('/'); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
-    await page.clock.runFor(2000); await arrived;
+    await page.clock.runFor(3000); await arrived;
     await page.locator('#posting-languages').focus(); await page.locator('#posting-languages').press('Enter');
     await expect(page.locator('#posting-language-dialog')).toBeVisible();
-    release(); await page.waitForLoadState('networkidle'); await page.clock.runFor(2000);
+    release(); await page.waitForLoadState('networkidle'); await page.clock.runFor(3000);
     await expect(page.locator('#hidden-matches-status')).toHaveText('Checking recent hidden matches…');
     await page.keyboard.press('Escape'); await page.clock.runFor(120);
     await expect(page.locator('#hidden-matches-status')).toHaveCount(0);
@@ -382,7 +382,7 @@ test('same-owner resume keeps interrupted hidden reads metadata-only and within 
     expect(reads).toBe(3);
     for (let count = 4; count <= 32; count++) {
       const response = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
-      await page.clock.runFor(2000); await (await response).finished(); await page.evaluate(() => {});
+      await page.clock.runFor(3000); await (await response).finished(); await page.evaluate(() => {});
       expect(reads).toBe(count);
     }
     await page.clock.runFor(10_000); expect(reads).toBe(32);

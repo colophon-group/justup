@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import type { SavedWorkspaceState, Search, SearchScope, WorkspaceSnapshot } from "../../api/types.ts";
-import { unsavedTexts as textsMissingIn, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
+import { unsavedTexts as textsMissingIn, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch, unsavedEdits, withoutClashes } from "./workspace.ts";
 import type { Action, Workspace } from "./workspace.ts";
 
 interface Props {
@@ -25,8 +25,11 @@ interface Props {
   setViewed: Dispatch<SetStateAction<ReadonlySet<string>>>;
   /** Those of them the server has not confirmed. The app keeps them through a sign-in and clears them for another reader. */
   unsentViewed: Set<string>;
+  /** The workspace opens with edits that are not stored. Every read keeps them until one has succeeded. */
+  opensUnsaved: boolean;
 }
-interface Conflict { remote: WorkspaceSnapshot; searches: Search[]; base: SavedWorkspaceState }
+/** `atSignIn`: the other copy is the account's own, from before this sign-in. */
+interface Conflict { remote: WorkspaceSnapshot; searches: Search[]; base: SavedWorkspaceState; atSignIn: boolean }
 /** A deletion that ended without the server's answer, with the search's text as it was then. */
 interface UnansweredDeletion { id: string; text: string; onDeleted: () => void }
 interface RecoveredCreate { local: SavedWorkspaceState; remote: SavedWorkspaceState }
@@ -60,7 +63,7 @@ const withoutSearch = (saved: SavedWorkspaceState, id: string): SavedWorkspaceSt
   activeSearchId: saved.activeSearchId === id ? null : saved.activeSearchId,
   drafts: Object.fromEntries(Object.entries(saved.drafts).filter(([key]) => key !== id)),
 });
-export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, keptText, state, current, serial, apply, viewed, setViewed, unsentViewed }: Props) {
+export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, keptText, state, current, serial, apply, viewed, setViewed, unsentViewed, opensUnsaved }: Props) {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [syncError, setSyncError] = useState("");
   const [viewError, setViewError] = useState("");
@@ -83,6 +86,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   const lastSaveAt = useRef(0);
   const reclaimed = useRef(false);
   const recoveredCreate = useRef<RecoveredCreate | null>(null);
+  const opening = useRef(opensUnsaved);
   const pendingDeletion = useRef<SavedWorkspaceState | null>(null), refreshingDeletion = useRef<Promise<void> | null>(null);
   // The next list from the server tells whether it happened.
   const unansweredDeletion = useRef<UnansweredDeletion | null>(null);
@@ -126,11 +130,11 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     if (recoveredCreate.current) recoveredCreate.current = { local: withoutSearch(recoveredCreate.current.local, id), remote: withoutSearch(recoveredCreate.current.remote, id) };
   }, [noteDeletion]);
   const textOf = useCallback((id: string) => current.current.drafts[id] ?? current.current.searches.find(search => search.id === id)?.query ?? "", [current]);
-  const read = useCallback(async (creation?: { id: string; submitted: string }, preserveCurrent = false, rebaseStored?: SavedWorkspaceState) => {
+  const read = useCallback(async (creation?: { id: string; submitted: string }, preserveCurrent = false, rebase?: SavedWorkspaceState) => {
     if (!scope) return;
     const generation = guard.current.generation, signal = guard.current.controller.signal;
     const started = serial.current;
-    let initialStored = rebaseStored ?? base.current, questionBase = rebaseStored ?? knownBase();
+    let initialStored = rebase ?? base.current, questionBase = rebase ?? knownBase();
     setLoading(true); ready.current = false; readUnderWay.current = true;
     try {
       const [searches, remote] = await Promise.all([client.listSearches(signal, scope), client.getWorkspace(scope, signal)]);
@@ -149,9 +153,11 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
         reclaimed.current = scope === "visitor" && remote.revision === 0;
       }
       noteDeletion(null);
+      // Nothing was stored yet that the opening edits could be compared with.
+      const atSignIn = opening.current, rebaseStored = atSignIn ? undefined : rebase;
       const local = savedWorkspace(current.current);
       const projected = storedView(local, recoveredCreate.current);
-      const edited = preserveCurrent || started !== serial.current || fingerprint(local) !== fingerprint(base.current);
+      const edited = preserveCurrent || atSignIn || started !== serial.current || fingerprint(local) !== fingerprint(base.current);
       const canonical = reconcileInvalidatedSearch(current.current, searches, invalidated);
       // A question about two copies waits for the reader's answer while they still differ.
       const unanswered = !!heldConflict.current && Object.entries(projected.drafts).some(([id, text]) => remote.state.drafts[id] !== undefined && remote.state.drafts[id] !== text);
@@ -168,8 +174,10 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
         // Nothing is stored for this visitor. Positions opened under a retired one wait for the next workspace.
         setViewError("");
       }
-      const held = clashes ? { remote, searches, base: questionBase ?? remote.state } : null;
-      base.current = remote.state; ready.current = true; readUnderWay.current = false;
+      // While the question is open, every read compares with its base. The account's own drafts from before a
+      // sign-in are not in it: this page never started from them, so they stay a clash until the reader chooses.
+      const held = clashes ? { remote, searches, base: (atSignIn ? null : questionBase) ?? withoutClashes(remote.state, local), atSignIn: atSignIn || heldConflict.current?.atSignIn === true } : null;
+      base.current = remote.state; ready.current = true; readUnderWay.current = false; opening.current = false;
       heldConflict.current = held;
       // A deleted search under review stays noted, so that reading again keeps the review.
       if (canonical.orphaned) invalidatedSearch.current = invalidated;
@@ -185,6 +193,11 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       if (valid(generation) && !isAbortError(error)) setSyncError(`Saved workspace unavailable. ${errorText(error)}`);
     } finally { if (valid(generation)) { readUnderWay.current = false; setLoading(false); } }
   }, [client, scope, owner, current, serial, apply, noteSnapshot, noteDeletion, forgetSearch, textOf]);
+  /** Reads again and keeps the edits made here. Until a read has succeeded there is nothing to compare them with. */
+  const readAgain = useCallback(() => {
+    const known = knownBase();
+    return known ? read(undefined, true, known) : read();
+  }, [read]);
   useEffect(() => {
     const controller = new AbortController(), generation = guard.current.generation + 1;
     guard.current = { generation, controller };
@@ -212,11 +225,10 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
         }
         if (!valid(generation)) return;
       }
-      const known = knownBase();
-      await (known ? read(undefined, true, known) : read());
+      await readAgain();
     };
     return reading.current = work();
-  }, [scope, renewVisitor, read]);
+  }, [scope, renewVisitor, readAgain]);
   const refreshOwnedDeletion = useCallback(async (): Promise<void> => {
     const transition = pendingDeletion.current;
     if (!transition) return;
@@ -253,8 +265,8 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   /** After a session check: finishes an acknowledged deletion, or reconciles a possibly committed interrupted save. Newer local edits stay. */
   const continueWorkspace = useCallback(() => {
     if (pendingDeletion.current) void refreshOwnedDeletion().catch(() => {});
-    else reading.current = read(undefined, true, knownBase() ?? base.current);
-  }, [refreshOwnedDeletion, read]);
+    else reading.current = readAgain();
+  }, [refreshOwnedDeletion, readAgain]);
   useEffect(() => client.onSessionResumed(() => {
     if (!scope || guard.current.controller.signal.aborted || renewingVisitor.current) return;
     continueWorkspace();
@@ -333,7 +345,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
           )) {
             const [remote, searches] = await Promise.all([client.getWorkspace(scope, signal), client.listSearches(signal, scope)]);
             if (!valid(generation)) throw new DOMException("Workspace changed", "AbortError");
-            const held = { remote, searches, base: base.current };
+            const held = { remote, searches, base: base.current, atSignIn: false };
             const known = new Set(searches.map(search => search.id));
             if (error.status === 409 && fingerprint(remote.state) === fingerprint(next)
               && (next.activeSearchId === null || known.has(next.activeSearchId))
@@ -405,6 +417,15 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) throw new Error("Your latest edits are still being saved. Please try again.");
   }, [save, sendViewed, unsentViewed, project, refreshOwnedDeletion]);
+  // A sign-in moves the stored workspace into the account. A failed save does not stop it: the edits
+  // that are not stored are returned, for the account's workspace to open with. An open conflict stops
+  // it, because only the reader can settle that. So does a search deletion without an answer: text written
+  // since may belong to a search that is gone, and reading again shows it for review.
+  const flushBeforeSignIn = useCallback(async (signal: AbortSignal): Promise<SavedWorkspaceState | null> => {
+    try { await flush(signal); }
+    catch (error) { if (signal.aborted || isAbortError(error) || heldConflict.current || unansweredDeletion.current) throw error; }
+    return unsavedEdits(base.current, project());
+  }, [flush, project]);
   // During a conflict the server holds the other tab's copy, whatever was saved from here before.
   const unsavedTexts = useCallback(() => textsMissingIn(current.current.drafts, heldConflict.current?.remote.state ?? base.current), [current]);
   /** Whether a mark that could be stored is not. One without a workspace to hold it stays in the page. */
@@ -531,8 +552,8 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     const generation = guard.current.generation;
     await saving.current?.catch(() => {});
     if (!valid(generation) || !ready.current) return;
-    reading.current = read(undefined, true, knownBase() ?? base.current); await reading.current;
-  }, [read]);
+    reading.current = readAgain(); await reading.current;
+  }, [readAgain]);
   const refreshAfterCreate = async (creation?: { id: string; submitted: string }, unresolvedSubmitted?: string) => {
     const generation = guard.current.generation;
     const local = savedWorkspace(current.current);
@@ -547,6 +568,6 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       recoveredCreate.current = { local: { ...local, drafts: { ...local.drafts, new: unresolvedSubmitted } }, remote: base.current };
     }
   };
-  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, unsavedTexts, marksUnsent, saveOnLeave, deleteOwnedSearch, deletionUnanswered, mayRetireVisitor, visitorRefused, visitorRetired: continueWorkspace, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, markViewed,
+  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, flushBeforeSignIn, unsavedTexts, marksUnsent, saveOnLeave, deleteOwnedSearch, deletionUnanswered, mayRetireVisitor, visitorRefused, visitorRetired: continueWorkspace, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, markViewed,
     retry };
 }

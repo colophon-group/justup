@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
+import { whenAllowed } from "../../api/tasks.ts";
 import { isArrival, jobOrder, newerUnchecked, NO_MEMORY, recheckAfterMs, reconcileLive, uncheckedStatus, withoutNew, RECHECK_MS } from "./liveFeed.ts";
 import { SHOWN_ROWS_LIMIT, type LiveSnapshot } from "../../api/liveResults.ts";
 import type { Job, ResultPage, Search, SearchScope } from "../../api/types.ts";
@@ -38,6 +39,8 @@ const emptyFeed = (key: string): Feed => ({
   error: null,
 });
 const QUESTION_RETRY_MS = 5000;
+/** How often a search is read while its AI checks go on. It leaves a third of the reader's 30 result pages a minute for scrolling. */
+export const CHECKING_MS = 3000;
 /** `resume` is set while the question waits for the session to be confirmed. */
 interface Question { ids: Set<string>; controller: AbortController; resume: (() => void) | null }
 // The rows and the announcement left once the listings are no longer current.
@@ -157,14 +160,15 @@ export function useFeed(
           : { ...emptyFeed(key), loading: true },
       );
       try {
-        const page = await client.getResults(
+        // Over the limit the rows and the place stay, and the page goes on looking after the wait.
+        const page = await whenAllowed(() => client.getResults(
           search.id,
           search.revision,
           cursor,
           request.signal,
           scope,
           (cursor ? skipping.current : !replace && feedRef.current.jobs.length > 0) ? 50 : 12,
-        );
+        ), request.signal);
         if (epoch !== generation.current || request.signal.aborted) return;
         if (page.searchId !== search.id || page.revision !== search.revision)
           throw new Error("The service returned an unreadable response. Please retry.");
@@ -317,7 +321,7 @@ export function useFeed(
       if (hiddenChecks.current >= 30) { window.clearInterval(timer); updateFeed((current) => ({ ...current, hiddenRested: true })); return; }
       hiddenChecks.current++;
       void load(null, false, true);
-    }, 2000);
+    }, CHECKING_MS);
     return () => window.clearInterval(timer);
   }, [active, key, feed.key, feed.loading, feed.error, feed.continuation.state, feed.hiddenMatches.status, load, updateFeed]);
   // A connected stream reports a change itself. Without one, the page reads again

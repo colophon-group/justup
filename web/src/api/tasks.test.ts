@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { ApiError } from "./client.ts";
 import type { ApiClient } from "./client.ts";
 import { decodeTask } from "./decode.ts";
-import { pollTask, SEARCH_CHECK, TaskFailure } from "./tasks.ts";
+import { pollTask, SEARCH_CHECK, TaskFailure, whenAllowed } from "./tasks.ts";
 import type { Task } from "./types.ts";
 const pending: Task = { id: "check", kind: "search_intent", status: "pending", result: null, error: null } as Task;
 const search = { id: "s", revision: 1, query: "Library jobs", title: "Library", status: "ready", requirements: [], warnings: [] };
@@ -56,4 +56,17 @@ test("a check that another change ended reads as an interrupted one", async t =>
     assert.ok(error instanceof TaskFailure && error.retryable && error.code === "task_superseded" && /was interrupted/u.test(error.message));
     t.mock.timers.reset();
   }
+});
+test("a request over a limit is repeated after exactly the wait, until it is allowed or cancelled", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const turn = () => new Promise(resolve => setImmediate(resolve)), limited = (seconds?: number) => new ApiError(429, "rate_limit", "Too many requests.", undefined, seconds);
+  let asked = 0;
+  const page = whenAllowed(async () => { if (++asked < 3) throw limited(20); return "page"; }, new AbortController().signal);
+  await turn(); t.mock.timers.tick(19_999); await turn(); assert.equal(asked, 1);
+  t.mock.timers.tick(1); await turn(); assert.equal(asked, 2);
+  t.mock.timers.tick(20_000); assert.equal(await page, "page");
+  const left = new AbortController(), cancelled = whenAllowed(async () => { throw limited(20); }, left.signal);
+  await turn(); left.abort(); await assert.rejects(cancelled, { name: "AbortError" });
+  for (const error of [limited(), limited(3600), new ApiError(503, "unavailable", "Unavailable.", undefined, 5)])
+    await assert.rejects(whenAllowed(async () => { throw error; }, new AbortController().signal), error);
 });

@@ -17,6 +17,8 @@ const api = async target => {
       ? { ...companyReportSample(footprintCompany.id), hiringFootprint: hiringFootprintSample } : footprintCompany;
     return Response.json(body);
   }
+  // Strangers at the reader's address have used up what requests without a cookie may read.
+  if (path === '/api/v1/companies/refused') return Response.json({ error: { code: 'rate_limit', message: 'Too many requests. Try again later.', requestId: 'refused' } }, { status: 429, headers: { 'Retry-After': '40' } });
   const items = Array.from({ length: 30 }, (_, index) => ({ ...company, id: index ? `company-${index}` : company.id, name: index ? `Public company ${index}` : company.name }));
   const body = path === '/api/v1/companies' ? { items: items.slice(url.searchParams.has('cursor') ? 20 : 0, url.searchParams.has('cursor') ? 30 : 20), nextCursor: url.searchParams.has('cursor') ? null : 'public-next' } : path === '/api/v1/companies/library/report' ? { ...companyReportSample('library'), sourceChecks: { state: 'available', items: [{ publicLink: { url: 'https://careers.example.com/library', status: 'approved', provenance: 'employer-careers', approvedAt: '2026-10-01T00:00:00Z' }, trackedSince: '2026-10-01T00:00:00Z', lastVerifiedAt: '2026-10-31T23:30:00Z' }] } } : path === '/api/v1/companies/library' ? { ...company, lastSuccessfulCheckAt: '2026-10-31T23:30:00Z' } : path === '/api/v1/session' ? session({ user: null }) : path === '/api/v1/searches' ? { items: [] } : { error: { code: 'not_found', message: 'Not found.' } };
   return new Response(JSON.stringify(body), { status: body.error ? 404 : 200, headers: { 'Content-Type': 'application/json' } });

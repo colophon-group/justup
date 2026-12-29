@@ -63,6 +63,8 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 500000000 |  | JEV, a day. |
 | `JUSTUP_JEV_VISITOR_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 50000000 |  | JEV, a day for one visitor. |
 | `JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 250000000 |  | JEV, a day for one account. |
+| `JUSTUP_RESULTS_PER_MINUTE` | api.env | No: 30 |  | The pages of search results one account or visitor gets a minute, openings of a live stream included ([limits](../../docs/api.md)). |
+| `JUSTUP_RESULTS_SITE_PER_MINUTE` | api.env | No: 120 |  | The same for all accounts of one IPv4 address or IPv6 /48 together, and as much again for its visitors. |
 | `JUSTUP_SWEEP_TTL_MS` | api.env, runner.json | No: 86400000 |  | The age of the source's last change at which listings pause, in milliseconds, up to a day. |
 | `JUSTUP_CURRENT_TTL_MS` | api.env | No: 10800000 |  | The age of the source's last change from which the site shows that age and calls nothing new, in milliseconds, up to a day. |
 | `JUSTUP_DESCRIPTION_ORIGIN` | runner.env | No: https://jobseek-assets.colophon-group.org |  | The origin of the job descriptions, which the AI filter reads. |

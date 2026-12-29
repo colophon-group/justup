@@ -122,9 +122,9 @@ address, because Stripe sends the events of every account from the same addresse
 the body shows whose secret signed it. The API reads at most 16 bodies at once, each for at
 most 5 seconds. When all places are taken, the address that holds the most of them, the new
 request counted, has the body it began first ended with 503. Slow senders at about 16
-addresses at once can therefore still delay an event. Stripe sends an event again after any
-such answer. Without configured billing the address does not exist: 404, before anything is
-read.
+addresses at once can therefore still delay an event, and about 8 are enough when several
+events arrive at once. Stripe sends an event again after any such answer. Without configured
+billing the address does not exist: 404, before anything is read.
 
 ### When the state is checked
 
