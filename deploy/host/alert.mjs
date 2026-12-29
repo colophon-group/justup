@@ -9,13 +9,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { sendAlert, validAccount } from '../../server/alert-mail.mjs';
 import { SOURCE_FIELDS } from '../../server/source-contract.mjs';
-import { readHealth, readSignInCodes } from '../frontend/health.mjs';
+import { CHECKS, describePart, isSilent, readHealth, readSignInCodes, UNNAMED } from '../frontend/health.mjs';
 
 const VOLUME = '/srv/justup_preview';
 const ASIDE = 'damaged deletion journal', SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
 const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer', API = 'justup-preview-api.service', RUNNER = 'justup-preview-runner.service', EVENT_LOG = 'the log of events for the operator';
 const BACKUP = 'justup-backup.service', BACKUP_TIMER = 'justup-backup.timer', ROOM = 'room for backups';
-const ACTIVATION = 'activation', CODES = 'sign-in codes', LIMITS = 'sign-in mail', FAILURES = 'sign-in delivery', READINESS = 'readiness', UNUSED = 'use of sign-in codes', PERSON = 'check of a person', SWEEP = 'last accepted sweep';
+const ACTIVATION = 'activation', CODES = 'sign-in codes', LIMITS = 'sign-in mail', FAILURES = 'sign-in delivery', READINESS = 'readiness', UNUSED = 'use of sign-in codes', PERSON = 'check of a person', SWEEP = 'last accepted sweep', OUTSIDE = 'the outside check';
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
 // justup-deploy counts with the same number.
 export const DEFAULT_MAX_DAILY = 6;
@@ -77,6 +77,8 @@ export const PROBLEMS = {
     todo: 'The format of the source has probably changed. Send `logs ingest 20`, compare a posting at the source with docs/job-data.md, and ask the maintainers of Jobseek.' },
   maintenance: { title: 'expired data is not deleted', effect: 'Readers notice nothing, but data stays longer than the privacy notice says.',
     todo: 'Send `logs api`: the lines `maintenance_failed` name the part and the error.' },
+  [OUTSIDE]: { title: 'the outside check gives no sign', effect: 'Readers notice nothing, but nothing outside the host watches the site.',
+    todo: 'Look at the cron events of the Worker justup-outside-check in the Cloudflare dashboard.' },
   [ROOM]: { title: 'the room for backups runs out', effect: 'Readers notice nothing. Fewer days can be restored.',
     todo: 'Send `status` for the free space. Decide for a larger volume or fewer sets.' },
   [EVENT_LOG]: { title: 'the log of events cannot be read', effect: 'A reader who is owed a refund or another task could be missed.',
@@ -96,7 +98,7 @@ const CLOSED_AGAIN_TEXTS = { title: 'sign-in and search are closed again', effec
 const settled = ({ summary, told }) => summary === CLOSED && told.includes(CLOSED);
 // The state may name a problem that only another release knows.
 const about = name => PROBLEMS[name] ?? { title: name.replaceAll(/[^ -~]/gu, '').slice(0, 45), effect: 'What readers notice is unknown.', todo: 'Send `status`.' };
-const order = Object.keys(PROBLEMS), rank = name => order.indexOf(name), bySeverity = ([a, { summary: first }], [b, { summary: second }]) => (first === CLOSED) - (second === CLOSED) || rank(a) - rank(b);
+const order = Object.keys(PROBLEMS), rank = name => { const at = order.indexOf(name); return at < 0 ? order.length : at; }, bySeverity = ([a, { summary: first }], [b, { summary: second }]) => (first === CLOSED) - (second === CLOSED) || rank(a) - rank(b);
 export const FOOT = 'Send a request in backticks as: ssh justup-deploy@<host> <request>. See "Operator mail" in deploy/host/README.md.';
 
 // What the API and the runner write to their log when only an operator can settle something. The log is
@@ -144,7 +146,7 @@ const AHEAD_MS = 5 * 60_000;
 // The timer starts an ingest every hour. A host that never had one and starts none in this time has a fault.
 export const UNSTARTED_MS = 2 * HOUR_MS;
 const PAUSED = '; listings are paused';
-const EMPTY = { problems: {}, repeating: false, restarts: {}, codeMail: { limits: {}, failedAt: null, unusedUntil: null }, events: { cursor: null, waiting: {}, known: {}, key: null }, faults: { maintenance: [], 'model providers': [] }, unstartedSince: null, person: {}, lookedAt: null, sent: { day: null, count: 0, names: [], held: null } };
+const EMPTY = { problems: {}, repeating: false, restarts: {}, codeMail: { limits: {}, failedAt: null, unusedUntil: null }, events: { cursor: null, waiting: {}, known: {}, key: null }, faults: { maintenance: [], 'model providers': [] }, unstartedSince: null, person: {}, lookedAt: null, sent: { day: null, count: 0, names: [], held: null }, unsent: false, answeredSince: null };
 
 const dayOf = at => new Date(at).toISOString().slice(0, 10), nextDay = at => Math.floor(at / DAY_MS) * DAY_MS + DAY_MS;
 const minutes = at => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -220,8 +222,9 @@ function eventState({ cursor, waiting, known, key }, seen, now) {
 // The parts of a problem that the log names, until the API says that all of them work again.
 function faultState(previous, seen, health) {
   const next = { maintenance: [...previous.maintenance], 'model providers': [...previous['model providers']] };
-  if (health?.maintenanceOk) next.maintenance = []; if (health?.spendOk) next['model providers'] = [];
-  for (const { problem, name } of seen?.faults ?? []) if (!next[problem].includes(name) && !(health && health[problem === 'maintenance' ? 'maintenanceOk' : 'spendOk'])) next[problem] = [...next[problem], name].sort();
+  const ok = part => Boolean(health && !health.failing.includes(part));
+  if (ok('maintenance')) next.maintenance = []; if (ok('spend')) next['model providers'] = [];
+  for (const { problem, name } of seen?.faults ?? []) if (!next[problem].includes(name) && !ok(problem === 'maintenance' ? 'maintenance' : 'spend')) next[problem] = [...next[problem], name].sort();
   return next;
 }
 // Each reason why the check of a person fails, with its first and last line. The log does not say when the check works again,
@@ -290,14 +293,23 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   if (activatingSince !== null) found[ACTIVATION] = 'was cut off, and the running release is not proven';
   for (const [name, free] of Object.entries(disks)) if (free === null || free < DISKS[name].least) found[name] = free === null ? 'does not say how much space is free' : 'is almost full';
 
-  const checks = { 'deletion journal': ['journalOk', 'cannot be written, so nobody can delete an account or a search'],
-    maintenance: ['maintenanceOk', `fails${faults.maintenance.length ? ` for ${faults.maintenance.join(', ')}` : ''}, so expired data or deleted accounts can stay stored`],
-    'model providers': ['spendOk', `are not all in use: ${faults['model providers'].length ? `${faults['model providers'].join(', ')} is off` : 'one is off'} until an operator clears it`],
-    database: ['storageOk', 'has used three quarters of its allowed size; when it is nearly full, the ingest adds no more postings and fails with storage_reserved'],
-    [SWEEP]: ['sweepOk', 'left out many postings as unusable'] };
+  const named = {
+    maintenance: () => `fails${faults.maintenance.length ? ` for ${faults.maintenance.join(', ')}` : ''}, so expired data or deleted accounts can stay stored`,
+    spend: () => `are not all in use: ${faults['model providers'].length ? `${faults['model providers'].join(', ')} is off` : 'one is off'} until an operator clears it`,
+  };
   if (!health) { found.site = 'does not answer'; leave(READINESS); }
   else if (!health.ready) found[READINESS] = 'is missing: the API answers that it or the runner is not ready';
-  for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (!health[field]) found[name] = summary;
+  for (const part of health?.failing ?? []) {
+    const { name, failure } = describePart(part);
+    found[name] = named[part]?.() ?? failure;
+  }
+  // Without an answer a part that failed still counts as failing.
+  if (!health) for (const name of Object.keys(previous.problems)) if (name.startsWith(UNNAMED) || Object.values(CHECKS).some(part => part.name === name)) leave(name);
+
+  // The outside check cannot tell itself that its mails stopped.
+  const silent = health ? isSilent(health.watchers, 'outside', previous.answeredSince ?? now, now) : null;
+  if (silent) found[OUTSIDE] = 'has given no sign for more than an hour: it does not run, or its mails are refused';
+  else if (silent === null) leave(OUTSIDE);
 
   // Told by mail as soon as it exists, and as over when it is gone.
   if (!health) leave(ASIDE); else if (health.journalSetAsideUntil) found[ASIDE] = `lies aside. It names deleted records and is deleted at ${minutes(health.journalSetAsideUntil)}. The new one holds what could be read of it${health.journalUnreadable ? `, but not ${health.journalUnreadable} unreadable lines` : ''}`;
@@ -357,7 +369,7 @@ function note(previous, seen, now, logLine) {
   // mail is sent, so that every try has the same log lines.
   const repeating = Object.values(problems).some(problem => problem.told.length && problem.wellSince === undefined && !settled(problem) && now - problem.toldAt >= DAY_MS);
   if (repeating && !previous.repeating) for (const [name, problem] of Object.entries(problems)) if (problem.log && problem.wellSince === undefined) problem.log = logLine(name) ?? problem.log;
-  return { ...previous, problems, repeating, codeMail, faults, person, unstartedSince, events: eventState(previous.events, seen.events, now), lookedAt: now, restarts: seen.units ? Object.fromEntries(SERVICES.map(name => [name, seen.units[name]?.restarts ?? 0])) : previous.restarts };
+  return { ...previous, problems, repeating, codeMail, faults, person, unstartedSince, answeredSince: seen.health ? previous.answeredSince ?? now : null, events: eventState(previous.events, seen.events, now), lookedAt: now, restarts: seen.units ? Object.fromEntries(SERVICES.map(name => [name, seen.units[name]?.restarts ?? 0])) : previous.restarts };
 }
 
 const MAIL_LENGTH = 8000, CUT = '\n\nThe rest does not fit into this mail. Send `status`.\n';
@@ -459,7 +471,7 @@ function withinNow(state, now) {
   const past = at => typeof at === 'number' ? Math.min(at, now) : at, each = (object, change) => Object.fromEntries(Object.entries(object).map(([name, value]) => [name, change(value)]));
   const times = (value, ...keys) => ({ ...value, ...Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, past(value[key])])) });
   const { codeMail, events } = state;
-  return { ...times(state, 'lookedAt', 'unstartedSince'), problems: each(state.problems, problem => times(problem, 'since', 'from', 'toldAt', 'wellSince')), person: each(state.person, value => times(value, 'first', 'last')),
+  return { ...times(state, 'lookedAt', 'unstartedSince', 'answeredSince'), problems: each(state.problems, problem => times(problem, 'since', 'from', 'toldAt', 'wellSince')), person: each(state.person, value => times(value, 'first', 'last')),
     codeMail: { ...times(codeMail, 'failedAt'), limits: each(codeMail.limits, value => ({ ...value, until: Math.min(value.until, now + 31 * DAY_MS) })), unusedUntil: codeMail.unusedUntil && Math.min(codeMail.unusedUntil, now + 2 * DAY_MS) },
     events: { ...events, waiting: each(events.waiting, value => times(value, 'since')), known: each(events.known, past) } };
 }
@@ -498,7 +510,8 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
     const disks = Object.fromEntries(Object.entries(DISKS).map(([name, { of }]) => [name, quietly(() => free(of(volume)), null)]));
     const log = unit => quietly(() => journal(`--unit=${unit}`, '--lines=50'), ''), { active, stopped } = units?.[BACKUP] ?? {};
     const backup = readBackup(log(BACKUP), { failed: active === 'failed', stopped });
-    state = note(state, { units, health: await health(), signIn: await signIn(), codeMailEvents: events, activatingSince, wasOpen, events: operator, disks, backup }, now,
+    // It names itself only while its mails go out, so that the outside check tells when they do not.
+    state = note(state, { units, health: await health(broken || state.unsent ? null : 'host'), signIn: await signIn(), codeMailEvents: events, activatingSince, wasOpen, events: operator, disks, backup }, now,
       unit => [INGEST, BACKUP].includes(unit) && units?.[unit]?.stopped || safeLogLine(log(unit)));
   }
   if (!broken) try { writeState(path, state); } catch (error) { broken = error; }
@@ -507,9 +520,9 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
     throw Object.assign(new Error('The state cannot be kept.', { cause: broken }), { code: 'state_unavailable' });
   }
   const due = dueMail(state, now, maxDaily);
-  if (!due) return;
-  await send(due.mail);
-  writeState(path, due.after);
+  if (!due) { if (state.unsent) writeState(path, { ...state, unsent: false }); return; }
+  try { await send(due.mail); } catch (error) { writeState(path, { ...state, unsent: true }); throw error; }
+  writeState(path, { ...due.after, unsent: false });
 }
 
 // Sends what justup-deploy, which alone can read the audit log, says of a deployment, rollback, opening or closing. It keeps no state here: the
@@ -535,7 +548,7 @@ async function patiently(read, settled, wait = () => sleep(30_000)) {
   }
   return answer;
 }
-export const patientHealth = (origin, { request = fetch, wait } = {}) => patiently(() => readHealth(origin, request), () => true, wait);
+export const patientHealth = (origin, { request = fetch, wait, watcher } = {}) => patiently(() => readHealth(origin, request, watcher), () => true, wait);
 export const patientSignIn = (origin, { request = fetch, wait } = {}) => patiently(() => readSignInCodes(origin, request), ({ enabled, closed }) => enabled || closed, wait);
 
 // The account and the limit from the unit's environment.
@@ -551,7 +564,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     const { maxDaily, ...account } = alertConfigFromEnv(process.env);
     const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8')), send = mail => sendAlert({ ...account, ...mail });
     if (process.argv[2] === 'change') await tellChange(readFileSync(0, 'utf8'), { send });
-    else await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send });
+    else await check({ health: watcher => patientHealth(publicOrigin, { watcher }), signIn: () => patientSignIn(publicOrigin), maxDaily, send });
   } catch (error) {
     console.error(JSON.stringify({ event: 'alert', status: 'failed', error: error.code ?? 'internal_error' }));
     process.exitCode = 1;
