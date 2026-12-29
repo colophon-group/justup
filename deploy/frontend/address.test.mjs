@@ -46,7 +46,7 @@ async function serve(site) {
   const config = JSON.parse(await readFile(join(root, 'wrangler.json'), 'utf8')), asked = new Set(), pages = new Map();
   const api = async target => {
     const { origin, pathname } = new URL(target); asked.add(origin);
-    return Response.json(pathname.endsWith('/companies') ? { items: [], nextCursor: null } : { open: false, origin: site.publicOrigin, user: null, access: {} });
+    return Response.json(pathname.endsWith('/companies') ? { items: [], nextCursor: null, total: 0, monitoring: 0 } : { open: false, origin: site.publicOrigin, user: null, access: {} });
   };
   const { fixedFileHeaders } = await import(pathToFileURL(join(copy, 'deploy/frontend/worker.mjs')).href);
   const env = { ...config.vars, API_INGRESS_SECRET: 'A'.repeat(43), ASSETS: { fetch: async ({ url }) => {

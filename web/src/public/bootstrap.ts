@@ -6,7 +6,7 @@ export interface PublicBootstrap {
   explicitLocale?: InterfaceLocale;
   renderedAt: string;
   companies?: Company[];
-  catalogue?: { query: string; nextCursor: string | null; cursor: string | null };
+  catalogue?: { query: string; nextCursor: string | null; cursor: string | null; total: number; monitoring: number };
   company?: Company;
   companyReport?: CompanyReport;
   outcome: 'ready' | 'not-found' | 'unavailable';

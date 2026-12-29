@@ -3,6 +3,7 @@
 // it: until publication each account has its own random handles for the company, and no answer contains the
 // entry's ID or another account's wording.
 import {randomUUID} from 'node:crypto';
+import {updateCatalogue} from './catalogue.mjs';
 
 const fold=value=>value.normalize('NFKC').trim().toLocaleLowerCase('en');
 const hostOf=value=>value.toLowerCase().replace(/^www\./u,'');
@@ -45,6 +46,7 @@ export function publishRequestedCompany(db,id,{catalogueId,name,websiteUrl,publi
   const {domain}=db.prepare('SELECT domain FROM justup_requested_companies WHERE id=? AND catalogue_id IS NULL').get(id),host=hostOf(new URL(websiteUrl).hostname);
   db.prepare('UPDATE justup_requested_companies SET catalogue_id=?,published_at=?,domain=?,data_json=? WHERE id=?')
     .run(catalogueId,publishedAt,host===domain||host.endsWith(`.${domain}`)?domain:host,JSON.stringify(entryOf(catalogueId,{name,websiteUrl})),id);
+  updateCatalogue(db);
 }
 
 /**
@@ -89,10 +91,12 @@ export function unpublishRequestedCompany(db,id) {
   }
   if(!oldest) {
     db.prepare('DELETE FROM justup_requested_companies WHERE id=?').run(id);
+    updateCatalogue(db);
     return false;
   }
   db.prepare('UPDATE justup_requested_companies SET catalogue_id=NULL,published_at=NULL,domain=?,data_json=? WHERE id=?')
     .run(hostOf(oldest.domain),JSON.stringify(entryOf(id,oldest)),id);
+  updateCatalogue(db);
   return true;
 }
 /**

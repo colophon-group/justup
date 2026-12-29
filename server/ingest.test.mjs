@@ -36,7 +36,7 @@ test('a full sweep pages the whole window, reads no description and commits one 
   const f = setup(t, { count: PAGE_SIZE * 2 + 7 });
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 507, seen: 507, new: 507,
-    updated: 0, closed: 0, withdrawn: 0, failed: 0, companiesUnread: 0, companyLookupError: null, compacted: true, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
+    updated: 0, closed: 0, withdrawn: 0, failed: 0, companiesUnread: 0, companyLookupError: null, rebuilt: false, compacted: true, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
   assert.deepEqual(f.lines, [summary]);
   // Three sweep pages and one company lookup.
   assert.deepEqual({ ...summary.hosts.search, pausedMs: undefined }, { requests: 4, rateLimited: 0, retries: 0, pausedMs: undefined, advertised: null });
@@ -77,7 +77,7 @@ test('a later sweep adds, updates, closes and withdraws postings', async (t) => 
   const runStart = f.now();
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 4, seen: 4, new: 1,
-    updated: 1, closed: 2, withdrawn: 1, failed: 0, companiesUnread: 0, companyLookupError: null, compacted: false, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
+    updated: 1, closed: 2, withdrawn: 1, failed: 0, companiesUnread: 0, companyLookupError: null, rebuilt: false, compacted: false, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
   const lookups = f.source.calls.search.filter(({ search }) => search.collection === 'job_posting' && search.filter_by.startsWith('id:='));
   assert.equal(lookups.length, 1);
   assert.deepEqual(lookups[0].search.filter_by, 'id:=[`job-0001`,`job-0002`,`job-0003`,`job-0004`,`job-0005`,`job-0000`,`job-new`]');
@@ -152,6 +152,17 @@ test('a failed title index merge is logged and leaves the run and its postings i
   const summary = await f.run();
   assert.equal(summary.status, 'succeeded'); assert.equal(summary.new, 4); assert.equal(summary.compacted, 'failed'); assert.deepEqual(f.lines, [summary]);
   assert.equal(f.store.latestRun().status, 'succeeded'); assert.equal(f.feed.coverage().stale, false); assert.equal(f.visible().length, 4);
+});
+
+test('a run that finds rows of other search rules writes them anew', async (t) => {
+  const f = setup(t, { count: 4 }); await f.run(); f.advance(3_600_000);
+  f.store.db.exec("UPDATE justup_job_feed SET title_fold='other'; UPDATE justup_search_rules SET version='0'");
+  const summary = await f.run();
+  assert.deepEqual([summary.status, summary.rebuilt, summary.compacted], ['succeeded', true, true]);
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM justup_job_feed WHERE title_fold<>'other'").get().n, 4);
+  assert.equal(f.visible().length, 4);
+  f.advance(3_600_000); const next = await f.run();
+  assert.deepEqual([next.rebuilt, next.compacted], [false, false]);
 });
 
 test('a timeout is retried within a bound, and a renewed key replaces a rejected one', async (t) => {

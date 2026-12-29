@@ -189,7 +189,7 @@ test('operator handoff bounds scopes and rows and preserves accepted premium ord
   const publicCursor=f.feed.companies({limit:1}).nextCursor,first=f.progress.pending({limit:1});
   assert.equal(first.truncated,true);assert.equal(first.items[0].companyId,f.id);assert.equal(first.items[0].requestedScopeCount,12);assert.equal(first.items[0].requestedScopes.length,8);
   f.progress.update({companyId:f.id,expectedRevision:1,state:'in_progress',reason:'source_validation_pending'});
-  assert.throws(()=>f.feed.companies({cursor:publicCursor}),{code:'stale_cursor'});
+  assert.equal(f.feed.companies({cursor:publicCursor}).items[0].setup.state,'in_progress');
   f.advance(60_001);assert.equal(f.progress.pending({limit:1}).items[0].companyId,f.id);
   assert.throws(()=>f.progress.pending({limit:51}),{code:'invalid_limit'});
 });
