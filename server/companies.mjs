@@ -1,6 +1,7 @@
 // Private company identity requests. Read when changing identity evidence,
 // exact-preview acceptance or account/request deletion; this never configures a crawler.
 import { createHash, randomUUID } from 'node:crypto';
+import { spendSubject } from './spend-ledger.mjs';
 import { isIP } from 'node:net';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { lastingLimit, transaction as writeTransaction } from './store.mjs';
@@ -15,9 +16,12 @@ const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\
 const fold = (value) => value.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en');
 const plain = (value) => value != null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 // Why a request ended unresolved without a model answer.
-const UNRESOLVED_REASONS = ['research_limit_day', 'research_limit_month', 'research_unavailable'];
+const UNRESOLVED_REASONS = ['research_limit_own', 'research_limit_free', 'research_limit_free_month', 'research_limit_day', 'research_limit_month', 'research_unavailable'];
+// The reason for each ledger scope that refused; every other scope is a daily limit.
+const SPEND_REASONS = { month: 'research_limit_month', share: 'research_limit_free', share_month: 'research_limit_free_month', account: 'research_limit_own' };
 // What the server itself asks about the links of a request, instead of a question worded by the model.
 const QUESTION_REASONS = ['official_website_needed', 'websites_conflict'];
+export const REQUEST_REASONS = Object.freeze([...UNRESOLVED_REASONS, ...QUESTION_REASONS]);
 function exactKeys(value, required, optional = []) {
   if (!plain(value) || required.some((key) => !Object.hasOwn(value, key))
       || Object.keys(value).some((key) => !required.includes(key) && !optional.includes(key))) throw problem('invalid_input');
@@ -248,7 +252,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if (!columns.has('monitoring_boards_json')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_boards_json TEXT');
     if (!columns.has('monitoring_started_at')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_started_at INTEGER');
     // Why research ended unresolved without a model answer, as a code the browser words.
-    if (!columns.has('reason')) db.exec(`ALTER TABLE justup_company_requests ADD COLUMN reason TEXT CHECK(reason IN (${[...UNRESOLVED_REASONS, ...QUESTION_REASONS].map(reason => `'${reason}'`).join(',')}))`);
+    if (!columns.has('reason')) db.exec(`ALTER TABLE justup_company_requests ADD COLUMN reason TEXT CHECK(reason IN (${REQUEST_REASONS.map(reason => `'${reason}'`).join(',')}))`);
   });
   // However a research task fails for good, its request stops waiting, so the same input can be requested again.
   tasks.onTerminalFailure?.('company_resolution', (task) => {
@@ -307,13 +311,15 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     // Shared progress from before this request would tell its requester that someone else asked first.
     if(setup?.updatedAt&&Date.parse(setup.updatedAt)<found.created_at)setup.updatedAt=new Date(found.created_at).toISOString();
     // A lookup that was interrupted can be sent again at once, unlike one that found research unavailable.
-    const interrupted = found.status === 'unresolved' && found.reason === 'research_unavailable' && tasks.get(found.owner_id, found.task_id)?.errorCode === 'task_interrupted';
+    const task = found.status === 'unresolved' && found.reason ? tasks.get(found.owner_id, found.task_id) : null;
+    const interrupted = found.status === 'unresolved' && found.reason === 'research_unavailable' && task?.errorCode === 'task_interrupted';
     const { alone } = requestWebsites(found.input_text);
     return { id: found.id, input: found.input_text, ...(alone ? { inputWebsite: alone.address } : {}), scope: found.scope, status: found.status,
       companyId,setup:setup&&{...setup,priority:found.acceptance_priority},
       ...(found.monitoring_started_at == null ? {} : {monitoringStartedAt:new Date(found.monitoring_started_at).toISOString()}),
       candidate:candidate?{...candidate,companyId,...(beingAdded?{coverage:{state:'being_added'}}:listed?{coverage:listed.coverage,setup:listed.setup}:{})}:null, previewRevision: found.preview_revision,
       clarification: found.clarification, ...(found.reason ? { reason: interrupted ? 'research_interrupted' : found.reason } : {}),
+      ...(found.status === 'unresolved' && found.reason ? { reasonAt: task?.updatedAt ?? new Date(found.created_at).toISOString() } : {}),
       taskId: found.task_id, createdAt: new Date(found.created_at).toISOString() };
   }
   const requireOwner = (ctx) => {
@@ -544,13 +550,13 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     try {
       if (typeof model?.resolveCompany !== 'function' || (typeof model.available === 'function' && !model.available('company_resolution'))) throw problem('dependency_unavailable', 503);
       resolution = resolutionData(await model.resolveCompany({ input: found.input_text, domain: found.domain, careerUrl: found.career_url, scope: found.scope,...(task.payload.presentationLocale?{presentationLocale:task.payload.presentationLocale}:{}) },
-        { signal, subject: { scope: 'account', id: task.ownerId } }));
+        { signal, subject: spendSubject(task.ownerId, ownerAuthority?.(task.ownerId, { allowUnavailable: true }), () => live(task, signal)) }));
       reason = resolution.reason ?? null;
     } catch (error) {
-      // A spend limit says when research resumes: the rolling 32-day limit or a daily one, which resets at 00:00 UTC.
+      // A spend limit says when research resumes: a rolling 32-day limit or a daily one, which resets at 00:00 UTC.
       const spendLimit = error.code === 'budget_exhausted';
       failure = spendLimit ? 'company_research_limit' : error.code === 'dependency_unavailable' ? 'dependency_unavailable' : error.code === 'invalid_input' || error.code === 'invalid_output' ? 'invalid_output' : 'provider_unavailable';
-      reason = spendLimit ? (error.scope === 'month' ? 'research_limit_month' : 'research_limit_day') : failure === 'invalid_output' ? null : 'research_unavailable';
+      reason = spendLimit ? (SPEND_REASONS[error.scope] ?? 'research_limit_day') : failure === 'invalid_output' ? null : 'research_unavailable';
       resolution = { status: 'unresolved', candidate: null, clarification: failure === 'invalid_output' ? 'The company evidence could not be verified.' : null };
     }
     try {

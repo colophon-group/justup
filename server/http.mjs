@@ -40,13 +40,14 @@ const SAFE_ERRORS = new Map([
   ['not_found', 'Not found.'], ['rate_limit', 'Too many requests. Try again later.'],
   ['task_limit', TASK_ERROR_MESSAGES.task_limit], ['search_limit', TASK_ERROR_MESSAGES.search_limit],
   ...Object.entries(QUEUE_BUSY_MESSAGES),
-  ['model_budget_exhausted', TASK_ERROR_MESSAGES.model_budget_exhausted], ['idempotency_conflict', 'This request key was already used.'],
+  ['model_budget_exhausted', TASK_ERROR_MESSAGES.model_budget_exhausted], ['model_budget_exhausted_month', TASK_ERROR_MESSAGES.model_budget_exhausted_month], ['idempotency_conflict', 'This request key was already used.'],
+  ['free_searches_used', TASK_ERROR_MESSAGES.free_searches_used], ['free_searches_used_month', TASK_ERROR_MESSAGES.free_searches_used_month],
+  ['visitor_searches_used', TASK_ERROR_MESSAGES.visitor_searches_used], ['visitor_searches_used_month', TASK_ERROR_MESSAGES.visitor_searches_used_month],
   ['stale_cursor', 'This list changed. Reload it and try again.'], ['invalid_cursor', 'Invalid cursor.'],
   ['invalid_limit', 'Invalid page size.'], ['invalid_query', 'Invalid query.'],
   ['dependency_unavailable', 'This feature is temporarily unavailable.'],
   ['revision_conflict', 'This search changed. Reload it and try again.'],
   ['preview_conflict', 'This company match changed. Reload it and try again.'],
-  ['unsupported_requirements', 'Some requirements are unsupported.'],
 ]);
 export {policyState} from './policies.mjs';
 function decodePath(value) { try { return decodeURIComponent(value); } catch { throw problem('invalid_input'); } }

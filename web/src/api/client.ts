@@ -1,4 +1,5 @@
 import { parseInterfaceLocale, type InterfaceLocale } from "../i18n/locales.ts";
+import { DAILY_RESET } from "../i18n/messages.ts";
 // Same-origin transport owns credentials, timeouts and response validation, not UI state.
 import {
   decodeAccountCompanyPage,
@@ -59,7 +60,7 @@ function retryText(seconds: number | undefined): string {
 }
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) {
-    const retry = retryText(error.retryAfter);
+    const retry = error.message.includes(DAILY_RESET) ? "" : retryText(error.retryAfter);
     // A known wait replaces the vague one.
     const message = retry ? WITHOUT_VAGUE_WAIT[error.message] ?? error.message : error.message;
     return `${message}${retry}${error.requestId ? ` Reference: ${error.requestId}.` : ""}`;

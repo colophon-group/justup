@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { createHandler } from './http.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
+import { createTasks } from './tasks.mjs';
 const ORIGIN = 'https://preview.example.org';
 async function setup(t, options = {}) {
   const token = 'a'.repeat(43), account = { id: 'account-a', email: 'tester@example.test' };
@@ -146,10 +148,38 @@ test('Retry-After states the refusal\'s own wait up to a month, a minute when no
   }
 });
 test('a spent monthly budget answers 503 without Retry-After', async (t) => {
-  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('month'), { code: 'model_budget_exhausted', status: 503, retryAfter: null }); } }] });
+  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('month'), { code: 'model_budget_exhausted_month', status: 503, retryAfter: null }); } }] });
   const login = await s.login();
   const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
-  assert.equal(r.res.status, 503); assert.equal(r.body.error.code, 'model_budget_exhausted'); assert.equal(r.res.headers.has('retry-after'), false);
+  assert.equal(r.res.status, 503); assert.equal(r.body.error.code, 'model_budget_exhausted_month'); assert.equal(r.res.headers.has('retry-after'), false);
+});
+test('used-up free searches answer 429 with their own text, at submission and on a failed task', async (t) => {
+  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('share'), { code: 'free_searches_used', status: 429, retryAfter: 3600 }); } }] });
+  const login = await s.login();
+  const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
+  assert.equal(r.res.status, 429); assert.equal(r.res.headers.get('retry-after'), '3600');
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const failed = createTasks({ db }).publicView({ id: 'task', ownerId: 'reader', kind: 'search_intent', status: 'failed', errorCode: 'free_searches_used' }).error;
+  for (const error of [r.body.error, failed]) {
+    assert.equal(error.code, 'free_searches_used');
+    assert.equal(error.message, 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.');
+  }
+  assert.equal(failed.retryable, false);
+  const taskError = (errorCode) => createTasks({ db }).publicView({ id: 'task', ownerId: 'reader', kind: 'search_intent', status: 'failed', errorCode }).error;
+  for (const code of ['free_searches_used_month', 'visitor_searches_used_month']) {
+    const month = taskError(code); assert.deepEqual([month.code, month.retryable], [code, false]); assert.doesNotMatch(month.message, /00:00/);
+  }
+  const visitors = taskError('visitor_searches_used');
+  assert.equal(visitors.message, 'Today’s limit for new searches without an account has been reached. New searches are back at 00:00 UTC. Your saved searches and their results still work.');
+  assert.equal(visitors.retryable, false);
+});
+test('a used-up visitors’ share answers with its own code and text at submission', async (t) => {
+  for (const [code, retryAfter] of [['visitor_searches_used', 3600], ['visitor_searches_used_month', null]]) {
+    const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('share'), { code, status: 429, retryAfter }); } }] });
+    const login = await s.login(), r = await s.request('/searches', { headers: { Cookie: login.cookie } });
+    assert.deepEqual([r.res.status, r.body.error.code, r.res.headers.get('retry-after')], [429, code, retryAfter && String(retryAfter)]);
+    assert.match(r.body.error.message, /new searches without an account/i);
+  }
 });
 test('logout and confirmed account deletion clear cookie and invalidate viewer', async (t) => {
   const s = await setup(t); let login = await s.login();

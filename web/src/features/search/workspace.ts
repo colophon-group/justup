@@ -5,6 +5,8 @@ export interface Workspace {
   selectedId: string | null;
   drafts: Record<string, string>;
   status: string;
+  /** When what the status says happened, if that was before it is shown. */
+  statusSince: number | null;
   busy: boolean;
   deletedIds: ReadonlySet<string>;
 }
@@ -14,6 +16,7 @@ export const emptyWorkspace = (unsaved: SavedWorkspaceState | null = null): Work
   selectedId: unsaved?.activeSearchId ?? null,
   drafts: { ...unsaved?.drafts },
   status: "",
+  statusSince: null,
   busy: false,
   deletedIds: new Set(),
 });
@@ -36,7 +39,7 @@ export function currentProposal(state: Workspace): SearchProposal | null {
   return searchId === search.id && expectedRevision === search.revision && query.trim() === queryText(state).trim() ? search.proposal : null;
 }
 // Opening a tab shows nothing of the tab before.
-const opened = (state: Workspace, selectedId: string | null): Workspace => ({ ...state, selectedId, status: "", busy: false });
+const opened = (state: Workspace, selectedId: string | null): Workspace => ({ ...state, selectedId, status: "", statusSince: null, busy: false });
 // A search keeps its place among the tabs; a new one comes last.
 const withSearch = (searches: Search[], search: Search): Search[] =>
   searches.some(item => item.id === search.id) ? searches.map(item => item.id === search.id ? search : item) : [...searches, search];
@@ -102,7 +105,7 @@ export type Action =
   | { type: "select"; id: string | null }
   | { type: "new" }
   | { type: "discardNew" }
-  | { type: "status"; text: string; busy?: boolean }
+  | { type: "status"; text: string; since?: number | undefined; busy?: boolean }
   | { type: "proposal"; proposal: SearchProposal }
   | {
       type: "accepted";
@@ -146,7 +149,7 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
       if (state.selectedId !== action.search.id) return next;
       // A changed follow has ended the check of this search on the server.
       if (action.type === "followsChanged") return opened(next, action.search.id);
-      return { ...next, status: "Search options saved." };
+      return { ...next, status: "Search options saved.", statusSince: null };
     }
     case "taskFailed":
       return { ...state, searches: state.searches.map(search => search.id === action.id && search.draft
@@ -203,10 +206,11 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
       return {
         ...state,
         status: action.text,
+        statusSince: action.since ?? null,
         ...(action.busy === undefined ? {} : { busy: action.busy }),
       };
     case "proposal":
-      return { ...state, ...(state.selectedId === action.proposal.searchId ? { status: "", busy: false } : {}),
+      return { ...state, ...(state.selectedId === action.proposal.searchId ? { status: "", statusSince: null, busy: false } : {}),
         searches: state.searches.map(search => search.id === action.proposal.searchId ? { ...search, proposal: action.proposal } : search) };
     case "accepted": {
       const drafts = { ...state.drafts },
@@ -230,6 +234,7 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
         selectedId: action.search.id,
         drafts,
         status: `${action.confirmed ? "Search saved with your confirmed limitations." : "Search saved."}${currentDraft !== undefined && currentDraft !== action.submitted ? " Your newer edits have not been applied." : ""}`,
+        statusSince: null,
         busy: false,
       };
     }

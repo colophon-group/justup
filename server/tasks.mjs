@@ -1,20 +1,28 @@
 // Durable task queue, owner isolation and compare-and-set leases. This module
 // stores bounded private data; HTTP exposes only a feature-specific projection.
 import { randomUUID } from 'node:crypto';
+import { accessTier } from './entitlements.mjs';
 import { boundedJson, problem, transaction, DAY_MS } from './store.mjs';
 
-const SAFE_TASK_ERRORS = new Set(['processing_unavailable', 'task_failed', 'task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', 'invalid_output', 'unsupported_requirements', 'revision_conflict', 'preview_conflict', 'model_budget_exhausted', 'search_limit', 'task_limit', 'queue_busy', 'company_queue_busy', 'billing_queue_busy', 'company_research_limit']);
 // Failures with their own user-visible text; every other failure says the task could not finish.
 export const TASK_ERROR_MESSAGES = Object.freeze({
   processing_unavailable: 'This is unavailable right now. Try again later.',
-  model_budget_exhausted: 'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
-  search_limit: 'You have reached today\'s limit for new searches. Your saved searches and their results still work.',
+  // The browser replaces "00:00 UTC" with the reader's local time.
+  model_budget_exhausted: 'Search is paused: Justup has reached today’s limit for reading new searches. New searches are back at 00:00 UTC. Your saved searches and their results still work.',
+  model_budget_exhausted_month: 'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
+  free_searches_used: 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.',
+  free_searches_used_month: 'Free searches have reached their limit for the last 32 days. Try again later. Your saved searches and their results still work.',
+  visitor_searches_used: 'Today’s limit for new searches without an account has been reached. New searches are back at 00:00 UTC. Your saved searches and their results still work.',
+  visitor_searches_used_month: 'New searches without an account have reached their limit for the last 32 days. Try again later. Your saved searches and their results still work.',
+  search_limit: 'You have reached today’s limit for new searches. New searches are back at 00:00 UTC. Your saved searches and their results still work.',
   task_limit: 'The task limit has been reached.',
   queue_busy: 'Many searches are waiting. Try again in a minute.',
   company_queue_busy: 'Many company requests are waiting. Try again in a minute.',
   billing_queue_busy: 'Many billing requests are waiting. Try again in a minute.',
   company_research_limit: 'Company research has reached its spending limit.',
 });
+// Every code a task may show or record as its failure. Billing adds its own (server/stripe-billing.mjs).
+export const TASK_ERROR_CODES = new Set(['task_failed', 'task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'task_timeout', 'rate_limit', 'invalid_output', 'revision_conflict', 'preview_conflict', ...Object.keys(TASK_ERROR_MESSAGES)]);
 // A full lane refuses with the code of the work asked for. The refusal's sentence
 // has no wait in it: the client adds the wait from Retry-After.
 export const QUEUE_BUSY_MESSAGES = Object.freeze({
@@ -23,7 +31,7 @@ export const QUEUE_BUSY_MESSAGES = Object.freeze({
   billing_queue_busy: 'Many billing requests are waiting.',
 });
 const busyCode = (kind) => kind === 'company_resolution' ? 'company_queue_busy' : kind.startsWith('billing_') ? 'billing_queue_busy' : 'queue_busy';
-const RETRYABLE_TASK_ERRORS = new Set(['task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', ...Object.keys(QUEUE_BUSY_MESSAGES)]);
+const RETRYABLE_TASK_ERRORS = new Set(['task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'task_timeout', 'rate_limit', ...Object.keys(QUEUE_BUSY_MESSAGES)]);
 const TERMINAL = new Set(['succeeded', 'warning', 'failed', 'cancelled']);
 const KIND = /^[a-z][a-z0-9_.-]{0,63}$/;
 const WIRE_KIND = 'hiring_wire', WIRE_OWNER = '__hiring_wire__';
@@ -94,9 +102,7 @@ function checkedNetworkKey(key) {
 }
 // The admission of work a signed-in reader or visitor asked for in a request.
 export function readerAdmission(ctx) {
-  const access = ctx.viewer?.access;
-  return { networkKey: ctx.networkKey ?? null,
-    access: access?.fullAccess !== true ? 'open' : access.kind === 'free' && access.legacy !== true ? 'trial' : 'paid' };
+  return { networkKey: ctx.networkKey ?? null, access: accessTier(ctx.viewer?.access) };
 }
 export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxReceiptsPerOwner = 64,
   maxCleanupReceipts = 16, maxPendingPerOwner = 4, maxAttempts = 3, retentionMs = 30 * DAY_MS } = {}) {
@@ -334,7 +340,7 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
         || Object.keys(result).length !== 1 || !['search', 'request', 'proposal'].includes(Object.keys(result)[0]))) throw new TypeError('Task projections must contain one typed result.');
     return { id: task.id, kind: task.kind, status: task.status, createdAt: task.createdAt, updatedAt: task.updatedAt,
       result: completed ? result : null,
-      error: failed ? { code: SAFE_TASK_ERRORS.has(task.errorCode) ? task.errorCode : 'task_failed', message: TASK_ERROR_MESSAGES[task.errorCode] ?? 'This task could not finish.', retryable: RETRYABLE_TASK_ERRORS.has(task.errorCode) } : null };
+      error: failed ? { code: TASK_ERROR_CODES.has(task.errorCode) ? task.errorCode : 'task_failed', message: TASK_ERROR_MESSAGES[task.errorCode] ?? 'This task could not finish.', retryable: RETRYABLE_TASK_ERRORS.has(task.errorCode) } : null };
   }
   // Finished records older than retentionMs go, termination receipts aside, whether or not new work arrives.
   // Enqueue, the minute maintenance and restore preparation call it.

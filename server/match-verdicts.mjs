@@ -5,7 +5,7 @@ import { lastWrittenRow } from './job-search.mjs';
 import { DAY_MS } from './store.mjs';
 
 /** How long a verdict is kept, and an unused link to its condition. */
-export const RETENTION_MS = 7 * DAY_MS;
+export const RETENTION_MS = 14 * DAY_MS;
 export const DECISIONS = ['accepted', 'rejected', 'insufficient_evidence'];
 /** Verdicts kept in total; those closest to their expiry go first. */
 export const MAX_VERDICTS = 131_072;

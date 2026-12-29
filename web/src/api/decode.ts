@@ -88,7 +88,7 @@ function list<T>(
   return Array.isArray(value) ? value.map(decode) : fail(label);
 }
 // An unknown reason from a newer server reads as no reason: the page then shows the general text.
-const REQUEST_REASONS: readonly CompanyRequestReason[] = ["research_limit_day", "research_limit_month", "research_unavailable", "research_interrupted", "official_website_needed", "websites_conflict"];
+const REQUEST_REASONS: readonly CompanyRequestReason[] = ["research_limit_own", "research_limit_free", "research_limit_free_month", "research_limit_day", "research_limit_month", "research_unavailable", "research_interrupted", "official_website_needed", "websites_conflict"];
 function requestReason(value: unknown): { reason?: CompanyRequestReason } {
   const reason = REQUEST_REASONS.find(known => known === value);
   return reason ? { reason } : {};
@@ -901,6 +901,7 @@ export function decodeCompanyRequest(value: unknown): CompanyRequest {
         : count(o.previewRevision, "preview revision"),
     ...optionalText(o, "clarification"),
     ...requestReason(o.reason),
+    ...(o.reasonAt == null ? {} : { reasonAt: date(o.reasonAt) }),
     ...optionalText(o, "message"),
     ...optionalText(o, "scope"),
     ...(o.setup == null || status !== "accepted" ? {} : {setup:decodeCompanySetup(o.setup), ...requestPriority(record(o.setup, "company setup").priority)}),
@@ -932,7 +933,7 @@ export function decodeTask(value: unknown): Task {
   }
   // Another change of the same search ended this check: it was cancelled, or its result belongs to a past revision.
   if (status === "cancelled" || (status === "succeeded" || status === "warning") && o.result == null && o.error == null)
-    return { id: text(o.id, "task identity"), kind: text(o.kind, "task kind"), status: "failed", result: null,
+    return { id: text(o.id, "task identity"), kind: text(o.kind, "task kind"), status: "failed", updatedAt: date(o.updatedAt), result: null,
       error: { code: "task_superseded", message: "Your earlier check was interrupted. Submit this text when you want to try again.", retryable: true } };
   const error = o.error == null ? null : record(o.error, "task failure");
   if (
@@ -951,6 +952,7 @@ export function decodeTask(value: unknown): Task {
     id: text(o.id, "task identity"),
     kind: text(o.kind, "task kind"),
     status: status as Task["status"],
+    updatedAt: date(o.updatedAt),
     result,
     error:
       error === null

@@ -11,7 +11,7 @@ import {RENEWAL_KINDS,changeRenewal,renewalCancelled,renewalUnderWay,resumeRepla
 import {noDeletionJournal} from './deletion-journal.mjs';
 import {refuseUnlessOnSale} from './plus-sales.mjs';
 import {problem,transaction} from './store.mjs';
-import {readerAdmission} from './tasks.mjs';
+import {TASK_ERROR_CODES,readerAdmission} from './tasks.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const exact=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).sort().join(',')===[...keys].sort().join(',');
@@ -48,7 +48,7 @@ const CHECKING_KINDS=['reconcile',...RENEWAL_KINDS];
 const CHECK_KEY='scheduled check';
 const KINDS=['checkout','portal','terminate',...CHECKING_KINDS].map(kind=>`billing_${kind}`);
 const BILLING_FAILURES=new Set(['billing_unavailable','billing_termination_pending','billing_operator_reconciliation_required','billing_evidence_invalid','billing_configuration_mismatch','processing_unavailable']);
-const RECEIPT_FAILURES=new Set([...BILLING_FAILURES,'task_failed','task_timeout','task_interrupted','revision_conflict','provider_unavailable','provider_down','timeout','rate_limit','provider_rate_limit']);
+const RECEIPT_FAILURES=new Set([...BILLING_FAILURES,...TASK_ERROR_CODES]);
 
 export function validateStripeBillingConfig(value,{role='queue'}={}) {
   if(value===undefined||exact(value,['enabled'])&&value.enabled===false)return value;

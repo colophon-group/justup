@@ -105,7 +105,7 @@ test("company-not-found hints survive search and proposal decoding with bounded 
   const accepted = decodeSearch(search(warnings));
   const proposal = decodeTask({
     id: "t",
-    kind: "search_intent",
+    kind: "search_intent", updatedAt: "2026-12-06T08:00:00.000Z",
     status: "warning",
     error: null,
     result: {

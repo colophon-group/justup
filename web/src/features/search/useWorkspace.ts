@@ -23,8 +23,9 @@ interface Mutation {
 }
 interface Operation { controller: AbortController; token: symbol }
 // A submission that failed: the text that was sent and what to say about it.
-interface Failure { submitted: string; text: string; suggestsAccount: boolean }
+interface Failure { submitted: string; text: string; since?: number | undefined; suggestsAccount: boolean }
 const INTERRUPTED = "Your earlier check was interrupted. Submit this text when you want to try again.";
+const failedAt = (error: unknown) => error instanceof TaskFailure ? error.failedAt : undefined;
 // The record of the check is deleted, or another change of its search ended it.
 const checkGone = (error: unknown): boolean => error instanceof ApiError && (error.status === 404 || error.code === "task_superseded");
 export function useWorkspace(
@@ -95,7 +96,7 @@ export function useWorkspace(
       if (!failure || current.current.status) return;
       if (queryText(current.current) !== failure.submitted) { failures.current.delete(tab); return; }
       if (failure.suggestsAccount) setAccountSuggested(true);
-      apply({ type: "status", text: failure.text, busy: false });
+      apply({ type: "status", text: failure.text, since: failure.since, busy: false });
       return;
     }
     operation.current = active;
@@ -196,7 +197,7 @@ export function useWorkspace(
     } catch (error) {
       if (active === operation.current && !isAbortError(error)) {
         const text = await checkFailed(active, search, error);
-        if (active === operation.current) apply({ type: "status", text, busy: false });
+        if (active === operation.current) apply({ type: "status", text, since: failedAt(error), busy: false });
       }
     } finally {
       if (active === operation.current) { operation.current = null; apply({ type: "busy", value: false }); }
@@ -302,7 +303,8 @@ export function useWorkspace(
         await persistence.refreshAfterCreate(undefined, mutation.submittedText);
       }
       if (gone()) return;
-      const suggestsAccount = scope === "visitor" && error instanceof ApiError && error.code === "task_limit";
+      const suggestsAccount = scope === "visitor" && error instanceof ApiError && ["task_limit", "search_limit"].includes(error.code);
+      const since = failedAt(error);
       const explain = (text: string) => `${text}${search && text ? " The last accepted revision and its results are unchanged." : ""}`;
       let text: string;
       if (mutation.submission?.task) {
@@ -313,11 +315,11 @@ export function useWorkspace(
       } else {
         text = errorText(error);
         // What kept a text from being sent may be over when its tab is opened again.
-        failures.current.set(tab, { submitted: submittedText, text: explain(sent ? text : INTERRUPTED), suggestsAccount });
+        failures.current.set(tab, { submitted: submittedText, text: explain(sent ? text : INTERRUPTED), since, suggestsAccount });
         if (active !== operation.current) return;
       }
-      if (suggestsAccount) setAccountSuggested(true);
-      apply({ type: "status", text: explain(text), busy: false });
+      setAccountSuggested(suggestsAccount);
+      apply({ type: "status", text: explain(text), since, busy: false });
     } finally {
       if (sending.current.get(tab) === active) sending.current.delete(tab);
       if (active === operation.current) {
