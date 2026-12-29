@@ -18,6 +18,7 @@ import {connect} from 'node:net';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import {host} from '../deploy/host/alert-test-helper.mjs';
 import { FREE_WEEK_CONFIG, endFreeWeek } from './sign-in-test-helper.mjs';
 
 const ORIGIN='https://preview.justup.work';
@@ -990,7 +991,7 @@ for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['re
   assert.deepEqual(f.events.map(({event,provider,reason})=>[event,provider,reason]).sort(),prepared.spendHalted.map(provider=>['provider_halted',provider,'restored_database']).sort());
 });
 
-test('an account whose check keeps failing is told to the operator once, and stays paused after a restore',async t=>{
+test('an account whose check keeps failing is told to the operator once a day, and stays paused after a restore',async t=>{
   const f=await subscriber(t);f.api.pauseRestoredSubscriptions();f.state.charge.currency='eur';
   for(let failure=0;failure<6;failure++){await f.settle();f.advance(3_600_000);}
   assert.equal(f.access().kind,'pending');assert.deepEqual(f.events,[{event:'billing_check_unresolved',accountId:f.owner.account.id,reason:'billing_evidence_invalid'}]);
@@ -1017,6 +1018,15 @@ test('an account with a full queue of its own is checked, and one that cannot be
   f.queue.scheduleChecks();f.app.tasks.enqueue=enqueue;
   assert.equal(due(other.account.id),f.now()+60_000);assert.equal(due(f.owner.account.id),null);
   assert.equal(db.prepare("SELECT count(*) n FROM justup_tasks WHERE owner_id=? AND kind='billing_reconcile' AND status='pending'").get(f.owner.account.id).n,1);
+});
+
+test('a deletion whose subscription has provably ended is not reported as waiting for Stripe',async t=>{
+  const f=await subscriber(t),db=f.app.store.db;
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});assert.equal(await f.settle(),1);
+  // The proof exists, and only the deletion itself has not run.
+  assert.notEqual(db.prepare('SELECT termination_verified_at v FROM justup_billing_accounts WHERE account_id=?').get(f.owner.account.id).v,null);
+  f.advance(DAY);f.api.cleanup();
+  assert.deepEqual(f.events.filter(({event})=>event==='account_deletion_overdue'),[]);
 });
 
 test('a deletion that found no place in the queue is queued later without the reader, and the account then goes by itself',async t=>{
@@ -1218,4 +1228,40 @@ test('while Plus is not on sale no purchase starts, and everything else about a 
   assert.equal(f.api.handleBilling(f.ctx({requestKey:'check'},'/account/billing/reconcile')).status,202);assert.equal((await f.work()).result.status,'succeeded');
   assert.equal(f.access().kind,'paid');assert.equal(view().canManage,true);
   assert.equal(f.api.handleBilling(f.ctx({requestKey:'manage'},'/account/billing/manage')).status,202);
+});
+
+// Lets hours pass with the queue, maintenance and the operator mail at work. `during` changes what is wrong at an hour.
+// Returns the hours in which the operator was told of an account.
+async function hoursTold(t,f,hours,during={}){
+  const site=await host(t),told=[];Object.assign(site,{fresh:true,events:f.events});f.events.length=0;
+  for(let hour=0;hour<hours;hour++){
+    during[hour]?.();await f.settle();f.api.cleanup();site.now=f.now();
+    for(const mail of await site.look(0)){assert.match(mail.text,/^Stripe: /u);assert.equal(mail.text.includes(f.owner.account.id),false);told.push(hour);}
+    f.advance(3_600_000);
+  }
+  return told;
+}
+const breaks=f=>()=>{f.api.pauseRestoredSubscriptions();f.state.charge.currency='eur';};
+
+test('the operator is mailed each day while an account cannot be settled',async t=>{
+  const f=await subscriber(t);assert.deepEqual(await hoursTold(t,f,75,{0:breaks(f)}),[2,26,50,74]);assert.equal(f.access().kind,'pending');
+  // Each mail points to a line with the account.
+  assert.equal(f.events.length,4);assert.ok(f.events.every(({event,accountId})=>event==='billing_check_unresolved'&&accountId===f.owner.account.id));
+});
+
+test('an account that recovers and fails again within a day is mailed again a day after the first time',async t=>{
+  const f=await subscriber(t),kinds=[];
+  assert.deepEqual(await hoursTold(t,f,51,{0:breaks(f),4:()=>{f.state.charge.currency='usd';},6:()=>kinds.push(f.access().kind),8:breaks(f)}),[2,26,50]);assert.deepEqual(kinds,['paid']);
+});
+
+test('another reason is mailed at once, without a success in between',async t=>{
+  const f=await subscriber(t);
+  assert.deepEqual(await hoursTold(t,f,30,{0:()=>{f.api.pauseRestoredSubscriptions();f.state.unavailable=true;},5:()=>{f.state.unavailable=false;f.state.charge.currency='eur';}}),[2,5,29]);
+  assert.deepEqual(f.events.map(({reason})=>reason),['billing_unavailable','billing_evidence_invalid','billing_evidence_invalid']);
+});
+
+test('a deletion that waits for Stripe is mailed each day',async t=>{
+  const f=await subscriber(t);f.app.tasks.enqueue=()=>{throw Object.assign(new Error('synthetic full queue'),{code:'task_limit',status:429});};
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});
+  assert.deepEqual(await hoursTold(t,f,73),[24,48,72]);assert.deepEqual([...new Set(f.events.map(({event})=>event))],['account_deletion_overdue']);
 });
