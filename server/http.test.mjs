@@ -46,7 +46,7 @@ test('the version tells whether sign-in is open in any language, without a rate 
   const onlyGerman = { privacyUrl: undefined, usageUrl: undefined, policyVersion: undefined, policyLocales: { de: german },
     policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit: 'a'.repeat(40), version: 'reviewed-1', locales: ['de'] }) };
   for (const [config, open] of [[{}, true], [onlyGerman, true], [{ ...onlyGerman, policiesReviewed: false }, false]]) {
-    const s = await setup(t, { config: { ...config, rateLimits: { read: 1 } } });
+    const s = await setup(t, { config: { ...config, rateLimits: { read: 1, readGuest: 1 } } });
     assert.equal(s.guest.body.policies.reviewed, config !== onlyGerman && open, 'The session answers for one language');
     for (let i = 0; i < 3; i++) { const { res, body } = await s.request('/version'); assert.deepEqual([res.status, body.open, body.origin], [200, open, ORIGIN]); }
   }
