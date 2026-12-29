@@ -34,11 +34,11 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_BACKUP_ENDPOINT` | backup.env | Yes |  | The R2 address of the account. |
 | `JUSTUP_BACKUP_ACCESS_KEY_ID` | backup.env | Yes | Secret | The ID of the R2 key, which is limited to the bucket. |
 | `JUSTUP_BACKUP_SECRET_ACCESS_KEY` | backup.env | Yes | Secret | The secret of the R2 key. |
-| `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | api.env, runner.json | Yes |  | Whether Stripe test billing is on. |
-| `JUSTUP_STRIPE_TEST_ACCOUNT_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The Stripe account (`acct_…`). |
-| `JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The customer portal configuration (`bpc_…`). |
-| `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET` | api.env | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The signing secret of the webhook endpoint (`whsec_…`). |
-| `JUSTUP_STRIPE_TEST_API_KEY` | runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The restricted Stripe key (`rk_test_…`). |
+| `JUSTUP_STRIPE_MODE` | api.env, runner.json | Yes |  | Stripe billing mode: `off`, `test` or `live`. |
+| `JUSTUP_STRIPE_ACCOUNT_ID` | api.env, runner.json | With `JUSTUP_STRIPE_MODE` other than `off` |  | The Stripe account (`acct_…`). |
+| `JUSTUP_STRIPE_PORTAL_CONFIGURATION_ID` | api.env, runner.json | With `JUSTUP_STRIPE_MODE` other than `off` |  | The customer portal configuration (`bpc_…`). |
+| `JUSTUP_STRIPE_WEBHOOK_SECRET` | api.env | With `JUSTUP_STRIPE_MODE` other than `off` | Secret | The signing secret of the webhook endpoint (`whsec_…`). |
+| `JUSTUP_STRIPE_API_KEY` | runner.json | With `JUSTUP_STRIPE_MODE` other than `off` | Secret | The restricted Stripe key (`rk_test_…` or `rk_live_…`). |
 | `JUSTUP_PLUS_ON_SALE` | api.env | No: false |  | Whether Plus can be bought. Needs billing and `JUSTUP_PLUS_OPENED_AT`. Subscribers keep everything when it is `false` ([states](../../docs/account-billing.md#open-and-close-the-sale)). |
 | `JUSTUP_PLUS_OPENED_AT` | api.env | No: none |  | When Plus first went or goes on sale, as `2027-01-15T08:00:00Z`. It can be moved or removed until it has passed with Plus on sale; then the date stored in the database decides. |
 | `JUSTUP_GEMINI_ENABLED` | runner.json | Yes |  | Whether Gemini reads searches. Without it search is closed. |

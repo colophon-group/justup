@@ -4,7 +4,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { createStripeTestClient } from './account-provider-clients.mjs';
+import { createStripeClient } from './account-provider-clients.mjs';
+import { bindStripeScope } from './stripe-billing.mjs';
 import { booleanEnv, runtimeEnv } from './config.mjs';
 import { openStore, transaction } from './store.mjs';
 import { reportRefusal } from './database.mjs';
@@ -120,7 +121,7 @@ export async function checkRestoredBilling({ db, client, now = Date.now }) {
 }
 
 // readConfig and createClient are injected by tests; the runner's configuration holds the only Stripe key.
-export async function restoredBillingCommand({ args, env = process.env, createClient = createStripeTestClient, now,
+export async function restoredBillingCommand({ args, env = process.env, createClient = createStripeClient, now,
   readConfig = async () => (await import('./runner-adapter.mjs')).readRunnerConfig(undefined, env) }) {
   const [mode] = args;
   if (args.length !== 1 || !['--check', '--skip'].includes(mode)) throw new Error('Usage: node server/restored-billing.mjs --check | --skip');
@@ -130,8 +131,11 @@ export async function restoredBillingCommand({ args, env = process.env, createCl
   const store = openStore(config.dbPath, { sharedState: config.sharedState === true });
   try {
     if (!restoreState(store.db)) throw notRestored();
-    if (mode === '--check' && config.stripeBilling?.enabled !== true) throw failure('stripe_key_missing', 'The runner configuration has no Stripe key.');
-    if (mode === '--check') return { restoredBilling: 'checked', ...await checkRestoredBilling({ db: store.db, client: createClient(config.stripeBilling), now }) };
+    if (mode === '--check' && !['test', 'live'].includes(config.stripeBilling?.mode)) throw failure('stripe_key_missing', 'The runner configuration has no Stripe key.');
+    if (mode === '--check') {
+      bindStripeScope(store.db, config.stripeBilling);
+      return { restoredBilling: 'checked', ...await checkRestoredBilling({ db: store.db, client: createClient(config.stripeBilling), now }) };
+    }
     skipRestoredBilling({ db: store.db, now });
     return { restoredBilling: 'skipped' };
   } finally { store.close(); }

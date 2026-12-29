@@ -28,7 +28,7 @@ code in their directory: [web](../web/README.md), [server](../server/README.md),
 | --- | --- |
 | [API](api.md) | HTTP rules, routes and response shapes. |
 | [Accounts](auth.md) | Email-code sign-in, accounts, sessions, code limits and deletion. |
-| [Account billing](account-billing.md) | Stripe test-mode checkout and paid-access reconciliation. |
+| [Account billing](account-billing.md) | Stripe checkout and paid-access reconciliation. |
 | [Processing admission](processing-admission.md) | Policy approval per language and the shared processing gate. |
 | [Visitor search](visitor-search.md) | Signed-out searches, hidden-match counts and sign-in handoff. |
 | [Reading preferences](reading-preferences.md) | Follows, posting-language options and interface language. |

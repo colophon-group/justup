@@ -160,8 +160,8 @@ test('no route of the API tries to reach another machine', async t => {
     await buyer('POST', '/account/billing/cancel-renewal', { body: { requestKey: 'cancel' }, status: 202 });
     db.prepare("UPDATE justup_billing_operations SET status='ready' WHERE kind='cancel_renewal'").run(); db.prepare("UPDATE justup_tasks SET status='succeeded' WHERE kind='billing_cancel_renewal'").run();
     await buyer('POST', '/account/billing/resume-renewal', { body: { requestKey: 'resume' }, status: 202 });
-    const event = JSON.stringify({ id: 'evt_example', object: 'event', livemode: false, api_version: STRIPE_API_VERSION, type: 'customer.subscription.updated', data: { object: { id: 'sub_example', object: 'subscription', livemode: false, customer: 'cus_example' } } });
-    const signedAt = Math.floor(Date.now() / 1000), signature = createHmac('sha256', secrets.JUSTUP_STRIPE_TEST_WEBHOOK_SECRET).update(`${signedAt}.${event}`).digest('hex');
+    const event = JSON.stringify({ id: 'evt_example', object: 'event', livemode: true, api_version: STRIPE_API_VERSION, type: 'customer.subscription.updated', data: { object: { id: 'sub_example', object: 'subscription', livemode: true, customer: 'cus_example' } } });
+    const signedAt = Math.floor(Date.now() / 1000), signature = createHmac('sha256', secrets.JUSTUP_STRIPE_WEBHOOK_SECRET).update(`${signedAt}.${event}`).digest('hex');
     await browser()('POST', '/billing/stripe/webhook', { body: event, origin: null, headers: { 'Stripe-Signature': `t=${signedAt},v1=${signature}` } });
 
     const leaving = browser(); await signIn(leaving, FREE_WEEK);

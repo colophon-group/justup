@@ -396,8 +396,8 @@ synthetic data:
   set -e
   export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=https://drill.example
   export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
-  export JUSTUP_STRIPE_TEST_BILLING_ENABLED=true JUSTUP_STRIPE_TEST_ACCOUNT_ID=acct_drill JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID=bpc_drill
-  export JUSTUP_STRIPE_TEST_WEBHOOK_SECRET=whsec_$(printf 'A%.0s' $(seq 16))
+  export JUSTUP_STRIPE_MODE=test JUSTUP_STRIPE_ACCOUNT_ID=acct_drill JUSTUP_STRIPE_PORTAL_CONFIGURATION_ID=bpc_drill
+  export JUSTUP_STRIPE_WEBHOOK_SECRET=whsec_$(printf 'A%.0s' $(seq 16))
   rm -rf opened/drill
   mkdir opened/drill
   node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
@@ -1091,8 +1091,8 @@ env -i PATH="$PATH" HOME="$HOME" <secret manager's run command> node deploy/host
    that are not approved in every language. It writes nothing when anything is wrong. Delete the directory if `write`
    is killed: it may be incomplete.
 
-The report names the settings that were given, left at their default, or not used because their switch is off, never a
-value. The directory has mode 0700 and the files 0600; `justup-deploy` stores them as root, and only `runner.json` can
+The report includes `payments` (`off`, `test` or `live`) and names the settings that were given, left at their default, or not used because their switch is off, never a
+value. Both `write` and `check` refuse `JUSTUP_STRIPE_MODE=test` unless `--allow-test-payments` is passed (for staging), so sandbox payments cannot reach production. The directory has mode 0700 and the files 0600; `justup-deploy` stores them as root, and only `runner.json` can
 be read by its service. `check` in place of `write` repeats all of this for existing files, also after a new release:
 
 ```sh
@@ -1258,8 +1258,8 @@ The [login key](#the-login-key) of `justup-deploy` is in no configuration and ne
 | Gemini | `GEMINI_API_KEY` | New searches, company research and the Hiring Wire stop. The next request halts the provider, and the new key does not lift that: see below | A new search on the site gives results |
 | TypeSafe | `TYPESAFE_API_KEY` | The same for the AI filter | A search with a condition that no filter covers, such as a four-day week |
 | Resend | `JUSTUP_SIGN_IN_RESEND_API_KEY`, `JUSTUP_ALERT_RESEND_API_KEY` | No sign-in codes arrive, and the page does not say so. The operator gets no mail from the host, also none about the first deployment; the mails about the second one repeat it | A code arrives, and so do the two mails about the second deployment |
-| Stripe, API | `JUSTUP_STRIPE_TEST_API_KEY` | Checkout, the customer portal and the checks of subscriptions fail, accounts with a subscription are not deleted, and a restore cannot end | The membership page opens the checkout |
-| Stripe, webhook | `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET` | Events of Stripe are refused. The checks of subscriptions still find each change, later | Stripe shows the next event as delivered |
+| Stripe, API | `JUSTUP_STRIPE_API_KEY` | Checkout, the customer portal and the checks of subscriptions fail, accounts with a subscription are not deleted, and a restore cannot end | The membership page opens the checkout |
+| Stripe, webhook | `JUSTUP_STRIPE_WEBHOOK_SECRET` | Events of Stripe are refused. The checks of subscriptions still find each change, later | Stripe shows the next event as delivered |
 | R2 | `JUSTUP_BACKUP_ACCESS_KEY_ID`, `JUSTUP_BACKUP_SECRET_ACCESS_KEY` | Backups stay on the host only, and each hourly run fails with a mail | As root, `systemctl start justup-backup.service` succeeds, and the [requests](#set-up-the-keys-and-the-bucket) show that the key is not too broad |
 | Owner's backup key | `JUSTUP_BACKUP_RECIPIENT` | Nobody can revoke it: see below | The owner [opens](#open-a-backup) a journal that was sent after the first deployment, with the new key |
 | Signing key | None: `/etc/justup/backup-signing.pem` on the host | It is replaced without a deployment: see below | The owner checks the next set with the new `backupPublicKey` |

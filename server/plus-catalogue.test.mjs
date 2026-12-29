@@ -24,7 +24,7 @@ test('the endpoint receives exactly the events the server reads', () => {
   // A known type reaches the check of its object and fails there; an unknown type is ignored.
   const reads = type => {
     const event = { object: 'event', livemode: false, id: 'evt_1', type, data: { object: null } };
-    try { return stripeEventReference(event, { accountId: 'acct_1' }) !== null; } catch { return true; }
+    try { return stripeEventReference(event, { accountId: 'acct_1', mode: 'test' }) !== null; } catch { return true; }
   };
   for (const type of WEBHOOK_EVENTS) assert.ok(reads(type), type);
   assert.equal(reads('invoice.created'), false);

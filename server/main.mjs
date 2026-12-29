@@ -35,7 +35,7 @@ const PAID_PROVIDERS = [JEV_PROVIDER, GEMINI_PROVIDER];
 
 // Accounts and feature services over one open store. The API and restore
 // preparation share them, so both delete through the same hooks.
-async function composeServices({ store, config, now, serviceFactories, authFactory, recordDeletion, available, report, assertAccountDeletable = true }) {
+async function composeServices({ store, config, now, serviceFactories, authFactory, recordDeletion, available, report, assertAccountDeletable = true, bindScope = true }) {
   const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, currentTtlMs: config.currentTtlMs, sweepTtlMs: config.sweepTtlMs });
   const tasks = createTasks({ db: store.db, now });
   let auth;
@@ -46,7 +46,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const freeWeeks=createFreeWeekRecords({db:store.db,config,now,report});services.push(freeWeeks);
   services.push(createPersonCheck({config,now,report,browsersOf:email=>auth.browsersOf(email)}));
   const terms=createTermsAcceptance({db:store.db,config,now});
-  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,terms,recordDeletion,
+  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,terms,recordDeletion,bindScope,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
   services.push(billing);
   if (services.some((s) => !s || typeof s.then === 'function')) throw new TypeError('Service factories must synchronously return services.');
@@ -130,7 +130,7 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, plusOpenedA
     const { createApiServices } = await import('./composition.mjs');
     // The live account's subscription was ended before its deletion was recorded.
     const { tasks, services, auth } = await composeServices({ store, config: { dbPath }, now, serviceFactories: [createApiServices],
-      recordDeletion: () => {}, available: () => false, assertAccountDeletable: false });
+      recordDeletion: () => {}, available: () => false, assertAccountDeletable: false, bindScope: false });
     const replay = Object.assign({}, store.replayDeletion, auth.replayDeletion, ...services.map(service => service.replayDeletion));
     // First, so that an interrupted preparation leaves no usable session or paid access.
     const { sessionsDeleted } = auth.invalidateAllSessions();

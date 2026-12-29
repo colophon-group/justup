@@ -1,11 +1,11 @@
 ---
-summary: The free week, Stripe test-mode checkout, paid-access reconciliation and provider termination before account deletion.
+summary: The free week, Stripe checkout, paid-access reconciliation and provider termination before account deletion.
 read_when: Changing the free week, account billing or billing data handling.
 ---
 
 # Account billing
 
-The API and shared queue support **Stripe test-mode Checkout**. Billing defaults off. No live key, price, charge, tax arrangement or Managed Payments profile is implemented.
+The API and shared queue support **Stripe Checkout** in `test` or `live` mode (`JUSTUP_STRIPE_MODE`). Billing defaults to `off`. No tax arrangement or Managed Payments profile is enabled.
 
 ## Connect the account interface
 
@@ -15,8 +15,8 @@ email, return URL, account override or arbitrary Stripe fields.
 
 | Route | Body and result |
 | --- | --- |
-| `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,cancelling,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from the current catalogue (`server/plus-catalogue.mjs`), in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. `cancelling` is true while an accepted cancellation has not reached Stripe. |
-| `POST /api/v1/account/billing/checkout` | `{plan:"weekly"|"monthly",requestKey}` and optionally `acceptance`, the [declaration known from sign-in](auth.md); returns `202 {operation}`, or 409 `plus_not_on_sale` while [Plus is not on sale](#open-and-close-the-sale). The queue looks up the current active test price by its lookup key from `server/plus-catalogue.mjs` and checks it with `sellable` before creating one hosted subscription checkout. |
+| `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,cancelling,canCheckout,canManage,operation,termination}}`. `mode` is `test`, `live` or null. Offers contain `{plan,currency,amount,interval}` from the current catalogue (`server/plus-catalogue.mjs`), in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. `cancelling` is true while an accepted cancellation has not reached Stripe. |
+| `POST /api/v1/account/billing/checkout` | `{plan:"weekly"|"monthly",requestKey}` and optionally `acceptance`, the [declaration known from sign-in](auth.md); returns `202 {operation}`, or 409 `plus_not_on_sale` while [Plus is not on sale](#open-and-close-the-sale). The queue looks up the current active price for the configured mode by its lookup key from `server/plus-catalogue.mjs` and checks it with `sellable` before creating one hosted subscription checkout. |
 | `POST /api/v1/account/billing/manage` | Exactly `{requestKey}`; returns `202 {operation}` for the approved isolated hosted portal. The portal configuration must match `portalDiffers` in `server/plus-catalogue.mjs` (forbidding subscription changes and cancellation, which happen in Justup's own dialogs). |
 | `POST /api/v1/account/billing/cancel-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Stops the renewal; see [Cancel and resume](#cancel-and-resume). |
 | `POST /api/v1/account/billing/resume-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Takes a cancellation back while the subscription runs. |
@@ -126,17 +126,26 @@ operator then cancels by hand:
 The API keeps its loopback-only network boundary. It holds a webhook verification
 secret, not an outbound provider key. Its protected environment accepts:
 
-- `JUSTUP_STRIPE_TEST_BILLING_ENABLED=true`
-- `JUSTUP_STRIPE_TEST_ACCOUNT_ID`
-- `JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID`
-- `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET`
+- `JUSTUP_STRIPE_MODE` (`off`, `test` or `live`; absent means `off`, any other value stops startup)
+- `JUSTUP_STRIPE_ACCOUNT_ID`
+- `JUSTUP_STRIPE_PORTAL_CONFIGURATION_ID`
+- `JUSTUP_STRIPE_WEBHOOK_SECRET`
 
-The queue's optional `stripeBilling` is absent, `{enabled:false}`, or exactly
-`{enabled:true,accountId,portalConfigurationId,origin,apiKey}`. The origin and
-the current catalogue prices (`server/plus-catalogue.mjs`) must match the API's
-configuration; the payload binds their canonical hash. Only a sandbox key
-(`rk_test_` or `sk_test_`) is accepted. Missing key or portal configuration
-leaves billing unavailable; source code never provisions them.
+The queue's optional `stripeBilling` is absent, `{mode:'off'}`, or exactly
+`{mode,accountId,portalConfigurationId,origin,apiKey}` where `mode` is `'test'` or
+`'live'`. The mode, account, origin, portal configuration and current catalogue
+prices (`server/plus-catalogue.mjs`) must match the API's configuration; the
+payload binds their canonical hash. Test mode accepts `rk_test_` or `sk_test_`;
+live mode accepts only a restricted key (`rk_live_`) and refuses `sk_live_`.
+Missing key or portal configuration leaves billing unavailable; source code never
+provisions them.
+
+A database that holds Stripe customers belongs to one mode and one Stripe account
+(`justup_billing_scope`). At startup, API and queue verify and bind that scope in
+one write transaction: switching modes or accounts while a customer is stored is
+refused with `billing_mode_changed`, and starting with `mode: 'off'` is refused
+while any billing account has unproven termination (set `JUSTUP_PLUS_ON_SALE=false`
+to stop new sales instead).
 
 Stripe gives each webhook endpoint its own secret, and the API knows one. When the public address
 changes, change the URL of the existing endpoint in Stripe and keep its secret; events of a second
@@ -144,7 +153,7 @@ endpoint would be refused.
 
 All provider requests use the fixed Stripe API origin, pinned API version,
 five-second request bounds, a 32 KiB response ceiling and rejected redirects.
-The client checks the exact sandbox account before resource access. Mutations
+The client checks the exact Stripe account and `livemode` before resource access. Mutations
 use private idempotency keys, one per attempt of an operation and step, because Stripe repeats
 a stored failure for the same key. Hosted checkout expires
 30–31 minutes after the queue asks Stripe for it, however long the request waited (up to 31 minutes); a repeated attempt sends the
@@ -155,7 +164,7 @@ explicitly disables Managed Payments.
 
 Only `POST /api/v1/billing/stripe/webhook` bypasses browser Origin/CSRF. It accepts
 one `Stripe-Signature` header and at most 256 KiB of raw JSON bytes, verifies the
-exact bytes, five-minute signature recency and test mode before using the event.
+exact bytes, five-minute signature recency and the configured mode (`livemode`) before using the event.
 Its snapshot API version must match the pinned client. Browser Origin is rejected.
 The edge must preserve this header and the raw body only for that exact route.
 Other mutations retain their normal checks.

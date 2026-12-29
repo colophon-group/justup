@@ -56,8 +56,8 @@ def replaced(file, old, new):
 def approving(kind):
     return replaced("api.env", BUILDS["first"][2], BUILDS[kind][2])
 
-SWITCH = "JUSTUP_STRIPE_TEST_BILLING_ENABLED"
-NOT_SELLING = {**replaced("api.env", f"{SWITCH}=true", f"{SWITCH}=false"),
+SWITCH = "JUSTUP_STRIPE_MODE"
+NOT_SELLING = {**replaced("api.env", f"{SWITCH}=live", f"{SWITCH}=off"),
                "runner.json": json.dumps({key: value for key, value in json.loads(CONFIG["runner.json"]).items() if key != "stripeBilling"}).encode()}
 
 
@@ -1029,7 +1029,7 @@ class DeployTest(unittest.TestCase):
             "GEMINI_API_KEY is missing in runner.env": replaced("runner.env", "GEMINI_API_KEY=", "# "),
             "JUSTUP_MAIL_MAX_DAILY is missing in runner.json": without("signInMail", "maxDaily"),
             "JUSTUP_SIGN_IN_CODE_KEY is missing in runner.json, JUSTUP_SIGN_IN_RESEND_API_KEY is missing in runner.json": {**CONFIG, "runner.json": json.dumps({key: value for key, value in runner.items() if key != "signInMail"}).encode()},
-            "JUSTUP_STRIPE_TEST_BILLING_ENABLED is missing in runner.json": {**CONFIG, "runner.json": json.dumps({key: value for key, value in runner.items() if key != "stripeBilling"}).encode()},
+            "JUSTUP_STRIPE_MODE is missing in runner.json": {**CONFIG, "runner.json": json.dumps({key: value for key, value in runner.items() if key != "stripeBilling"}).encode()},
             "matching is not a setting of runner.json": edited(matching={}),
             "stripeBilling.apikey is not a setting of runner.json": edited(stripeBilling={**runner["stripeBilling"], "apikey": "x"}),
             "dbPath in runner.json is not the one": edited(dbPath="/tmp/x"),
@@ -1045,8 +1045,8 @@ class DeployTest(unittest.TestCase):
 
     def test_what_is_off_needs_no_settings(self):
         self.install()
-        off = "\n".join(line.replace("=true", "=false") if not line.startswith("JUSTUP_POLICIES") else line for line in CONFIG["api.env"].decode().splitlines()
-                        if not line.startswith(("JUSTUP_STRIPE_TEST_A", "JUSTUP_STRIPE_TEST_P", "JUSTUP_STRIPE_TEST_W")))
+        off = "\n".join(line.replace("=true", "=false").replace("=live", "=off") if not line.startswith("JUSTUP_POLICIES") else line for line in CONFIG["api.env"].decode().splitlines()
+                        if not line.startswith(("JUSTUP_STRIPE_A", "JUSTUP_STRIPE_P", "JUSTUP_STRIPE_W")))
         runner = json.loads(CONFIG["runner.json"])
         self.deploy(0, config={**CONFIG, "api.env": f"{off}\n".encode(), "runner.env": b"", "runner.json": json.dumps({key: runner[key] for key in ("dbPath", "sharedState", "signInMail")}).encode()})
 
