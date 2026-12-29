@@ -524,7 +524,6 @@ test('a removed company leaves the catalogue for good, and its requester reads t
   const approval=f.approvalFor(own.companyId,{sourceCompanyId:SOURCE});f.apply(approval);
   assert.equal((await f.get(`/companies/${SOURCE}`)).status,200);
   // In the catalogue, and no posting of it has arrived yet.
-  f.db.exec('CREATE TABLE justup_viewed(owner_id TEXT,job_id TEXT)');
   const {company}=find({db:f.db,wanted:SOURCE});assert.deepEqual([company.companyId,company.company,company.postings],[SOURCE,'Quillmoss',0]);
   assert.deepEqual(find({db:f.db,wanted:'quillmoss'}).companies.map(found=>[found.companyId,found.website]),[[SOURCE,'https://quillmoss.example.org/']]);
   const journal={record(){}},take=()=>remove({db:f.db,journal,kind:'company',id:SOURCE,postings:0,now:()=>AT});

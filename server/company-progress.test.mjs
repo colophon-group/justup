@@ -26,7 +26,7 @@ import { FREE_WEEK_CONFIG, openPlus } from './sign-in-test-helper.mjs';
 const AT=Date.parse('2026-11-01T12:00:00Z');
 function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   const store=openStore(databaseFile(path,{sharedState,now:()=>at}),{sharedState});let clock=at;const db=store.db;t.after(()=>{if(db.isOpen)store.close();});
-  db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY) STRICT; INSERT INTO auth_accounts VALUES('alice'),('bob');");
+  db.exec("INSERT INTO auth_accounts(id,email,created_at) VALUES('alice','alice@example.test',1),('bob','bob@example.test',1);");
   openPlus(db);const entitlements=createEntitlements({db,now:()=>clock,freeWeeks:createFreeWeekRecords({db,config:FREE_WEEK_CONFIG})}),access=createAccessReader({db,now:()=>clock});
   let policy=true;
   const authority=(id,{allowUnavailable=false,locale}={})=>{const current=access(id);return current&&(allowUnavailable||policy&&locale==='fr')?{account:{id},access:current}:null;};
@@ -96,12 +96,8 @@ test('priority is captured at acceptance rather than candidate creation',async t
   assert.equal(accepted.setup.priority,'standard');assert.equal(f.progress.pending().items[0].priority,'standard');
 });
 
-test('older accepted rows default to standard without inferring grants from current paid access',async t=>{
-  const f=fixture(t),accepted=await f.accept();f.paid('bob');
-  f.db.exec('ALTER TABLE justup_company_requests DROP COLUMN acceptance_priority');
-  assert.equal(f.progress.pending().items[0].priority,'standard'); // Read-only handoff may precede feature initialization.
-  for(let i=0;i<2;i++)createCompanyService({db:f.db,feed:f.feed,tasks:f.tasks});
-  assert.equal((await f.accept()).setup.priority,'standard');
+test('acceptance priority rejects unknown values',async t=>{
+  const f=fixture(t),accepted=await f.accept();
   assert.equal(f.db.prepare('SELECT acceptance_priority FROM justup_company_requests WHERE id=?').get(accepted.id).acceptance_priority,'standard');
   assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION);
   assert.throws(()=>f.db.prepare('UPDATE justup_company_requests SET acceptance_priority=? WHERE id=?').run('paid',accepted.id));
@@ -161,7 +157,7 @@ test('progress CAS is idempotent, rejects stale changes and cannot manufacture m
   assert.deepEqual(f.progress.update(input),first);assert.equal(first.revision,2);
   assert.throws(()=>f.progress.update({...input,state:'queued',reason:'operator_handoff_pending'}),{code:'revision_conflict'});
   for(const bad of [{state:'monitoring',reason:null},{state:'blocked',reason:'arbitrary private configuration'},{state:'active',reason:'source_validation_pending'}])assert.throws(()=>f.progress.update({...input,expectedRevision:2,...bad}),{code:'invalid_input'});
-  f.db.exec('CREATE TABLE hiring_wire_editions(snapshot_json TEXT) STRICT');f.db.prepare('INSERT INTO hiring_wire_editions VALUES(?)').run(JSON.stringify({sourceVersion:'jobseek-coverage-v2',active:true,companyId:f.id}));
+  f.db.prepare("INSERT INTO hiring_wire_editions(period_id,period_end,status,created_at,snapshot_json,publication_outcome) VALUES('2026-11-02','2026-11-02T00:00:00Z','published',1,?,'published')").run(JSON.stringify({sourceVersion:'jobseek-coverage-v2',active:true,companyId:f.id}));
   assert.equal(f.feed.company(f.id).setup.state,'blocked');assert.equal(f.feed.company(f.id).coverage.state,'requested');
   f.companies.deleteAccountData('bob');assert.equal(f.progress.pending().items.length,0);assert.equal(f.feed.company(f.id).setup.state,'blocked');
   assert.throws(()=>f.progress.update({...input,expectedRevision:2,state:'queued',reason:'operator_handoff_pending'}),{code:'not_found'});

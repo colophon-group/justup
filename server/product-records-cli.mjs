@@ -25,7 +25,6 @@ export function runProductRecordsCli(args) {
     if(command==='cases-import') {
       const data=file(inputs[0]);if(!data||data.version!==1||!Array.isArray(data.cases)||data.cases.length>200)throw new Error('Use a bounded reviewed case bundle.');
       data.cases.forEach(checkedCase);
-      if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_evaluation_cases'").get())throw new Error('Initialize the composed application collections first.');
       const collection=createEvaluationRecords({db,ownerAuthority:()=>null});
       db.exec('BEGIN IMMEDIATE');
       try{const imported=data.cases.reduce((n,row)=>n+Number(collection.importCase(row)),0);db.exec('COMMIT');result={version:1,imported};}catch(error){db.exec('ROLLBACK');throw error;}

@@ -16,6 +16,7 @@ import { createMailServerCheck } from './mail-server.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, FREE_WEEK_CONFIG, instantClock, personCheckHeader, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { applySchema } from './schema.mjs';
 
 const ORIGIN = 'https://justup.example', EMAIL = 'reader@example.test', START = Date.parse('2026-12-22T09:00:00Z'), HOUR = 3_600_000;
 const INGRESS = Buffer.alloc(32, 7).toString('base64url');
@@ -476,7 +477,7 @@ test('confirmation issues a fresh session, revokes the previous one and clears g
 
 // The mail loop alone, over queued rows.
 function mailLoop(t, sendCode, { rows = 1, time = instantClock(), acceptsMail } = {}) {
-  const db = new DatabaseSync(':memory:'), events = []; t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'), events = []; t.after(() => db.close()); applySchema(db);
   const config = { codeKey: SIGN_IN_CONFIG.signInCodeKey, maxDaily: 1010, maxMonthly: 31_310, alertReserveDaily: 10, alertReserveMonthly: 310 };
   const start = () => createSignInMailer({ db, now: () => START, config, client: { sendCode }, acceptsMail, logger: event => events.push(event), ...time });
   const mailer = start(), codes = createSignInCodes({ db, now: () => START, config: SIGN_IN_CONFIG, mailReady: () => true }), limit = Object.assign(() => 1, { check() {} });

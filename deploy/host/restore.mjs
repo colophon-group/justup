@@ -28,11 +28,10 @@ function identityOf(journal) {
 
 // Whether the database knows a customer, a subscription or a checkout of Stripe.
 export const soldIn = path => reading(path, db => ['justup_billing_accounts WHERE customer_id IS NOT NULL OR subscription_id IS NOT NULL', 'justup_billing_operations', 'justup_billing_unknown_customers']
-  .some(rows => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(rows.split(' ')[0]) && db.prepare(`SELECT 1 FROM ${rows} LIMIT 1`).get()));
+  .some(rows => db.prepare(`SELECT 1 FROM ${rows} LIMIT 1`).get()));
 
 // Somebody has begun to buy, so Plus has opened.
-const openedIn = path => reading(path, db => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get()
-  && db.prepare('SELECT 1 FROM justup_billing_accounts LIMIT 1').get()));
+const openedIn = path => reading(path, db => Boolean(db.prepare('SELECT 1 FROM justup_billing_accounts LIMIT 1').get()));
 const openedNow = path => { try { return openedIn(path); } catch { return false; } };
 
 // Asked before anything stops, on a host without a Stripe key: 'found', 'none', or 'unknown' when the present database is

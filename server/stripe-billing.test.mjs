@@ -592,7 +592,7 @@ test('a refund reported while a check is reading is settled by the next one',asy
   assert.equal(f.access().fullAccess,false);assert.equal(f.state.subscription.status,'canceled');
 });
 
-for(const restart of [false,'restart','upgrade'])test(`an unseen old subscription cannot take replacement ownership${restart?` after cleanup and ${restart}`:''}`,async t=>{
+for(const restart of [false,'restart'])test(`an unseen old subscription cannot take replacement ownership${restart?` after cleanup and ${restart}`:''}`,async t=>{
   const directory=mkdtempSync(join(tmpdir(),'justup-billing-generation-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const f=await fixture(t,{storage:{dbPath:join(directory,'billing.sqlite')}});f.start();await f.work();f.paid();
@@ -605,21 +605,8 @@ for(const restart of [false,'restart','upgrade'])test(`an unseen old subscriptio
   const paidReplacement=()=>{f.paid();for(const name of ['subscription','invoice','intent','charge','checkouts'])f.state[name]=JSON.parse(JSON.stringify(f.state[name]).replaceAll('sub_Owner','sub_Replacement').replaceAll('in_Paid','in_Replacement').replaceAll('pi_Owner','pi_Replacement').replaceAll('ch_Owner','ch_Replacement'));};
   if(restart){
     paidReplacement();f.advance(2*86_400_000);
-    if(restart==='upgrade'){
-      f.app.store.db.prepare("UPDATE justup_billing_operations SET created_at=CASE WHEN id=? THEN 1 ELSE ? END,resource_kind='checkout' WHERE kind='checkout'").run(replacement.body.operation.id,f.now()+86_400_000);
-      f.app.store.db.exec('ALTER TABLE justup_billing_accounts DROP COLUMN current_checkout_operation_id');
-    }else f.api.cleanup();
+    f.api.cleanup();
     await f.reopen();f.api.cleanup();
-    if(restart==='upgrade'){
-      const held=f.app.store.db.prepare("SELECT status,error_code FROM justup_billing_operations WHERE kind='checkout'").all();
-      assert.equal(held.length,2);assert.ok(held.every(row=>row.status==='ambiguous'&&row.error_code==='billing_operator_reconciliation_required'));
-      const before=f.app.store.db.prepare('SELECT subscription_id FROM justup_billing_accounts').get().subscription_id;
-      for(const [event,object] of [['evt_LegacyOld',canceled],['evt_LegacyNew',f.state.subscription]]){
-        f.api.handleWebhook(f.notification(event,object));assert.equal((await f.work()).result.errorCode,'billing_operator_reconciliation_required');
-        assert.equal(f.app.store.db.prepare('SELECT subscription_id FROM justup_billing_accounts').get().subscription_id,before);assert.equal(f.app.auth.session(f.owner.token).access.fullAccess,false);
-      }
-      assert.throws(()=>f.start('legacy-ambiguous-replacement'),{code:'billing_pending'});return;
-    }
     assert.equal(f.app.store.db.prepare('SELECT current_checkout_operation_id FROM justup_billing_accounts').get().current_checkout_operation_id,replacement.body.operation.id);
     const proof=f.app.store.db.prepare('SELECT resource_id,url FROM justup_billing_operations WHERE id=?').get(replacement.body.operation.id);assert.ok(proof.resource_id);assert.equal(proof.url,null);
   }
@@ -911,32 +898,6 @@ test('a checkout that failed before a mutation can reconcile its prior binding a
   assert.equal(f.state.calls.filter(name=>name==='checkout-create').length,before);
   assert.equal(f.app.store.db.prepare('SELECT resource_kind FROM justup_billing_operations WHERE id=?').get(failed.body.operation.id).resource_kind,'unstarted_checkout');
   assert.equal(f.app.auth.session(f.owner.token).access.kind,'expired');assert.equal(f.start('safe-after-price-failure').status,202);
-});
-
-
-for(const legacy of ['single','unknown_customer','unknown_customer_failed','missing_history'])test(`legacy ${legacy} accounts keep their purchase or can be deleted`,async t=>{
-  const directory=mkdtempSync(join(tmpdir(),'justup-billing-legacy-'));
-  t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  const f=await fixture(t,{storage:{dbPath:join(directory,'billing.sqlite')},hooks:legacy==='single'?{}:{customer:()=>{throw new Error('synthetic lost customer response');}}});
-  const first=f.start();await f.work();
-  if(legacy==='single')f.paid();
-  else if(legacy==='unknown_customer_failed'){
-    f.advance(24*3_600_000);f.app.store.db.prepare("UPDATE justup_billing_operations SET status='failed' WHERE id=?").run(first.body.operation.id);
-    f.app.store.db.prepare('UPDATE justup_billing_accounts SET closing_revision=1,termination_revision=1,termination_verified_at=?').run(f.now());
-  }else if(legacy==='unknown_customer'){
-    f.advance(24*3_600_000);f.state.customer.id='cus_SecondUnknown';
-    f.app.store.db.prepare('UPDATE justup_billing_accounts SET customer_id=?').run(f.state.customer.id);
-  }else{
-    const operation=f.app.store.db.prepare('SELECT task_id FROM justup_billing_operations WHERE id=?').get(first.body.operation.id);
-    f.app.tasks.delete(f.owner.account.id,operation.task_id);f.app.store.db.prepare('DELETE FROM justup_billing_operations WHERE id=?').run(first.body.operation.id);
-  }
-  f.app.store.db.exec('ALTER TABLE justup_billing_accounts DROP COLUMN current_checkout_operation_id');await f.reopen();
-  if(legacy==='single'){
-    f.api.handleWebhook(f.notification('evt_LegacySingle'));assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.app.auth.session(f.owner.token).access.kind,'paid');
-  }else{
-    await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});
-    assert.equal((await f.work()).result.status,'succeeded');assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token),{deleted:true});
-  }
 });
 
 
@@ -1588,15 +1549,6 @@ test('a cancellation Stripe has not got when the payment fails ends the subscrip
   f.state.unavailable=true;f.advance(3_600_000);await f.settle();
   f.state.unavailable=false;f.state.subscription.status='past_due';Object.assign(f.state.invoice,{status:'open',attempt_count:1});f.advance(3_600_000);await f.settle();
   assert.equal(f.state.subscription.status,'canceled');assert.equal(f.state.invoice.status,'void');assert.equal(f.access().kind,'expired');assert.equal('cancelling' in f.access(),false);
-});
-
-test('a database from before the renewal was recorded gets the new columns, and the next check fills them',async t=>{
-  const f=await changing(t);f.state.subscription.cancel_at_period_end=true;
-  for(const column of ['period_ends_at','renewal_stopped','cancel_requested','cancel_subscription_id'])f.app.store.db.exec(`ALTER TABLE justup_billing_accounts DROP COLUMN ${column}`);
-  await f.reopen();assert.equal(await f.settle(),1);assert.equal(f.access().kind,'cancelled');
-  const row=f.app.store.db.prepare('SELECT period_ends_at,renewal_stopped,cancel_requested FROM justup_billing_accounts').get();
-  assert.deepEqual({...row},{period_ends_at:f.end(),renewal_stopped:1,cancel_requested:0});
-  assert.equal((await f.change('resume')).status,'ready');
 });
 
 test('cancelling while a renewal is being billed keeps access, and the access says that no other renewal follows',async t=>{

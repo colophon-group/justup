@@ -250,11 +250,11 @@ test('after a killed rebuild an ordinary sweep of the earlier release drops the 
   assert.deepEqual(extraTables(earlier.db), []); assert.equal(searchRules(earlier.db).building, null); assert.deepEqual(searchState(earlier.db), before);
 });
 
-test('stored rows without a recorded version are written anew', (t) => {
+test('stored rows with an older recorded version are written anew', (t) => {
   const open = fileStore(t), jobs = recent(60, 9), store = open();
   assert.equal(searchRules(store.db).version, SEARCH_RULES);
   sweepWindow(store, jobs, WINDOW_AT); const before = searchState(store.db);
-  writeOtherRows(store.db); store.db.exec('DROP TABLE justup_search_rules');
+  writeOtherRows(store.db); store.db.exec("UPDATE justup_search_rules SET version=''");
   const next = open(); assert.equal(searchRules(next.db).version, '');
   assert.equal(sweepOf(next, jobs, WINDOW_AT + HOUR).finish().rebuilt, true); assert.deepEqual(searchState(next.db), before);
 });

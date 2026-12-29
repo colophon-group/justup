@@ -106,7 +106,7 @@ test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects u
     }
     const application = await createApplication({ config: { ...config, deletionJournalPath: join(dir, 'journal/deletion-journal.jsonl') }, authFactory });
     try {
-      application.store.db.exec('CREATE TABLE shared_probe(id INTEGER); INSERT INTO shared_probe VALUES(1);');
+      application.store.db.exec("INSERT INTO justup_companies(id,name,newest_posting_at) VALUES('probe','probe',1);");
       for (const file of [path, path + '-wal', path + '-shm']) assert.equal(statSync(file).mode & 0o777, 0o660);
       assert.equal(statSync(dir).mode & 0o7777, 0o2770);
     } finally { await application.close(); }

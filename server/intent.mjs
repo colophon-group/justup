@@ -310,13 +310,6 @@ export async function interpretQuery({client,query,prior=null,capabilities,expli
 // it before queueing, so a search the runner could not afford fails at once.
 export function createIntentService({db,feed,tasks,config={},now=Date.now,recordDeletion=noDeletionJournal,client,budget,matching,availability,ownerAuthority,visitorIdentity,readingPreferences,records,onSearchCreated,onSearchDeleted}={}) {
   if(!db||!feed||!tasks) throw new TypeError('Search dependencies are required.');
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_searches(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0,accepted_json TEXT,draft_json TEXT,task_id TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_searches_owner ON justup_searches(owner_id);
-    CREATE TABLE IF NOT EXISTS justup_search_submissions(owner_id TEXT NOT NULL,request_key TEXT NOT NULL,search_id TEXT NOT NULL,input_hash TEXT NOT NULL,task_id TEXT NOT NULL,PRIMARY KEY(owner_id,request_key)) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_search_proposals(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,expected_revision INTEGER NOT NULL,task_id TEXT NOT NULL,proposal_json TEXT NOT NULL) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_search_proposals_owner ON justup_search_proposals(owner_id,search_id);
-    CREATE TABLE IF NOT EXISTS justup_intent_cache(key TEXT PRIMARY KEY,output_json TEXT NOT NULL,created_at INTEGER NOT NULL,first_owner_id TEXT NOT NULL) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_intent_cache_owner ON justup_intent_cache(first_owner_id);`);
   const ownerOf=ctx=>ctx.viewer?.visitor?.id??ctx.accountId;
   const authority=(owner,cleanup=false,locale)=>typeof ownerAuthority==='function'?ownerAuthority(owner,{allowUnavailable:cleanup,locale}):null;
   const row=(owner,id)=>db.prepare('SELECT * FROM justup_searches WHERE owner_id=? AND id=?').get(owner,id);

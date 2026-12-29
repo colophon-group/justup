@@ -7,6 +7,7 @@ import { widerEmploymentTypes } from './employment-types.mjs';
 import { fingerprint } from './jev.mjs';
 import { languageRanges } from './language-tags.mjs';
 import { places, placeValue, widerPlaces } from './places.mjs';
+import { tableText } from './schema.mjs';
 
 /**
  * The version of the rules that turn a posting into its search rows: `fold`,
@@ -40,44 +41,17 @@ const columns = (name) => KINDS.map(({ kind }) => name(kind)).join(',');
 
 // In the order in which they can be dropped.
 const TABLES = ['justup_value_set_members', 'justup_value_sets', 'justup_job_feed', 'justup_job_titles'];
-const createTables = (db, set = '') => db.exec(`
-    -- One narrow row for each listed posting, stored in feed order.
-    CREATE TABLE IF NOT EXISTS justup_job_feed${set} (
-      first_seen_at INTEGER NOT NULL, id TEXT NOT NULL,
-      seq INTEGER NOT NULL, -- the row of the title in justup_job_titles
-      company_id TEXT NOT NULL, -- the source company
-      ${columns((kind) => `${kind}_set INTEGER NOT NULL`)}, title_fold TEXT NOT NULL,
-      evidence_key TEXT NOT NULL, -- the posting's fingerprint
-      PRIMARY KEY (first_seen_at DESC, id)
-    ) STRICT, WITHOUT ROWID;
-    -- One row for each distinct list of values some listed posting carries.
-    CREATE TABLE IF NOT EXISTS justup_value_sets${set} (
-      id INTEGER PRIMARY KEY, kind TEXT NOT NULL, values_json TEXT NOT NULL, name TEXT, -- of a seniority
-      UNIQUE (kind, values_json)
-    ) STRICT;
-    -- Every filter value that matches a set; observed is 0 for a value no posting of the set carries itself.
-    CREATE TABLE IF NOT EXISTS justup_value_set_members${set} (
-      kind TEXT NOT NULL, value TEXT NOT NULL, set_id INTEGER NOT NULL REFERENCES justup_value_sets${set}(id) ON DELETE CASCADE,
-      observed INTEGER NOT NULL CHECK (observed IN (0,1)), PRIMARY KEY (kind, value, set_id)
-    ) STRICT, WITHOUT ROWID;
-    CREATE VIRTUAL TABLE IF NOT EXISTS justup_job_titles${set} USING fts5(title, content='', contentless_delete=1, tokenize='trigram case_sensitive 1');`);
+// Creation order keeps referenced tables before their dependents.
+const CREATE_ORDER = ['justup_job_feed', 'justup_value_sets', 'justup_value_set_members', 'justup_job_titles'];
+const TABLE_NAME_RE = new RegExp(`\\b(?:${CREATE_ORDER.join('|')})\\b`, 'gu');
+const createTables = (db, set = '') => db.exec(CREATE_ORDER
+  .map((name) => set ? tableText(name).replace(TABLE_NAME_RE, (matched) => `${matched}${set}`) : tableText(name))
+  .join('\n'));
 
 // Every named index of these tables. An index keeps its name when its table is
 // renamed, so a swap drops the earlier ones and calls this for the new tables.
-const createIndexes = (db) => db.exec('CREATE INDEX IF NOT EXISTS justup_value_set_members_set ON justup_value_set_members(set_id)');
+const createIndexes = (db) => db.exec(tableText('justup_value_set_members_set'));
 
-export function initializeJobSearch(db) {
-  createTables(db);
-  createIndexes(db);
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_search_rules (
-      one INTEGER PRIMARY KEY CHECK (one = 1),
-      version TEXT NOT NULL, -- the SEARCH_RULES that wrote the search tables
-      building TEXT, -- the rebuild that owns the tables ending in _next
-      merged_on INTEGER -- the UTC day the title index was last merged to the end
-    ) STRICT`);
-  // Rows without a recorded version count as rows of other rules.
-  db.prepare("INSERT INTO justup_search_rules(one,version) SELECT 1,iif(EXISTS(SELECT 1 FROM justup_job_feed),'',?) WHERE true ON CONFLICT DO NOTHING").run(SEARCH_RULES);
-}
 export const searchRules = (db) => db.prepare('SELECT version,building,merged_on FROM justup_search_rules WHERE one=1').get();
 
 /** Remove what `stageSearchRows` staged. */

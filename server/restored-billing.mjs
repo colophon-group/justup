@@ -18,8 +18,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 
 // {state,updated_at} of a restored database, undefined for one that never was.
 function restoreState(db) {
-  return db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_restore'").get()
-    ? db.prepare('SELECT state,updated_at FROM justup_billing_restore WHERE id=1').get() : undefined;
+  return db.prepare('SELECT state,updated_at FROM justup_billing_restore WHERE id=1').get();
 }
 function settle(db, state, now) {
   if (!restoreState(db)) throw notRestored();

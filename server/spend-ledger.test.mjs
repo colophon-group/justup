@@ -11,12 +11,13 @@ import { geminiHarnessReservation, readModelLimits, WORKLOADS } from './gemini.m
 import { largestCompanyReservation } from './company-resolution.mjs';
 import { JEV_MAX_RESERVATION_NANODOLLARS, readJevLimits } from './jev.mjs';
 import { createOpeningReader, settlePlusSale } from './plus-sales.mjs';
+import { applySchema } from './schema.mjs';
 import { createSpendLedger, spendSubject, utcDay, MONTH_WINDOW_DAYS } from './spend-ledger.mjs';
 
 const USD = 1_000_000_000;
 const limits = { monthlyNanodollars: 4.5 * USD, dailyNanodollars: 0.5 * USD, visitorDailyNanodollars: 0.05 * USD, accountDailyNanodollars: 0.25 * USD };
 function setup(t, { at = '2026-03-10T12:00:00Z', providerLimits = limits, openedAt = () => 0 } = {}) {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   let time = Date.parse(at);
   const ledger = createSpendLedger({ db, limits: { typesafe: providerLimits }, now: () => time, openedAt });
   const reserve = (amountNanodollars, subject = null) => ledger.reserve({ provider: 'typesafe', workload: 'ai_filter', subject, amountNanodollars });
@@ -190,7 +191,7 @@ test('rows older than 40 days are pruned', (t) => {
 });
 
 test('limits must be positive, the day within the month, each cap within the day, and openedAt is required with limits', (t) => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   for (const bad of [{ ...limits, dailyNanodollars: limits.monthlyNanodollars + 1 }, { ...limits, visitorDailyNanodollars: limits.dailyNanodollars + 1 },
     { ...limits, accountDailyNanodollars: 0 }, { ...limits, monthlyNanodollars: 1.5 }, { ...limits, extra: 1 }]) {
     assert.throws(() => createSpendLedger({ db, limits: { typesafe: bad }, openedAt: () => null }), /Invalid spend limits/);
@@ -204,7 +205,7 @@ test('limits must be positive, the day within the month, each cap within the day
 for (const [name, subject, limit] of [['the limit', null, limits.dailyNanodollars], ['a reader share', { scope: 'account', id: 'a', tier: 'open' }, 0.2 * USD]]) test(`concurrent reservations from separate connections cannot overshoot ${name}`, async (t) => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'justup-spend-ledger-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'ledger.sqlite');
-  const setupDb = new DatabaseSync(path); setupDb.exec('PRAGMA journal_mode=WAL'); createSpendLedger({ db: setupDb }); setupDb.close();
+  const setupDb = new DatabaseSync(path); setupDb.exec('PRAGMA journal_mode=WAL'); applySchema(setupDb); createSpendLedger({ db: setupDb }); setupDb.close();
   const source = `
     const { workerData, parentPort } = require('node:worker_threads');
     const { DatabaseSync } = require('node:sqlite');
@@ -503,8 +504,8 @@ test('settling below a reservation returns the unused room to the share it came 
 // table: nine postings of about 4,300 characters.
 const paced = readJevLimits({}), BATCH = 4_000_000, MONTH = MONTH_WINDOW_DAYS, LEAST = Math.floor((4.5 * USD - 0.5 * USD) / (MONTH - 1));
 function filter(t, { path = ':memory:', openingTime = 0, openedAt = () => openingTime, at = '2026-03-10T00:00:00Z' } = {}) {
-  let db, ledger, time = Date.parse(at);
-  const open = () => { db = new DatabaseSync(path); ledger = createSpendLedger({ db, limits: { typesafe: paced }, now: () => time, openedAt }); };
+  let db, ledger, time = Date.parse(at), initialized = false;
+  const open = () => { db = new DatabaseSync(path); if (!initialized) { applySchema(db); initialized = true; } ledger = createSpendLedger({ db, limits: { typesafe: paced }, now: () => time, openedAt }); };
   open(); t.after(() => db.close());
   const request = (subject) => ({ provider: 'typesafe', workload: 'ai_filter', subject, amountNanodollars: BATCH });
   const refused = (subject) => ledger.check(request(subject))?.scope ?? null;
@@ -589,7 +590,7 @@ test('before Plus is on sale accounts may use what visitors leave, and no refusa
 
 test('before Plus is on sale the visitors’ used-up part of the month is named as theirs, and accounts go on', (t) => {
   const month = { ...limits, monthlyNanodollars: 10 * USD, dailyNanodollars: 10 * USD, visitorDailyNanodollars: 10 * USD, accountDailyNanodollars: 10 * USD };
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   const ledger = createSpendLedger({ db, limits: { typesafe: month }, now: () => Date.parse('2026-03-10T12:00:00Z'), openedAt: () => null });
   const request = (subject, amountNanodollars = BATCH) => ({ provider: 'typesafe', workload: 'search_intent', subject, amountNanodollars });
   const scope = (subject) => ledger.check(request(subject))?.scope ?? null;
@@ -619,7 +620,7 @@ test('an opening date stored after the ledger was created counts from then on', 
 test('API and runner ledgers sharing one database switch to shares when Plus opens while both run, and ignore on_sale=0 or future dates', (t) => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'justup-opening-live-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'app.sqlite');
-  const apiDb = new DatabaseSync(path); apiDb.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000'); t.after(() => apiDb.close());
+  const apiDb = new DatabaseSync(path); apiDb.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000'); applySchema(apiDb); t.after(() => apiDb.close());
   const runnerDb = new DatabaseSync(path); runnerDb.exec('PRAGMA busy_timeout=5000'); t.after(() => runnerDb.close());
   let time = Date.parse('2026-06-01T10:00:00Z');
   const modelLimits = shared;
@@ -669,7 +670,7 @@ test('halts, replace and clearHalt still work on the changed ledger', (t) => {
 const MAILBOX_KEY = 'mailbox-spend-key-'.repeat(3);
 
 test('different spellings of one mailbox share one daily quarter-cap and account limit without storing plaintext addresses', (t) => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   let time = Date.parse('2026-03-10T12:00:00Z');
   assert.throws(() => createSpendLedger({ db, mailboxKey: 'short' }), /Invalid mailbox key/);
   const ledger = createSpendLedger({ db, limits: { gemini: shared }, now: () => time, openedAt: () => 0, mailboxKey: MAILBOX_KEY });
@@ -702,12 +703,11 @@ test('different spellings of one mailbox share one daily quarter-cap and account
 });
 
 test('account deletion wipes account rows immediately while today’s mailbox spend persists until 00:00 UTC and is deleted on cleanup', (t) => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  db.exec('CREATE TABLE auth_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE) STRICT');
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   let time = Date.parse('2026-03-10T23:50:00Z');
   const ledger = createSpendLedger({ db, limits: { gemini: shared }, now: () => time, openedAt: () => 0, mailboxKey: MAILBOX_KEY });
   const req = (subject, amountNanodollars = 1) => ({ provider: 'gemini', workload: 'search_intent', subject, amountNanodollars });
-  db.prepare('INSERT INTO auth_accounts VALUES (?, ?)').run('acc-old', 'alice+1@gmail.com');
+  db.prepare('INSERT INTO auth_accounts(id,email,created_at) VALUES (?, ?, 1)').run('acc-old', 'alice+1@gmail.com');
 
   // auth_accounts provides the email even when subject omits it (as runner identity.principal does).
   const oldSubject = { scope: 'account', id: 'acc-old', tier: 'open' };
@@ -725,7 +725,7 @@ test('account deletion wipes account rows immediately while today’s mailbox sp
   const dayKeyBefore = db.prepare("SELECT scope_key FROM justup_model_spend WHERE scope='mailbox'").get().scope_key;
 
   // Re-registering the same mailbox on the same UTC day sees the 90M already spent, so only 10M remains before hitting the 100M quarter cap.
-  db.prepare('INSERT INTO auth_accounts VALUES (?, ?)').run('acc-new', 'a.l.i.c.e+2@gmail.com');
+  db.prepare('INSERT INTO auth_accounts(id,email,created_at) VALUES (?, ?, 1)').run('acc-new', 'a.l.i.c.e+2@gmail.com');
   const newSubject = { scope: 'account', id: 'acc-new', tier: 'open' };
   assert.equal(ledger.check(req(newSubject, 10_000_000)), null);
   ledger.settle(ledger.reserve(req(newSubject, 10_000_000)).id, 10_000_000);
@@ -755,7 +755,7 @@ test('account deletion wipes account rows immediately while today’s mailbox sp
 });
 
 test('a paid account hitting accountDailyNanodollars is held to that daily cap across email spellings and deletion until 00:00 UTC', (t) => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   let time = Date.parse('2026-03-10T23:55:00Z');
   const ledger = createSpendLedger({ db, limits: { gemini: { ...shared, accountDailyNanodollars: 250_000_000 } }, now: () => time, openedAt: () => 0, mailboxKey: MAILBOX_KEY });
   const req = (workload, subject, amountNanodollars = 1) => ({ provider: 'gemini', workload, subject, amountNanodollars });

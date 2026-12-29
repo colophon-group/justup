@@ -14,15 +14,6 @@ const hostLine = (host) => `.${isSharedHost(host) ? host.replaceAll('.', '/') : 
 const hostLines = (hosts) => (hosts.length ? `\n${hosts.map((host) => hostLine(bare(host))).sort().join('')}` : '');
 const folded = ({ id, name, hosts }) => ({ id, name, nameFold: foldName(name), hosts });
 
-export function initializeCatalogue(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_catalogue (
-    position INTEGER PRIMARY KEY, -- from 1, without gaps
-    id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, name_fold TEXT NOT NULL,
-    hosts TEXT NOT NULL -- the official hosts of the company, as in hostLines
-  ) STRICT;
-  CREATE INDEX IF NOT EXISTS justup_catalogue_name ON justup_catalogue(name_fold);`);
-}
-
 /**
  * Bring the catalogue up to date with the source companies and the published
  * requests. Everything that changes either calls this in the same transaction.

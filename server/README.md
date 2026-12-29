@@ -11,7 +11,7 @@ Run focused tests with `npm run test:node -- server/*.test.mjs`. The core suite 
 
 ## Start and ingest
 
-`schema.mjs` owns the [schema epoch](../docs/schema.md); feature modules create their tables. Create a new database once with `node server/main.mjs --create-database`; every program refuses a file that is [not a live database](../docs/schema.md#live-database). Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database.
+`schema.sql` and `schema.mjs` own the consolidated [database schema](../docs/schema.md) and its fingerprint check. Create a new database once with `node server/main.mjs --create-database`; every program refuses a file that is [not a live database](../docs/schema.md#live-database). Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database.
 
 The [host settings](../deploy/host/settings.md) list every setting of a deployed server, whether it is required and whether it is secret; [host configuration](../deploy/host/README.md#configuration) explains the command that writes and checks them. The paragraphs below describe what the server does with them.
 

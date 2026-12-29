@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { applySchema } from './schema.mjs';
 import { createCompanyResolver } from './company-resolution.mjs';
 import { createHarness } from './harness.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
@@ -67,6 +68,7 @@ function geminiResponse(data, {
 function setupClient(t, replies, { limits = readModelLimits({}), models = {}, endpoint = GEMINI_ENDPOINT } = {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
+  applySchema(db);
   const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: limits }, openedAt: () => null });
   const requests = [];
   const fetch = async (url, init) => {
@@ -341,6 +343,7 @@ test('grounding URL extraction synthesizes public host titles with 0 hops, ignor
 test('createGeminiHarnessAdapter handles grounded_decision and web_discovery through createHarness', async (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
+  applySchema(db);
   const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, openedAt: () => null });
   const sent = [];
   const replies = [
@@ -426,6 +429,7 @@ test('createGeminiHarnessAdapter handles grounded_decision and web_discovery thr
 test('createGeminiHarnessAdapter settles boundNanodollars on network error/missing usage and halts on auth failure', async (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
+  applySchema(db);
   const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, openedAt: () => null });
 
   // Network error -> settles at boundNanodollars (not zero).
@@ -473,6 +477,7 @@ test('createGeminiHarnessAdapter settles boundNanodollars on network error/missi
 test('integration smoke: createCompanyResolver + createHarness + createGeminiHarnessAdapter resolves a company end to end', async (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
+  applySchema(db);
   const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, openedAt: () => null });
   const replies = [
     geminiResponse(
@@ -603,6 +608,7 @@ test('toolUsePromptTokenCount is charged at the input token rate and malformed v
 test('fake model client runs behind the real Gemini adapter and ledger with its own model name', async (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
+  applySchema(db);
   const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, openedAt: () => null });
   const client = createFakeModelClient({
     ledger,

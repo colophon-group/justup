@@ -30,17 +30,6 @@ export function accessSegment(viewer) {
 
 export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEvents=10_000,maxExecutions=5_000,deferred=false,maxWaiting=5_000}={}) {
   if(!db||typeof ownerAuthority!=='function'||![maxEvents,maxExecutions].every(n=>Number.isInteger(n)&&n>0)||maxEvents>10_000||maxExecutions>5_000)throw new TypeError('Invalid product record configuration.');
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_journey_events(
-    owner_id TEXT NOT NULL,event_key TEXT NOT NULL,event TEXT NOT NULL,at INTEGER NOT NULL,
-    segment TEXT NOT NULL,locale TEXT NOT NULL,outcome TEXT NOT NULL,value INTEGER,
-    reference_id TEXT,PRIMARY KEY(owner_id,event_key)) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_journey_events_time ON justup_journey_events(at);
-    CREATE TABLE IF NOT EXISTS justup_model_executions(
-    owner_id TEXT NOT NULL,task_id TEXT NOT NULL,attempt INTEGER NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,
-    model TEXT NOT NULL,prompt_version TEXT NOT NULL,tool_version TEXT NOT NULL,outcome TEXT NOT NULL,
-    duration_ms INTEGER NOT NULL,input_tokens INTEGER,output_tokens INTEGER,cost_nanodollars INTEGER,
-    compilation_failures INTEGER NOT NULL,repairs INTEGER NOT NULL,evaluated INTEGER,cache_hits INTEGER,insufficient INTEGER,
-    PRIMARY KEY(owner_id,task_id,attempt)) STRICT;`);
   const context=new AsyncLocalStorage();
   const authority=(owner,locale)=>token(owner)?ownerAuthority(owner,{locale}):null;
   const retainedAuthority=owner=>token(owner)?ownerAuthority(owner,{allowUnavailable:true}):null;
