@@ -1,7 +1,7 @@
 // Three leased tasks at a time, one per place (tasks.mjs PLACES): reader work, background work and billing
-// work run side by side, and none interrupts another. Embedders
-// inject handlers; no polling schedule, provider credential loading or production
-// process is started by importing this file.
+// work run side by side. Only Hiring Wire yields once started, when company research waits in the background
+// place; a started company lookup finishes. Embedders inject handlers; no polling schedule, provider
+// credential loading or production process is started by importing this file.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';

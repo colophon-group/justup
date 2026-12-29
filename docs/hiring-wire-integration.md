@@ -62,14 +62,18 @@ uses the same bounded backoff. A task refused because a daily AI budget is
 spent does not count as an attempt; the next one starts at 00:00 UTC, with the new day's budget. A cancelled task is not repeated. When every attempt fails, the previous edition
 stays published ([public reads](hiring-wire.md#public-reads-persistence-and-retention)).
 
-The Wire runs in the runner's background place, beside reader work, and has its
-own turn there next to company research (see `server/README.md`), so neither
-searches nor company requests can starve it. A Wire task, once claimed, runs to
-its end; only the 90-second task deadline or a lost lease aborts it. Publication
-checks the abort signal and live lease before committing, so an aborted attempt
-publishes nothing, and only claims that end in a failure count toward its bound.
-An edition is limited to [five editorial calls](hiring-wire.md#the-editorial-call)
-in all.
+The Wire runs in the runner's background place, beside reader and billing work,
+and has its own turn there next to company research (see `server/README.md`), so
+searches never starve it. If company research waits in the background place
+while Wire runs, the runner checks within at most 250 milliseconds, aborts the
+editorial signal and awaits the handler's cancellation cleanup before performing
+a lease-token compare-and-set pause; a started company lookup finishes without
+preemption. The same Wire task and frozen period resume after a ten-minute pause
+so repeated interruptions do not each start a paid call, and a pause is not an
+attempt. Publication checks the abort signal and live lease before committing,
+so an aborted or preempted attempt publishes nothing, and only claims that end
+in a failure count toward its bound. An edition is limited to
+[five editorial calls](hiring-wire.md#the-editorial-call) in all.
 
 An aborted editorial request settles its spend reservation before the handler
 returns, and the background place starts nothing else before it has. A runner that dies mid-edition

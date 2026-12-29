@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createTasks } from './tasks.mjs';
+import { createTasks, WIRE_PAUSE_MS } from './tasks.mjs';
 import { createRunner } from './runner.mjs';
 import { createHiringWireApi,createHiringWireRunner,hiringWirePeriodEnd } from './hiring-wire-integration.mjs';
 import { SOURCE_COVERAGE_VERSION } from './source-coverage.mjs';
@@ -243,6 +243,30 @@ test('a weekly editorial runs beside a paid search and is not interrupted by it'
   assert.equal(await runner.runPlace('reader'),true);assert.equal(s.tasks.get('account',foreground.id).status,'succeeded');
   finish();assert.equal(await pending,true);
   assert.equal(published(api).state,'published');assert.equal(fake.calls(),1);
+  assert.equal(s.db.prepare("SELECT count(*) n FROM justup_tasks WHERE kind='hiring_wire'").get().n,1);
+});
+test('preempted weekly editorial settles, publishes nothing, then resumes the same task after company research',async t=>{
+  const s=state(t);let started,turn=0,settled=false;
+  const active=new Promise(resolve=>started=resolve);
+  const fake=fakes({decide:async(context,{signal})=>{
+    if(++turn===1) {
+      started();await new Promise((_,reject)=>signal.addEventListener('abort',()=>{settled=true;reject(Error('aborted'));},{once:true}));
+    }
+    return {items:[fakeWireItem(context.candidates[0])]};
+  }});
+  const {wire,api}=await composition(s,fake),runner=createRunner({tasks:s.tasks,beforeClaim:wire.beforeClaim,pollMs:10,handlers:{
+    hiring_wire:wire.runTask,company_resolution:()=>{assert.equal(settled,true);return {status:'succeeded'};}
+  }});
+  const pending=runner.runPlace('background');await active;
+  const wireId=s.db.prepare("SELECT id FROM justup_tasks WHERE kind='hiring_wire'").get().id;
+  const company=s.tasks.enqueue({ownerId:'account',kind:'company_resolution',requestKey:'lookup',admission:{networkKey:'k',access:'paid'},payload:{}});
+  await pending;
+  assert.equal(s.tasks.get('__hiring_wire__',wireId).status,'pending');assert.equal(published(api).state,'unavailable');
+  assert.equal(s.db.prepare('SELECT error_code FROM hiring_wire_executions').get().error_code,'task_preempted');
+  await runner.runPlace('background');assert.equal(s.tasks.get('account',company.id).status,'succeeded');
+  assert.equal(await runner.runPlace('background'),false,'the preempted edition waits');
+  assert.equal(fake.calls(),1);
+  s.setNow(AT+WIRE_PAUSE_MS);await runner.runPlace('background');assert.equal(published(api).state,'published');assert.equal(fake.calls(),2);
   assert.equal(s.db.prepare("SELECT count(*) n FROM justup_tasks WHERE kind='hiring_wire'").get().n,1);
 });
 test('a Wire task whose runner died is recovered after its lease and published',async t=>{

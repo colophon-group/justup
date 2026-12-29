@@ -394,7 +394,7 @@ test('a lookup that waited while a release changed is told as interrupted, one w
   const ctx = (method, payload) => ({ method, path: '/company-requests', body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
   const lookup = async (requestKey, next) => {
     assert.equal((await service.route(ctx('POST', body(requestKey)))).status, 202); key = next;
-    const lease = tasks.claim({ workerId: 'runner' }), result = await service.runTask(lease); tasks.complete(lease.id, lease.leaseToken, result);
+    const lease = tasks.claim({ workerId: 'runner', place: 'background' }), result = await service.runTask(lease); tasks.complete(lease.id, lease.leaseToken, result);
     return [result.errorCode, (await service.route(ctx('GET'))).body.items[0].reason];
   };
   assert.deepEqual(await lookup('waited', 'release-2'), ['task_interrupted', 'research_interrupted']);
