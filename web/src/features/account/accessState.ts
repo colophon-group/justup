@@ -79,7 +79,7 @@ export function accessText(state: AccessState, plusOnSale: boolean, locale: Inte
     ].filter(Boolean).join(' ') || null };
     case 'plus': return { heading: t('Justup Plus'), body: dated(state.renews ? 'Renews on {date}.' : 'Access continues until {date}.', state.until) };
     case 'payment-due': return { heading: t('Justup Plus'), body: t('Your last payment failed. Update your payment method to get full access back.') };
-    case 'payment-check': return { heading: t('Justup Plus'), body: state.description ? translateNotice(locale, state.description) : null };
+    case 'payment-check': return { heading: plusOnSale ? t('Justup Plus') : null, body: state.description ? translateNotice(locale, state.description) : null };
     case 'free-period-ended': return !plusOnSale ? { heading: null, body: delayedAccessText('free_period', locale) } : { heading: t('Free period ended'), body: t('Your searches and followed companies stay saved. Subscribe to see the latest matches.') };
     case 'paid-ended': return !plusOnSale ? { heading: null, body: delayedAccessText('paid', locale) } : { heading: t('Paid access ended'), body: t('Your searches and followed companies stay saved. Subscribe to see the latest matches.') };
     case 'other': return { heading: null, body: state.description ? translateNotice(locale, state.description) : null };

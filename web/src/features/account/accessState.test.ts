@@ -40,6 +40,7 @@ test('plan-state text in each state, with the date written in the interface lang
   assert.equal(accessText(accessState(session({ kind: 'free', fullAccess: true, until: '2026-12-17T12:00:00.000Z', paymentDue: true })), true, 'en').body, 'Full access until 17 December 2026. Your last payment failed. Update your payment method to keep full access after your free period.');
   assert.deepEqual(accessText({ kind: 'payment-due' }, true, 'en'), { heading: 'Justup Plus', body: 'Your last payment failed. Update your payment method to get full access back.' });
   assert.deepEqual(accessText({ kind: 'payment-check', description: 'Payment status is being checked.' }, true, 'de'), { heading: 'Justup Plus', body: 'Der Zahlungsstatus wird geprüft.' });
+  assert.deepEqual(accessText({ kind: 'payment-check', description: 'Payment status is being checked.' }, false, 'en'), { heading: null, body: 'Payment status is being checked.' });
   assert.deepEqual(accessText({ kind: 'free-period-ended' }, true, 'en'), { heading: 'Free period ended', body: 'Your searches and followed companies stay saved. Subscribe to see the latest matches.' });
   assert.deepEqual(accessText({ kind: 'paid-ended' }, true, 'en'), { heading: 'Paid access ended', body: 'Your searches and followed companies stay saved. Subscribe to see the latest matches.' });
   assert.deepEqual(accessText({ kind: 'paid-ended' }, true, 'de'), { heading: 'Bezahlter Zugang abgelaufen', body: translate('de', 'Your searches and followed companies stay saved. Subscribe to see the latest matches.') });
