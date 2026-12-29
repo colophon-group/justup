@@ -620,7 +620,7 @@ test('an IPv4 address can bring 200 new visitors an hour; the next reader still 
   for(let index=0;index<200;index++){const c=s.client();await c.session();assert.equal((await save(c)).status,200,`reader ${index+1}`);}
   s.advance(20*60_000);
   const late=s.client();await late.session();const refused=await save(late);assert.equal(refused.status,429);assert.equal(refused.res.headers.get('retry-after'),'2400');
-  assert.equal((await late.session()).status,200);assert.equal((await late.request('/jobs')).status,200);
+  assert.equal((await late.session()).status,200);assert.equal((await late.request('/companies')).status,200);
   s.advance(40*60_000);await late.session();assert.equal((await save(late)).status,200);
 });
 

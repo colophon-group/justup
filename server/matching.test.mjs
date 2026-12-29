@@ -169,7 +169,7 @@ test('a hundred readers with AI searches are all served', async (t) => {
 
 test('pages show known matches in feed order, never an undecided one, and end only when nothing is undecided', async (t) => {
   const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 } });
-  const empty = s.page(); assert.deepEqual([empty.items, empty.continuation, empty.ai], [[], { position: null, state: 'pending', retryAfterMs: 1000 }, { status: 'matching', newerUnchecked: false }]);
+  const empty = s.page(); assert.deepEqual([empty.items, empty.continuation, empty.ai], [[], { position: null, state: 'pending', retryAfterMs: 3000 }, { status: 'matching', newerUnchecked: false }]);
   await s.run();
   const head = s.page(); assert.deepEqual(ids(head), [0, 1, 2, 3, 4].map(id)); assert.equal(head.continuation.state, 'pending'); assert.ok(!JSON.stringify(head).includes('evidence'));
   assert.equal(head.ai.newerUnchecked, false, 'only older postings are undecided');
