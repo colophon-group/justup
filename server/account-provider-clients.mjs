@@ -187,7 +187,12 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
   return {
     async retrieveSubscription(id,options){requireId(id,'sub');return owned(await request(`subscriptions/${id}`,options),'subscription',id);},
     async retrieveInvoice(id,options){requireId(id,'in');return owned(await request(`invoices/${id}?expand%5B%5D=payments`,options),'invoice',id);},
-    async retrievePrice(id,options){requireId(id,'price');return owned(await request(`prices/${id}`,options),'price',id);},
+    async lookupActivePrice(lookupKey,options){
+      if(typeof lookupKey!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(lookupKey))throw failure('invalid_input',400);
+      const result=await request(`prices?lookup_keys%5B%5D=${encodeURIComponent(lookupKey)}&active=true&limit=2`,{...options,maxEntries:2});
+      if(result.object!=='list'||result.data.some(item=>!plain(item)||item.object!=='price'||!identifier(item.id,'price')))throw failure();
+      return result;
+    },
     async retrieveCustomer(id,options){requireId(id,'cus');return owned(await request(`customers/${id}`,options),'customer',id);},
     async retrievePaymentIntent(id,options){requireId(id,'pi');return owned(await request(`payment_intents/${id}`,options),'payment_intent',id);},
     async retrieveCharge(id,options){if(!stripeChargeId(id))throw failure('invalid_input',400);return owned(await request(`charges/${id}`,options),'charge',id);},

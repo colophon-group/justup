@@ -165,3 +165,20 @@ test('complete customer and live subscription lists follow every page and refuse
   assert.equal((await client.listLiveSubscriptions('cus_A')).data.length,1);
   stuck=true;await assert.rejects(client.everyCustomer(),{code:'provider_unavailable'});
 });
+
+test('active prices are looked up by lookup key with limit 2 and reject malformed keys or objects',async()=>{
+  const requests=[];let listResponse={object:'list',has_more:false,data:[{id:'price_Found',object:'price',livemode:false,active:true}]};
+  const client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>{
+    if(url.endsWith('/account'))return new Response('{"id":"acct_Sandbox","object":"account"}');
+    requests.push(url);return new Response(JSON.stringify(listResponse));
+  }});
+  assert.equal('retrievePrice' in client,false);
+  const found=await client.lookupActivePrice('justup_plus_weekly_usd_300');
+  assert.equal(found.data[0].id,'price_Found');
+  assert.deepEqual(requests,['https://api.stripe.com/v1/prices?lookup_keys%5B%5D=justup_plus_weekly_usd_300&active=true&limit=2']);
+  for(const bad of ['',null,'../other','key with space'])await assert.rejects(client.lookupActivePrice(bad),{code:'invalid_input'});
+  listResponse={object:'list',has_more:false,data:[{id:'price_1',object:'price',livemode:true}]};
+  await assert.rejects(client.lookupActivePrice('justup_plus_weekly_usd_300'),{code:'provider_mode_mismatch'});
+  listResponse={object:'list',has_more:false,data:[{id:'prod_1',object:'product',livemode:false}]};
+  await assert.rejects(client.lookupActivePrice('justup_plus_weekly_usd_300'),{code:'provider_unavailable'});
+});

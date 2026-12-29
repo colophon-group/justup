@@ -19,6 +19,7 @@ import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-bi
 import {connect} from 'node:net';
 import {request as httpRequest} from 'node:http';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
+import {PRICES,currentPrice,portalFields} from './plus-catalogue.mjs';
 import {policyScopes} from './policies.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
@@ -26,29 +27,33 @@ import {host} from '../deploy/host/alert-test-helper.mjs';
 import {createCodeMailbox,deleteAccountWithCode,endFreeWeek,FREE_WEEK_CONFIG,SIGN_IN_CONFIG,signInWithCode} from './sign-in-test-helper.mjs';
 
 const ORIGIN='https://site.example.test';
-const offers={weekly:{priceId:'price_Weekly',currency:'usd',amount:100},monthly:{priceId:'price_Monthly',currency:'usd',amount:400}};
 const SIGN_IN_CONFIG_WITH_BILLING={...SIGN_IN_CONFIG,readiness:()=>({...SIGN_IN_CONFIG.readiness(),capabilities:{signInCodes:true,stripeBilling:true}})};
 const list=data=>({object:'list',has_more:false,data});
 const hash=value=>createHash('sha256').update(value).digest('hex');
-async function fixture(t,{storage={},hooks={}}={}) {
+function catalogPrice(line,id=`price_${line.plan}`){
+  return {id,object:'price',livemode:false,active:true,type:'recurring',billing_scheme:'per_unit',unit_amount:line.amount,currency:line.currency,
+    lookup_key:line.lookupKey,custom_unit_amount:null,transform_quantity:null,
+    recurring:{interval:line.interval,interval_count:1,usage_type:'licensed',trial_period_days:null}};
+}
+async function fixture(t,{storage={},hooks={},catalogue=PRICES}={}) {
   let at=Date.parse('2026-11-01T15:00:00.000Z');const now=()=>at;
-  const base={enabled:true,accountId:'acct_Sandbox',offers,portalConfigurationId:'bpc_Justup',origin:ORIGIN};
+  const base={enabled:true,accountId:'acct_Sandbox',portalConfigurationId:'bpc_Justup',origin:ORIGIN};
   const config={...FREE_WEEK_CONFIG,plusOnSale:true,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
     allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),
     stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},personCheck:SIGN_IN_CONFIG.personCheck,readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
   databaseFile(config.dbPath,{now});
   const events=[],report=event=>events.push(event);let app=await createApplication({config,now,report});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
-  const state={customer:null,checkouts:[],subscription:null,invoice:null,intent:null,charge:null,calls:[],customerKeys:[],terminationKeys:[],unavailable:false};
+  const state={customer:null,checkouts:[],subscription:null,invoice:null,intent:null,charge:null,calls:[],customerKeys:[],terminationKeys:[],unavailable:false,
+    prices:catalogue.filter(line=>line.current).map(line=>catalogPrice(line)),portalConfig:null};
   function called(name){state.calls.push(name);if(state.unavailable)throw Object.assign(new Error('synthetic private failure'),{code:'provider_unavailable'});}
   const client={
-    async retrievePrice(identifier){called('price');const [plan,offer]=Object.entries(offers).find(([,value])=>value.priceId===identifier);return {id:identifier,object:'price',livemode:false,active:true,type:'recurring',billing_scheme:'per_unit',unit_amount:offer.amount,currency:offer.currency,
-      recurring:{interval:plan==='weekly'?'week':'month',interval_count:1,usage_type:'licensed',trial_period_days:null}};},
+    async lookupActivePrice(lookupKey){called('price');if(hooks.lookupPrice)return hooks.lookupPrice(lookupKey);return list(structuredClone(state.prices.filter(price=>price.active&&price.lookup_key===lookupKey)));},
     async createCustomer(billingReference,options){called('customer-create');state.customerKeys.push(options.idempotencyKey);state.customer??={id:'cus_Owner',object:'customer',livemode:false,metadata:{justup_reference:billingReference}};await hooks.customer?.(options);return structuredClone(state.customer);},
     async retrieveCustomer(){called('customer-read');return structuredClone(state.customer);},
     async createCheckout(fields){called('checkout-create');await hooks.checkout?.();const identifier=`cs_test_Owner${state.checkouts.length||''}`,value={id:identifier,object:'checkout.session',livemode:false,mode:'subscription',status:'open',customer:fields.customer,client_reference_id:fields.client_reference_id,
       metadata:{justup_reference:fields['metadata[justup_reference]']},expires_at:Number(fields.expires_at),url:`https://checkout.stripe.com/c/pay/${identifier}#synthetic`,subscription:null,line_price:fields['line_items[0][price]']};state.checkouts.unshift(value);return structuredClone(value);},
     async retrieveCheckout(identifier){called('checkout-read');return structuredClone(state.checkouts.find(value=>value.id===identifier));},
-    async retrievePortalConfiguration(){called('portal-config');return {id:'bpc_Justup',object:'billing_portal.configuration',livemode:false,active:true,features:{subscription_update:{enabled:false},payment_method_update:{enabled:state.cardUpdate!==false},subscription_cancel:{enabled:true,mode:'at_period_end'}}};},
+    async retrievePortalConfiguration(){called('portal-config');if(state.portalConfig)return structuredClone(state.portalConfig);const portal={id:'bpc_Justup',object:'billing_portal.configuration',livemode:false,active:true,...portalFields(config.stripeBilling.origin)};if(state.cardUpdate===false)portal.features.payment_method_update.enabled=false;return portal;},
     async createPortal(fields){called('portal-create');return {id:'bps_Owner',object:'billing_portal.session',livemode:false,customer:fields.customer,configuration:fields.configuration,url:'https://billing.stripe.com/p/session/test_Synthetic'};},
     async retrieveSubscription(identifier){called('subscription-read');await hooks.subscription?.();return structuredClone(state.previousSubscription?.id===identifier?state.previousSubscription:state.subscription);},
     async retrieveInvoice(identifier){called('invoice-read');if(identifier==='in_Unpaid')return {id:identifier,object:'invoice',livemode:false,customer:'cus_Owner',status:'open',attempt_count:1,hosted_invoice_url:'https://invoice.stripe.com/i/acct_Sandbox/test_Synthetic?s=ap'};return structuredClone(state.invoices?.[identifier]??state.invoice);},
@@ -67,7 +72,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
     async cancelSubscription(){called('subscription-cancel');state.subscription.status='canceled';await hooks.cancelled?.();return structuredClone(state.subscription);},
   };
   const queueConfig={...config,stripeBilling:{...base,apiKey:'rk_test_Synthetic'}};
-  let queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report});
+  let queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report,catalogue});
   // The account has accepted the current Terms, as every account made in the browser has.
   const signIn=email=>app.auth.signIn({email,acceptance:JSON.stringify(policyScopes(config).en)}),owner=signIn('person@example.test');endFreeWeek(app.store.db,owner.account.id);
   const ctx=(body,path='/account/billing/checkout',method='POST',person=owner)=>({method,path,url:new URL(`${ORIGIN}/api/v1${path}`),body,accountId:person.account.id,sessionHash:hash(person.token),interfaceLocale:'en'});
@@ -75,18 +80,19 @@ async function fixture(t,{storage={},hooks={}}={}) {
   async function work({observe=true,...options}={}){queue.scheduleChecks();const task=app.tasks.claim({workerId:'test-worker',kinds:queue.kinds,leaseMs:90_000});assert.ok(task);const result=await queue.runTask(task,options);const completed=app.tasks.complete(task.id,task.leaseToken,{status:result.status,errorCode:result.errorCode??null,output:result.output??null});if(completed&&observe)queue.taskFinished?.(task);return {task,result};}
   // Runs everything that is due, checks included, and returns how many tasks that was.
   async function settle(){api.refreshAvailability();let count=0;for(;;){queue.scheduleChecks();if(!app.store.db.prepare("SELECT 1 FROM justup_tasks WHERE status='pending'").get())return count;await work();if(++count>20)throw new Error('The queue never becomes idle.');}}
-  function paid(){
-    const reference=state.customer.metadata.justup_reference,seconds=at/1000;
-    const price={id:offers.weekly.priceId,object:'price',livemode:false,active:true,type:'recurring',billing_scheme:'per_unit',unit_amount:100,currency:'usd',recurring:{interval:'week',interval_count:1,usage_type:'licensed',trial_period_days:null}};
+  function paid(priceOverrides={}){
+    const reference=state.customer.metadata.justup_reference,seconds=at/1000,weekly=currentPrice('weekly',catalogue);
+    const price={...catalogPrice(weekly,'price_Weekly'),...priceOverrides};
+    const amount=price.unit_amount,currency=price.currency;
     state.subscription={id:'sub_Owner',object:'subscription',livemode:false,customer:'cus_Owner',metadata:{justup_reference:reference},collection_method:'charge_automatically',status:'active',cancel_at_period_end:false,latest_invoice:'in_Paid',
       items:list([{id:'si_Owner',object:'subscription_item',subscription:'sub_Owner',quantity:1,price,current_period_start:seconds-10,current_period_end:seconds+604790}])};
-    state.invoice={id:'in_Paid',object:'invoice',livemode:false,customer:'cus_Owner',status:'paid',currency:'usd',collection_method:'charge_automatically',billing_reason:'subscription_create',parent:{type:'subscription_details',subscription_details:{subscription:'sub_Owner'}},
-      amount_due:100,amount_paid:100,amount_remaining:0,pre_payment_credit_notes_amount:0,post_payment_credit_notes_amount:0,
-      lines:list([{id:'il_Owner',object:'line_item',livemode:false,quantity:1,amount:100,currency:'usd',parent:{type:'subscription_item_details',subscription_item_details:{subscription:'sub_Owner',subscription_item:'si_Owner',proration:false}},
-        pricing:{type:'price_details',price_details:{price:offers.weekly.priceId}},period:{start:seconds-10,end:seconds+604790}}]),
-      payments:list([{id:'inpay_Owner',object:'invoice_payment',livemode:false,status:'paid',invoice:'in_Paid',amount_paid:100,currency:'usd',payment:{type:'payment_intent',payment_intent:'pi_Owner'}}])};
-    state.intent={id:'pi_Owner',object:'payment_intent',livemode:false,customer:'cus_Owner',status:'succeeded',currency:'usd',amount:100,amount_received:100,latest_charge:'ch_Owner'};
-    state.charge={id:'ch_Owner',object:'charge',livemode:false,customer:'cus_Owner',payment_intent:'pi_Owner',currency:'usd',amount:100,amount_captured:100,amount_refunded:0,paid:true,captured:true,refunded:false,disputed:false,status:'succeeded'};
+    state.invoice={id:'in_Paid',object:'invoice',livemode:false,customer:'cus_Owner',status:'paid',currency,collection_method:'charge_automatically',billing_reason:'subscription_create',parent:{type:'subscription_details',subscription_details:{subscription:'sub_Owner'}},
+      amount_due:amount,amount_paid:amount,amount_remaining:0,pre_payment_credit_notes_amount:0,post_payment_credit_notes_amount:0,
+      lines:list([{id:'il_Owner',object:'line_item',livemode:false,quantity:1,amount,currency,parent:{type:'subscription_item_details',subscription_item_details:{subscription:'sub_Owner',subscription_item:'si_Owner',proration:false}},
+        pricing:{type:'price_details',price_details:{price:price.id}},period:{start:seconds-10,end:seconds+604790}}]),
+      payments:list([{id:'inpay_Owner',object:'invoice_payment',livemode:false,status:'paid',invoice:'in_Paid',amount_paid:amount,currency,payment:{type:'payment_intent',payment_intent:'pi_Owner'}}])};
+    state.intent={id:'pi_Owner',object:'payment_intent',livemode:false,customer:'cus_Owner',status:'succeeded',currency,amount,amount_received:amount,latest_charge:'ch_Owner'};
+    state.charge={id:'ch_Owner',object:'charge',livemode:false,customer:'cus_Owner',payment_intent:'pi_Owner',currency,amount,amount_captured:amount,amount_refunded:0,paid:true,captured:true,refunded:false,disputed:false,status:'succeeded'};
     if(state.checkouts[0]){state.checkouts[0].status='complete';state.checkouts[0].subscription='sub_Owner';}
   }
   // Stripe has moved the subscription to its next period, whose invoice has the given status.
@@ -106,7 +112,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
     return {body,signature};}
   function realRunner({observe=true,maintenance=true,onFinished=()=>{},handler}={}){return createRunner({tasks:app.tasks,handlers:{billing_terminate:handler??queue.runTask},
     ...createBillingRunnerHooks({billing:{taskFinished:task=>observe&&queue.taskFinished?.(task),reconcileCompletedTasks:()=>maintenance&&queue.reconcileCompletedTasks?.(),scheduleChecks:()=>maintenance&&queue.scheduleChecks()},onTaskFinished:onFinished,beforeClaim:()=>{}})}); }
-  async function reopen(){await app.close();app=await createApplication({config,now,report});api=app.services.find(service=>service.stripeBilling);queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report});}
+  async function reopen(){await app.close();app=await createApplication({config,now,report});api=app.services.find(service=>service.stripeBilling);queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report,catalogue});}
   return {events,client,get app(){return app;},get api(){return api;},get queue(){return queue;},config,queueConfig,state,owner,signIn,ctx,start,work,settle,paid,renew,access,notification,now,reopen,realRunner,advance:ms=>{at+=ms;}};
 }
 
@@ -208,7 +214,7 @@ test('a reader who pays in another currency has access like any other, and the o
   const end=f.state.subscription.items.data[0].current_period_end*1000;
   f.advance(end-f.now()+60_000);f.renew('paid');euros();await f.settle();
   assert.equal(f.access().kind,'paid');assert.ok(Date.parse(f.access().until)>end);assert.equal(told().length,1);
-  f.state.charge.amount_refunded=100;f.state.charge.refunded=true;f.api.handleWebhook(f.notification('evt_Refund',f.state.charge,'charge.refunded'));await f.settle();
+  f.state.charge.amount_refunded=300;f.state.charge.refunded=true;f.api.handleWebhook(f.notification('evt_Refund',f.state.charge,'charge.refunded'));await f.settle();
   assert.equal(f.access().fullAccess,false);assert.equal(f.state.subscription.status,'canceled');assert.equal(told().length,1);
 });
 
@@ -216,7 +222,7 @@ test('a full refund ends access and the subscription, a partial refund changes n
   const f=await fixture(t);f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();
   f.state.charge.amount_refunded=40;f.state.invoice.post_payment_credit_notes_amount=40;f.api.handleWebhook(f.notification('evt_Partial',f.state.charge,'charge.refunded'));
   await f.settle();assert.equal(f.access().kind,'paid');assert.equal(f.state.subscription.status,'active');
-  f.state.charge.amount_refunded=100;f.state.charge.refunded=true;f.api.handleWebhook(f.notification('evt_Full',f.state.charge,'charge.refunded'));
+  f.state.charge.amount_refunded=300;f.state.charge.refunded=true;f.api.handleWebhook(f.notification('evt_Full',f.state.charge,'charge.refunded'));
   assert.equal(f.access().kind,'paid');await f.settle();assert.equal(f.state.subscription.status,'canceled');
   assert.equal(f.access().fullAccess,false);assert.equal(f.access().kind,'expired');
   // The reader can buy again.
@@ -226,7 +232,7 @@ test('a full refund ends access and the subscription, a partial refund changes n
 test('a refund of an earlier period does not end the current one',async t=>{
   const f=await fixture(t);f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();
   f.advance(604_800_000);f.renew('paid');await f.settle();
-  Object.assign(f.state.charges.ch_Owner,{amount_refunded:100,refunded:true});f.api.handleWebhook(f.notification('evt_Earlier',f.state.charges.ch_Owner,'charge.refunded'));
+  Object.assign(f.state.charges.ch_Owner,{amount_refunded:300,refunded:true});f.api.handleWebhook(f.notification('evt_Earlier',f.state.charges.ch_Owner,'charge.refunded'));
   await f.settle();assert.equal(f.access().kind,'paid');assert.equal(f.state.subscription.status,'active');
 });
 
@@ -278,7 +284,7 @@ test('a deletion whose attempts fail is tried again without the reader, also aft
   const f=await fixture(t);f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();
   f.state.unavailable=true;await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});
   assert.equal((await f.work()).result.status,'failed');f.api.cleanup();assert.equal(f.state.subscription.status,'active');
-  for(const settings of [f.config.stripeBilling,f.queueConfig.stripeBilling])Object.assign(settings,{portalConfigurationId:'bpc_Changed',offers:{...offers,weekly:{...offers.weekly,priceId:'price_Changed'}}});
+  for(const settings of [f.config.stripeBilling,f.queueConfig.stripeBilling])Object.assign(settings,{portalConfigurationId:'bpc_Changed'});
   f.state.unavailable=false;f.advance(60_000);assert.equal(await f.settle(),1);f.api.cleanup();assert.equal(f.state.subscription.status,'canceled');
   // The proof does not expire: the reader finishes whenever they come back.
   f.advance(3*86_400_000);assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token),{deleted:true});
@@ -551,12 +557,13 @@ test('one account holds at most 32 unfinished bodies, and others are not affecte
   do{status=await next();}while(status===429);assert.equal(status,404);
 });
 
-test('API and queue roles reject live keys, extra fields and mismatched offer settings',async t=>{
+test('API and queue roles reject live keys, extra fields and removed offer settings',async t=>{
   const f=await fixture(t);
   for(const bad of [{...f.queueConfig.stripeBilling,apiKey:'sk_live_Unsafe'},{...f.queueConfig.stripeBilling,apiKey:'rk_live_Unsafe'},
-    {...f.queueConfig.stripeBilling,unexpected:true},{...f.queueConfig.stripeBilling,offers:{weekly:offers.weekly,monthly:offers.weekly}}])assert.throws(()=>validateStripeBillingConfig(bad));
+    {...f.queueConfig.stripeBilling,unexpected:true},{...f.queueConfig.stripeBilling,offers:{weekly:{priceId:'price_W',currency:'usd',amount:300},monthly:{priceId:'price_M',currency:'usd',amount:1000}}}])assert.throws(()=>validateStripeBillingConfig(bad));
   assert.throws(()=>validateStripeBillingConfig({...f.config.stripeBilling,apiKey:'rk_test_NotApi'},{role:'api'}));
-  f.config.stripeBilling.offers={monthly:offers.monthly,weekly:offers.weekly};f.start();assert.equal((await f.work()).result.status,'succeeded');
+  assert.deepEqual(f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing.offers,[
+    {plan:'weekly',currency:'usd',amount:300,interval:'week'},{plan:'monthly',currency:'usd',amount:1000,interval:'month'}]);
 });
 
 
@@ -565,7 +572,7 @@ test('a refund reported while a check is reading is settled by the next one',asy
   const f=await fixture(t,{hooks:{charge:async()=>{if(block){block=false;read();await new Promise(resolve=>{release=resolve;});}}}});
   f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.settle();
   f.api.handleBilling(f.ctx({requestKey:'before-refund'},'/account/billing/reconcile'));block=true;const older=f.work();await paused;
-  Object.assign(f.state.charge,{amount_refunded:100,refunded:true});f.api.handleWebhook(f.notification('evt_ConcurrentRefund',f.state.charge,'charge.refunded'));
+  Object.assign(f.state.charge,{amount_refunded:300,refunded:true});f.api.handleWebhook(f.notification('evt_ConcurrentRefund',f.state.charge,'charge.refunded'));
   release();assert.equal((await older).result.status,'succeeded');assert.equal(await f.settle(),1);
   assert.equal(f.access().fullAccess,false);assert.equal(f.state.subscription.status,'canceled');
 });
@@ -1082,7 +1089,7 @@ async function renewal(f,failed){f.advance(f.end()-f.now()+60_000);f.renew('draf
 
 for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['refunded','expired']])test(`a restored paid subscription waits for Stripe and follows it when ${outcome}`,async t=>{
   const f=await subscriber(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');
-  f.app.store.db.prepare('VACUUM INTO ?').run(restored);if(outcome==='refunded')Object.assign(f.state.charge,{amount_refunded:100,refunded:true});else f.state.subscription.status=outcome;
+  f.app.store.db.prepare('VACUUM INTO ?').run(restored);if(outcome==='refunded')Object.assign(f.state.charge,{amount_refunded:300,refunded:true});else f.state.subscription.status=outcome;
   const prepared=await prepareRestoredDatabase({plusOpenedAt:FREE_WEEK_CONFIG.plusOpenedAt,dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});assert.equal(prepared.subscriptionsPaused,1);
   settleRestored(restored);f.config.dbPath=restored;await f.reopen();assert.equal(f.access().kind,'pending');assert.equal(f.access().fullAccess,false);
   assert.equal(await f.settle(),1);assert.equal(f.access().kind,expected);
@@ -1099,11 +1106,11 @@ test('an account whose check keeps failing is told to the operator once a day, a
   f.state.unavailable=true;f.advance(DAY);for(let failure=0;failure<4;failure++){await f.settle();f.advance(3_600_000);}assert.equal(f.events.length,2);assert.equal(f.access().kind,'paid');
 });
 
-test('restored subscriptions are checked again once wrong Stripe offers are corrected',async t=>{
-  const f=await subscriber(t),useOffers=async value=>{for(const target of [f.config,f.queueConfig])target.stripeBilling={...target.stripeBilling,offers:value};await f.reopen();};
-  f.api.pauseRestoredSubscriptions();skipRestoredBilling({db:f.app.store.db});await useOffers({...offers,weekly:{...offers.weekly,priceId:'price_Wrong'}});
+test('restored subscriptions are checked again once an unrecognised price is corrected',async t=>{
+  const f=await subscriber(t);
+  f.api.pauseRestoredSubscriptions();skipRestoredBilling({db:f.app.store.db});f.state.subscription.items.data[0].price.unit_amount=500;
   assert.equal((await f.work()).result.errorCode,'billing_configuration_mismatch');assert.equal(f.access().kind,'pending');
-  await useOffers(offers);assert.equal(await f.settle(),0);f.advance(60_000);assert.equal(await f.settle(),1);assert.equal(f.access().kind,'paid');
+  f.state.subscription.items.data[0].price.unit_amount=300;assert.equal(await f.settle(),0);f.advance(60_000);assert.equal(await f.settle(),1);assert.equal(f.access().kind,'paid');
 });
 
 test('an account with a full queue of its own is checked, and one that cannot be queued does not hold up the others',async t=>{
@@ -1304,7 +1311,7 @@ for(const [status,time,code] of [['past_due',null,'billing_payment_due'],['past_
 
 test('a reader whose first payment was refunded in the free week buys again',async t=>{
   const f=await subscriber(t);startFreeWeek(f);
-  Object.assign(f.state.charge,{amount_refunded:100,refunded:true});f.api.handleWebhook(f.notification('evt_Refund'));await f.settle();assert.equal(f.access().kind,'free');
+  Object.assign(f.state.charge,{amount_refunded:300,refunded:true});f.api.handleWebhook(f.notification('evt_Refund'));await f.settle();assert.equal(f.access().kind,'free');
   assert.equal(f.start('again').status,202);
 });
 
@@ -1489,15 +1496,15 @@ test('a cancellation that fails is repeated by the checks until Stripe has it, a
   const asked=g.renewals();g.advance(60_000);assert.equal(await g.settle(),1);assert.equal(g.renewals(),asked);assert.equal(g.access().kind,'cancelled');
 });
 
-test('a cancellation outlives a changed price, although no access can be recorded for it',async t=>{
-  const f=await changing(t),{offers:configured}=f.queueConfig.stripeBilling;
+test('a cancellation outlives a changed billing configuration and an unrecognised price, although no access can be recorded for it',async t=>{
+  const f=await changing(t),configured=f.queueConfig.stripeBilling.portalConfigurationId;
   const status=()=>f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing.cancelling;
   assert.equal(status(),false);f.press('cancel');assert.equal(status(),true);
-  f.queueConfig.stripeBilling.offers={...configured,weekly:{priceId:'price_Next',currency:'usd',amount:200}};await f.reopen();
-  // The operation belongs to the old prices and fails. The check that follows cancels.
+  f.queueConfig.stripeBilling.portalConfigurationId='bpc_Next';f.state.subscription.items.data[0].price.unit_amount=500;await f.reopen();
+  // The operation belongs to the old configuration and fails. The check that follows cancels before checking the price.
   await f.settle();assert.equal(f.state.subscription.cancel_at_period_end,false);assert.equal(status(),true);
   f.advance(60_000);await f.settle();assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(status(),true);
-  f.queueConfig.stripeBilling.offers=configured;await f.reopen();f.advance(3_600_000);await f.settle();
+  f.queueConfig.stripeBilling.portalConfigurationId=configured;f.state.subscription.items.data[0].price.unit_amount=300;await f.reopen();f.advance(3_600_000);await f.settle();
   assert.equal(status(),false);assert.equal(f.access().kind,'cancelled');
 });
 
@@ -1608,7 +1615,7 @@ test('cancelling after a failed renewal ends the subscription at once',async t=>
 
 test('resuming is refused, with the reason, after the period, a refund, a dispute or a failed payment',async t=>{
   for(const [change,code] of [
-    [f=>Object.assign(f.state.charge,{amount_refunded:100,refunded:true}),'billing_subscription_ended'],
+    [f=>Object.assign(f.state.charge,{amount_refunded:300,refunded:true}),'billing_subscription_ended'],
     [f=>{f.state.charge.disputed=true;},'billing_renewal_refused'],
     [f=>{f.state.subscription.status='past_due';f.state.subscription.latest_invoice='in_Unpaid';},'billing_subscription_ended'],
   ]){
@@ -1700,4 +1707,111 @@ test('an account can change its renewal ten times in an hour, apart from its che
   assert.equal(f.press('cancel').id,last.id);await f.settle();assert.equal(f.access().kind,'cancelled');assert.equal('cancelling' in f.access(),false);
   assert.throws(()=>f.press('resume'),{code:'rate_limit'});f.api.handleBilling(f.ctx({requestKey:'check'},'/account/billing/reconcile'));await f.settle();
   f.advance(3_600_000);assert.equal((await f.change('cancel')).status,'ready');
+});
+
+test('new checkout resolves the active price by lookup key and refuses missing, duplicate or unsellable prices',async t=>{
+  const weekly=currentPrice('weekly'),valid=catalogPrice(weekly,'price_FromLookup');
+  let reply=()=>list([valid]);
+  const f=await fixture(t,{hooks:{lookupPrice:key=>{assert.equal(key,weekly.lookupKey);return reply();}}});
+  f.start('ok','weekly');assert.equal((await f.work()).result.status,'succeeded');
+  assert.equal(f.state.checkouts[0].line_price,'price_FromLookup');
+
+  // Every invalid lookup outcome fails with billing_configuration_mismatch without creating a checkout.
+  const older={plan:'weekly',currency:'usd',amount:200,interval:'week',lookupKey:'justup_plus_weekly_usd_200',current:false};
+  const badReplies=[
+    ['zero matches',()=>list([])],
+    ['two matches',()=>list([valid,{...valid,id:'price_Second'}])],
+    ['has_more true',()=>({object:'list',has_more:true,data:[valid]})],
+    ['wrong amount',()=>list([{...valid,unit_amount:200}])],
+    ['wrong interval',()=>list([{...valid,recurring:{...valid.recurring,interval:'month'}}])],
+    ['inactive price',()=>list([{...valid,active:false}])],
+    ['missing lookup key',()=>list([{...valid,lookup_key:null}])],
+    ['old non-current line',()=>list([catalogPrice(older,'price_Old')])],
+  ];
+  for(const [label,makeReply] of badReplies){
+    const g=await fixture(t,{catalogue:[...PRICES,older],hooks:{lookupPrice:makeReply}});
+    g.start('try','weekly');
+    const {result}=await g.work();
+    assert.equal(result.status,'failed',label);
+    assert.equal(result.errorCode,'billing_configuration_mismatch',label);
+    assert.equal(g.state.checkouts.length,0,label);
+  }
+});
+
+test('an existing subscriber on an archived price, different price id, or no lookup key keeps working end to end',async t=>{
+  const f=await durableFixture(t,{storage:{sessionTtlMs:60*DAY}});
+  f.start();await f.settle();
+  // Price has a completely different ID from the lookup price, is archived, and has no lookup key.
+  f.paid({id:'price_ArchivedLegacy',active:false,lookup_key:null});
+  f.api.handleWebhook(f.notification());await f.settle();
+  assert.equal(f.access().kind,'paid');
+  assert.equal(f.access().plan,'weekly');
+  // Renewal extends access on the same archived price.
+  const end=f.state.subscription.items.data[0].current_period_end*1000;
+  f.advance(end-f.now()+60_000);f.renew('paid');await f.settle();
+  assert.equal(f.access().kind,'paid');assert.ok(Date.parse(f.access().until)>end);
+  // Cancel and resume work on the archived price.
+  f.api.handleBilling(f.ctx({requestKey:'cancel-old'},'/account/billing/cancel-renewal'));await f.settle();
+  assert.equal(f.access().kind,'cancelled');assert.equal(f.state.subscription.cancel_at_period_end,true);
+  f.api.handleBilling(f.ctx({requestKey:'resume-old'},'/account/billing/resume-renewal'));await f.settle();
+  assert.equal(f.access().kind,'paid');assert.equal(f.state.subscription.cancel_at_period_end,false);
+  // Full refund ends access and cancels the subscription.
+  Object.assign(f.state.charge,{amount_refunded:300,refunded:true});
+  f.api.handleWebhook(f.notification('evt_RefundOld',f.state.charge,'charge.refunded'));await f.settle();
+  assert.equal(f.access().fullAccess,false);assert.equal(f.state.subscription.status,'canceled');
+});
+
+test('a subscriber on an older no-longer-sold catalogue amount keeps access, while unknown prices fail reconciliation',async t=>{
+  const older={plan:'weekly',currency:'usd',amount:200,interval:'week',lookupKey:'justup_plus_weekly_usd_200',current:false};
+  const f=await durableFixture(t,{catalogue:[...PRICES,older],storage:{sessionTtlMs:60*DAY}});
+  f.start();await f.settle();
+  f.paid({id:'price_Grandfathered',active:false,lookup_key:null,unit_amount:200});
+  f.api.handleWebhook(f.notification());await f.settle();
+  assert.equal(f.access().kind,'paid');assert.equal(f.access().plan,'weekly');
+  // Renewal at the grandfathered 200 amount extends access.
+  const end=f.state.subscription.items.data[0].current_period_end*1000;
+  f.advance(end-f.now()+60_000);f.renew('paid');await f.settle();
+  assert.equal(f.access().kind,'paid');assert.ok(Date.parse(f.access().until)>end);
+  // Cancel and resume work, and a full refund at 200 ends it.
+  f.api.handleBilling(f.ctx({requestKey:'cancel-grandfathered'},'/account/billing/cancel-renewal'));await f.settle();
+  assert.equal(f.access().kind,'cancelled');
+  f.api.handleBilling(f.ctx({requestKey:'resume-grandfathered'},'/account/billing/resume-renewal'));await f.settle();
+  assert.equal(f.access().kind,'paid');
+  Object.assign(f.state.charge,{amount_refunded:200,refunded:true});
+  f.api.handleWebhook(f.notification('evt_RefundGrandfathered',f.state.charge,'charge.refunded'));await f.settle();
+  assert.equal(f.access().fullAccess,false);assert.equal(f.state.subscription.status,'canceled');
+
+  // Unrecognised third amount, another currency, or two-week interval fail with billing_configuration_mismatch.
+  for(const [label,override] of [
+    ['third amount',{unit_amount:500}],
+    ['another currency',{currency:'eur'}],
+    ['two-week interval',{recurring:{interval:'week',interval_count:2,usage_type:'licensed',trial_period_days:null}}],
+  ]){
+    const g=await fixture(t,{catalogue:[...PRICES,older]});
+    g.start();await g.settle();g.paid(override);
+    g.api.handleWebhook(g.notification());
+    const {result}=await g.work();
+    assert.equal(result.errorCode,'billing_configuration_mismatch',label);
+    assert.equal(g.access().fullAccess,false,label);
+  }
+});
+
+test('portal creation checks portalDiffers and rejects a configuration with subscription_cancel enabled or other drift',async t=>{
+  const basePortal=()=>({id:'bpc_Justup',object:'billing_portal.configuration',livemode:false,active:true,...portalFields(ORIGIN)});
+  for(const [label,mutate] of [
+    ['subscription_cancel enabled',p=>{p.features.subscription_cancel={enabled:true,mode:'at_period_end'};}],
+    ['subscription_update enabled',p=>{p.features.subscription_update.enabled=true;}],
+    ['payment_method_update disabled',p=>{p.features.payment_method_update.enabled=false;}],
+    ['unknown feature enabled',p=>{p.features.subscription_pause={enabled:true};}],
+    ['wrong return url',p=>{p.default_return_url='https://other.example/';}],
+    ['wrong metadata mark',p=>{p.metadata.justup_catalogue='0000000000000000';}],
+  ]){
+    const f=await fixture(t);f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.settle();
+    const portal=basePortal();mutate(portal);f.state.portalConfig=portal;
+    f.api.handleBilling(f.ctx({requestKey:'manage-bad'},'/account/billing/manage'));
+    const {result}=await f.work();
+    assert.equal(result.status,'failed',label);
+    assert.equal(result.errorCode,'billing_configuration_mismatch',label);
+    assert.equal(f.state.calls.includes('portal-create'),false,label);
+  }
 });

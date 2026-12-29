@@ -125,7 +125,8 @@ test('a complete set opens the site in every language, in private files that pas
   for (const locale of POLICY_LOCALES) assert.equal(policyState(config, locale).reviewed, true, locale);
   const runner = bindRunnerConfig(JSON.parse(await readFile(join(directory, 'runner.json'), 'utf8')), { JUSTUP_SOURCE_COMMIT: COMMIT, JUSTUP_BUILD_ID: 'c'.repeat(64) });
   assert.equal(runner.stripeBilling.origin, ORIGIN);
-  assert.deepEqual(runner.stripeBilling.offers, config.stripeBilling.offers);
+  assert.equal(runner.stripeBilling.accountId, config.stripeBilling.accountId);
+  assert.equal(runner.stripeBilling.portalConfigurationId, config.stripeBilling.portalConfigurationId);
   assert.deepEqual(await checkConfig(release, directory, options), report);
 });
 
@@ -192,11 +193,10 @@ test('a contradictory, unknown or malformed setting is refused by name', async (
 });
 
 test('a value the services refuse is refused by the name of its setting', async () => {
-  const day = 86_400_000, offers = change => JSON.stringify({ ...JSON.parse(FULL.JUSTUP_STRIPE_TEST_OFFERS), ...change });
+  const day = 86_400_000;
   const wrong = {
     // The bounds of createFeed and createAuth.
     JUSTUP_SWEEP_TTL_MS: String(day + 1), JUSTUP_CURRENT_TTL_MS: String(day + 1),
-    JUSTUP_STRIPE_TEST_OFFERS: offers({ weekly: { priceId: 'price_week', currency: 'USD', amount: 300 } }),
     JUSTUP_GEMINI_MONTHLY_LIMIT_NANODOLLARS: '46000000000', JUSTUP_GEMINI_SEARCH_MODEL: 'another-model', JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: '5000000000',
     JUSTUP_INGEST_KEY_URL: 'http://source.example.test', JUSTUP_INGEST_DEADLINE_MS: '300000', JUSTUP_DESCRIPTION_ORIGIN: 'http://assets.example.test', JUSTUP_ALERT_MAX_DAILY: '1',
   };
