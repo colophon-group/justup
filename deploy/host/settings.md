@@ -42,22 +42,23 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_STRIPE_TEST_API_KEY` | runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The restricted Stripe key (`rk_test_…`). |
 | `JUSTUP_PLUS_ON_SALE` | api.env | No: false |  | Whether Plus can be bought. Needs billing and `JUSTUP_PLUS_OPENED_AT`. Subscribers keep everything when it is `false` ([states](../../docs/account-billing.md#open-and-close-the-sale)). |
 | `JUSTUP_PLUS_OPENED_AT` | api.env | No: none |  | When Plus first went or goes on sale, as `2027-01-15T08:00:00Z`. It can be moved or removed until it has passed with Plus on sale; then the date stored in the database decides. |
-| `JUSTUP_CLAUDE_ENABLED` | runner.json | Yes |  | Whether Claude reads searches. Without it search is closed. |
-| `JUSTUP_COMPANY_RESEARCH_ENABLED` | runner.json | Yes |  | Whether Claude Code looks up requested companies. |
+| `JUSTUP_GEMINI_ENABLED` | runner.json | Yes |  | Whether Gemini reads searches. Without it search is closed. |
+| `JUSTUP_COMPANY_RESEARCH_ENABLED` | runner.json | Yes |  | Whether Gemini looks up requested companies. |
 | `JUSTUP_HIRING_WIRE_ENABLED` | runner.json | Yes |  | Whether the weekly Hiring Wire is written. |
 | `JUSTUP_AI_FILTER_ENABLED` | runner.json | Yes |  | Whether JEV filters results. The release needs a recorded [evaluation pass](../../docs/matching.md). |
-| `ANTHROPIC_API_KEY` | runner.env | With `JUSTUP_CLAUDE_ENABLED` or `JUSTUP_COMPANY_RESEARCH_ENABLED` | Secret | The Claude API key. |
+| `GEMINI_API_KEY` | runner.env | With `JUSTUP_GEMINI_ENABLED` or `JUSTUP_COMPANY_RESEARCH_ENABLED` | Secret | The Gemini API key. |
 | `TYPESAFE_API_KEY` | runner.env | With `JUSTUP_AI_FILTER_ENABLED` | Secret | The JEV key. |
-| `JUSTUP_ANTHROPIC_MONTHLY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 40000000000 |  | Claude, a month. At most 45 USD. |
-| `JUSTUP_ANTHROPIC_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 1300000000 |  | Claude, a day. |
-| `JUSTUP_ANTHROPIC_VISITOR_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 50000000 |  | Claude, a day for one visitor. |
-| `JUSTUP_ANTHROPIC_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 250000000 |  | Claude, a day for one account. |
-| `JUSTUP_ANTHROPIC_VISITOR_POOL_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 500000000 |  | Claude, a day for all visitors together. |
-| `JUSTUP_ANTHROPIC_SEARCH_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 1000000000 |  | Claude, a day for searches. |
-| `JUSTUP_ANTHROPIC_WIRE_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 500000000 |  | Claude, a day for the Hiring Wire. |
-| `JUSTUP_ANTHROPIC_COMPANY_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 600000000 |  | Claude, a day for company research. |
-| `JUSTUP_ANTHROPIC_SEARCH_MODEL` | api.env, runner.env | No: claude-haiku-5-5 |  | The model that reads searches. |
-| `JUSTUP_ANTHROPIC_WIRE_MODEL` | api.env, runner.env | No: claude-haiku-5-5 |  | The model that writes the Hiring Wire. |
+| `JUSTUP_GEMINI_MONTHLY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 40000000000 |  | Gemini, a month. At most 45 USD. |
+| `JUSTUP_GEMINI_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 1300000000 |  | Gemini, a day. |
+| `JUSTUP_GEMINI_VISITOR_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 50000000 |  | Gemini, a day for one visitor. |
+| `JUSTUP_GEMINI_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 250000000 |  | Gemini, a day for one account. |
+| `JUSTUP_GEMINI_VISITOR_POOL_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 500000000 |  | Gemini, a day for all visitors together. |
+| `JUSTUP_GEMINI_SEARCH_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 1000000000 |  | Gemini, a day for searches. |
+| `JUSTUP_GEMINI_WIRE_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 500000000 |  | Gemini, a day for the Hiring Wire. |
+| `JUSTUP_GEMINI_COMPANY_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 600000000 |  | Gemini, a day for company research. |
+| `JUSTUP_GEMINI_SEARCH_MODEL` | api.env, runner.env | No: gemini-2.5-flash-lite |  | The model that reads searches. |
+| `JUSTUP_GEMINI_WIRE_MODEL` | api.env, runner.env | No: gemini-2.5-flash-lite |  | The model that writes the Hiring Wire. |
+| `JUSTUP_GEMINI_COMPANY_MODEL` | api.env, runner.env | No: gemini-2.5-flash-lite |  | The model that looks up requested companies. |
 | `JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS` | runner.env | No: 4500000000 |  | JEV, a month. Below 5 USD. |
 | `JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 500000000 |  | JEV, a day. |
 | `JUSTUP_JEV_VISITOR_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 50000000 |  | JEV, a day for one visitor. |

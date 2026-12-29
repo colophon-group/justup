@@ -5,7 +5,7 @@ import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:f
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { readAnthropicApiKey, readModelChoice, readModelLimits } from '../../server/anthropic.mjs';
+import { readGeminiApiKey, readModelChoice, readModelLimits } from '../../server/gemini.mjs';
 import { descriptionConfigFromEnv } from '../../server/descriptions.mjs';
 import { ingestConfigFromEnv } from '../../server/ingest.mjs';
 import { assertJevQualified } from '../../server/jev-qualification.mjs';
@@ -123,7 +123,7 @@ async function refusedFile(values, unit, release) {
     'runner.env': () => {
       const runner = environment(files.get('runner.env'));
       readModelLimits(runner); readModelChoice(runner); readJevLimits(runner); descriptionConfigFromEnv(runner);
-      if (runner.ANTHROPIC_API_KEY !== undefined) readAnthropicApiKey(runner);
+      if (runner.GEMINI_API_KEY !== undefined) readGeminiApiKey(runner);
       if (runner.TYPESAFE_API_KEY !== undefined) readJevApiKey(runner);
     },
     [RUNNER]: () => bindRunnerConfig(JSON.parse(files.get(RUNNER)), { JUSTUP_SOURCE_COMMIT: release.sourceSha, JUSTUP_BUILD_ID: release.buildId }),

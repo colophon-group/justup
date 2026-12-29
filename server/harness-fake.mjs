@@ -1,16 +1,15 @@
-// Development and CI stand-in for the Claude Code harness adapter. It answers
+// Development and CI stand-in for the Gemini harness adapter. It answers
 // harness tasks behind the ordinary harness and spend ledger (harness.mjs), with
-// no process and no network, so reservations, settlement, the tool allowance and
-// the output checks all run as live. The local run and the tests use it.
+// no network, so reservations, settlement, the tool allowance and the output
+// checks all run as live. The local run and the tests use it.
 import { createHash } from 'node:crypto';
-import { MODELS, ModelError, readModelLimits, WEB_SEARCH_NANODOLLARS } from './anthropic.mjs';
+import { GEMINI_PROVIDER, GOOGLE_SEARCH_NANODOLLARS, MODELS, ModelError, readModelLimits, WORKLOADS } from './gemini.mjs';
 import { createHarness, WEB_SEARCH_TOOL } from './harness.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { WORKLOADS } from './harness-claude-code.mjs';
 
 // Fake answers are recorded under their own model, never a live one.
 export const FAKE_HARNESS_MODEL = 'fake-model';
-const PRICES = Object.freeze({ models: Object.freeze({ [FAKE_HARNESS_MODEL]: MODELS[WORKLOADS.company_resolution.model] }), webSearchNanodollars: WEB_SEARCH_NANODOLLARS });
+const PRICES = Object.freeze({ models: Object.freeze({ [FAKE_HARNESS_MODEL]: MODELS[WORKLOADS.company_resolution.model] }), webSearchNanodollars: GOOGLE_SEARCH_NANODOLLARS });
 
 // An answer that also reports the agent's tool calls by name and the searches it made: {data, toolCalls, searches}.
 const TOOLS = Symbol('tools');
@@ -24,7 +23,7 @@ export function fakeHarnessAdapter({ answers = {}, onRequest = () => {} } = {}) 
   function reservation({ system, input, schema, maxWebSearchCalls, maxOutputTokens }) {
     const price = PRICES.models[FAKE_HARNESS_MODEL];
     return (Buffer.byteLength(system) + Buffer.byteLength(input) + Buffer.byteLength(JSON.stringify(schema))) * price.input
-      + maxOutputTokens * price.output + maxWebSearchCalls * WEB_SEARCH_NANODOLLARS;
+      + maxOutputTokens * price.output + maxWebSearchCalls * GOOGLE_SEARCH_NANODOLLARS;
   }
   async function execute(request) {
     if (request.signal?.aborted) throw new ModelError('task_timeout');
@@ -38,12 +37,12 @@ export function fakeHarnessAdapter({ answers = {}, onRequest = () => {} } = {}) 
       outputTokens: Math.ceil(Buffer.byteLength(JSON.stringify(data) ?? '') / 4), cacheReadTokens: 0, cacheWriteTokens: 0, webSearches: searches };
     return { data, usage: { [FAKE_HARNESS_MODEL]: usage }, toolCalls, searches: found };
   }
-  return { version: 'fake-harness', prices: PRICES, modelFor: () => FAKE_HARNESS_MODEL, reservation, execute };
+  return { version: 'fake-harness', provider: GEMINI_PROVIDER, prices: PRICES, modelFor: () => FAKE_HARNESS_MODEL, reservation, execute };
 }
 
 // ledger: the spend ledger, or a db to keep one with the default limits.
 export function createFakeHarness({ ledger, db, answers, onRequest, now } = {}) {
-  ledger ??= createSpendLedger({ db, limits: { anthropic: readModelLimits({}) } });
+  ledger ??= createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) } });
   return createHarness({ ledger, adapter: fakeHarnessAdapter({ answers, onRequest }), now });
 }
 

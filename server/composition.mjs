@@ -6,7 +6,7 @@ import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createMatchingService } from './matching.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { ANTHROPIC_PROVIDER, readModelLimits, typicalReservationNanodollars } from './anthropic.mjs';
+import { GEMINI_PROVIDER, readModelLimits, typicalReservationNanodollars } from './gemini.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
 import { createLiveResultsService } from './live-results.mjs';
 import { createReadingPreferencesService } from './reading-preferences.mjs';
@@ -79,8 +79,8 @@ export function createApiServices(deps){
   // The API holds no key. Its ledger knows the model limits, to refuse a search the
   // runner could not afford; the AI filter's limits stay with the runner. Scans take
   // the classifier version the runner publishes; the API never chooses one.
-  const ledger=createSpendLedger({db:deps.db,limits:{[ANTHROPIC_PROVIDER]:config.modelLimits??readModelLimits({})}});
-  const searchBudget=({subject})=>ledger.check({provider:ANTHROPIC_PROVIDER,workload:'search_intent',subject,amountNanodollars:typicalReservationNanodollars('search_intent',config.modelChoice)});
+  const ledger=createSpendLedger({db:deps.db,limits:{[GEMINI_PROVIDER]:config.modelLimits??readModelLimits({})}});
+  const searchBudget=({subject})=>ledger.check({provider:GEMINI_PROVIDER,workload:'search_intent',subject,amountNanodollars:typicalReservationNanodollars('search_intent',config.modelChoice)});
   const runnerClassifier=()=>{const status=runner();return status.capabilities.aiMatching?status.classifierVersion:null;};
   const matching=createMatchingService({...deps,...ownership,readingPreferences,config:apiConfig,ledger,readOnlyProvider:true,runnerClassifier});
   const intent=createIntentService({...deps,...ownership,readingPreferences,config:apiConfig,matching,budget:searchBudget,availability:()=>heartbeat().search,onSearchCreated:event=>visitor.searchCreated(event),onSearchDeleted:event=>visitor.searchDeleted(event)});

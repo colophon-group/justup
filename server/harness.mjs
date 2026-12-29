@@ -1,10 +1,10 @@
-// The harness: one model task run by an agent process instead of a plain API
-// call. Company resolution (company-resolution.mjs) is its only caller.
+// The harness: one model task run by a grounded agent adapter instead of a plain
+// API call. Company resolution (company-resolution.mjs) is its only caller.
 // createHarness wraps an adapter with the shared spend ledger and the checks
 // every adapter shares: task bounds, reservation and settlement, the tool
 // allowance and the output schema. The adapter is the only part that knows the
-// agent: harness-claude-code.mjs runs Claude Code, harness-fake.mjs answers
-// locally for development and tests.
+// transport: gemini.mjs runs the Gemini API with Google Search grounding,
+// harness-fake.mjs answers locally for development and tests.
 //
 // An adapter is {version, prices:{models, webSearchNanodollars}, modelFor(workload),
 // reservation(request), execute(request)}. execute resolves to {data, usage, toolCalls, searches}
@@ -15,7 +15,7 @@
 // the agent reported it ({} when nothing was billed, such as a refused API
 // request), otherwise boundNanodollars, the most the run can have cost from
 // what the adapter saw. With neither, the whole reservation counts as spent.
-import { ANTHROPIC_PROVIDER, ModelError } from './anthropic.mjs';
+import { GEMINI_PROVIDER, ModelError } from './gemini.mjs';
 import { validateModelData } from './model-output.mjs';
 
 export const HARNESS_WORKLOADS = Object.freeze(['company_resolution']);
@@ -77,7 +77,7 @@ function searchesOf(searches, calls) {
       .map(({ title, url }) => ({ title, url })) }));
 }
 
-export function createHarness({ ledger, adapter, provider = adapter?.provider ?? ANTHROPIC_PROVIDER, now = Date.now } = {}) {
+export function createHarness({ ledger, adapter, provider = adapter?.provider ?? GEMINI_PROVIDER, now = Date.now } = {}) {
   if (typeof ledger?.reserve !== 'function' || typeof ledger.settle !== 'function' || typeof ledger.status !== 'function' || typeof ledger.halt !== 'function'
       || typeof adapter?.execute !== 'function' || typeof adapter.reservation !== 'function' || typeof adapter.modelFor !== 'function'
       || !plain(adapter.prices?.models) || !count(adapter.prices.webSearchNanodollars) || typeof adapter.version !== 'string') {

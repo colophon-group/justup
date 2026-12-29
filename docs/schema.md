@@ -90,8 +90,8 @@ prepared again: start from the backup. It refuses the live database path and nev
 
 Recovery preserves the job store and the spend ledger as of the backup; the next ingest run brings the jobs up to date. A backup understates spend
 made after it, so preparation also records a `restored_database` halt for every paid provider (`typesafe`,
-`anthropic`). The AI filter, search and Hiring Wire stay off until an operator has compared each provider's
+`gemini`). The AI filter, search and Hiring Wire stay off until an operator has compared each provider's
 console with the ledger and cleared its halt ([matching](matching.md#provider-client-and-spend-ledger),
-[model tasks](models.md#the-claude-adapter)). The command's output lists the halted providers
+[model tasks](models.md#the-gemini-adapter)). The command's output lists the halted providers
 as `spendHalted`. It reads the deletion journal of the live database
 ([private deletion and recovery](../server/README.md#private-deletion-and-recovery)).

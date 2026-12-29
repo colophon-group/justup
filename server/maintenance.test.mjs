@@ -66,7 +66,7 @@ test('a pass that meets a lock leaves the log alone, and the next free one cuts 
 });
 
 test('a halted provider is told once, with its reason', () => {
-  const f = setup(), halt = { provider: 'anthropic', reason: 'provider_limit', since: '2026-12-22T11:00:00.000Z' }; f.halts.push(halt); f.run(); f.run();
+  const f = setup(), halt = { provider: 'gemini', reason: 'provider_limit', since: '2026-12-22T11:00:00.000Z' }; f.halts.push(halt); f.run(); f.run();
   assert.deepEqual(f.events, [{ event: 'provider_halted', ...halt }]); assert.equal(f.maintenance.state().ok, true);
   f.halts.length = 0; f.run(); f.halts.push({ ...halt, since: '2026-12-22T12:30:00.000Z' }); f.run(); assert.equal(f.events.length, 2, 'a new halt after a cleared one');
 });

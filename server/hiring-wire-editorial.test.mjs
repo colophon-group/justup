@@ -1,12 +1,12 @@
 // Hiring Wire editorial owner: the single model call, its input and the checks on
-// its answer, through the real model client over the fake Messages API. Server CI lane.
+// its answer, through the real model client over the fake Gemini API. Server CI lane.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { compileWireSnapshot } from './hiring-wire-facts.mjs';
 import { createHiringWireEditorial } from './hiring-wire-editorial.mjs';
 import { createFakeModelClient,FAKE_MODEL,fakeWireItem,fakeWireSelection,providerError } from './model-fake.mjs';
-import { readModelLimits } from './anthropic.mjs';
+import { GEMINI_PROVIDER,readModelLimits } from './gemini.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { AT,END,wireFixture } from './hiring-wire-fixtures.mjs';
 
@@ -16,7 +16,7 @@ function context(t) {
   return {db,input:{period,facts,previousEditions:[{id:'2026-10-26',items:[{company:{id:'fixture-company',name:'Earlier Works',url:'https://example.org/'}}]}]}};
 }
 function editorialFor(db,answer,{onRequest}={}) {
-  const ledger=createSpendLedger({db,limits:{anthropic:readModelLimits({})}});
+  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
   return {ledger,editorial:createHiringWireEditorial({client:createFakeModelClient({ledger,answers:{hiring_wire:answer},onRequest})})};
 }
 test('one call reads aggregates only and returns a metric and five phrases per item',async t=>{
@@ -25,7 +25,7 @@ test('one call reads aggregates only and returns a metric and five phrases per i
   const {data,execution}=await editorial.generateHiringWire(input);
   assert.equal(requests.length,1);assert.equal(execution.model,FAKE_MODEL);
   assert.deepEqual(data.items.map(item=>[item.factId,item.metric,Object.keys(item.headlines)]),[[input.facts[0].id,'increase',['en','de','fr','it','es']]]);
-  const sent=JSON.parse(requests[0].messages[0].content[0].text);
+  const sent=JSON.parse(requests[0].contents[0].parts[0].text);
   assert.deepEqual(sent.candidates,[{factId:input.facts[0].id,metrics:['increase','most_listings'],current:3,previous:2,change:1,percentageChange:50,daily:[1,0,1,0,0,0,1],featuredRecently:true}]);
   assert.deepEqual(Object.keys(sent).sort(),['candidates','metrics','week']);
   for(const restricted of ['restricted-','internal-board','Earlier','Fixture','fixture-company','https://'])assert.equal(JSON.stringify(sent).includes(restricted),false,restricted);
@@ -65,11 +65,11 @@ test('an unavailable client and an aborted task make no request',async t=>{
   assert.equal(none.available('hiring_wire'),false);await assert.rejects(none.generateHiringWire(input),{code:'dependency_unavailable'});
   const {editorial,ledger}=editorialFor(db,()=>{called++;return {};}),abort=new AbortController();abort.abort();
   await assert.rejects(editorial.generateHiringWire(input,{signal:abort.signal}),{code:'task_timeout'});assert.equal(called,0);
-  ledger.halt('anthropic','provider_auth');
+  ledger.halt(GEMINI_PROVIDER,'provider_auth');
   assert.equal(editorial.available('hiring_wire'),false);await assert.rejects(editorial.generateHiringWire(input),{code:'dependency_unavailable'});assert.equal(called,0);
 });
 test('provider failures become an unavailable dependency, not an editorial defect',async t=>{
-  const {db,input}=context(t),{editorial}=editorialFor(db,()=>{throw providerError(529,'overloaded_error');});
+  const {db,input}=context(t),{editorial}=editorialFor(db,()=>{throw providerError(503,'UNAVAILABLE');});
   await assert.rejects(editorial.generateHiringWire(input),{code:'dependency_unavailable'});
 });
 test('the receipt names the configured Wire model or the edition is rejected',async t=>{
