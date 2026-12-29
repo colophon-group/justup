@@ -1163,6 +1163,8 @@ class DeployTest(unittest.TestCase):
                     self.ask(f"restore {SET} {SET}{word}")
                 with self.assertRaisesRegex(tool.Refused, "State when Plus opened.*nothing was done"):
                     tool.handle(self.host, ["restore-opened", key, *word.split()], "", None)
+                with self.assertRaisesRegex(tool.Refused, "State when Plus opened.*nothing was done"):
+                    tool.handle(self.host, ["restore-opened", key, *self.extracted, *word.split()], "", None)
         self.assertEqual((self.state(), self.commands), (before, []))
         self.assertFalse(self.ask("status")["restoreUnfinished"])
         self.answer = {"set": SET, "journal": "live", "plusOpening": {"backup": None, "stated": opened}}
@@ -1172,6 +1174,13 @@ class DeployTest(unittest.TestCase):
         self.commands.clear()
         tool.handle(self.host, ["restore-opened", key, opened], "", None)
         self.assertEqual(next(command for command in self.commands if command[0] == "systemd-run")[-3:], ("opened", key, opened))
+        # On a new host, restore-opened takes the extracted release and build ID before the opening date.
+        self.setUp()
+        self.lost_host()
+        self.commands.clear()
+        self.answer = {"set": SET, "journal": "copy", "plusOpening": {"backup": None, "stated": opened}}
+        self.assertEqual(tool.handle(self.host, ["restore-opened", key, *self.extracted, opened], "", None)["plusOpening"], self.answer["plusOpening"])
+        self.assertEqual([command for command in self.commands if command[0] == "systemd-run"][-1][-3:], ("opened", key, opened))
 
     def test_the_size_of_a_database_is_never_guessed(self):
         self.with_backup()

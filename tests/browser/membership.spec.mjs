@@ -47,9 +47,10 @@ test('nothing to press is offered until the session is known', async ({ page }) 
   let answer;
   const { membership } = await openMembership(page, () => new Promise(resolve => { answer = resolve; }));
   await expect.poll(() => typeof answer).toBe('function');
-  await expect(membership.getByRole('heading', { level: 1 })).toBeVisible();
+  await expect(membership.getByRole('heading', { level: 1 })).toHaveCount(0);
   await expect(membership.getByRole('button')).toHaveCount(0); await expect(membership.getByRole('radio')).toHaveCount(0);
   answer(states.plus.session);
+  await expect(membership.getByRole('heading', { level: 1 })).toBeVisible();
   await expect(membership.locator('.membership-status')).toBeVisible(); await expect(membership.locator('.membership-trial')).toHaveCount(0);
 });
 

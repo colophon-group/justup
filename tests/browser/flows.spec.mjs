@@ -161,7 +161,7 @@ for (const [state, current, text] of [
 test('a deletion that finishes later removes the mark of a sign-in once the account is gone', async ({ page }) => {
   let state = 'open';
   const message = 'Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.', mark = () => page.evaluate(() => localStorage.getItem('justup.signed-in-before'));
-  await mockApi(page, { ...saved, 'GET /session': () => session(state === 'gone' ? { user: null } : state === 'closing' ? { access: { kind: 'pending', fullAccess: false, legacy: false, description: 'Your account is being deleted.' } } : {}),
+  await mockApi(page, { ...saved, 'GET /session': () => session(state === 'gone' ? { user: null } : state === 'closing' ? { access: { ...access.visitor, kind: 'pending', billingEnabled: true, description: 'Your account is being deleted.' } } : {}),
     'DELETE /account': () => { state = 'closing'; return { status: 409, body: { error: { code: 'billing_termination_pending', message } } }; } });
   await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1); expect(await mark()).toBe('true');
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();
