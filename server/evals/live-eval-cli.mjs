@@ -103,7 +103,7 @@ export async function runLiveEval(argv, { env = process.env, signal, fetch, sour
   const db = new DatabaseSync(':memory:');
   try {
     const ledgerProvider = evaluation === 'matching' ? JEV_PROVIDER : GEMINI_PROVIDER;
-    const ledger = createSpendLedger({ db, limits: { [ledgerProvider]: ceilingLimits(ceilingNanodollars) } });
+    const ledger = createSpendLedger({ db, limits: { [ledgerProvider]: ceilingLimits(ceilingNanodollars) }, openedAt: () => null });
     const startedAt = new Date().toISOString();
     let result, save = () => {};
     // Called once the client is ready, before its first request: a run that stops early leaves a trace too.

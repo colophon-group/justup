@@ -30,7 +30,7 @@ async function fixture(t,{interpret=localInterpretation}={}){
   const records=app.services.find(service=>typeof service.onModelMetric==='function'),reading=app.services.find(service=>typeof service.preferences==='function'),identity=app.services.find(service=>service.identity)?.identity;
   let modelCalls=0;
   const worker=createIntentService({db,feed:app.feed,tasks:app.tasks,now:()=>AT,ownerAuthority:identity.principal,visitorIdentity:identity,readingPreferences:reading,records,
-    client:createFakeModelClient({ledger:createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}}),answers:{search_intent:(input,options)=>{modelCalls++;return interpret(input,options);}}})});
+    client:createFakeModelClient({ledger:createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null}),answers:{search_intent:(input,options)=>{modelCalls++;return interpret(input,options);}}})});
   function client(){const jar=new Map();let csrf;
     return {snapshot:()=>({jar:[...jar],csrf}),restore:snapshot=>{jar.clear();for(const [key,value]of snapshot.jar)jar.set(key,value);csrf=snapshot.csrf;},
       async call(path,method='GET',body,headers={}){

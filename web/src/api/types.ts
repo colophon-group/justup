@@ -313,7 +313,7 @@ export interface ResultPage {
   hiddenMatches: HiddenMatches;
   coverage?: Coverage;
 }
-export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable" | "research_interrupted" | "official_website_needed" | "websites_conflict";
+export type CompanyRequestReason = "research_limit_own" | "research_limit_free" | "research_limit_free_month" | "research_limit_day" | "research_limit_month" | "research_unavailable" | "research_interrupted" | "official_website_needed" | "websites_conflict";
 export interface CompanyRequest {
   id: string;
   input: string;
@@ -326,6 +326,8 @@ export interface CompanyRequest {
   message?: string;
   /** Why research ended unresolved without a model answer, or what the server asks about the links in the lead. */
   reason?: CompanyRequestReason;
+  /** When that research ended. */
+  reasonAt?: string;
   companyId?: string;
   company?: Company;
   taskId?: string | null;
@@ -348,6 +350,8 @@ export interface Task {
   id: string;
   kind: string;
   status: "pending" | "running" | "succeeded" | "warning" | "failed";
+  /** When the status last changed; for a failed task, when it failed. */
+  updatedAt: string;
   result: TaskResult | null;
   error: { code: string; message: string; retryable: boolean } | null;
 }

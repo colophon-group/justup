@@ -29,7 +29,7 @@ function fakes({snapshot=()=>{const value=wireFixture();value.sourceVersion=SOUR
   let reads=0,calls=0;
   const answer=(input,options)=>{calls++;return decide?decide(input,options):{items:[fakeWireItem(input.candidates[0])]};};
   return {reads:()=>reads,calls:()=>calls,
-    client:db=>client?createFakeModelClient({ledger:createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}}),answers:{hiring_wire:answer}}):null,
+    client:db=>client?createFakeModelClient({ledger:createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null}),answers:{hiring_wire:answer}}):null,
     factories:{source:()=>({authoritative:true,version:SOURCE_COVERAGE_VERSION,hasSnapshot,readSnapshot:async()=>{reads++;return snapshot();}})}};
 }
 async function composition(s,fake,extra={}) {
@@ -137,11 +137,11 @@ test('dependency retries use the frozen snapshot and stop after bounded backoff'
   assert.equal(fake.calls(),6);assert.equal(fake.reads(),1);assert.equal(probes,1);
 });
 test('a spent daily budget is no attempt, and the next day publishes',async t=>{
-  // The app's day or the Wire's own is spent, or has too little left for one call.
-  const cases={day:[['search_intent',700_000_000],['company_resolution',600_000_000]],workload:[['hiring_wire',500_000_000]]};
+  // The app's day, with the part held back for the Wire, or the Wire's own limit is spent, or has too little left for one call.
+  const cases={day:[['hiring_wire',150_000_000],['search_intent',700_000_000],['company_resolution',450_000_000]],workload:[['hiring_wire',500_000_000]]};
   for(const [name,spends] of Object.entries(cases))for(const left of [0,1000])await t.test(`${name} ${left}`,async t=>{
     const s=state(t);let calls=0;
-    const ledger=createSpendLedger({db:s.db,now:s.now,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
+    const ledger=createSpendLedger({db:s.db,now:s.now,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null});
     spends.forEach(([workload,amount],i)=>{const spent=amount-(i?0:left);ledger.settle(ledger.reserve({provider:GEMINI_PROVIDER,workload,amountNanodollars:spent}).id,spent);});
     const client=createFakeModelClient({ledger,onRequest:()=>calls++});
     const first=await composition(s,fakes(),{client});

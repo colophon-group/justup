@@ -20,7 +20,7 @@ test("visitor searches, task polling and source visits use only their explicit c
     calls.push({ url: String(url), init });
     const method = init?.method ?? "GET", path = String(url).split("?")[0];
     const body = path?.includes("/tasks/")
-      ? { id: "t", kind: "search_intent", status: "succeeded", error: null, result: { search } }
+      ? { id: "t", kind: "search_intent", updatedAt: "2026-12-06T08:00:00.000Z", status: "succeeded", error: null, result: { search } }
       : path?.endsWith("/results") ? result()
       : method === "DELETE" || path?.endsWith("/viewed") ? {}
       : method === "GET" ? { items: [search] } : { search };

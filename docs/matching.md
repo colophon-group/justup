@@ -113,16 +113,24 @@ disagree. A heartbeat without a version reports `aiMatching` as unavailable.
 
 `server/spend-ledger.mjs` keeps spend in SQLite, shared by every paid provider:
 `justup_model_spend` holds one row per provider, UTC day, scope (`app`, `visitor`,
-`account` or the anonymous `visitor_pool`), owner and workload, with the call count, outstanding reservations
+`account`, or the anonymous reader shares `open` and `trial`), owner and workload, with the call count, outstanding reservations
 and settled spend in nanodollars. JEV uses provider `typesafe` and workload
 `ai_filter`. The runner reads its limits at startup, in nanodollars:
 
 | Variable | Default | Limit |
 |---|---|---|
 | `JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS` | 4,500,000,000 (4.50 USD) | all JEV spend in the rolling 32 days: today and the 31 UTC days before it |
-| `JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS` | 500,000,000 (0.50 USD) | all JEV spend in the UTC day |
-| `JUSTUP_JEV_VISITOR_DAILY_LIMIT_NANODOLLARS` | 50,000,000 (0.05 USD) | one visitor's JEV spend in the UTC day |
-| `JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | 250,000,000 (0.25 USD) | one account's JEV spend in the UTC day |
+| `JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS` | 500,000,000 (0.50 USD) | the most any UTC day may cost; the month usually sets less, see below |
+| `JUSTUP_JEV_VISITOR_DAILY_LIMIT_NANODOLLARS` | 50,000,000 (0.05 USD) | one visitor's JEV spend in the UTC day, with the same half |
+| `JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | 250,000,000 (0.25 USD) | one account's JEV spend in the UTC day, and never more than half of what the day may cost |
+
+A day's limit follows the month, so that busy days never leave a later day without checks. The daily limit is spent only
+as far as each remaining day of every 32-day window that contains today keeps at least 0.129 USD, which is
+(4.50 − 0.50) / 31. With the filter used up every day, one day in 32 costs 0.50 USD and the others 0.129 USD, 0.14 USD
+on average. Quiet days leave room for one day of up to 0.50 USD. The limit is computed from the spend rows at each
+reservation (`dayAllowance`), so a restart changes nothing. At about 1,220 input tokens a posting (a description of
+4,300 characters, five postings in a request, four bytes a token) 0.129 USD pays for about 2,500 postings and 0.50 USD for about 9,800.
+These are estimates, not measurements.
 
 The monthly window rolls because TypeSafe's reset day and time zone are unknown.
 A 31-day billing cycle that does not start at 00:00 UTC touches 32 UTC days, so
@@ -130,8 +138,14 @@ any provider billing cycle of 31 days or less stays within the limit. The runner
 refuses to start with a monthly limit above 5 USD minus the largest single bill:
 TypeSafe's 65,536-token context at 42 nanodollars, 2,752,512 nanodollars, so the
 highest accepted limit is 4,997,247,488. One request admitted just under the limit
-can overrun it by at most that before the halt stops JEV. It also refuses a daily limit above the monthly one, or
-a per-visitor or per-account limit above the daily one.
+can overrun it by at most that before the halt stops JEV. It also refuses
+a per-visitor or per-account limit above the daily one, and any of the visitor limit, the account limit and 40 % of
+the least a day may cost (0.129 USD) below the largest batch reservation, 2,395,008 nanodollars.
+
+Readers share the rolling month and the day's limit by their access: those without full access use at most 40 %, they
+and readers in a free week together at most 70 %, and paid readers whatever is left. Each share is paced by its own part of
+the month in the same way, so readers who use it up every day also find checks the next day. [Model tasks](models.md#spend-limits)
+defines the shares.
 
 Every attempt, including a retry, works like this:
 
@@ -144,14 +158,16 @@ Every attempt, including a retry, works like this:
    `budget_halted` before any network access. Two runners or connections cannot
    both pass the check on stale totals.
 2. **Settle.** A valid reply settles at its reported `input_tokens`, releasing the
-   rest. A timeout, lost connection, error status, abort or invalid reply settles
-   at the full reservation, because the provider may have billed it.
+   rest. A 4xx other than 408, a 503 and a 529 settle at zero. TypeSafe's
+   [error reference](https://docs.typesafe.ai/api/errors) says nothing about billing; we read these
+   statuses as requests turned away before the model ran. Any other 5xx, a 408, a
+   timeout, lost connection, abort or invalid reply settles at the full reservation,
+   because the model may have worked.
 3. **Halt.** Some events record a durable halt in `justup_model_spend_halts`, with
    the first reason kept:
    - `usage_overrun`: reported usage above the reservation, which is settled as
      reported;
-   - `provider_auth`: a 401 or 403 reply, so a rejected key is not retried and paid
-     for again;
+   - `provider_auth`: a 401 or 403 reply, so a rejected key is not retried;
    - `restored_database`: restore preparation (below).
 
    JEV then stays unavailable until an operator has compared the provider console
@@ -167,13 +183,32 @@ Restoring an older database rolls the ledger back to that backup's spend, so
 for every paid provider; clear it only after comparing the provider's usage with
 the ledger.
 
-When the rolling month or the day is spent, or a halt is recorded, the runner's heartbeat
-reports `aiMatching:false` and searches pause with `ai.status:"dependency_unavailable"`.
-A search whose own check was stopped the same UTC day keeps that reason instead.
-When one owner's cap is spent, that owner's search pauses with
-`ai.status:"budget_exhausted"` and retries after a minute. The page then says "Not
-every position is checked yet. Checking continues tomorrow."; for the other reasons
-it says "Search paused. There may be more matches." Both come with "Check again". Searches without an AI requirement are unaffected.
+When a halt is recorded or JEV is not configured, the runner's heartbeat
+reports `aiMatching:false` and searches pause with `ai.status:"dependency_unavailable"`
+(a search whose own check was stopped by a limit keeps that reason instead — a daily limit for that UTC day, a monthly
+limit past midnight). When a budget is spent, `available()` stays true so the check is queued and refused by `reserve`
+with its exact scope at no cost, and retries after a minute. `ai.status` names the
+limit, and the browser words it, with "Check again" unless it is a limit of the month. The text stays while the search
+retries, and a text that names a time goes when that time comes. After a failed batch the search pauses for ten seconds.
+While the provider is overloaded or unreachable (408, 429, 5xx, timeout, lost connection) the pause doubles with each such
+failure in a row over all searches, up to two minutes, until a batch succeeds, and no search asks the provider before it
+ends. `ai.status` by limit:
+
+| `ai.status` | Limit | Text |
+|---|---|---|
+| `own_checks_used` | The owner's own part of the day | You have reached today’s limit for AI filter checks. Checks are back at 01:00. |
+| `free_checks_used` | The share of the day for readers without paid access | Today’s free AI filter checks are used up. They are back at 01:00. |
+| `free_checks_used_month` | The share of the rolling month for readers without paid access | Free AI filter checks have reached their limit for the last 32 days. Try again later. |
+| `visitor_checks_used` | The visitors' share of the day before Plus is on sale | The AI filter has reached today’s limit for searches without an account. It is back at 01:00. |
+| `visitor_checks_used_month` | The visitors' share of the rolling month before Plus is on sale | The AI filter has reached its 32-day limit for searches without an account. Try again later. |
+| `budget_exhausted` | The whole day | The AI filter has reached today’s limit. It is back at 01:00. |
+| `budget_exhausted_month` | The rolling month | The AI filter has reached its limit for the last 32 days. Try again in a few days. |
+| `dependency_unavailable` | An unavailable provider | Search paused. There may be more matches. |
+
+A limit of the month is named only when the next UTC day has no room in it either, which takes limits that were
+lowered. A month that is full today and has room tomorrow, as on an ordinary day in full use, reads as a limit of the day.
+
+The time is 00:00 UTC in the reader's local time, 01:00 in a Swiss winter. Searches without an AI requirement are unaffected.
 
 ## Provider data and request limits
 
@@ -220,8 +255,9 @@ never shown. Known matches are served during a pause or an outage too.
 
 `ai.newerUnchecked` is true when an undecided posting lies above the last row of the
 page, or above the position of an empty page. The browser then says that these are
-the matches so far and that newer positions are still being checked or, once the
-day's limit is used up, that checking continues tomorrow. On a list longer than a live
+the matches so far and that newer positions are still being checked or, when a spend
+limit paused checking, appends that limit's text (never naming "tomorrow" for a
+monthly limit). On a list longer than a live
 snapshot the browser keeps this line until checking ends or a page reaches its last row. "No matches" appears only
 with `exhausted`, when everything in the window was checked.
 
@@ -276,7 +312,7 @@ owner may still be processed, even if a sweep, an edited search or a lost lease
 came during the call. Only completing the task needs the lease. A posting too
 large for a request is stored as `insufficient_evidence` without one.
 
-Verdicts, links and work rows last at most seven days, links and work rows from
+Verdicts, links and work rows last at most 14 days, links and work rows from
 their last use. A verdict for a posting whose description was unavailable or missing
 lasts one hour. At most 131,072 verdicts are kept; those closest to their expiry go
 first. Verdicts of a condition no search links are deleted. Requests, links, work and

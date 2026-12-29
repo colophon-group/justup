@@ -7,8 +7,10 @@ import { createFeed } from './feed.mjs';
 import { sweepWindow } from './fixtures/window-store.mjs';
 import { openStore } from './store.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { GEMINI_PROVIDER,readModelLimits } from './gemini.mjs';
+import { GEMINI_PROVIDER,createModelClient,readModelLimits } from './gemini.mjs';
 import { createFakeModelClient,FAKE_MODEL,providerError } from './model-fake.mjs';
+import { createRunner } from './runner.mjs';
+import { createTasks } from './tasks.mjs';
 
 const at=Date.parse('2026-10-31T16:00:00Z');
 const FIELDS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
@@ -21,9 +23,9 @@ function output(filters={},requirements,residualAi=null) {
 }
 function job(id,extra={}) { return {id,companyId:'acme',companyName:'Acme Labs',companySlug:'acme-labs',title:'Backend Engineer',firstObserved:`2026-10-2${id==='a'?'9':'8'}T10:00:00Z`,locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],locales:['en'],employmentTypes:['full_time'],seniority:{id:'senior',name:'Senior'},...extra}; }
 // answers: the fake model's {search_intent(input)}; it runs behind the real adapter and ledger.
-function fixture(answers={search_intent:async()=>output({titleAny:['backend']})},config={},limits=readModelLimits({})) {
+function fixture(answers={search_intent:async()=>output({titleAny:['backend']})},config={},limits=readModelLimits({}),openedAt=()=>0) {
   const store=openStore(),db=store.db,records=new Map();let seq=0,sweeps=0,clock=at,currentAccess={kind:'free'};
-  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:limits},now:()=>clock}),client=createFakeModelClient({ledger,answers,now:()=>clock});
+  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:limits},now:()=>clock,openedAt}),client=createFakeModelClient({ledger,answers,now:()=>clock});
   const tasks={
     enqueue(args){const prior=[...records.values()].find(r=>r.ownerId===args.ownerId&&r.kind===args.kind&&r.requestKey===args.requestKey);if(prior)return prior;const t={...args,id:`task-${++seq}`,status:'pending',output:null,createdAt:new Date(clock).toISOString(),updatedAt:new Date(clock).toISOString()};records.set(t.id,t);return t;},
     get(owner,id){const r=records.get(id);return r?.ownerId===owner?r:null;},
@@ -44,6 +46,22 @@ function fixture(answers={search_intent:async()=>output({titleAny:['backend']})}
   async function run(id) { const t=records.get(id);Object.assign(t,{status:'running',leaseToken:`lease-${id}`,leaseUntil:clock+60000});const result=await service.runTask({...t});if(!result.committed)tasks.complete(id,t.leaseToken,result);return {result,task:t,projection:service.taskResult(t,{accountId:t.ownerId})}; }
   return {db,sweep,ledger,tasks,records,jobs,feed,service,ctx,route,run,get deletions(){return deletions;},setClock:v=>clock=v,setAccess:v=>currentAccess=v};
 }
+
+test('a reader deleted while a provider call waits to retry gets no new spend rows and no second request',async t=>{
+  const store=openStore(),{db}=store,now=()=>at;t.after(()=>store.close());
+  const tasks=createTasks({db,now}),ledger=createSpendLedger({db,now,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null});
+  let requests=0,paused,resume;const pausing=new Promise(resolve=>paused=resolve);
+  const client=createModelClient({ledger,now,apiKey:'synthetic-gemini-key-value',fetch:async()=>{requests++;return Response.json({error:{code:429,status:'RESOURCE_EXHAUSTED',message:'Slow down.'}},{status:429});},
+    sleep:()=>{paused();return new Promise(resolve=>resume=resolve);}});
+  const feed=createFeed({db,now,cursorSecret:'x'.repeat(32)});
+  sweepWindow(store,[{sourceUrl:'https://example.org/a',active:true,reserved:false,hasContent:true,lastObserved:new Date(at-600_000).toISOString(),salary:null,...job('a'),evidence:{source:'jobseek_public'}}],at-600_000);
+  const service=createIntentService({db,feed,tasks,now,client,recordDeletion:()=>{},ownerAuthority:id=>({account:{id},access:{kind:'free'}})});
+  await service.route({method:'POST',path:'/searches',url:new URL('https://preview.example/api/v1/searches'),body:{query:'backend',requestKey:'one'},accountId:'owner',viewer:{account:{id:'owner'},access:{kind:'free'}}});
+  const running=createRunner({tasks,handlers:{search_intent:(task,options)=>service.runTask(task,options)}}).runOnce();
+  await pausing;const rows=()=>db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope_key='owner'").get().n;
+  assert.equal(rows(),1);tasks.deleteOwner('owner');ledger.deleteOwner('owner');resume();await running;
+  assert.equal(rows(),0);assert.equal(requests,1);
+});
 
 test('compiler normalizes dataset aliases and rejects unavailable values with exact paths',()=>{
   const caps=intentCapabilities([job('a')]);
@@ -310,10 +328,10 @@ test('identical model input is answered from the cache for ten minutes and compi
 });
 test('a search the budget cannot cover is refused at submission without a task',async t=>{
   let refusal=null;const asked=[];const f=fixture(undefined,{budget:input=>{asked.push(input);return refusal;}});t.after(()=>f.db.close());
-  await f.route('POST','/searches',{query:'backend',requestKey:'one'});assert.deepEqual(asked,[{subject:{scope:'account',id:'owner'}}]);
-  for(const [scope,code,status] of [['day','model_budget_exhausted',503],['month','model_budget_exhausted',503],['workload','model_budget_exhausted',503],['visitor_pool','model_budget_exhausted',503],['account','search_limit',429],['visitor','task_limit',429]]){
+  await f.route('POST','/searches',{query:'backend',requestKey:'one'});assert.deepEqual(asked,[{subject:{scope:'account',id:'owner',tier:'open'}}]);
+  for(const [scope,code,status] of [['day','model_budget_exhausted',503],['month','model_budget_exhausted_month',503],['workload','model_budget_exhausted',503],['share','free_searches_used',429],['share_month','free_searches_used_month',429],['visitors','visitor_searches_used',429],['visitors_month','visitor_searches_used_month',429],['account','search_limit',429],['visitor','search_limit',429]]){
     refusal={code:'budget_exhausted',scope};
-    await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:`k-${scope}`}),e=>e.code===code&&e.status===status&&(scope==='month'?e.retryAfter===null:e.retryAfter>0),scope);
+    await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:`k-${scope}`}),e=>e.code===code&&e.status===status&&(scope.endsWith('month')?e.retryAfter===null:e.retryAfter>0),scope);
   }
   refusal={code:'budget_halted',scope:'halt'};
   await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:'halted'}),{code:'dependency_unavailable',status:503});
@@ -324,8 +342,17 @@ test('the runner refuses at dispatch when the ledger has no room, with the same 
   const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'}),done=await f.run(a.body.task.id);
   assert.deepEqual([done.task.status,done.task.errorCode],['failed','search_limit']);
   const g=fixture(undefined,{},{...readModelLimits({}),workloadDailyNanodollars:{search_intent:tiny,hiring_wire:tiny}});t.after(()=>g.db.close());
+  g.setAccess({kind:'paid',fullAccess:true});
   const b=await g.route('POST','/searches',{query:'backend',requestKey:'one'}),refused=await g.run(b.body.task.id);
   assert.deepEqual([refused.task.status,refused.task.errorCode],['failed','model_budget_exhausted']);
+  const h=fixture(undefined,{});t.after(()=>h.db.close());
+  h.ledger.reserve({provider:GEMINI_PROVIDER,workload:'search_intent',subject:{scope:'account',id:'someone',tier:'trial'},amountNanodollars:250_000_000});
+  h.ledger.reserve({provider:GEMINI_PROVIDER,workload:'search_intent',subject:{scope:'account',id:'someone-else'},amountNanodollars:250_000_000});
+  h.ledger.reserve({provider:GEMINI_PROVIDER,workload:'search_intent',subject:{scope:'account',id:'a-third'},amountNanodollars:150_000_000});
+  const free=await h.route('POST','/searches',{query:'backend',requestKey:'one'}),used=await h.run(free.body.task.id);
+  assert.deepEqual([used.task.status,used.task.errorCode],['failed','free_searches_used'],'the 40 % open share is used up');
+  h.setAccess({kind:'paid',fullAccess:true});
+  const paid=await h.route('POST','/searches',{query:'backend',requestKey:'two'},'payer');assert.equal((await h.run(paid.body.task.id)).task.status,'succeeded');
   g.ledger.halt(GEMINI_PROVIDER,'provider_auth');assert.equal(g.service.capabilities().search,false);
 });
 test('a billed answer the schema rejects still reports its cost to the execution record',async t=>{

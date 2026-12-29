@@ -52,9 +52,9 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_GEMINI_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 1300000000 |  | Gemini, a day. |
 | `JUSTUP_GEMINI_VISITOR_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 50000000 |  | Gemini, a day for one visitor. |
 | `JUSTUP_GEMINI_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 250000000 |  | Gemini, a day for one account. |
-| `JUSTUP_GEMINI_VISITOR_POOL_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 500000000 |  | Gemini, a day for all visitors together. |
 | `JUSTUP_GEMINI_SEARCH_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 1000000000 |  | Gemini, a day for searches. |
 | `JUSTUP_GEMINI_WIRE_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 500000000 |  | Gemini, a day for the Hiring Wire. |
+| `JUSTUP_GEMINI_WIRE_HELD_BACK_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 150000000 |  | Gemini, the part of a day that only the Hiring Wire may use. |
 | `JUSTUP_GEMINI_COMPANY_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 600000000 |  | Gemini, a day for company research. |
 | `JUSTUP_GEMINI_SEARCH_MODEL` | api.env, runner.env | No: gemini-2.5-flash-lite |  | The model that reads searches. |
 | `JUSTUP_GEMINI_WIRE_MODEL` | api.env, runner.env | No: gemini-2.5-flash-lite |  | The model that writes the Hiring Wire. |

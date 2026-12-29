@@ -8,6 +8,7 @@ import { integerEnv, runtimeEnv } from './config.mjs';
 import { validateCompanyUrl } from './companies.mjs';
 import { WEB_SEARCH_TOOL } from './harness.mjs';
 import { canonicalEnums, decoderSchema, validateModelData } from './model-output.mjs';
+import { MONTH_WINDOW_DAYS, readerShare, turnedAway } from './spend-ledger.mjs';
 
 export const GEMINI_PROVIDER = 'gemini';
 export const GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -38,7 +39,7 @@ export const DEFAULT_LIMITS = Object.freeze({
   dailyNanodollars: 1_300_000_000,
   visitorDailyNanodollars: 50_000_000,
   accountDailyNanodollars: 250_000_000,
-  visitorPoolDailyNanodollars: 500_000_000,
+  heldBackDailyNanodollars: Object.freeze({ hiring_wire: 150_000_000 }),
   workloadDailyNanodollars: Object.freeze({
     search_intent: 1_000_000_000,
     hiring_wire: 500_000_000,
@@ -57,11 +58,13 @@ const MAX_GROUNDING_REDIRECTS = 3;
 const MAX_GROUNDING_RESOLVES = 3;
 const GROUNDING_REDIRECT_TIMEOUT_MS = 3_000;
 const RETRYABLE = new Map([
+  [408, 'provider_unavailable'],
   [429, 'provider_rate_limited'],
   [500, 'provider_unavailable'],
   [502, 'provider_unavailable'],
   [503, 'provider_unavailable'],
   [504, 'provider_unavailable'],
+  [529, 'provider_unavailable'],
 ]);
 // Whether a refusal ends with the UTC day: the app's or the workload's daily limit.
 export const isDailyLimit = (refusal) => refusal?.scope === 'day' || refusal?.scope === 'workload';
@@ -93,7 +96,7 @@ export function readModelLimits(env = process.env) {
     dailyNanodollars: read('DAILY', DEFAULT_LIMITS.dailyNanodollars),
     visitorDailyNanodollars: read('VISITOR_DAILY', DEFAULT_LIMITS.visitorDailyNanodollars),
     accountDailyNanodollars: read('ACCOUNT_DAILY', DEFAULT_LIMITS.accountDailyNanodollars),
-    visitorPoolDailyNanodollars: read('VISITOR_POOL_DAILY', DEFAULT_LIMITS.visitorPoolDailyNanodollars),
+    heldBackDailyNanodollars: { hiring_wire: read('WIRE_HELD_BACK_DAILY', DEFAULT_LIMITS.heldBackDailyNanodollars.hiring_wire) },
     workloadDailyNanodollars: {
       search_intent: read('SEARCH_DAILY', DEFAULT_LIMITS.workloadDailyNanodollars.search_intent),
       hiring_wire: read('WIRE_DAILY', DEFAULT_LIMITS.workloadDailyNanodollars.hiring_wire),
@@ -103,7 +106,19 @@ export function readModelLimits(env = process.env) {
   if (limits.monthlyNanodollars > MAX_MONTHLY_LIMIT_NANODOLLARS) {
     throw new Error('The model monthly limit must stay at or below 45 USD.');
   }
+  assertReaderRoom(limits, 'search_intent', typicalReservationNanodollars('search_intent', readModelChoice(env)), { visitors: true });
   return limits;
+}
+
+// Refuses limits under which some readers could never run this workload once: the
+// share of readers without full access of the month and of the day the Wire spends
+// its whole limit, and the limits per account and, for work visitors may ask for, per visitor.
+export function assertReaderRoom(limits, workload, reservationNanodollars, { visitors = false } = {}) {
+  const day = limits.dailyNanodollars - Math.max(limits.heldBackDailyNanodollars.hiring_wire, limits.workloadDailyNanodollars.hiring_wire);
+  const month = limits.monthlyNanodollars - MONTH_WINDOW_DAYS * limits.heldBackDailyNanodollars.hiring_wire;
+  const room = Math.min(readerShare(Math.min(limits.workloadDailyNanodollars[workload], day, month), 'open'), limits.accountDailyNanodollars,
+    ...(visitors ? [limits.visitorDailyNanodollars] : []));
+  if (room < reservationNanodollars) throw new Error(`The daily model limits are too small: some readers could not run ${workload} once.`);
 }
 
 // Optional per-workload model choice, from the priced models only.
@@ -408,7 +423,13 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
     if (!Object.hasOwn(WORKLOADS, workload)) throw new ModelError('invalid_request');
     return models[workload] ?? WORKLOADS[workload].model;
   };
-  const available = (workload) => Object.hasOwn(WORKLOADS, workload) && ledger.status(GEMINI_PROVIDER, workload).available;
+  // A used-up budget is not "unavailable" for reader workloads: reserve() refuses
+  // with the exact limit scope. Hiring Wire keeps the ledger's answer to wait for tomorrow.
+  const available = (workload) => {
+    if (!Object.hasOwn(WORKLOADS, workload)) return false;
+    const state = ledger.status(GEMINI_PROVIDER, workload);
+    return state.available || (workload !== 'hiring_wire' && state.reason === 'budget_exhausted');
+  };
   const dailyLimitReached = (workload) => isDailyLimit(ledger.check({ provider: GEMINI_PROVIDER, workload, amountNanodollars: 1 }));
 
   // One request with its own reservation, settlement and at most one retry.
@@ -446,8 +467,7 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
           const retryAfter = response.headers.get('retry-after');
           if (retryAfter && /^\d+(?:\.\d+)?$/u.test(retryAfter)) backoffMs = Math.max(backoffMs, Number(retryAfter) * 1000);
           const error = await readJson(response);
-          // A refused request is not billed.
-          settle(0);
+          if (turnedAway(response.status)) settle(0);
           const code = classifyError(response.status, error);
           if (code === 'provider_auth' || code === 'provider_limit') ledger.halt(GEMINI_PROVIDER, code);
           throw new ModelError(code);
@@ -474,7 +494,7 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
   }
 
   // One request, with at most one retry, and its checked JSON answer.
-  // subject: {scope:'visitor'|'account', id} whose daily cap the spend counts against, or null.
+  // subject: the ledger subject (spendSubject) the spend counts against, or null.
   async function call({ workload, system, input, prompt, schema, subject = null, signal } = {}) {
     const row = WORKLOADS[workload];
     if (!row || typeof system !== 'string' || !system || !plain(schema)) throw new ModelError('invalid_request');
@@ -512,6 +532,37 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
   return { available, dailyLimitReached, call, complete: call, modelFor };
 }
 
+function buildHarnessBody({ system, input, schema, maxWebSearchCalls, maxOutputTokens }) {
+  const allowSearch = maxWebSearchCalls > 0;
+  const stripped = decoderSchema(schema);
+  const systemText = allowSearch
+    ? `${system}\nRespond with a single raw JSON object matching this JSON Schema (no markdown fences, no extra text):\n${JSON.stringify(stripped)}`
+    : system;
+  const generationConfig = {
+    maxOutputTokens,
+    temperature: 0,
+    thinkingConfig: { thinkingBudget: 0 },
+    ...(allowSearch ? {} : { responseMimeType: 'application/json', responseJsonSchema: stripped }),
+  };
+  return {
+    systemInstruction: { parts: [{ text: systemText }] },
+    contents: [{ role: 'user', parts: [{ text: typeof input === 'string' ? input : JSON.stringify(input) }] }],
+    generationConfig,
+    ...(allowSearch ? { tools: [{ google_search: {} }] } : {}),
+  };
+}
+
+// What one Gemini harness stage reserves in the spend ledger. Startup checks the limits with it.
+export function geminiHarnessReservation(request, catalogue = MODELS) {
+  const price = catalogue[request.model];
+  if (!price) throw new ModelError('invalid_request');
+  const body = buildHarnessBody(request);
+  const allowSearch = request.maxWebSearchCalls > 0;
+  const inputBound = bytes(body) + FRAMING_TOKENS + (allowSearch ? GROUNDING_CONTEXT_TOKENS : 0);
+  if (inputBound > price.maxContext) throw new ModelError('invalid_request');
+  return inputBound * price.input + request.maxOutputTokens * price.output + (allowSearch ? GOOGLE_SEARCH_NANODOLLARS : 0);
+}
+
 // Gemini harness adapter for company resolution (harness.mjs): replaces the
 // subprocess CLI with direct generateContent calls, using native structured
 // outputs for grounded_decision and Google Search grounding for web_discovery.
@@ -540,41 +591,13 @@ export function createGeminiHarnessAdapter({ apiKey, fetch: fetchImpl = globalTh
     ? null
     : resolveRedirect ?? ((uri, options) => resolveGroundingRedirect(uri, { fetch: fetchImpl, ...options }));
 
-  function buildBody({ system, input, schema, maxWebSearchCalls, maxOutputTokens }) {
-    const allowSearch = maxWebSearchCalls > 0;
-    const stripped = decoderSchema(schema);
-    const systemText = allowSearch
-      ? `${system}\nRespond with a single raw JSON object matching this JSON Schema (no markdown fences, no extra text):\n${JSON.stringify(stripped)}`
-      : system;
-    const generationConfig = {
-      maxOutputTokens,
-      temperature: 0,
-      thinkingConfig: { thinkingBudget: 0 },
-      ...(allowSearch ? {} : { responseMimeType: 'application/json', responseJsonSchema: stripped }),
-    };
-    return {
-      systemInstruction: { parts: [{ text: systemText }] },
-      contents: [{ role: 'user', parts: [{ text: typeof input === 'string' ? input : JSON.stringify(input) }] }],
-      generationConfig,
-      ...(allowSearch ? { tools: [{ google_search: {} }] } : {}),
-    };
-  }
-
-  function reservation(request) {
-    const price = catalogue[request.model];
-    if (!price) throw new ModelError('invalid_request');
-    const body = buildBody(request);
-    const allowSearch = request.maxWebSearchCalls > 0;
-    const inputBound = bytes(body) + FRAMING_TOKENS + (allowSearch ? GROUNDING_CONTEXT_TOKENS : 0);
-    if (inputBound > price.maxContext) throw new ModelError('invalid_request');
-    return inputBound * price.input + request.maxOutputTokens * price.output + (allowSearch ? GOOGLE_SEARCH_NANODOLLARS : 0);
-  }
+  const reservation = (request) => geminiHarnessReservation(request, catalogue);
 
   async function execute(request) {
     const { model: reqModel, schema, maxWebSearchCalls, signal, budgetNanodollars } = request;
     const allowSearch = maxWebSearchCalls > 0;
     const bound = Math.min(reservation(request), Number.isSafeInteger(budgetNanodollars) ? budgetNanodollars : Infinity);
-    const body = buildBody(request);
+    const body = buildHarnessBody(request);
     const url = modelUrl(endpoint, reqModel);
     for (let retry = 0; retry <= maxRetries; retry++) {
       if (signal?.aborted) throw new ModelError('task_timeout', { usage: {} });
@@ -591,8 +614,8 @@ export function createGeminiHarnessAdapter({ apiKey, fetch: fetchImpl = globalTh
           const retryAfter = response.headers.get('retry-after');
           if (retryAfter && /^\d+(?:\.\d+)?$/u.test(retryAfter)) backoffMs = Math.max(backoffMs, Number(retryAfter) * 1000);
           const error = await readJson(response);
-          // Refused HTTP requests are not billed.
-          throw new ModelError(classifyError(response.status, error), { usage: {} });
+          // Only requests the provider turned away before running settle at zero; 408 and other 5xx may have worked.
+          throw new ModelError(classifyError(response.status, error), turnedAway(response.status) ? { usage: {} } : { boundNanodollars: bound });
         }
         const value = await readJson(response);
         const tokenUsage = usageOf(value);

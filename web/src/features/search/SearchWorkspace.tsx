@@ -1,6 +1,8 @@
 import type { FollowControl } from "../companies/useFollows.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { DAILY_RESET } from "../../i18n/messages.ts";
+import { useDailyResetPassed } from "../../i18n/useDailyResetPassed.ts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
@@ -75,6 +77,8 @@ export function SearchWorkspace({
   const { t, notice, locale } = useInterfaceLocale();
   const workspace = useWorkspace(client, session, active, onVisitorRebootstrap, viewed, onViewedChange, unsentViewed, ended, unsaved);
   const { state, search, query } = workspace;
+  const limitedSince = useMemo(() => state.status.includes(DAILY_RESET) ? state.statusSince ?? Date.now() : null, [state.status, state.statusSince]);
+  const limitOver = useDailyResetPassed(limitedSince);
   const keepFocus = useFocusAfterRemoval();
   const followedOnlyBox = useRef<HTMLInputElement>(null);
   const [followRefresh, setFollowRefresh] = useState(0), [followError, setFollowError] = useState(false);
@@ -312,12 +316,12 @@ export function SearchWorkspace({
           </div>
           <div id="search-status" className="helper" role="status">
             {workspace.waiting ? <span className="sr-only">{t("Waiting for the connection. Your text is kept.")}</span> : null}
-            {notice(state.status) ||
+            {(limitOver ? "" : notice(state.status)) ||
               (search?.draft?.status === "interrupted" ? t("Your earlier check was interrupted. Submit this text when you want to try again.")
                 : session && (!session.capabilities.search || (!session.user && !session.capabilities.visitorSearch))
                 ? t(session.authentication.loginEnabled && state.searches.length ? "Search interpretation is unavailable right now. Your accepted searches remain available." : "Search is unavailable right now. Try again later.")
                 : "")}
-            {workspace.accountSuggested ? <button id="visitor-sign-in" className="text-link" onClick={() => onSignIn("Sign in to keep your searches and continue.")}>{t('Sign in to continue')}</button> : null}
+            {workspace.accountSuggested && !limitOver ? <button id="visitor-sign-in" className="text-link" onClick={() => onSignIn("Sign in to keep your searches and continue.")}>{t('Sign in to continue')}</button> : null}
             {workspace.proposal ? (
               <>
                 <strong>{t("This search needs your decision.")}</strong>

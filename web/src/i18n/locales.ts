@@ -8,6 +8,14 @@ export const localeName: Record<InterfaceLocale, string> = {
 export function formattingLocale(locale: InterfaceLocale): string {
   return locale === 'en' ? 'en-GB' : locale;
 }
+/** The first 00:00 UTC after `now`, when daily limits start again. */
+export function nextDailyReset(now: number): number {
+  return (Math.floor(now / 86_400_000) + 1) * 86_400_000;
+}
+/** That moment as a time of day where the reader is. */
+export function dailyResetTime(locale: InterfaceLocale, now = Date.now(), timeZone?: string): string {
+  return new Intl.DateTimeFormat(formattingLocale(locale), { hour: '2-digit', minute: '2-digit', ...(timeZone ? { timeZone } : {}) }).format(nextDailyReset(now));
+}
 export function parseInterfaceLocale(value: unknown): InterfaceLocale | null {
   return typeof value === 'string' && (INTERFACE_LOCALES as readonly string[]).includes(value)
     ? value as InterfaceLocale : null;

@@ -28,7 +28,7 @@ const postings = suite.conditions.flatMap((entry) => entry.postings);
 // decide(posting, round) answers for the model.
 async function evaluate(t, decide = (posting) => posting.expected, { ceiling = 300_000_000, cases = suite, ...options } = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: ceilingLimits(ceiling) } }), seen = new Map();
+  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: ceilingLimits(ceiling) }, openedAt: () => null }), seen = new Map();
   const byText = new Map(cases.conditions.flatMap((entry) => entry.postings.map((row) => [row.descriptionText, row])));
   const client = createFakeJevClient({ ledger, decide: ({ descriptionText }) => {
     const posting = byText.get(descriptionText), round = seen.get(posting.id) ?? 0;

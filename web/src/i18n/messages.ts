@@ -1,5 +1,5 @@
 // Interface copy only. Source job text and user queries never pass through this catalogue.
-import type { InterfaceLocale } from './locales.ts';
+import { dailyResetTime, type InterfaceLocale } from './locales.ts';
 
 export const messages = {
   "UNKNOWN": ["UNBEKANNT", "INCONNU", "SCONOSCIUTO", "DESCONOCIDO"],
@@ -297,11 +297,47 @@ export const messages = {
     "La ricerca è in pausa: Justup ha raggiunto il limite per la lettura di nuove ricerche. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
     "La búsqueda está en pausa: Justup ha alcanzado su límite para leer nuevas búsquedas. Tus búsquedas guardadas y sus resultados siguen funcionando."
   ],
-  "You have reached today's limit for new searches. Your saved searches and their results still work.": [
-    "Du hast das heutige Limit für neue Suchen erreicht. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
-    "Vous avez atteint la limite de nouvelles recherches pour aujourd’hui. Vos recherches enregistrées et leurs résultats restent disponibles.",
-    "Hai raggiunto il limite di nuove ricerche per oggi. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
-    "Has alcanzado el límite de nuevas búsquedas de hoy. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  "Today’s free searches are used up. They are back at {time}. Your saved searches and their results still work.": [
+    "Die kostenlosen Suchen für heute sind aufgebraucht. Ab {time} Uhr gibt es wieder welche. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "Les recherches gratuites du jour sont épuisées. Elles seront de nouveau disponibles à {time}. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Le ricerche gratuite per oggi sono esaurite. Tornano disponibili alle ore {time}. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Las búsquedas gratuitas de hoy se han agotado. Disponibles de nuevo: {time}. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "Free searches have reached their limit for the last 32 days. Try again later. Your saved searches and their results still work.": [
+    "Die kostenlosen Suchen haben ihr Limit für die letzten 32 Tage erreicht. Versuche es später erneut. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "Les recherches gratuites ont atteint leur limite pour les 32 derniers jours. Réessayez plus tard. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Le ricerche gratuite hanno raggiunto il limite per gli ultimi 32 giorni. Riprova più tardi. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Las búsquedas gratuitas han alcanzado el límite de los últimos 32 días. Vuelve a intentarlo más tarde. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "Today’s limit for new searches without an account has been reached. New searches are back at {time}. Your saved searches and their results still work.": [
+    "Das heutige Limit für neue Suchen ohne Konto ist erreicht. Ab {time} Uhr gibt es wieder welche. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "La limite du jour pour les nouvelles recherches sans compte est atteinte. Elles seront de nouveau possibles à {time}. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Il limite di oggi per le nuove ricerche senza account è stato raggiunto. Tornano disponibili alle ore {time}. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Se ha alcanzado el límite de hoy para búsquedas nuevas sin cuenta. Disponibles de nuevo: {time}. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "New searches without an account have reached their limit for the last 32 days. Try again later. Your saved searches and their results still work.": [
+    "Das Limit der letzten 32 Tage für neue Suchen ohne Konto ist erreicht. Versuche es später erneut. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "La limite des 32 derniers jours pour les nouvelles recherches sans compte est atteinte. Réessayez plus tard. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Le nuove ricerche senza account hanno raggiunto il limite degli ultimi 32 giorni. Riprova più tardi. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Las búsquedas nuevas sin cuenta han alcanzado el límite de los últimos 32 días. Vuelve a intentarlo más tarde. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "You have reached today’s limit for new searches. New searches are back at {time}. Your saved searches and their results still work.": [
+    "Du hast das heutige Limit für neue Suchen erreicht. Ab {time} Uhr gibt es wieder welche. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "Vous avez atteint la limite de nouvelles recherches pour aujourd’hui. Elles seront de nouveau disponibles à {time}. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Hai raggiunto il limite di nuove ricerche per oggi. Tornano disponibili alle ore {time}. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Has alcanzado el límite de nuevas búsquedas de hoy. Disponibles de nuevo: {time}. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "Search is paused: Justup has reached today’s limit for reading new searches. New searches are back at {time}. Your saved searches and their results still work.": [
+    "Die Suche ist pausiert: Justup hat sein heutiges Limit für das Lesen neuer Suchen erreicht. Ab {time} Uhr geht es weiter. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "La recherche est en pause : Justup a atteint sa limite du jour pour la lecture de nouvelles recherches. Elle reprend à {time}. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "La ricerca è in pausa: Justup ha raggiunto il limite di oggi per la lettura di nuove ricerche. Riprende alle ore {time}. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "La búsqueda está en pausa: Justup ha alcanzado el límite de hoy para leer nuevas búsquedas. Disponible de nuevo: {time}. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "This request reached a daily limit that has since been renewed. Try again.": [
+    "Diese Anfrage ist an einem Tageslimit gescheitert, das inzwischen erneuert wurde. Versuche es noch einmal.",
+    "Cette demande s’est arrêtée à une limite quotidienne, renouvelée depuis. Réessayez.",
+    "Questa richiesta si è fermata a un limite giornaliero, nel frattempo rinnovato. Riprova.",
+    "Esta solicitud se detuvo por un límite diario que ya se ha renovado. Vuelve a intentarlo."
   ],
   "This request key was already used.": [
     "Dieser Anfrageschlüssel wurde bereits verwendet.",
@@ -350,12 +386,6 @@ export const messages = {
     "Cette correspondance a changé. Rechargez-la et réessayez.",
     "Questa corrispondenza è cambiata. Ricaricala e riprova.",
     "Esta coincidencia ha cambiado. Recárgala y vuelve a intentarlo."
-  ],
-  "Some requirements are unsupported.": [
-    "Einige Anforderungen werden nicht unterstützt.",
-    "Certains critères ne sont pas pris en charge.",
-    "Alcuni requisiti non sono supportati.",
-    "Algunos requisitos no son compatibles."
   ],
   "The request could not be completed.": [
     "Die Anfrage konnte nicht abgeschlossen werden.",
@@ -1450,17 +1480,59 @@ export const messages = {
     "La verifica dei requisiti non è riuscita. Queste posizioni non sono incluse.",
     "La comprobación de requisitos ha fallado. Estas ofertas no se incluyen."
   ],
+  "You have reached today’s limit for AI filter checks. Checks are back at {time}.": [
+    "Du hast das heutige Limit für Prüfungen des KI-Filters erreicht. Ab {time} Uhr gibt es wieder welche.",
+    "Vous avez atteint la limite de vérifications du filtre IA pour aujourd’hui. Elles seront de nouveau disponibles à {time}.",
+    "Hai raggiunto il limite di verifiche del filtro IA per oggi. Tornano disponibili alle ore {time}.",
+    "Has alcanzado el límite de comprobaciones del filtro de IA de hoy. Disponibles de nuevo: {time}."
+  ],
+  "You have reached today’s limit for company requests. New requests are back at {time}.": [
+    "Du hast das heutige Limit für Unternehmensanfragen erreicht. Ab {time} Uhr sind wieder neue möglich.",
+    "Vous avez atteint la limite de demandes d’ajout d’entreprise pour aujourd’hui. De nouvelles demandes seront possibles à partir de {time}.",
+    "Hai raggiunto il limite di richieste di aziende per oggi. Tornano disponibili alle ore {time}.",
+    "Has alcanzado el límite de solicitudes de empresas de hoy. Disponibles de nuevo: {time}."
+  ],
+  "Today’s free AI filter checks are used up. They are back at {time}.": [
+    "Die kostenlosen Prüfungen des KI-Filters für heute sind aufgebraucht. Ab {time} Uhr gibt es wieder welche.",
+    "Les vérifications gratuites du filtre IA du jour sont épuisées. Elles seront de nouveau disponibles à {time}.",
+    "Le verifiche gratuite del filtro IA per oggi sono esaurite. Tornano disponibili alle ore {time}.",
+    "Las comprobaciones gratuitas del filtro de IA de hoy se han agotado. Disponibles de nuevo: {time}."
+  ],
+  "Free AI filter checks have reached their limit for the last 32 days. Try again later.": [
+    "Die kostenlosen Prüfungen des KI-Filters haben ihr Limit für die letzten 32 Tage erreicht. Versuche es später erneut.",
+    "Les vérifications gratuites du filtre IA ont atteint leur limite pour les 32 derniers jours. Réessayez plus tard.",
+    "Le verifiche gratuite del filtro IA hanno raggiunto il limite per gli ultimi 32 giorni. Riprova più tardi.",
+    "Las comprobaciones gratuitas del filtro de IA han alcanzado el límite de los últimos 32 días. Vuelve a intentarlo más tarde."
+  ],
+  "The AI filter has reached its limit for the last 32 days. Try again in a few days.": [
+    "Der KI-Filter hat sein Limit für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut.",
+    "Le filtre IA a atteint sa limite pour les 32 derniers jours. Réessayez dans quelques jours.",
+    "Il filtro IA ha raggiunto il limite per gli ultimi 32 giorni. Riprova tra qualche giorno.",
+    "El filtro de IA ha alcanzado el límite de los últimos 32 días. Vuelve a intentarlo en unos días."
+  ],
+  "The AI filter has reached today’s limit for searches without an account. It is back at {time}.": [
+    "Der KI-Filter hat das heutige Limit für Suchen ohne Konto erreicht. Ab {time} Uhr läuft er wieder.",
+    "Le filtre IA a atteint la limite du jour pour les recherches sans compte. Il reprend à {time}.",
+    "Il filtro IA ha raggiunto il limite di oggi per le ricerche senza account. Riprende alle ore {time}.",
+    "El filtro de IA ha alcanzado el límite de hoy para búsquedas sin cuenta. Disponible de nuevo: {time}."
+  ],
+  "The AI filter has reached its 32-day limit for searches without an account. Try again later.": [
+    "Der KI-Filter hat das Limit der letzten 32 Tage für Suchen ohne Konto erreicht. Versuche es später erneut.",
+    "Le filtre IA a atteint la limite des 32 derniers jours pour les recherches sans compte. Réessayez plus tard.",
+    "Il filtro IA ha raggiunto il limite degli ultimi 32 giorni per le ricerche senza account. Riprova più tardi.",
+    "El filtro de IA ha alcanzado el límite de los últimos 32 días para búsquedas sin cuenta. Vuelve a intentarlo más tarde."
+  ],
+  "The AI filter has reached today’s limit. It is back at {time}.": [
+    "Der KI-Filter hat sein Tageslimit erreicht. Ab {time} Uhr läuft er wieder.",
+    "Le filtre IA a atteint sa limite du jour. Il reprend à {time}.",
+    "Il filtro IA ha raggiunto il limite di oggi. Riprende alle ore {time}.",
+    "El filtro de IA ha alcanzado el límite de hoy. Disponible de nuevo: {time}."
+  ],
   "Search paused. There may be more matches.": [
     "Suche pausiert. Es könnte weitere Treffer geben.",
     "Recherche en pause. D’autres résultats sont possibles.",
     "Ricerca in pausa. Potrebbero esserci altre offerte.",
     "Búsqueda en pausa. Puede haber más resultados."
-  ],
-  "Not every position is checked yet. Checking continues tomorrow.": [
-    "Noch sind nicht alle Stellen geprüft. Die Prüfung geht morgen weiter.",
-    "Toutes les offres ne sont pas encore vérifiées. La vérification reprend demain.",
-    "Non tutte le offerte sono state verificate. La verifica riprende domani.",
-    "Aún no se han comprobado todas las ofertas. La comprobación continúa mañana."
   ],
   "These are the matches so far. Newer positions are still being checked.": [
     "Das sind die bisherigen Treffer. Neuere Stellen werden noch geprüft.",
@@ -1473,12 +1545,6 @@ export const messages = {
     "Voici les résultats trouvés jusqu’ici. Les offres plus récentes ne sont pas encore toutes vérifiées.",
     "Questi sono i risultati trovati finora. Non tutte le offerte più recenti sono state verificate.",
     "Estas son las coincidencias encontradas hasta ahora. Aún no se han comprobado todas las ofertas más recientes."
-  ],
-  "These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow.": [
-    "Das sind die bisherigen Treffer. Neuere Stellen sind noch nicht alle geprüft. Die Prüfung geht morgen weiter.",
-    "Voici les résultats trouvés jusqu’ici. Les offres plus récentes ne sont pas encore toutes vérifiées. La vérification reprend demain.",
-    "Questi sono i risultati trovati finora. Non tutte le offerte più recenti sono state verificate. La verifica riprende domani.",
-    "Estas son las coincidencias encontradas hasta ahora. Aún no se han comprobado todas las ofertas más recientes. La comprobación continúa mañana."
   ],
   "Some positions lacked enough evidence to confirm a match.": [
     "Bei einigen Stellen reichten die Angaben nicht aus, um einen Treffer zu bestätigen.",
@@ -1789,11 +1855,23 @@ export const messages = {
     "Quale azienda intendevi?",
     "¿A qué empresa te refieres?"
   ],
-  "Company research has reached today’s limit. Try again after 00:00 UTC.": [
-    "Die Unternehmensrecherche hat ihr Tageslimit erreicht. Versuche es nach 00:00 UTC erneut.",
-    "L’identification de nouvelles entreprises a atteint sa limite du jour. Réessayez après 00 h 00 UTC.",
-    "L’identificazione di nuove aziende ha raggiunto il limite di oggi. Riprova dopo le 00:00 UTC.",
-    "La identificación de empresas nuevas ha alcanzado el límite de hoy. Vuelve a intentarlo después de las 00:00 UTC."
+  "Company research has reached today’s limit. Try again after {time}.": [
+    "Die Unternehmensrecherche hat ihr Tageslimit erreicht. Versuche es nach {time} Uhr erneut.",
+    "L’identification de nouvelles entreprises a atteint sa limite du jour. Réessayez après {time}.",
+    "L’identificazione di nuove aziende ha raggiunto il limite di oggi. Riprova dopo le ore {time}.",
+    "La identificación de empresas nuevas ha alcanzado el límite de hoy. Disponible de nuevo: {time}."
+  ],
+  "Today’s free company requests are used up. They are back at {time}.": [
+    "Die kostenlosen Unternehmensanfragen für heute sind aufgebraucht. Ab {time} Uhr gibt es wieder welche.",
+    "Les demandes d’ajout d’entreprise gratuites du jour sont épuisées. De nouvelles demandes seront possibles à partir de {time}.",
+    "Le richieste gratuite di aziende per oggi sono esaurite. Tornano disponibili alle ore {time}.",
+    "Las solicitudes gratuitas de empresas de hoy se han agotado. Disponibles de nuevo: {time}."
+  ],
+  "Free company requests have reached their limit for the last 32 days. Try again later.": [
+    "Die kostenlosen Unternehmensanfragen haben ihr Limit für die letzten 32 Tage erreicht. Versuche es später erneut.",
+    "Les demandes d’ajout d’entreprise gratuites ont atteint leur limite pour les 32 derniers jours. Réessayez plus tard.",
+    "Le richieste gratuite di aziende hanno raggiunto il limite per gli ultimi 32 giorni. Riprova più tardi.",
+    "Las solicitudes gratuitas de empresas han alcanzado el límite de los últimos 32 días. Vuelve a intentarlo más tarde."
   ],
   "Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.": [
     "Die Unternehmensrecherche hat das Limit von Justup für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut; jeden Tag um 00:00 UTC wird wieder Spielraum frei.",
@@ -2267,9 +2345,13 @@ export function translate(locale: InterfaceLocale, key: MessageKey, params: Reco
   const template = locale === 'en' ? key : messages[key][languageIndex[locale]];
   return template.replace(/\{([A-Za-z][A-Za-z0-9]*)\}/gu, (match, name: string) => params[name] === undefined ? match : String(params[name]));
 }
+// How the server's messages name the end of a daily limit; readers see their local time.
+export const DAILY_RESET = '00:00 UTC';
 // This helper is only for application-owned status and transport text, never job/model content.
 export function translateNotice(locale: InterfaceLocale, text: string): string {
   if (Object.hasOwn(messages, text)) return translate(locale, text as MessageKey);
+  const timed = text.replace(DAILY_RESET, '{time}');
+  if (timed !== text && Object.hasOwn(messages, timed)) return translate(locale, timed as MessageKey, { time: dailyResetTime(locale) });
   const prefixes = ['Saved workspace unavailable.', 'Viewed status is not synced yet.'] as const;
   for (const prefix of prefixes) if (text.startsWith(prefix + ' '))
     return `${translate(locale, prefix)} ${translateNotice(locale, text.slice(prefix.length + 1))}`;

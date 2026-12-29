@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createCompanyService, validateCompanyUrl } from './companies.mjs';
+import { createCompanyService, REQUEST_REASONS, validateCompanyUrl } from './companies.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { createTasks } from './tasks.mjs';
 import { validateCompanyIdentities } from './company-identities.mjs';
@@ -305,15 +305,24 @@ test('research spends against the requesting account, and a spend limit says whe
   let options;
   const f = fixture(t, { model: { async resolveCompany(_input, given) { options = given; throw Object.assign(new Error('limit'), { code: 'budget_exhausted' }); } } });
   const created = await f.create(body()), outcome = await f.service.runTask(f.claim(created.body.task.id));
-  assert.deepEqual(options.subject, { scope: 'account', id: 'owner-a' });
+  const { live, ...subject } = options.subject;
+  assert.equal(live(), false, 'the finished task may spend no more');
+  assert.deepEqual(subject, { scope: 'account', id: 'owner-a', tier: 'open' }, 'access that cannot be read counts as none');
   assert.equal(outcome.status, 'failed'); assert.equal(outcome.errorCode, 'company_research_limit');
   const [item] = (await f.service.route(f.ctx('GET'))).body.items;
   assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_limit_day'); assert.equal(item.clarification, null);
-  for (const [scope, reason] of [['month', 'research_limit_month'], ['workload', 'research_limit_day'], ['account', 'research_limit_day']]) {
+  for (const [scope, reason] of [['month', 'research_limit_month'], ['workload', 'research_limit_day'], ['share', 'research_limit_free'], ['share_month', 'research_limit_free_month'], ['day', 'research_limit_day'], ['account', 'research_limit_own']]) {
     const g = fixture(t, { model: { async resolveCompany() { throw Object.assign(new Error('limit'), { code: 'budget_exhausted', scope }); } } });
     const again = await g.create(body(scope)); await g.service.runTask(g.claim(again.body.task.id));
-    assert.equal((await g.service.route(g.ctx('GET'))).body.items[0].reason, reason, scope);
+    const stopped = (await g.service.route(g.ctx('GET'))).body.items[0];
+    assert.equal(stopped.reason, reason, scope); assert.ok(Number.isFinite(Date.parse(stopped.reasonAt)));
   }
+});
+test('every reason in the list can be stored, and no other', async (t) => {
+  const f = fixture(t); await f.create(body());
+  const store = (reason) => f.db.prepare('UPDATE justup_company_requests SET reason=?').run(reason).changes;
+  for (const reason of REQUEST_REASONS) assert.equal(store(reason), 1, reason);
+  assert.throws(() => store('other'), /CHECK/);
 });
 test('new request key retries unresolved research and deletion purges every attempt',async t=>{
   let down=true;const f=fixture(t,{model:{resolveCompany:async()=>{if(down)throw Error('offline');return candidate();}}});

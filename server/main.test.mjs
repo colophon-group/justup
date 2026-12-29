@@ -166,7 +166,7 @@ test('disk restore preparation invalidates sessions while preserving durable ide
   assert.equal(reopened.store.db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
   // The restored spend ledger is as old as the backup: the AI filter stays off until an operator clears the halt.
   assert.deepEqual({...reopened.store.db.prepare("SELECT reason FROM justup_model_spend_halts WHERE provider='typesafe'").get()},{reason:'restored_database'});
-  assert.deepEqual(createSpendLedger({db:reopened.store.db,limits:{typesafe:readJevLimits({})}}).status('typesafe'),{available:false,reason:'budget_halted'});
+  assert.deepEqual(createSpendLedger({db:reopened.store.db,limits:{typesafe:readJevLimits({})},openedAt:()=>null}).status('typesafe'),{available:false,reason:'budget_halted',scope:'halt'});
 });
 test('a running application deletes finished task records 30 days after they ended, without new work', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-task-age-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
