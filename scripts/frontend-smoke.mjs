@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 import { digest } from './frontend-prepare.mjs';
-import { httpsOrigin } from '../deploy/frontend/worker.mjs';
+import { fixedFileHeaders, httpsOrigin } from '../deploy/frontend/worker.mjs';
 
 function headAssets(document) {
   // Vite and the public renderer emit a head with only these top-level elements.
@@ -102,7 +102,11 @@ export async function smoke(origin, artifact, fetchRemote = globalThis.fetch, ex
     assert.ok(!asset.path.startsWith('/') && !asset.path.split('/').some(part => part === '..'), 'Unsafe asset path');
     const result = await get(`/${asset.path.split('/').map(encodeURIComponent).join('/')}`);
     assert.equal(digest(new Uint8Array(await result.arrayBuffer())), asset.sha256, `Wrong asset bytes: ${asset.path}`);
+    // Cloudflare serves these without the Worker, by the rules of its own file.
+    for (const [name, value] of Object.entries(fixedFileHeaders(`/${asset.path}`) ?? {})) assert.equal(result.headers.get(name), value, `Wrong ${name}: ${asset.path}`);
   }
+  // The headers of a fixed file must not come with its absence, or a browser remembers that.
+  assert.match((await get('/assets/not-in-this-release.js', 404)).headers.get('Cache-Control') ?? '', /no-store/, 'A missing file may be kept by browsers');
   for (const page of ['/privacy.html', '/usage.html', ...(apiDisabled ? [] : ['/companies'])]) await get(page);
   assert.equal(await (await get('/robots.txt')).text(), 'User-agent: *\nDisallow: /api/\nDisallow: /__release/\n', 'Wrong robots policy');
   // An earlier address leads to the same page here and serves nothing itself.
