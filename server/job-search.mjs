@@ -107,6 +107,19 @@ export function stageSearchRows(db) {
     addRows.run(last); addTitles.run(last);
   };
 }
+/** Remove the search rows of postings, given as a JSON list of IDs, and the lists of values that no other posting carries. */
+export function removeSearchRows(db, ids) {
+  const gone = db.prepare(`SELECT f.* FROM json_each(?) i CROSS JOIN justup_jobs j ON j.id=i.value
+    CROSS JOIN justup_job_feed f ON f.first_seen_at=j.first_seen_at AND f.id=j.id`).all(ids);
+  if (!gone.length) return;
+  const title = db.prepare('DELETE FROM justup_job_titles WHERE rowid=?'), row = db.prepare('DELETE FROM justup_job_feed WHERE first_seen_at=? AND id=?');
+  for (const { seq, first_seen_at: first, id } of gone) { title.run(seq); row.run(first, id); }
+  for (const { kind } of KINDS) {
+    db.prepare(`DELETE FROM justup_value_sets WHERE id IN (SELECT value FROM json_each(?) EXCEPT SELECT ${kind}_set FROM justup_job_feed)`)
+      .run(JSON.stringify([...new Set(gone.map((posting) => posting[`${kind}_set`]))]));
+  }
+}
+
 /** The lists of values that no listed posting carries, whichever sweep left them: they must not stay on offer. */
 export const UNUSED_SETS = `SELECT id FROM justup_value_sets WHERE id NOT IN (${KINDS.map(({ kind }) => `SELECT ${kind}_set FROM justup_job_feed`).join(' UNION ')})`;
 

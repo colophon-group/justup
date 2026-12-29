@@ -1,6 +1,7 @@
 // Shared company setup milestones and the bounded private operator handoff.
 import {initializeCompanyMonitoring, monitoringStatus} from './company-monitoring.mjs';
 import {endFollows,isRequesterId,publishRequestedCompany,requestedCompanyId,requestedEntry,unpublishRequestedCompany} from './requested-companies.mjs';
+import {hasRemoval} from './removals.mjs';
 
 const problem=(code,status=400)=>Object.assign(new Error('Company setup could not be updated.'),{code,status});
 const iso=value=>value==null?null:new Date(value).toISOString();
@@ -146,6 +147,8 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
     if (!db.isTransaction) throw new Error('Monitoring intake requires an operator write transaction.');
     if (isRequesterId(db, companyId)) throw problem('not_found', 404);
     const entry = requestedEntry(db, companyId), adding = entry?.catalogueId === null;
+    // For the operator only: the requester reads the state that the operator sets for a company without a usable source.
+    if (hasRemoval(db, {kind:'company', id:sourceCompanyId})) throw problem('company_removed', 409);
     const listedId = canonicalCompanyId(sourceCompanyId), currentId = adding ? companyId : listedId;
     // The source is the crawler's own company, never something requested here.
     if (requestedCompanyId(db, sourceCompanyId) !== sourceCompanyId || requestedEntry(db, sourceCompanyId)?.catalogueId === null
