@@ -16,6 +16,7 @@ import { LIVE_MARK, PREPARING_MARK, checkDatabase, connectDatabase, setMark, del
 import { openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
+import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
 import { openStore } from './store.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), NAME = 'live.sqlite';
@@ -151,7 +152,7 @@ test('a creation that fails before its last step leaves nothing behind', t => {
 });
 
 test('a copy is live only when its preparation has finished', async t => {
-  const home = folder(t), path = join(home, NAME), config = dbPath => ({ dbPath, allowedOrigin: 'https://preview.example' }); createDatabase(path);
+  const home = folder(t), path = join(home, NAME), config = dbPath => ({ ...FREE_WEEK_CONFIG, dbPath, allowedOrigin: 'https://preview.example' }); createDatabase(path);
   const app = await createApplication({ config: config(path) }); app.auth.signIn({ email: 'reader@example.test' });
   // A copy of the live file still has the mark; the preparation takes it away first.
   const marked = join(home, 'marked.sqlite'), backup = join(home, 'backup.sqlite');
@@ -163,15 +164,15 @@ test('a copy is live only when its preparation has finished', async t => {
     const { exec } = DatabaseSync.prototype;
     // The last write of all fails.
     DatabaseSync.prototype.exec = function (text) { if (text === `PRAGMA application_id = ${LIVE_MARK}`) throw new Error('cut off'); return exec.call(this, text); };
-    try { await assert.rejects(prepareRestoredDatabase({ dbPath: copy, journalPath: deletionJournalPath(path) }), /cut off/); } finally { DatabaseSync.prototype.exec = exec; }
+    try { await assert.rejects(prepareRestoredDatabase({ dbPath: copy, journalPath: deletionJournalPath(path), plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt }), /cut off/); } finally { DatabaseSync.prototype.exec = exec; }
     assert.equal(header(copy).mark, PREPARING_MARK);
     assert.throws(() => openStore(copy), { code: 'database_not_live' });
     await assert.rejects(createApplication({ config: config(copy) }), { code: 'database_not_live' });
     // It is never continued: the preparation starts again from the backup.
-    await assert.rejects(prepareRestoredDatabase({ dbPath: copy, journalPath: deletionJournalPath(path) }), { code: 'database_half_prepared' });
+    await assert.rejects(prepareRestoredDatabase({ dbPath: copy, journalPath: deletionJournalPath(path), plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt }), { code: 'database_half_prepared' });
     for (const state of ['copy', 'any']) assert.throws(() => openStore(copy, { state }), { code: 'database_half_prepared' });
     rmSync(copy); copyFileSync(kept[copy], copy);
-    await prepareRestoredDatabase({ dbPath: copy, journalPath: deletionJournalPath(path) });
+    await prepareRestoredDatabase({ dbPath: copy, journalPath: deletionJournalPath(path), plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt });
     assert.deepEqual(header(copy), { schema: SCHEMA_VERSION, mark: LIVE_MARK });
     await assert.rejects(createApplication({ config: config(copy) }), /Compare the restored database with Stripe/);
   }
@@ -182,7 +183,7 @@ test('a log of another database beside a copy is refused and kept', async t => {
   for (const end of ['-wal', '-shm', '-journal']) for (const mark of [0, LIVE_MARK]) {
     backUp(live, copy); sql(copy, `PRAGMA application_id = ${mark}`); writeFileSync(copy + end, 'old log', { mode: 0o600 }); writeFileSync(deletionJournalPath(copy), 'journal');
     const before = picture(home);
-    assert.deepEqual(await run(['server/main.mjs', '--prepare-restored-db', copy], live, side), refused('database_has_old_wal'));
+    assert.deepEqual(await run(['server/main.mjs', '--prepare-restored-db', copy, '--plus-opened-at', 'never'], live, side), refused('database_has_old_wal'));
     if (!mark) assert.deepEqual(await run(PROGRAMS['new journal'], copy, side), refused('database_has_old_wal'));
     assert.deepEqual(picture(home), before);
     rmSync(home, { recursive: true }); mkdirSync(home, { mode: 0o700 });
@@ -247,9 +248,9 @@ test('a new journal never replaces a readable one', t => {
 test('a backup refused for its journal is unchanged and can be prepared later', async t => {
   const home = folder(t), live = join(home, NAME), copy = join(home, 'restored.sqlite'); createDatabase(live); backUp(live, copy);
   const before = readFileSync(copy);
-  await assert.rejects(prepareRestoredDatabase({ dbPath: copy, journalPath: join(home, 'missing.jsonl') }), { code: 'ENOENT' });
+  await assert.rejects(prepareRestoredDatabase({ dbPath: copy, journalPath: join(home, 'missing.jsonl'), plusOpenedAt: null }), { code: 'ENOENT' });
   assert.deepEqual(readFileSync(copy), before);
-  await prepareRestoredDatabase({ dbPath: copy, journalPath: deletionJournalPath(live) });
+  await prepareRestoredDatabase({ dbPath: copy, journalPath: deletionJournalPath(live), plusOpenedAt: null });
   assert.equal(header(copy).mark, LIVE_MARK);
 });
 

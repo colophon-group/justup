@@ -2,11 +2,13 @@
 // free week or welcome month, and the access gate for everyone without full access.
 import type { Session } from '../../api/types.ts';
 import { accountPlan } from '../../shared/account.ts';
+import { offersFreeWeek } from '../account/accessState.ts';
 
 export type FeedAccess =
+  /** Plus, or free access without an end. */
   | { kind: 'full' }
   | { kind: 'free-period'; legacy: boolean; until: string }
-  | { kind: 'visitor' }
+  | { kind: 'visitor'; freeWeek: boolean }
   /** `ended` names the grant that ended last, or `payment_due` when a failed renewal ended it. */
   | { kind: 'member'; ended: 'free_period' | 'paid' | 'payment_due' | null };
 
@@ -18,7 +20,7 @@ export function feedAccess(session: Session | null): FeedAccess {
       ? { kind: 'free-period', legacy: plan === 'welcome-month', until: access.until }
       : { kind: 'full' };
   }
-  if (!session?.user) return { kind: 'visitor' };
+  if (!session?.user) return { kind: 'visitor', freeWeek: offersFreeWeek(session) };
   if (access?.kind === 'past_due') return { kind: 'member', ended: 'payment_due' };
   return { kind: 'member', ended: access?.kind === 'expired' ? access.ended ?? null : null };
 }
