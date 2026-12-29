@@ -395,7 +395,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
   }
   // Closes the account of a restored backup again. The queue then ends its billing, and the API deletes it.
   function replayClosing(owner){
-    if(!liveOwner(db,owner))return;
+    if(!liveOwner(db,owner)||accountRow(db,owner)?.closing_revision>0)return;
     if(!accountRow(db,owner))db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES(?,?,'en','')").run(owner,randomUUID());
     db.prepare('UPDATE justup_billing_accounts SET closing_revision=1,termination_revision=NULL,termination_verified_at=NULL,next_check_at=NULL,check_failures=0 WHERE account_id=?').run(owner);
     const {locale,policy_key:policyKey}=accountRow(db,owner);
@@ -440,7 +440,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
   }
   function handleBilling(ctx) {
     if(!ctx.path.startsWith('/account/billing'))return null;
-    if([...ctx.url.searchParams].length)fail('invalid_query',400);tidy(cleanup);current(ctx,{cleanup:ctx.method==='GET'});
+    if([...ctx.url.searchParams].length)fail('invalid_query',400);tidy(cleanup);current(ctx,{cleanup:ctx.method==='GET'||ctx.method==='POST'&&ctx.path==='/account/billing/cancel-renewal'});
     if(ctx.method==='GET'&&ctx.path==='/account/billing'){
       const binding=accountRow(db,ctx.accountId),available=enabled()&&Boolean(admission.processingPolicy(ctx.interfaceLocale)),closing=Boolean(binding?.closing_revision>0);
       const operation=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='terminate' ORDER BY created_at DESC LIMIT 1").get(ctx.accountId);

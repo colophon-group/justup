@@ -1600,6 +1600,24 @@ test('a cancellation is accepted while the queue is not running, and nothing els
   running=true;f.advance(3_600_000);f.api.refreshAvailability();await f.settle();assert.equal(f.read(operation).status,'ready');assert.equal(f.access().kind,'cancelled');
 });
 
+test('cancelling a renewal over HTTP stays open while policies are unreviewed, while resuming is refused',async t=>{
+  const f=await changing(t);
+  f.config.policiesReviewed=false;f.api.refreshAvailability();
+  await new Promise(resolve=>f.app.server.listen(0,'127.0.0.1',resolve));
+  const base=`http://127.0.0.1:${f.app.server.address().port}/api/v1`,cookie=`__Host-justup_session=${f.owner.token}`;
+  const session=await(await fetch(`${base}/session`,{headers:{Cookie:cookie}})).json();
+  assert.equal(session.capabilities.billing,false);assert.equal(session.capabilities.cancelRenewal,true);
+  const headers={Cookie:cookie,'Content-Type':'application/json',Origin:ORIGIN,'X-CSRF-Token':session.csrfToken};
+  const resume=await fetch(`${base}/account/billing/resume-renewal`,{method:'POST',headers,body:'{"requestKey":"resume-closed"}'});
+  assert.equal(resume.status,503);assert.equal((await resume.json()).error.code,'policy_unavailable');
+  const cancel=await fetch(`${base}/account/billing/cancel-renewal`,{method:'POST',headers,body:'{"requestKey":"cancel-closed"}'});
+  assert.equal(cancel.status,202);
+  assert.equal(f.app.store.db.prepare('SELECT cancel_requested FROM justup_billing_accounts WHERE account_id=?').get(f.owner.account.id).cancel_requested,1);
+  assert.equal(f.access().cancelling,true);
+  f.config.policiesReviewed=true;f.api.refreshAvailability();await f.settle();f.advance(60_000);await f.settle();
+  assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.access().kind,'cancelled');
+});
+
 for(const [name,next] of [['another commit',{}],['another public address',{commit:'a'.repeat(40),origin:'https://moved.example'}]])test(`a cancellation pressed before a release with ${name} is carried out by it`,async t=>{
   const f=await changing(t),operation=f.press('cancel');await release(f,next);assert.equal(f.access().cancelling,true);
   await f.settle();f.advance(60_000);await f.settle();
