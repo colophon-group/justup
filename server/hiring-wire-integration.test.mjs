@@ -1,5 +1,5 @@
 // Weekly integration contracts: real SQLite, editorial and model client, fixed
-// synthetic source and the fake Messages API only. Server CI lane; no provider calls.
+// synthetic source and the fake Gemini API only. Server CI lane; no provider calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,7 +12,7 @@ import { createHiringWireApi,createHiringWireRunner,hiringWirePeriodEnd } from '
 import { SOURCE_COVERAGE_VERSION } from './source-coverage.mjs';
 import { AT,END,wireFixture } from './hiring-wire-fixtures.mjs';
 import { createFakeModelClient,fakeWireItem,providerError } from './model-fake.mjs';
-import { readModelLimits } from './anthropic.mjs';
+import { GEMINI_PROVIDER,readModelLimits } from './gemini.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 
 const model={enabled:true};
@@ -29,7 +29,7 @@ function fakes({snapshot=()=>{const value=wireFixture();value.sourceVersion=SOUR
   let reads=0,calls=0;
   const answer=(input,options)=>{calls++;return decide?decide(input,options):{items:[fakeWireItem(input.candidates[0])]};};
   return {reads:()=>reads,calls:()=>calls,
-    client:db=>client?createFakeModelClient({ledger:createSpendLedger({db,limits:{anthropic:readModelLimits({})}}),answers:{hiring_wire:answer}}):null,
+    client:db=>client?createFakeModelClient({ledger:createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}}),answers:{hiring_wire:answer}}):null,
     factories:{source:()=>({authoritative:true,version:SOURCE_COVERAGE_VERSION,hasSnapshot,readSnapshot:async()=>{reads++;return snapshot();}})}};
 }
 async function composition(s,fake,extra={}) {
@@ -141,8 +141,8 @@ test('a spent daily budget is no attempt, and the next day publishes',async t=>{
   const cases={day:[['search_intent',700_000_000],['company_resolution',600_000_000]],workload:[['hiring_wire',500_000_000]]};
   for(const [name,spends] of Object.entries(cases))for(const left of [0,1000])await t.test(`${name} ${left}`,async t=>{
     const s=state(t);let calls=0;
-    const ledger=createSpendLedger({db:s.db,now:s.now,limits:{anthropic:readModelLimits({})}});
-    spends.forEach(([workload,amount],i)=>{const spent=amount-(i?0:left);ledger.settle(ledger.reserve({provider:'anthropic',workload,amountNanodollars:spent}).id,spent);});
+    const ledger=createSpendLedger({db:s.db,now:s.now,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
+    spends.forEach(([workload,amount],i)=>{const spent=amount-(i?0:left);ledger.settle(ledger.reserve({provider:GEMINI_PROVIDER,workload,amountNanodollars:spent}).id,spent);});
     const client=createFakeModelClient({ledger,onRequest:()=>calls++});
     const first=await composition(s,fakes(),{client});
     await first.runner.runOnce();assert.equal((await first.wire.beforeClaim()).state,'model_budget_exhausted');

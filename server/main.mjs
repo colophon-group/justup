@@ -18,7 +18,7 @@ import { validateTrustedIngressConfig } from './ingress.mjs';
 import { createMaintenance } from './maintenance.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
-import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
+import { GEMINI_PROVIDER, readModelChoice, readModelLimits } from './gemini.mjs';
 import { assertRestoredBillingSettled } from './restored-billing.mjs';
 import { deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createSignInCodes } from './sign-in-codes.mjs';
@@ -28,7 +28,7 @@ import { expireRestoredVisitors } from './visitor.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
 
 // Providers billed per call, whose spend the shared ledger limits.
-const PAID_PROVIDERS = [JEV_PROVIDER, ANTHROPIC_PROVIDER];
+const PAID_PROVIDERS = [JEV_PROVIDER, GEMINI_PROVIDER];
 
 // Accounts and feature services over one open store. The API and restore
 // preparation share them, so both delete through the same hooks.

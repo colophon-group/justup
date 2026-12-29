@@ -274,8 +274,8 @@ test('settlement undoes only the pool charge its reservation made, whatever the 
 
 test('halts are listed with their first reason and time, for providers without limits too', (t) => {
   const s = setup(t); assert.deepEqual(s.ledger.halts(), []);
-  s.ledger.halt('typesafe', 'provider_auth'); s.advance(1000); s.ledger.halt('typesafe', 'usage_overrun'); s.ledger.halt('anthropic', 'provider_limit');
-  assert.deepEqual(s.ledger.halts(), [{ provider: 'anthropic', reason: 'provider_limit', since: '2026-03-10T12:00:01.000Z' }, { provider: 'typesafe', reason: 'provider_auth', since: '2026-03-10T12:00:00.000Z' }]);
+  s.ledger.halt('typesafe', 'provider_auth'); s.advance(1000); s.ledger.halt('typesafe', 'usage_overrun'); s.ledger.halt('gemini', 'provider_limit');
+  assert.deepEqual(s.ledger.halts(), [{ provider: 'gemini', reason: 'provider_limit', since: '2026-03-10T12:00:01.000Z' }, { provider: 'typesafe', reason: 'provider_auth', since: '2026-03-10T12:00:00.000Z' }]);
 });
 
 test('a reservation table from before the pool gains the pooled column', (t) => {

@@ -1,6 +1,6 @@
-// Fixed queue bootstrap. Only this role reads the JEV and Claude keys and runs
-// Claude Code for company research; API composition receives availability and
-// spend limits only.
+// Fixed queue bootstrap. Only this role reads the JEV and Gemini keys and calls
+// Gemini for search, Hiring Wire and company research; API composition receives
+// availability and spend limits only.
 import { lstatSync,readFileSync,writeFileSync,renameSync,unlinkSync,chmodSync,realpathSync } from 'node:fs';
 import { dirname,isAbsolute,join,resolve } from 'node:path';
 import { createHash,randomUUID } from 'node:crypto';
@@ -8,7 +8,6 @@ import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createCompanyResolver } from './company-resolution.mjs';
 import { createHarness } from './harness.mjs';
-import { createClaudeCodeAdapter } from './harness-claude-code.mjs';
 import { runtimeEnv } from './config.mjs';
 import { createVisitorIdentity } from './visitor.mjs';
 import { createReadingPreferencesService } from './reading-preferences.mjs';
@@ -24,7 +23,7 @@ import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.
 import { assertJevQualified,JEV_QUALIFICATION } from './jev-qualification.mjs';
 import { tidy } from './maintenance.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { ANTHROPIC_PROVIDER,createModelClient,readAnthropicApiKey,readModelChoice,readModelLimits } from './anthropic.mjs';
+import { GEMINI_PROVIDER,createGeminiHarnessAdapter,createModelClient,readGeminiApiKey,readModelChoice,readModelLimits } from './gemini.mjs';
 
 function validSourceCoverage(value) {
   return value===undefined||value!==null&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype
@@ -38,17 +37,17 @@ function validJevConfiguration(value){
   return value===undefined||value!==null&&typeof value==='object'&&!Array.isArray(value)
     &&Object.keys(value).every(k=>['client','timeoutMs','maxRetries'].includes(k))&&value.client==='live';
 }
-// anthropic: absent leaves search and Hiring Wire off; {client:'live'} calls the
-// Claude API with the runner's key. Only the local launcher injects the fake client.
+// gemini: absent leaves search and Hiring Wire off; {client:'live'} calls the
+// Gemini API with the runner's key. Only the local launcher injects the fake client.
 function validModelClientConfiguration(value){
   return value===undefined||value!==null&&typeof value==='object'&&!Array.isArray(value)
     &&Object.keys(value).length===1&&value.client==='live';
 }
-// harness: absent leaves company research off; {client:'claude-code',executable}
-// runs the pinned claude binary at that absolute path with the runner's Claude key.
+// harness: absent leaves company research off; {client:'gemini'} calls the
+// Gemini API with Google Search grounding using the runner's Gemini key.
 function validHarnessConfiguration(value){
   return value===undefined||value!==null&&typeof value==='object'&&!Array.isArray(value)
-    &&Object.keys(value).every(k=>['client','executable'].includes(k))&&value.client==='claude-code';
+    &&Object.keys(value).length===1&&value.client==='gemini';
 }
 export function runnerIdentity(env=process.env){
   const sourceCommit=runtimeEnv(env,'SOURCE_COMMIT'),buildIdentity=runtimeEnv(env,'BUILD_ID');
@@ -56,10 +55,10 @@ export function runnerIdentity(env=process.env){
   return {sourceCommit,buildIdentity};
 }
 // Every key runner.json may have.
-export const RUNNER_KEYS=Object.freeze(['dbPath','sharedState','runnerStatusPath','anthropic','harness','jev','matching','sweepTtlMs','hiringWire','sourceCoverage','signInMail','stripeBilling']);
+export const RUNNER_KEYS=Object.freeze(['dbPath','sharedState','runnerStatusPath','gemini','harness','jev','matching','sweepTtlMs','hiringWire','sourceCoverage','signInMail','stripeBilling']);
 export function bindRunnerConfig(config,env=process.env){
   const identity=runnerIdentity(env);
-  if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(k=>!RUNNER_KEYS.includes(k))||typeof config.dbPath!=='string'||!isAbsolute(config.dbPath)||!isAbsolute(runnerStatusPath(config))||!validWireConfiguration(config.hiringWire)||!validSourceCoverage(config.sourceCoverage)||!validJevConfiguration(config.jev)||!validModelClientConfiguration(config.anthropic)||!validHarnessConfiguration(config.harness))throw new Error('Runner configuration is unavailable.');
+  if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(k=>!RUNNER_KEYS.includes(k))||typeof config.dbPath!=='string'||!isAbsolute(config.dbPath)||!isAbsolute(runnerStatusPath(config))||!validWireConfiguration(config.hiringWire)||!validSourceCoverage(config.sourceCoverage)||!validJevConfiguration(config.jev)||!validModelClientConfiguration(config.gemini)||!validHarnessConfiguration(config.harness))throw new Error('Runner configuration is unavailable.');
   validateSignInMailConfig(config.signInMail);
   validateStripeBillingConfig(config.stripeBilling);
   // The launcher's environment, never operator JSON, names the build.
@@ -101,14 +100,13 @@ export function createJevProvider({config,ledger,env=process.env,qualification=J
 }
 export function createModelProvider({config,ledger,env=process.env}){
   if(config===undefined)return null;
-  if(config.client!=='live')throw new Error('The Claude configuration is unavailable.');
-  return createModelClient({ledger,apiKey:readAnthropicApiKey(env),models:readModelChoice(env)});
+  if(config.client!=='live')throw new Error('The Gemini configuration is unavailable.');
+  return createModelClient({ledger,apiKey:readGeminiApiKey(env),models:readModelChoice(env)});
 }
-// Fails closed with a clear error when the configured binary is missing or too old.
 export function createHarnessProvider({config,ledger,env=process.env}){
   if(config===undefined)return null;
-  if(config.client!=='claude-code')throw new Error('The harness configuration is unavailable.');
-  return createHarness({ledger,adapter:createClaudeCodeAdapter({executable:config.executable,apiKey:readAnthropicApiKey(env)})});
+  if(config.client!=='gemini')throw new Error('The harness configuration is unavailable.');
+  return createHarness({ledger,adapter:createGeminiHarnessAdapter({apiKey:readGeminiApiKey(env),models:readModelChoice(env)})});
 }
 export async function createRunnerDependencies(){
   const config=readRunnerConfig();
@@ -120,7 +118,7 @@ export async function createRunnerDependencies(){
   return composeRunnerDependencies({config,jevLimits,modelLimits});
 }
 // Queue composition over bound configuration. The deployed runner passes only its
-// configuration and limits and gets the live Claude, Claude Code harness and JEV
+// configuration and limits and gets the live Gemini, Gemini harness and JEV
 // clients and the Resend client. The local launcher (server/local-runtime.mjs)
 // passes factories for the fake model client, fake company research (harness and
 // evidence fetcher) and fake JEV client over the runner's ledger, synthetic job
@@ -136,9 +134,9 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
     const records=createProductRecords({db:store.db,tasks,ownerAuthority:identity.principal});
     const readingPreferences=createReadingPreferencesService({db:store.db,feed,ownerAuthority:identity.principal});
-    const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits,[ANTHROPIC_PROVIDER]:modelLimits}});
+    const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits,[GEMINI_PROVIDER]:modelLimits}});
     const jev=jevClient?jevClient({ledger}):createJevProvider({config:config.jev,ledger});
-    const client=modelClient?modelClient({ledger}):createModelProvider({config:config.anthropic,ledger});
+    const client=modelClient?modelClient({ledger}):createModelProvider({config:config.gemini,ledger});
     const research=companyResearch?companyResearch({ledger}):{harness:createHarnessProvider({config:config.harness,ledger})};
     const companyModel=createCompanyResolver({harness:research.harness,...(research.fetchPage?{fetchPage:research.fetchPage}:{}),onMetric:records.onModelMetric});
     const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:jev,descriptions:descriptions??createDescriptionReader(descriptionConfigFromEnv()),config:{matching:config.matching}});
@@ -148,7 +146,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now,report:event=>console.error(JSON.stringify(event))});
     const workerId=`runner-${config.sourceCommit.slice(0,12)}-${createHash('sha256').update(config.buildIdentity).digest('hex').slice(0,12)}`;
     const statusPath=runnerStatusPath(config),{heartbeat}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,classifierVersion:jev?.classifierVersion??null,
-      paidProviders:[...(jev?[JEV_PROVIDER]:[]),...(client||research.harness?[ANTHROPIC_PROVIDER]:[])],
+      paidProviders:[...(jev?[JEV_PROVIDER]:[]),...(client||research.harness?[GEMINI_PROVIDER]:[])],
       capabilities:{search:()=>client?.available('search_intent')===true,companyRequests:()=>companyModel.available('company_resolution'),aiMatching:()=>matching.available(),
         signInCodes:()=>signInMail.available(),...(config.stripeBilling!==undefined?{stripeBilling:()=>billing.available()}: {})}});
     const cleanup=()=>{tidy(matching.cleanup);tidy(intent.cleanup);};

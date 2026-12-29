@@ -7,7 +7,7 @@ import { createFeed } from './feed.mjs';
 import { sweepWindow } from './fixtures/window-store.mjs';
 import { openStore } from './store.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
+import { GEMINI_PROVIDER,readModelLimits } from './gemini.mjs';
 import { createFakeModelClient,FAKE_MODEL,providerError } from './model-fake.mjs';
 
 const at=Date.parse('2026-10-31T16:00:00Z');
@@ -23,7 +23,7 @@ function job(id,extra={}) { return {id,companyId:'acme',companyName:'Acme Labs',
 // answers: the fake model's {search_intent(input)}; it runs behind the real adapter and ledger.
 function fixture(answers={search_intent:async()=>output({titleAny:['backend']})},config={},limits=readModelLimits({})) {
   const store=openStore(),db=store.db,records=new Map();let seq=0,sweeps=0,clock=at,currentAccess={kind:'free'};
-  const ledger=createSpendLedger({db,limits:{[ANTHROPIC_PROVIDER]:limits},now:()=>clock}),client=createFakeModelClient({ledger,answers,now:()=>clock});
+  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:limits},now:()=>clock}),client=createFakeModelClient({ledger,answers,now:()=>clock});
   const tasks={
     enqueue(args){const prior=[...records.values()].find(r=>r.ownerId===args.ownerId&&r.kind===args.kind&&r.requestKey===args.requestKey);if(prior)return prior;const t={...args,id:`task-${++seq}`,status:'pending',output:null,createdAt:new Date(clock).toISOString(),updatedAt:new Date(clock).toISOString()};records.set(t.id,t);return t;},
     get(owner,id){const r=records.get(id);return r?.ownerId===owner?r:null;},
@@ -325,7 +325,7 @@ test('the runner refuses at dispatch when the ledger has no room, with the same 
   const g=fixture(undefined,{},{...readModelLimits({}),workloadDailyNanodollars:{search_intent:tiny,hiring_wire:tiny}});t.after(()=>g.db.close());
   const b=await g.route('POST','/searches',{query:'backend',requestKey:'one'}),refused=await g.run(b.body.task.id);
   assert.deepEqual([refused.task.status,refused.task.errorCode],['failed','model_budget_exhausted']);
-  g.ledger.halt('anthropic','provider_auth');assert.equal(g.service.capabilities().search,false);
+  g.ledger.halt(GEMINI_PROVIDER,'provider_auth');assert.equal(g.service.capabilities().search,false);
 });
 test('a billed answer the schema rejects still reports its cost to the execution record',async t=>{
   const metrics=[],records={onModelMetric:m=>metrics.push(m),compilation:()=>{}};

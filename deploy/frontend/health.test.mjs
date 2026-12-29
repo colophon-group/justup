@@ -154,7 +154,7 @@ test('the reader understands the answer of the real API, also while maintenance 
       serviceFactories: [() => ({ name: 'searches', cleanup() { if (failing) throw new Error('synthetic damage'); } })] });
     await new Promise(resolve => application.server.listen(0, '127.0.0.1', resolve));
     t.after(async () => { application.server.closeAllConnections(); await application.close(); });
-    if (failing) createSpendLedger({ db: application.store.db }).halt('anthropic', 'provider_limit');
+    if (failing) createSpendLedger({ db: application.store.db }).halt('gemini', 'provider_limit');
     const { ready, paused, acceptedAt, failing: found } = await readHealth(`http://127.0.0.1:${application.server.address().port}`);
     assert.deepEqual({ ready, paused, acceptedAt, found }, { ready: true, paused: true, acceptedAt: null, found: failing ? ['maintenance', 'spend'] : [] });
   }

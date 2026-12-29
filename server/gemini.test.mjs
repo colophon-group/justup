@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createCompanyResolver } from './company-resolution.mjs';
 import { createHarness } from './harness.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
+import { createFakeModelClient, FAKE_MODEL, providerError } from './model-fake.mjs';
 import { decoderSchema, validateModelData } from './model-output.mjs';
 import {
   DEFAULT_LIMITS,
@@ -560,4 +561,25 @@ test('toolUsePromptTokenCount is charged at the input token rate and malformed v
     assert.equal(bad.spend().reserved, 0);
     assert.ok(bad.spend().settled > 0);
   }
+});
+
+test('fake model client runs behind the real Gemini adapter and ledger with its own model name', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) } });
+  const client = createFakeModelClient({
+    ledger,
+    answers: { search_intent: ({ query }) => ({ kind: 'beta', name: query }) },
+  });
+  const result = await client.call({ workload: 'search_intent', system: 'test', input: { query: 'hello' }, schema });
+  assert.deepEqual([result.data.kind, result.data.name, result.model], ['beta', 'hello', FAKE_MODEL]);
+  assert.ok(result.costNanodollars > 0);
+  const failing = createFakeModelClient({
+    ledger,
+    answers: { search_intent: () => { throw providerError(503, 'UNAVAILABLE'); } },
+  });
+  await assert.rejects(
+    failing.call({ workload: 'search_intent', system: 'test', input: { query: 'x' }, schema }),
+    { code: 'provider_unavailable' },
+  );
 });

@@ -12,7 +12,7 @@ import { createRunner } from './runner.mjs';
 import { createConsoleMailClient, localDescription } from './local-providers.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
 import { createFakeCompanyResearch } from './harness-fake.mjs';
-import { readModelLimits } from './anthropic.mjs';
+import { readModelLimits } from './gemini.mjs';
 import { describeNotices, noticePath } from './policy-proof.mjs';
 import { DAY_MS } from './store.mjs';
 import { readJevLimits } from './jev.mjs';

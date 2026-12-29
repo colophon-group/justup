@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider,createModelProvider,createHarnessProvider } from './runner-adapter.mjs';
-import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
+import { GEMINI_PROVIDER,readModelLimits } from './gemini.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { CLASSIFIER_VERSION,JEV_PROVIDER,readJevLimits } from './jev.mjs';
 import { LANGUAGES,REQUIRED_CALLS } from './jev-qualification.mjs';
@@ -16,7 +16,7 @@ const env={JUSTUP_SOURCE_COMMIT:'a'.repeat(40),JUSTUP_BUILD_ID:'b'.repeat(64)};
 const config=()=>({dbPath:'/preview/state/application.sqlite'});
 
 test('the queue configuration and heartbeat use the exact launcher identities',()=>{
-  const value=bindRunnerConfig(config(),{...env,ANTHROPIC_API_KEY:'must-not-be-copied'});
+  const value=bindRunnerConfig(config(),{...env,GEMINI_API_KEY:'must-not-be-copied'});
   assert.deepEqual(runnerIdentity(env),{sourceCommit:env.JUSTUP_SOURCE_COMMIT,buildIdentity:env.JUSTUP_BUILD_ID});
   assert.equal(value.sourceCommit,env.JUSTUP_SOURCE_COMMIT);assert.equal(value.buildIdentity,env.JUSTUP_BUILD_ID);
   assert.equal(JSON.stringify(value).includes('must-not-be-copied'),false);assert.deepEqual(config(),{dbPath:'/preview/state/application.sqlite'});
@@ -53,28 +53,29 @@ test('the runner configuration turns the AI filter off or on with the live clien
   }finally{db.close();}
 });
 
-test('the Claude client is off or live as configured, and only live reads the key',()=>{
-  for(const anthropic of [undefined,{client:'live'}])assert.deepEqual(bindRunnerConfig({...config(),anthropic},env).anthropic,anthropic);
-  for(const anthropic of [null,{},{client:'fake'},{client:'other'},{client:'live',apiKey:'x'},{client:'live',model:'claude-opus'}])assert.throws(()=>bindRunnerConfig({...config(),anthropic},env),/configuration is unavailable/);
-  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[ANTHROPIC_PROVIDER]:readModelLimits({})}});
+test('the Gemini client is off or live as configured, and only live reads the key',()=>{
+  for(const gemini of [undefined,{client:'live'}])assert.deepEqual(bindRunnerConfig({...config(),gemini},env).gemini,gemini);
+  for(const gemini of [null,{},{client:'fake'},{client:'other'},{client:'live',apiKey:'x'},{client:'live',model:'gemini-2.5-flash'}])assert.throws(()=>bindRunnerConfig({...config(),gemini},env),/configuration is unavailable/);
+  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
   try{
     const read=[];
-    const watched=new Proxy({ANTHROPIC_API_KEY:'synthetic-anthropic-key-value'},{get(target,key){read.push(key);return target[key];}});
+    const watched=new Proxy({GEMINI_API_KEY:'synthetic-gemini-key-value'},{get(target,key){read.push(key);return target[key];}});
     assert.equal(createModelProvider({config:undefined,ledger,env:watched}),null);assert.deepEqual(read,[]);
-    assert.equal(createModelProvider({config:{client:'live'},ledger,env:watched}).available('hiring_wire'),true);assert.ok(read.includes('ANTHROPIC_API_KEY'));
-    assert.throws(()=>createModelProvider({config:{client:'live'},ledger,env:{}}),/ANTHROPIC_API_KEY/);
+    assert.equal(createModelProvider({config:{client:'live'},ledger,env:watched}).available('hiring_wire'),true);assert.ok(read.includes('GEMINI_API_KEY'));
+    assert.throws(()=>createModelProvider({config:{client:'live'},ledger,env:{}}),/GEMINI_API_KEY/);
     assert.throws(()=>createModelProvider({config:{client:'fake'},ledger,env:watched}),/configuration is unavailable/);
   }finally{db.close();}
 });
 
-test('company research is off without a harness and fails closed with a clear error without a binary',()=>{
-  for(const harness of [undefined,{client:'claude-code',executable:'/opt/claude'},{client:'claude-code'}])assert.deepEqual(bindRunnerConfig({...config(),harness},env).harness,harness);
-  for(const harness of [null,{},{client:'fake'},{client:'claude-code',executable:'/opt/claude',flags:['--bare']}])assert.throws(()=>bindRunnerConfig({...config(),harness},env),/configuration is unavailable/);
-  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[ANTHROPIC_PROVIDER]:readModelLimits({})}});
+test('company research is off without a harness and uses the Gemini harness when configured',()=>{
+  for(const harness of [undefined,{client:'gemini'}])assert.deepEqual(bindRunnerConfig({...config(),harness},env).harness,harness);
+  for(const harness of [null,{},{client:'fake'},{client:'gemini',executable:'/opt/gemini'},{client:'gemini',flags:['--bare']}])assert.throws(()=>bindRunnerConfig({...config(),harness},env),/configuration is unavailable/);
+  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
   try{
-    const key={ANTHROPIC_API_KEY:'synthetic-anthropic-key-value'};
+    const key={GEMINI_API_KEY:'synthetic-gemini-key-value'};
     assert.equal(createHarnessProvider({config:undefined,ledger,env:key}),null);
-    for(const executable of [undefined,'claude','/nonexistent/claude'])assert.throws(()=>createHarnessProvider({config:{client:'claude-code',executable},ledger,env:key}),/Claude Code executable is not configured/);
+    assert.equal(createHarnessProvider({config:{client:'gemini'},ledger,env:key}).available('company_resolution'),true);
+    assert.throws(()=>createHarnessProvider({config:{client:'gemini'},ledger,env:{}}),/GEMINI_API_KEY/);
     assert.throws(()=>createHarnessProvider({config:{client:'other'},ledger,env:key}),/harness configuration is unavailable/);
   }finally{db.close();}
 });

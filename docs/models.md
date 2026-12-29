@@ -1,5 +1,5 @@
 ---
-summary: The Claude adapter for search and Hiring Wire, the Claude Code harness for company resolution, and their spend limits.
+summary: The Google Gemini adapter for search, Hiring Wire and company resolution, and its spend limits.
 read_when: Composing the runner, changing a model, prompt, price or spend limit, or adding an evaluation case.
 ---
 
@@ -7,80 +7,75 @@ read_when: Composing the runner, changing a model, prompt, price or spend limit,
 
 | Task | Runs on | Module |
 | --- | --- | --- |
-| Search interpretation | Claude Messages API | `server/anthropic.mjs`, called from `server/intent.mjs` |
-| Hiring Wire editorial | Claude Messages API | `server/anthropic.mjs`, called from `server/hiring-wire-editorial.mjs` |
-| Company resolution | Claude Code with web search, behind the harness | `server/harness.mjs`, `server/harness-claude-code.mjs`, called from `server/company-resolution.mjs` |
+| Search interpretation | Google Gemini API (`generateContent`) | `server/gemini.mjs`, called from `server/intent.mjs` |
+| Hiring Wire editorial | Google Gemini API (`generateContent`) | `server/gemini.mjs`, called from `server/hiring-wire-editorial.mjs` |
+| Company resolution | Google Gemini API with Google Search grounding, behind the harness | `server/harness.mjs`, `server/gemini.mjs`, called from `server/company-resolution.mjs` |
 
-`server/anthropic.mjs` is the only module that names the Claude provider: endpoint, models, prices, key variable and spend
+`server/gemini.mjs` is the only module that names the Gemini provider: endpoint, models, prices, key variable and spend
 limits. `server/model-output.mjs` holds the output checks both paths share. `server/model-fake.mjs` answers the same
-Messages API requests locally for development and tests, behind the real adapter and ledger. `server/harness-fake.mjs`
+`generateContent` API requests locally for development and tests, behind the real adapter and ledger. `server/harness-fake.mjs`
 does the same for company research.
 
 Use Node 24.24.0. These modules use Node built-ins only. Run the provider-free contracts with:
 
 ```sh
-npm run test:node -- server/anthropic.test.mjs server/spend-ledger.test.mjs server/harness-claude-code.test.mjs server/company-resolution.test.mjs
-```
-
-`server/harness-claude-code.loopback.test.mjs` runs a real Claude Code binary through the adapter against a fake
-Messages API on 127.0.0.1, with a fake key and no spend: one discovery with a search, then a start without the key,
-which the adapter refuses because the binary finds no login of its own. It runs when `JUSTUP_CLAUDE_CODE_PATH` names the
-binary and is skipped otherwise:
-
-```sh
-JUSTUP_CLAUDE_CODE_PATH=/path/to/claude node --test server/harness-claude-code.loopback.test.mjs
+npm run test:node -- server/gemini.test.mjs server/spend-ledger.test.mjs server/company-resolution.test.mjs
 ```
 
 The service contracts are `server/intent.test.mjs`, `server/hiring-wire*.test.mjs`, `server/companies.test.mjs` and
 `server/runner.test.mjs`. They never read a key or call a provider. Evaluation cases live in `server/evals/`
 ([evals](../server/evals/README.md)).
 
-## The Claude adapter
+## The Gemini adapter
 
 `createModelClient({ledger,apiKey,models})` returns `{available(workload),dailyLimitReached(workload),call(request),modelFor(workload)}`. A call
 names its workload, a system prompt, the input and the output JSON schema. It is one request and
-returns `{data,usage,costNanodollars,model,durationMs}`, where `model` is the one the reply names. A reply naming
-another model than the request is settled at its reported usage and fails as `invalid_output`. A failed call that
-was billed carries `{model,usage,costNanodollars}` on the error as `spent`, so execution records keep the cost.
-Callers cannot choose a model, endpoint or price.
+returns `{data,usage,costNanodollars,model,durationMs}`, where `model` is the configured workload model. A reply naming
+another model in the price catalogue (as opposed to a dated snapshot of the requested model) is settled at its reported
+usage and fails as `invalid_output`. A failed call that was billed carries `{model,usage,costNanodollars}` on the error
+as `spent`, so execution records keep the cost. Callers cannot choose a model, endpoint or price.
 
 | Workload | Model | Output tokens | Deadline |
 | --- | --- | --- | --- |
-| `search_intent` | `claude-haiku-5-5` | 2,000 | 30 s |
-| `hiring_wire` | `claude-haiku-5-5` | 4,000 | 90 s |
+| `search_intent` | `gemini-2.5-flash-lite` | 2,000 | 30 s |
+| `hiring_wire` | `gemini-2.5-flash-lite` | 4,000 | 90 s |
+| `company_resolution` | `gemini-2.5-flash-lite` | 2,000 | 30 s |
 
-`JUSTUP_ANTHROPIC_SEARCH_MODEL` and `JUSTUP_ANTHROPIC_WIRE_MODEL` may name another priced model. Prices are pinned
-with each model, in nanodollars per token:
+`JUSTUP_GEMINI_SEARCH_MODEL`, `JUSTUP_GEMINI_WIRE_MODEL` and `JUSTUP_GEMINI_COMPANY_MODEL` may name another priced model.
+Prices are Paid Tier rates pinned with each model, in nanodollars per token (plus 35,000,000 nanodollars per grounded
+Google Search prompt overage ceiling):
 
-| Model | Input | Output | Cache read | Cache write |
-| --- | --- | --- | --- | --- |
-| `claude-haiku-5-5` | 100 | 500 | 10 | 125 |
-| `claude-sonnet-5-5` | 2,000 | 10,000 | 100 | 2,500 |
+| Model | Input | Output | Cache read |
+| --- | --- | --- | --- |
+| `gemini-2.5-flash-lite` | 100 | 400 | 10 |
+| `gemini-2.5-flash` | 300 | 2,500 | 30 |
 
-The listed input price holds up to 100,000 input tokens, so a request whose bound exceeds that is refused before it
-is sent. Output uses the provider's structured JSON output; the adapter strips the schema keywords the decoder does
-not accept and validates the full schema on the reply. A refusal, a `max_tokens` stop, any other stop reason or a schema
-failure is `invalid_output`. Validation issues carry paths and rule codes only, never
-output text; the intent service uses them for its one repair.
+All requests set `thinkingConfig: { thinkingBudget: 0 }` so thinking tokens never inflate latency or reservations, and
+must use a Paid Tier `GEMINI_API_KEY` (billing enabled). Requests whose input bound exceeds `maxContext` (1,000,000
+tokens) are refused before sending. Plain workloads use native `responseMimeType: 'application/json'` with
+`responseJsonSchema`; the adapter strips the schema keywords the decoder does not accept and validates the full schema
+on the reply. A refusal, a `MAX_TOKENS` or `SAFETY` stop, any other finish reason other than `STOP`, or a schema
+failure is `invalid_output`. Validation issues carry paths and rule codes only, never output text; the intent service
+uses them for its one repair.
 
-Each request first reserves its upper bound in the spend ledger: (request bytes + 1,024) at the higher of the input
-and cache-write prices, plus the full output allowance. The reply's usage settles it. A refused HTTP response
-settles at zero; a request with no usable reply keeps its whole reservation, since the provider may have billed it.
-A settled cost above the reservation halts the provider. A 429 or a 5xx is retried once, after at most five
-seconds. A 401 or 403 halts the provider (`provider_auth`), and so does a 400 that reports an exhausted credit or
-usage limit (`provider_limit`). A halt is durable: it survives restart, restore preparation adds one, and only an operator clears it, after
-comparing the provider console with the ledger, with
+Each request first reserves its upper bound in the spend ledger: (request bytes + 1,024) at the input price, plus the
+full output allowance. The reply's usage settles it. A refused HTTP response settles at zero; a request with no usable
+reply keeps its whole reservation, since the provider may have billed it. A settled cost above the reservation halts
+the provider. A 429 or a 5xx is retried once, after at most five seconds. A 401, 403 or invalid-key 400 halts the
+provider (`provider_auth`), and so does a 400 that reports an exhausted credit, billing or usage limit
+(`provider_limit`). A halt is durable: it survives restart, restore preparation adds one, and only an operator clears
+it, after comparing the provider console with the ledger, with
 [`clear-halt`](../deploy/host/README.md#justup-deploy).
 
 ## Spend limits
 
-The ledger (`server/spend-ledger.mjs`) is shared with the AI filter. The provider is `anthropic`. Limits come from
+The ledger (`server/spend-ledger.mjs`) is shared with the AI filter. The provider is `gemini`. Limits come from
 these variables, in nanodollars; the runner and the API read the same ones. Each unset variable takes the
 default below.
 
-| Variable `JUSTUP_ANTHROPIC_…` | Default | Counts |
+| Variable `JUSTUP_GEMINI_…` | Default | Counts |
 | --- | --- | --- |
-| `MONTHLY_LIMIT_NANODOLLARS` | 40 USD | All workloads over the rolling 32-day window. At most 45 USD, under the key's own 50 USD limit. |
+| `MONTHLY_LIMIT_NANODOLLARS` | 40 USD | All workloads over the rolling 32-day window. At most 45 USD, below the key's billing cap. |
 | `DAILY_LIMIT_NANODOLLARS` | 1.30 USD | All workloads, per UTC day. |
 | `SEARCH_DAILY_LIMIT_NANODOLLARS` | 1.00 USD | Search interpretation, per UTC day. |
 | `WIRE_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | Hiring Wire, per UTC day. |
@@ -105,17 +100,15 @@ all five languages and states a wait of more than an hour in hours.
 
 ## Configure the runner
 
-The runner configuration's `anthropic` key is absent, which leaves search and Wire unavailable, or exactly
-`{client:'live'}`, which reads `ANTHROPIC_API_KEY` from the runner's environment; nothing else reads it. The
+The runner configuration's `gemini` key is absent, which leaves search and Wire unavailable, or exactly
+`{client:'live'}`, which reads `GEMINI_API_KEY` from the runner's environment; nothing else reads it. The
 configuration cannot select the fake. The local run (`server/local-runtime.mjs`) injects
 `server/model-fake.mjs` through `composeRunnerDependencies({modelClient})` and reads no key.
 
-The `harness` key is absent, which leaves company research unavailable, or
-`{client:'claude-code',executable:'/absolute/path/to/claude'}`. It reads the same `ANTHROPIC_API_KEY`. The binary
-is never looked up on `PATH`: a missing, relative or non-executable path, or a version below 2.1.286, stops runner
-start with `The Claude Code executable is not configured: …`. The local run injects
-`createFakeCompanyResearch` from `server/harness-fake.mjs` through `composeRunnerDependencies({companyResearch})`. The API process
-imports the limits, never the key.
+The `harness` key is absent, which leaves company research unavailable, or `{client:'gemini'}`. It reads the same
+`GEMINI_API_KEY` and calls the Gemini API directly with Google Search grounding — no child process or external binary
+is required. The local run injects `createFakeCompanyResearch` from `server/harness-fake.mjs` through
+`composeRunnerDependencies({companyResearch})`. The API process imports the limits and model choices, never the key.
 
 ## Search interpretation
 
@@ -170,71 +163,42 @@ the output schema, `webSearch:{maxUses}` (0 to 2), `maxOutputTokens` (at most 4,
 and a deadline of at most 60 seconds. `run` reserves the adapter's upper bound in the spend ledger, runs the
 adapter, prices the per-model usage it reports with the adapter's price table, settles, and then checks the tools
 and the output. It returns `{data,usage,webSearches,toolCalls,costNanodollars,model,durationMs}`. Every failure
-after the reservation carries `spent` like the Claude adapter's errors.
+after the reservation carries `spent` like the plain Gemini adapter's errors.
 
 | Check | Code |
 | --- | --- |
-| A ledger limit or halt | `budget_exhausted`, `budget_halted`, `budget_unavailable`, before any process starts |
-| Any tool other than WebSearch, a permission denial, a WebFetch request, or another tool offered at start | `tool_not_allowed` |
-| More WebSearch calls than `maxUses`, or more searches than eight per call | `tool_limit` |
+| A ledger limit or halt | `budget_exhausted`, `budget_halted`, `budget_unavailable`, before any request starts |
+| Any tool other than WebSearch | `tool_not_allowed` |
+| Search grounding used when `maxUses` is 0, or more calls than `maxUses` | `tool_limit` |
 | Output missing or off the schema | `invalid_output`, with paths and rule codes |
 | Abort or deadline | `task_timeout` |
-| More than 256 KiB of stdout or 16 KiB of stderr | `output_limit` |
 | Settled cost above the reservation | `usage_overrun`, and the provider halts |
 | A 401/403, a usage limit, a 429, or no usable reply | `provider_auth`, `provider_limit`, `provider_rate_limited`, `provider_unavailable` |
 
 Settlement follows what the run shows. A run that reports usage settles at its priced usage. A request the API
 refused (401, 403, 429, a usage limit) with no usage report settles at zero. A run that stops without a usage
-report (abort, deadline, crash, a size cap) settles at the adapter's bound for what the stream
-showed: the main requests, plus one WebSearch part for each WebSearch call announced before it stopped. Anything
-else keeps the whole reservation. `provider_auth` and `provider_limit` halt the provider, as in the Claude
-adapter.
+report (abort, deadline, connection failure) settles at the adapter's bound or the whole reservation.
+`provider_auth` and `provider_limit` halt the provider, as in the plain Gemini adapter.
 
-### Run company research in Claude Code
+### Run company research in Gemini
 
-`createClaudeCodeAdapter({executable,apiKey})` (`server/harness-claude-code.mjs`) runs Claude Code 2.1.286 or newer
-once per stage, with model `claude-haiku-5-5`, low effort and at most four turns:
+`createGeminiHarnessAdapter({apiKey,models})` (`server/gemini.mjs`) runs one `generateContent` request per stage,
+defaulting to `gemini-2.5-flash-lite` with `thinkingConfig: { thinkingBudget: 0 }`:
 
-```sh
-claude --safe-mode --setting-sources '' --print --output-format stream-json --verbose \
-  --model claude-haiku-5-5 --effort low --system-prompt <stage instructions> --json-schema <schema> \
-  --tools WebSearch --allowedTools WebSearch --strict-mcp-config --disable-slash-commands \
-  --no-session-persistence --permission-mode dontAsk --max-turns 4 --max-budget-usd <reservation>
-```
+- `grounded_decision` (`maxWebSearchCalls: 0`): passes no tools and uses native `responseMimeType: 'application/json'`
+  with `responseJsonSchema`.
+- `web_discovery` (`maxWebSearchCalls > 0`): enables `tools: [{ google_search: {} }]` and embeds the stripped JSON
+  schema in the system instructions, extracting and validating the returned JSON object.
 
-The grounded decision passes `--tools ''` and no `--allowedTools`. `--bare` is not used: it removes WebSearch.
-The input is written to stdin. Each run gets a fresh temporary directory holding its `HOME` (also
-`CLAUDE_CONFIG_DIR`), `TMPDIR` and an empty read-only working directory, removed afterwards. The environment is
-built from nothing: the key, those directories, `PATH=/usr/bin:/bin`, `LANG`, the switches that turn off updates,
-telemetry, error reporting and other non-essential traffic, one retry, and the output-token and web-search caps of
-the stage. The process runs in its own group; abort or deadline sends `SIGTERM` to the group and `SIGKILL` 100 ms
-later. The adapter then waits up to two seconds for the process to close, removes its directory, retrying a
-busy removal, and settles even if the removal fails.
+Grounding chunks from `candidates[0].groundingMetadata.groundingChunks[].web` use `vertexaisearch.cloud.google.com`
+redirect URIs that are never passed raw into `result.searches`. The adapter first synthesizes `https://<title>/` when
+`chunk.web.title` is a valid public host (zero extra network hops), and falls back to bounded `HEAD` requests with
+`redirect: 'manual'` only against `vertexaisearch.cloud.google.com/grounding-api-redirect/` (at most 3 chunks, 3
+seconds timeout) to read and validate the public `Location` header without fetching external pages.
 
-The adapter reads the stream as it arrives. The start event is required, before any other event, and must list exactly
-`StructuredOutput` and the allowed tools, an empty MCP server list, the key from `ANTHROPIC_API_KEY` and the requested model. Each tool use is counted as it is
-announced. The result of each WebSearch call gives its query and up to 20 found addresses with their titles
-(`tool_use_result`); the harness returns them as `searches`. The final result must succeed and carry `structured_output`; a string `"null"` where the schema allows
-null is read as null. Usage is taken per model from `modelUsage`, which includes the request the WebSearch tool
-makes inside each call; the top-level `usage` leaves it out.
-
-The reservation assumes the worst run in two parts. The main part: every one of the four turns sends the whole
-prompt, plus each WebSearch answer of up to 8,192 tokens, at the cache-write price, and uses the full output
-allowance. The WebSearch part, per call: eight inner searches at 0.01 USD each, a context that grows by 16,384
-tokens per search at the input price (the inner request has no prompt caching), and 8,192 output tokens.
-
-The 16,384 tokens per search are not a measured maximum. The only measurement is the whole run: a live discovery
-with one search cost 0.0118 USD, of which 0.0100 was the search fee, so every request of that run together,
-the inner one with its search result included, used at most about 18,000 tokens at the input price. One search
-result is therefore well below 18,000 tokens in that run, and 16,384 per search, with the context growing by
-that much for each of eight searches, keeps a call under its reservation; a call above it would halt every
-Claude workload.
-
-A discovery reserves about 0.156 USD (0.009 main, 0.147 search) and a grounded decision at most about 0.02 USD.
-The company daily limit is 0.60 USD, so a discovery stopped mid-search, which settles at about 0.156 USD, leaves
-room for others. The account it ran for cannot start another discovery that UTC day: two worst-case discoveries
-need 0.312 USD, above the 0.25 USD account limit, so its request becomes unresolved with `research_limit_day`.
-A discovery with one search has cost about 0.012 USD; the claude process peaks at about 220 MB of memory.
+The reservation covers the request body bytes plus framing tokens (and a 32,768-token allowance for grounding context
+when search is enabled) at the input price, the full output allowance at the output price, and the 0.035 USD grounded
+prompt ceiling (`GOOGLE_SEARCH_NANODOLLARS`) when search is enabled.
 
 ## Evaluate
 
@@ -244,6 +208,6 @@ company-identity requests and 4 less known ones: Tailscale and Sourcegraph by na
 variant, with verified evidence.
 
 `server/evals/live-eval-cli.mjs` runs the search, Wire, company and AI filter evaluations live on the production code path
-and stops below a spend ceiling (default 1 USD, for the AI filter 0.30 USD). The company evaluation runs Claude Code from
-`JUSTUP_CLAUDE_CODE_PATH`. The command is local and never runs in CI; CI runs the same evaluators on the fake
-clients. See [evals](../server/evals/README.md#run-a-live-evaluation).
+and stops below a spend ceiling (default 1 USD, 2 USD for company, 0.30 USD for the AI filter). Search, Wire and company evaluations read
+`GEMINI_API_KEY`; `matching` reads `TYPESAFE_API_KEY`. The command is local and never runs in CI; CI runs the same
+evaluators on the fake clients. See [evals](../server/evals/README.md#run-a-live-evaluation).

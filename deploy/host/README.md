@@ -509,8 +509,8 @@ other reason than the recorded one, `clear-halt` changes nothing and prints the 
 them with the provider's console first:
 
 ```sh
-ssh justup-deploy@<host> clear-halt anthropic show
-ssh justup-deploy@<host> clear-halt anthropic restored_database
+ssh justup-deploy@<host> clear-halt gemini show
+ssh justup-deploy@<host> clear-halt gemini restored_database
 ssh justup-deploy@<host> clear-halt typesafe show
 ssh justup-deploy@<host> clear-halt typesafe restored_database
 ```
@@ -524,7 +524,7 @@ After losing the host:
 1. First download the last two sets and the latest journal from the bucket: they are deleted five days after they were
    sent. [Open](#open-a-backup) and check them. [Install](#install-as-root) Justup on the new host with a release that has the
    [schema epoch](../../docs/schema.md) of the set, which is the release that wrote it if the epoch has changed since. Do
-   steps 1, 2, 4 and 5: do not run `create-database`, and keep `/root/justup-release` for now. Do not deploy yet.
+   steps 1, 2 and 4: do not run `create-database`, and keep `/root/justup-release` for now. Do not deploy yet.
 2. Copy the opened files to the host and restore them with the `backupPublicKey` of the lost host, as root. The extracted
    release does the work, because none is active, and no service starts. It is refused when a deletion journal is
    on the new host already. It deletes the two directories once the database is in place:
@@ -546,7 +546,7 @@ After losing the host:
    prints, then clear both halts:
 
    ```sh
-   ssh justup-deploy@<host> clear-halt anthropic restored_database
+   ssh justup-deploy@<host> clear-halt gemini restored_database
    ssh justup-deploy@<host> clear-halt typesafe restored_database
    ```
 
@@ -848,7 +848,7 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can l
 | `check-billing` | Finishes a restore that has left Justup stopped: compares the database with Stripe and starts the services. With an entry in `unmatchedSubscriptions` the site [comes back closed](#restore). With no restore open it only compares again, and says so. |
 | `skip-billing` | The same without a comparison, when the restore could not find out whether anybody paid. Refused otherwise. |
 | `accept-drop <stored> <received>` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete` and these numbers, and when more of the listings were `redated` than `missing`. |
-| `clear-halt <provider> <reason>` | Lets `anthropic` or `typesafe` work again after a [halt](../../docs/models.md#spend-limits). With another reason than the recorded one it clears nothing and prints the reason and the ledger's totals. |
+| `clear-halt <provider> <reason>` | Lets `gemini` or `typesafe` work again after a [halt](../../docs/models.md#spend-limits). With another reason than the recorded one it clears nothing and prints the reason and the ledger's totals. |
 | `company <command>` | Works on the [queue of requested companies](../../scripts/company-requests/README.md): `pending [<limit>]`, `published [<limit>]`, `monitoring-requests <company> [<after-request>]`, `record-monitoring <company> <source-company>`, `make-private <company> <source-company> <revision>` and `update <company> <revision> <state> <reason>`. `record-monitoring` reads the approval from standard input. |
 | `status` | Prints the releases, whether sign-in and search are `open`, unit states, backups, the state of the database, the last restore that has ended and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. `restoreUnfinished` is true from the start of a restore until everything runs again and its copies are deleted. `differsFromInstalled` names the units and host files that a release has in another version than the host; such a release may not run. |
 
@@ -882,7 +882,7 @@ Two releases stay on the volume. When there is no room for the new one beside bo
 ## Install as root
 
 Installing puts the units, users, login rule and `justup-deploy` in place and starts only the volume. Repeat steps 1,
-2 and 6 when units or host files change. The services stay as they are, running or stopped.
+2 and 5 when units or host files change. The services stay as they are, running or stopped.
 
 The first installation creates the volume, the file `/var/lib/justup-preview.disk` of 8 GiB on the host's root disk. A
 file that is there is never formatted or made smaller; [with a size](#make-the-volume-larger) it is made larger. The installation is refused,
@@ -937,22 +937,8 @@ allowed users or groups must let `justup-deploy` in, and key login must be on.
    The command is refused when a database, a part of one or a journal is there. If the first deployment fails, the
    database stays for the next one. When that release has another schema, and no ingest has run and nobody has signed in,
    delete the files in `state/` and `journal/` and create the database again with the new release.
-4. Install Claude Code, which the runner starts for company research. Its terms do not allow redistribution, so it
-   is not in the release archive. `justup-deploy` accepts only the version, size and SHA-256 in its `CLAUDE`
-   constant:
 
-   ```sh
-   curl -fsSL -o /srv/justup_preview/claude.download \
-     https://downloads.claude.ai/claude-code-releases/2.1.352/linux-arm64/claude
-   justup-deploy install-claude /srv/justup_preview/claude.download
-   rm /srv/justup_preview/claude.download
-   ```
-
-   The program is owned by root with mode 0755, on the volume, which the runner sees read-only and may execute from.
-   When `runner.json` has `harness` and the program is missing or older than 2.1.286, the runner does not start and
-   the deployment is rejected.
-
-5. Give the deployment key one forced command. Root owns the file and its directories; `justup-deploy` can read them. An
+4. Give the deployment key one forced command. Root owns the file and its directories; `justup-deploy` can read them. An
    earlier installation can have left them with another owner, or a link in their place. The commands stop at a link, and take over the home directory
    before they look into it:
 
@@ -968,12 +954,8 @@ allowed users or groups must let `justup-deploy` in, and key login must be on.
    The last command has to print `root 755 directory` twice and then `root 644 regular file`. If it does not, stop and find out
    what is there.
 
-6. When a deployed release is healthy, or after a repeated installation, delete what step 2 used:
+5. When a deployed release is healthy, or after a repeated installation, delete what step 2 used:
    `rm -r /root/justup-release /root/justup-release.tar.gz`.
-
-To change the Claude Code version, verify the signature of that version's `manifest.json` as its
-[setup guide](https://code.claude.com/docs/en/setup) describes, copy the `linux-arm64` checksum and size into
-`CLAUDE` and the version into step 4, install the release, then repeat step 4.
 
 After the first deployment, check on the host as root:
 
@@ -988,18 +970,12 @@ After the first deployment, check on the host as root:
 - `systemctl start justup-alert.service` succeeds, so the operator mail can read unit states and the journal in its
   sandbox. The timers that were not started yet have caused its first mails.
   A mail that the log of events for the operator cannot be read means that `journalctl` on this host cannot search it (`--grep`).
-- The API and the runner use the volume for `/var/tmp`: the first loop prints `/dev/loop` twice, not the root disk.
-- With `harness` configured, the runner can execute Claude Code but not change it: the last command prints
-  `root 755`, a version, and `read-only`.
+- The API and the runner use the volume for `/var/tmp`: the loop prints `/dev/loop` twice, not the root disk.
 
 ```sh
 for unit in api runner; do
   nsenter -t "$(systemctl show -p MainPID --value justup-preview-$unit)" -m findmnt -n -o SOURCE --target /var/tmp
 done
-nsenter -t "$(systemctl show -p MainPID --value justup-preview-runner)" -m \
-  setpriv --reuid=justup-preview-runner --regid=justup-preview-runner --clear-groups \
-  env -i HOME=/tmp PATH=/usr/bin:/bin sh -c 'cd /tmp; p=/srv/justup_preview/claude; stat -c "%U %a" $p/claude;
-    $p/claude --version; findmnt -n -o OPTIONS --target $p | grep -qw ro && echo read-only'
 ```
 
 During the first import, the backup after it and the first company research, read the memory peaks. The kernel keeps them
@@ -1273,7 +1249,7 @@ The [login key](#the-login-key) of `justup-deploy` is in no configuration and ne
 
 | Key | Settings | When the old one is revoked first | Check |
 | --- | --- | --- | --- |
-| Claude | `ANTHROPIC_API_KEY` | New searches, company research and the Hiring Wire stop. The next request halts the provider, and the new key does not lift that: see below | A new search on the site gives results |
+| Gemini | `GEMINI_API_KEY` | New searches, company research and the Hiring Wire stop. The next request halts the provider, and the new key does not lift that: see below | A new search on the site gives results |
 | TypeSafe | `TYPESAFE_API_KEY` | The same for the AI filter | A search with a condition that no filter covers, such as a four-day week |
 | Resend | `JUSTUP_SIGN_IN_RESEND_API_KEY`, `JUSTUP_ALERT_RESEND_API_KEY` | No sign-in codes arrive, and the page does not say so. The operator gets no mail from the host, also none about the first deployment; the mails about the second one repeat it | A code arrives, and so do the two mails about the second deployment |
 | Stripe, API | `JUSTUP_STRIPE_TEST_API_KEY` | Checkout, the customer portal and the checks of subscriptions fail, accounts with a subscription are not deleted, and a restore cannot end | The membership page opens the checkout |
@@ -1287,11 +1263,11 @@ The [login key](#the-login-key) of `justup-deploy` is in no configuration and ne
 | Form requests | `JUSTUP_CSRF_SECRET` | In a page that a signed-in reader had open, the next change is refused, such as saving a search, until the page is loaded again. Nobody is signed out | After a reload, a signed-in reader can change a setting |
 | List positions | `JUSTUP_CURSOR_SECRET` | In a list that was open, loading more positions fails until the page is loaded again | A new search loads more positions at its end |
 
-**Claude and TypeSafe.** A refused key halts the provider until an operator clears it, also across deployments, and a mail says so.
+**Gemini and TypeSafe.** A refused key halts the provider until an operator clears it, also across deployments, and a mail says so.
 Clear it after the deployment; before it, the old key sets the halt again:
 
 ```sh
-ssh justup-deploy@<host> clear-halt anthropic provider_auth
+ssh justup-deploy@<host> clear-halt gemini provider_auth
 ssh justup-deploy@<host> clear-halt typesafe provider_auth
 ```
 
@@ -1423,7 +1399,6 @@ du -xh --max-depth=2 /srv/justup_preview | sort -h | tail -30
 ```
 
 - **May go**, as root:
-  - `/srv/justup_preview/claude.download`, when step 4 of the [installation](#install-as-root) left it
   - what lies in `/srv/justup_preview/restore/`, when no restore, no change of the schema and no recovery is going on, and
     `restoreUnfinished` in `status` is false. It holds copies of accounts, so it should not stay anyway
   - single sets in `/srv/justup_preview/backups/`, except the newest one with a `deletion-journal.jsonl`. A set with the file `sent` went to
@@ -1434,7 +1409,7 @@ du -xh --max-depth=2 /srv/justup_preview | sort -h | tail -30
     before the restore counts as the one of that day, and no new one is taken. Such a directory holds the database from before the restore, with the
     `-wal` in which its last changes can be. They exist nowhere else.
 - **Never:** `state/`, also not the files that end in `-wal` and `-shm`: they are part of the database. `journal/`: without it deleted
-  accounts come back in a restore. `backups/journal/`, `releases/`, `claude/`, `tmp/`, `alert/`, `audit.log` and the files whose names begin with a dot.
+  accounts come back in a restore. `backups/journal/`, `releases/`, `tmp/`, `alert/`, `audit.log` and the files whose names begin with a dot.
 
 A deployment deletes the older release by itself when it needs the room. Deleted rows leave free pages inside the database, and it
 uses them again, so its file does not become smaller.

@@ -3,7 +3,7 @@
 // receives aggregate facts only, and no number in its answer is ever published.
 import { performance } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
-import { isDailyLimit } from './anthropic.mjs';
+import { isDailyLimit } from './gemini.mjs';
 import { WIRE_LOCALES, WIRE_PHRASE_LENGTH } from '../shared/hiring-wire-phrase.mjs';
 import { WIRE_METRICS, bounded, digest, exact, token, validateWireSelection, wireError } from './hiring-wire-facts.mjs';
 
@@ -60,7 +60,7 @@ export function editorialInput({period,facts,previousEditions}) {
 // A daily limit has its own code, so the schedule can wait for the next day's budget.
 const modelCode=error=>isDailyLimit(error)?'model_budget_exhausted':['task_timeout','invalid_output'].includes(error.code)?error.code:'dependency_unavailable';
 
-// client: the model client (anthropic.mjs). The model ID it reports is recorded with the edition.
+// client: the model client (gemini.mjs). The model ID it reports is recorded with the edition.
 export function createHiringWireEditorial({client}={}) {
   const available=kind=>kind===WIRE_PROFILE && client?.available?.(WIRE_PROFILE)===true;
   // Why no call can be made now, as a task error code, or null.

@@ -21,7 +21,7 @@ const HTTPS_ORIGIN = /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u;
 const STRIPE = ['JUSTUP_STRIPE_TEST_BILLING_ENABLED'];
 
 const limit = (name, fallback, about, files) => ({ name: `JUSTUP_${name}_LIMIT_NANODOLLARS`, in: files, type: 'integer', fallback, about });
-const claude = (name, fallback, about) => limit(`ANTHROPIC_${name}`, fallback, about, ['api.env', 'runner.env']);
+const gemini = (name, fallback, about) => limit(`GEMINI_${name}`, fallback, about, ['api.env', 'runner.env']);
 const jev = (name, fallback, about) => limit(`JEV_${name}`, fallback, about, ['runner.env']);
 const ingest = (name, fallback, about) => ({ name: `JUSTUP_INGEST_${name}`, in: ['ingest.env'], ...(typeof fallback === 'number' ? { type: 'integer', fallback: String(fallback) } : { fallback }), about });
 
@@ -64,23 +64,24 @@ export const SETTINGS = [
   { name: 'JUSTUP_PLUS_ON_SALE', in: ['api.env'], type: 'boolean', group: 'plus', needs: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', fallback: 'false', about: 'Whether Plus can be bought. Needs billing and `JUSTUP_PLUS_OPENED_AT`. Subscribers keep everything when it is `false` ([states](../../docs/account-billing.md#open-and-close-the-sale)).' },
   { name: 'JUSTUP_PLUS_OPENED_AT', in: ['api.env'], group: 'plus', pattern: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u, fallback: 'none', about: 'When Plus first went or goes on sale, as `2027-01-15T08:00:00Z`. It can be moved or removed until it has passed with Plus on sale; then the date stored in the database decides.' },
   // What the runner does
-  { name: 'JUSTUP_CLAUDE_ENABLED', in: ['runner.json:anthropic'], type: 'boolean', on: { client: 'live' }, example: 'true', about: 'Whether Claude reads searches. Without it search is closed.' },
-  { name: 'JUSTUP_COMPANY_RESEARCH_ENABLED', in: ['runner.json:harness'], type: 'boolean', on: { client: 'claude-code', executable: '/srv/justup_preview/claude/claude' }, example: 'true', about: 'Whether Claude Code looks up requested companies.' },
-  { name: 'JUSTUP_HIRING_WIRE_ENABLED', in: ['runner.json:hiringWire.enabled'], type: 'boolean', needs: 'JUSTUP_CLAUDE_ENABLED', example: 'true', about: 'Whether the weekly Hiring Wire is written.' },
+  { name: 'JUSTUP_GEMINI_ENABLED', in: ['runner.json:gemini'], type: 'boolean', on: { client: 'live' }, example: 'true', about: 'Whether Gemini reads searches. Without it search is closed.' },
+  { name: 'JUSTUP_COMPANY_RESEARCH_ENABLED', in: ['runner.json:harness'], type: 'boolean', on: { client: 'gemini' }, example: 'true', about: 'Whether Gemini looks up requested companies.' },
+  { name: 'JUSTUP_HIRING_WIRE_ENABLED', in: ['runner.json:hiringWire.enabled'], type: 'boolean', needs: 'JUSTUP_GEMINI_ENABLED', example: 'true', about: 'Whether the weekly Hiring Wire is written.' },
   { name: 'JUSTUP_AI_FILTER_ENABLED', in: ['runner.json:jev'], type: 'boolean', on: { client: 'live' }, example: 'true', about: 'Whether JEV filters results. The release needs a recorded [evaluation pass](../../docs/matching.md).' },
-  { name: 'ANTHROPIC_API_KEY', in: ['runner.env'], secret: true, when: ['JUSTUP_CLAUDE_ENABLED', 'JUSTUP_COMPANY_RESEARCH_ENABLED'], pattern: /^[\x21-\x7e]{20,}$/u, example: 'example-claude-key-value', about: 'The Claude API key.' },
+  { name: 'GEMINI_API_KEY', in: ['runner.env'], secret: true, when: ['JUSTUP_GEMINI_ENABLED', 'JUSTUP_COMPANY_RESEARCH_ENABLED'], pattern: /^[\x21-\x7e]{20,}$/u, example: 'example-gemini-key-value', about: 'The Gemini API key.' },
   { name: 'TYPESAFE_API_KEY', in: ['runner.env'], secret: true, when: ['JUSTUP_AI_FILTER_ENABLED'], pattern: /^[\x21-\x7e]{8,}$/u, example: 'example-filter-key', about: 'The JEV key.' },
   // Spending, in billionths of a US dollar
-  claude('MONTHLY', '40000000000', 'Claude, a month. At most 45 USD.'),
-  claude('DAILY', '1300000000', 'Claude, a day.'),
-  claude('VISITOR_DAILY', '50000000', 'Claude, a day for one visitor.'),
-  claude('ACCOUNT_DAILY', '250000000', 'Claude, a day for one account.'),
-  claude('VISITOR_POOL_DAILY', '500000000', 'Claude, a day for all visitors together.'),
-  claude('SEARCH_DAILY', '1000000000', 'Claude, a day for searches.'),
-  claude('WIRE_DAILY', '500000000', 'Claude, a day for the Hiring Wire.'),
-  claude('COMPANY_DAILY', '600000000', 'Claude, a day for company research.'),
-  { name: 'JUSTUP_ANTHROPIC_SEARCH_MODEL', in: ['api.env', 'runner.env'], fallback: 'claude-haiku-5-5', about: 'The model that reads searches.' },
-  { name: 'JUSTUP_ANTHROPIC_WIRE_MODEL', in: ['api.env', 'runner.env'], fallback: 'claude-haiku-5-5', about: 'The model that writes the Hiring Wire.' },
+  gemini('MONTHLY', '40000000000', 'Gemini, a month. At most 45 USD.'),
+  gemini('DAILY', '1300000000', 'Gemini, a day.'),
+  gemini('VISITOR_DAILY', '50000000', 'Gemini, a day for one visitor.'),
+  gemini('ACCOUNT_DAILY', '250000000', 'Gemini, a day for one account.'),
+  gemini('VISITOR_POOL_DAILY', '500000000', 'Gemini, a day for all visitors together.'),
+  gemini('SEARCH_DAILY', '1000000000', 'Gemini, a day for searches.'),
+  gemini('WIRE_DAILY', '500000000', 'Gemini, a day for the Hiring Wire.'),
+  gemini('COMPANY_DAILY', '600000000', 'Gemini, a day for company research.'),
+  { name: 'JUSTUP_GEMINI_SEARCH_MODEL', in: ['api.env', 'runner.env'], fallback: 'gemini-2.5-flash-lite', about: 'The model that reads searches.' },
+  { name: 'JUSTUP_GEMINI_WIRE_MODEL', in: ['api.env', 'runner.env'], fallback: 'gemini-2.5-flash-lite', about: 'The model that writes the Hiring Wire.' },
+  { name: 'JUSTUP_GEMINI_COMPANY_MODEL', in: ['api.env', 'runner.env'], fallback: 'gemini-2.5-flash-lite', about: 'The model that looks up requested companies.' },
   jev('MONTHLY', '4500000000', 'JEV, a month. Below 5 USD.'),
   jev('DAILY', '500000000', 'JEV, a day.'),
   jev('VISITOR_DAILY', '50000000', 'JEV, a day for one visitor.'),
