@@ -1,7 +1,7 @@
 // Build a committed source snapshot without operator credentials; use only in an unprivileged build job.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile, readFile, readdir, mkdtemp, rm, lstat, realpath } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, readdir, mkdtemp, rm, lstat, realpath, symlink } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute, dirname, basename, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -56,7 +56,7 @@ function npm(args, options) {
   const { status, signal, error, stdout, stderr } = spawnSync('npm', args, { ...options, encoding: 'utf8' });
   if (error || status !== 0) throw new Error(`npm ${args.join(' ')} failed (${error?.message ?? signal ?? `exit code ${status}`})\n${stdout ?? ''}${stderr ?? ''}`);
 }
-export async function prepare(source, output, cwd = process.cwd()) {
+export async function prepare(source, output, cwd = process.cwd(), { installed } = {}) {
   if (!/^[a-f0-9]{40}$/.test(source)) throw new Error('Source must be an exact 40-character commit SHA');
   const git = (...args) => execFileSync('git', args, { cwd, maxBuffer: 32 * 1024 * 1024 });
   const sourceSha = git('rev-parse', '--verify', `${source}^{commit}`).toString().trim();
@@ -74,7 +74,7 @@ export async function prepare(source, output, cwd = process.cwd()) {
   if (!workerEntry || !/^(100644|100755) blob /.test(workerEntry)) throw new Error('Worker must be a regular committed file');
   for (const entry of entries) {
     const split = entry.indexOf('\t'), name = entry.slice(split + 1);
-    if (!(name.startsWith('web/') || name === 'deploy/frontend/worker.mjs' || CONFIG.test(name) || SHARED_MODULE.test(name))) continue;
+    if (!(name.startsWith('web/') || ['deploy/frontend/worker.mjs', 'deploy/frontend/site.json'].includes(name) || CONFIG.test(name) || SHARED_MODULE.test(name))) continue;
     const match = /^(100644|100755) blob ([a-f0-9]+)$/.exec(entry.slice(0, split));
     if (!match) throw new Error('Build inputs must be regular committed files');
     if ((name.startsWith('web/dist/') || name.startsWith('web/worker-dist/')) || name.split('/').some(part => part.startsWith('.')) || /\.(?:env|pem|key)$/i.test(name)) throw new Error(`Refusing build input: ${name}`);
@@ -96,7 +96,8 @@ export async function prepare(source, output, cwd = process.cwd()) {
     const options = { cwd: snapshot, env: buildEnvironment(scratch, emptyNpmConfig, emptyGlobalConfig), maxBuffer: 8 * 1024 * 1024, timeout: 180000 };
     // Candidate code runs here. The caller must use a credential-free, unprivileged builder;
     // a temporary directory and environment filtering are not an operating-system sandbox.
-    npm(['ci', '--ignore-scripts', '--no-audit', '--no-fund'], options);
+    if (installed) await symlink(resolve(installed), join(snapshot, 'node_modules'));
+    else npm(['ci', '--ignore-scripts', '--no-audit', '--no-fund'], options);
     npm(['run', 'build'], options);
     const built = join(snapshot, 'web/dist'), assets = await builtAssets(built);
     const assetsSha256 = digest(JSON.stringify(assets));

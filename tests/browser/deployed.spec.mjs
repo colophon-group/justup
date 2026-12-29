@@ -10,7 +10,7 @@ test('the site and its API run the deployed commit', async ({ request }) => {
   const version = await (await request.get('/api/v1/version')).json();
   expect(version.sourceCommit).toBe(commit);
   expect(version.runner.ready).toBe(true);
-  expect(await (await request.get('/robots.txt')).text()).toBe('User-agent: *\nDisallow: /\n');
+  expect(await (await request.get('/robots.txt')).text()).toBe('User-agent: *\nDisallow: /api/\nDisallow: /__release/\n');
 });
 
 test('the interface loads with a real session and its notices', async ({ page, request }) => {

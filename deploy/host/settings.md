@@ -12,7 +12,7 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | Setting | Files | Required | | Meaning |
 | --- | --- | --- | --- | --- |
 | `JUSTUP_ORIGIN` | api.env, runner.json | Yes |  | The public HTTPS origin of the site, without a slash at the end. The Worker has it as `PUBLIC_ORIGIN`. |
-| `JUSTUP_POLICIES_REVIEWED` | api.env | Yes |  | Whether the notices are approved. `false` closes sign-in and search. |
+| `JUSTUP_POLICIES_REVIEWED` | api.env | Yes |  | Whether the notices are approved. `false` keeps sign-in and search closed; with `true` the request `open` opens them. |
 | `JUSTUP_NOTICES_SHA256` | api.env | Yes |  | The approved text: `noticesSha256` of the release whose notices were read. It changes only when a notice does. `justup-deploy` compares it with the release. |
 | `JUSTUP_POLICY_LOCALES` | api.env | Yes |  | The approved notices per language ([form](../../docs/processing-admission.md#bind-approval-to-the-served-language)). |
 | `JUSTUP_POLICY_FALLBACKS` | api.env | No: none |  | Languages that use the notices of another language. |

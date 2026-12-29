@@ -9,8 +9,9 @@ const clientAddress = '203.0.113.25';
 const origin = 'https://public.justup.test';
 const template = await readFile(new URL('../../web/dist/index.html', import.meta.url), 'utf8');
 const company = { id: 'public-corp', name: 'Public & Co', description: 'Public company description.', coverage: { state: 'imported_snapshot' }, sources: [{ url: 'https://careers.example.test/jobs' }], privateAccount: 'PRIVATE_CANARY', modelEvidence: 'MODEL_CANARY', evidenceUrls: ['https://example.test/INTERNAL_EVIDENCE'] };
-function environment(mode = 'preview') {
-  return { PUBLIC_ORIGIN: origin, API_ORIGIN: 'https://fixed-api.test', API_INGRESS_SECRET: ingressSecret, DEPLOYMENT_MODE: mode, RELEASE_JSON: JSON.stringify({ sourceSha: 'a'.repeat(40) }), RUNTIME_CONFIG_SHA256: 'f'.repeat(64), ASSETS: { fetch: async request => new Response(new URL(request.url).pathname === '/index.html' ? template : 'Static notice', { headers: { 'Content-Type': 'text/html' } }) } };
+// An indexed site, or one that search engines have to stay out of.
+function environment(indexing = false) {
+  return { ...(indexing ? { INDEXING: 'allowed' } : {}), PUBLIC_ORIGIN: origin, API_ORIGIN: 'https://fixed-api.test', API_INGRESS_SECRET: ingressSecret, DEPLOYMENT_MODE: 'preview', RELEASE_JSON: JSON.stringify({ sourceSha: 'a'.repeat(40) }), RUNTIME_CONFIG_SHA256: 'f'.repeat(64), ASSETS: { fetch: async request => new Response(new URL(request.url).pathname === '/index.html' ? template : 'Static notice', { headers: { 'Content-Type': 'text/html' } }) } };
 }
 const request = path => new Request(origin + path, { headers: { 'CF-Connecting-IP': clientAddress, 'X-Justup-Ingress': 'FORGED_INGRESS', 'X-Justup-Client-IP': '198.51.100.2', Cookie: 'PRIVATE_COOKIE', Authorization: 'PRIVATE_AUTH', 'X-Forwarded-Host': 'evil.test', 'Accept-Language': 'fr', 'X-Private': 'PRIVATE_HEADER', 'X-Justup-Locale': 'es' } });
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
@@ -60,15 +61,15 @@ test('status codes distinguish missing companies from dependency failures and ma
 test('a company the API shows only to its requester is a missing page in server HTML, whatever cookie the reader sends', async () => {
   const handle = createPublicHandler((target, options) => new Headers(options.headers).has('cookie') ? json({ ...company, coverage: { state: 'being_added' } })
     : json({ error: { code: 'not_found', message: 'Not found.', requestId: 'r' } }, 404));
-  const response = await handle(request('/companies/public-corp'), environment('production')), html = await response.text();
+  const response = await handle(request('/companies/public-corp'), environment(true)), html = await response.text();
   assert.equal(response.status, 404); assert.match(html, /Page not found/); assert.doesNotMatch(html, /Public &amp; Co|Being added/);
   assert.match(response.headers.get('X-Robots-Tag'), /noindex/);
 });
 test('an earlier ID of a company redirects to its current address and another ID in the answer is refused', async () => {
   const handle = createPublicHandler(() => json({ ...company, movedFrom: 'earlier' }));
-  const moved = await handle(request('/de/companies/earlier'), environment('production'));
+  const moved = await handle(request('/de/companies/earlier'), environment(true));
   assert.equal(moved.status, 308); assert.equal(moved.headers.get('Location'), `${origin}/de/companies/public-corp`);
-  assert.equal((await handle(request('/companies/other'), environment('production'))).status, 503);
+  assert.equal((await handle(request('/companies/other'), environment(true))).status, 503);
 });
 test('public redirects discard private query strings and English aliases; policies work without API', async () => {
   const handle = createPublicHandler(() => { throw new Error('Must not fetch'); });
@@ -78,8 +79,8 @@ test('public redirects discard private query strings and English aliases; polici
   const env = environment(); delete env.API_ORIGIN;
   for (const path of ['/', '/privacy.html', '/usage.html']) assert.equal((await handle(request(path), env)).status, 200);
   assert.equal((await handle(request('/companies'), env)).status, 503);
-  assert.equal((await handle(request('/companies/public-corp'), environment('production'))).status, 503);
-  const production = await handle(request('/'), environment('production'));
+  assert.equal((await handle(request('/companies/public-corp'), environment(true))).status, 503);
+  const production = await handle(request('/'), environment(true));
   assert.equal(production.headers.get('X-Robots-Tag'), null);
 });
 test('public serialized markup cannot break out of its inert template or metadata', async () => {
@@ -114,12 +115,12 @@ test('public catalogue pages preserve only catalogue criteria and expose real co
     assert.equal(url.searchParams.get('q'), 'public');
     return json({ items: [company], nextCursor: url.searchParams.has('cursor') ? null : 'signed-public-next', coverage: { state: 'imported_snapshot' } });
   });
-  const first = await handle(request('/companies?q=public'), environment('production'));
+  const first = await handle(request('/companies?q=public'), environment(true));
   assert.equal(first.status, 200); assert.match(first.headers.get('X-Robots-Tag'), /noindex/);
   const html = await first.text(); assert.match(html, /More companies/); assert.doesNotMatch(html, /That’s the directory so far/);
   assert.match(html, /href="\/companies\?q=public&amp;cursor=signed-public-next"/);
   assert.match(html, /rel="canonical" href="https:\/\/public.justup.test\/companies"/);
-  const next = await handle(request('/companies?q=public&cursor=signed-public-next'), environment('production'));
+  const next = await handle(request('/companies?q=public&cursor=signed-public-next'), environment(true));
   assert.equal(next.status, 200); assert.doesNotMatch(await next.text(), /More companies/);
   const unbounded = await createPublicHandler(() => json({ items: Array.from({ length: 21 }, (_, i) => ({ ...company, id: String(i) })), nextCursor: null }))(request('/companies'), environment());
   assert.equal(unbounded.status, 503);
@@ -128,19 +129,19 @@ test('indexable company HTML excludes unapproved legacy links and browser-local 
   const unsafe = { ...company, logoUrl: 'https://127.0.0.1/private-logo.svg', websiteUrl: 'https://internal.lan/admin', domain: 'internal.lan',
     sources: [{ url: 'http://127.0.0.1:5432/internal' }, { url: 'https://boards.greenhouse.io/public/jobs?location=remote' }],
     evidenceUrls: ['https://192.168.0.1/evidence'] };
-  const result = await createPublicHandler(() => json(unsafe))(request('/companies/public-corp'), environment('production'));
+  const result = await createPublicHandler(() => json(unsafe))(request('/companies/public-corp'), environment(true));
   assert.equal(result.status, 200); assert.equal(result.headers.get('X-Robots-Tag'), null);
   const html = await result.text();
   assert.doesNotMatch(html, /127\.0\.0\.1|internal\.lan|192\.168\.0\.1|boards\.greenhouse\.io/);
   assert.doesNotMatch(html, /Verified career-page links are unavailable|No successful check reported/);
 });
-test('production public filtered catalogue stays noindex and follow without weakening preview or API privacy', async () => {
+test('a filtered catalogue of an indexed site stays noindex and follow, and the API stays private', async () => {
   const handle = createPublicHandler(() => json({ items: [company], nextCursor: null }));
-  const production = await handle(request('/companies?q=Public'), environment('production'));
+  const production = await handle(request('/companies?q=Public'), environment(true));
   assert.equal(production.status, 200); assert.equal(production.headers.get('X-Robots-Tag'), 'noindex, follow');
   const preview = await handle(request('/companies?q=Public'), environment());
   assert.match(preview.headers.get('X-Robots-Tag'), /noindex, nofollow/);
-  const api = await createPublicHandler(() => new Response('{}', { headers: { 'Content-Type': 'application/json', 'X-Robots-Tag': 'noindex, follow' } }))(request('/api/v1/companies'), environment('production'));
+  const api = await createPublicHandler(() => new Response('{}', { headers: { 'Content-Type': 'application/json', 'X-Robots-Tag': 'noindex, follow' } }))(request('/api/v1/companies'), environment(true));
   assert.match(api.headers.get('X-Robots-Tag'), /noindex, nofollow/);
 });
 
@@ -220,15 +221,15 @@ test('public source redirects are not followed with private ingress credentials'
   assert.equal(result.headers.get('Location'), null);
 });
 
-test('direct GET and HEAD public metadata remains route-specific in both release modes without indexing errors or private input', async () => {
+test('direct GET and HEAD public metadata remains route-specific, indexed or not, without indexing errors or private input', async () => {
   const handle = createPublicHandler(target => {
     const path = new URL(target).pathname;
     if (path.endsWith('/missing')) return json({}, 404);
     if (path.endsWith('/unavailable')) return json({}, 503);
     return json(path.endsWith('/companies') ? { items: [company], nextCursor: null } : path.endsWith('/report') ? {} : company);
   });
-  for (const mode of ['preview', 'production']) {
-    const env = environment(mode);
+  for (const indexing of [false, true]) {
+    const env = environment(indexing);
     for (const [path, title, description, status] of [
       ['/', 'Fresh jobs. Clear sources.', 'Find fresh jobs first observed', 200],
       ['/companies', 'Company catalogue', 'Browse the companies included', 200],
@@ -243,7 +244,9 @@ test('direct GET and HEAD public metadata remains route-specific in both release
       assert.ok(html.includes(`<meta name="description" content="${description}`));
       assert.ok(html.includes(`<link rel="canonical" href="${origin}${path}">`));
       assert.doesNotMatch(html, /PRIVATE_|MODEL_CANARY|csrfToken|savedSearches/);
-      if (mode === 'preview' || status !== 200) assert.match(get.headers.get('X-Robots-Tag'), /noindex/);
+      // In the page as in the header; the browser leaves the rule of the whole site alone.
+      assert.equal(/<meta name="robots"[^>]*>/.exec(html)?.[0], !indexing ? '<meta name="robots" data-site content="noindex,nofollow">' : status === 404 ? '<meta name="robots" content="noindex,follow">' : undefined);
+      if (!indexing || status === 404) assert.match(get.headers.get('X-Robots-Tag'), /noindex/);
       else assert.equal(get.headers.get('X-Robots-Tag'), null);
       const head = await handle(new Request(origin + path, { method: 'HEAD', headers: request(path).headers }), env);
       assert.equal(head.status, status); assert.equal(await head.text(), '');

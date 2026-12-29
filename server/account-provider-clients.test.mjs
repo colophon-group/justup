@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import site from '../deploy/frontend/site.json' with { type: 'json' };
 import { createResendClient, verifyStripeWebhook, createStripeTestClient } from './account-provider-clients.mjs';
 
 const now = () => Date.parse('2026-11-01T15:00:00.000Z');
@@ -32,7 +33,7 @@ test('Resend sends only the fixed sender, text template and message idempotency 
   assert.equal(options.redirect,'error');
   assert.equal(options.headers['Idempotency-Key'],'justup-code/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
   assert.deepEqual(JSON.parse(options.body),{
-    from:'Justup <accounts@notify.justup.work>',to:['person@example.org'],subject:'Your Justup sign-in code',
+    from:`Justup <${site.mailSender}>`,to:['person@example.org'],subject:'Your Justup sign-in code',
     text:'Your Justup sign-in code is 12345678. It expires in 10 minutes. If you did not request it, you can ignore this email.',
   });
   for(const email of ['person@example.org\r\nBcc: victim@example.org','https://person@example.org','bad address']) {
