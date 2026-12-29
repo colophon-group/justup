@@ -85,7 +85,8 @@ No response contains these fields.
 The host's [`restore`](../deploy/host/README.md#restore) command puts a backup in place. It prepares a separate copy with
 `node server/main.mjs --prepare-restored-db /private/restored.sqlite --plus-opened-at 2027-01-15T08:00:00Z`, with the date on which
 Plus [opened](account-billing.md#open-and-close-the-sale), or `never`. There is no default: a backup can be older than the opening or its last
-change. The output shows both as `plusOpening:{backup,stated}`, and the API reports `plus_opening_differs` when `JUSTUP_PLUS_OPENED_AT` names another date. The command checks the epoch, the journal and the opening date, marks the copy as being prepared, revokes every restored session, repeats the deletions made since the backup and sets the live mark last. A copy whose preparation was cut off is never
+change. The output shows both as `plusOpening:{backup,stated}`, and the API reports `plus_opening_differs` when `JUSTUP_PLUS_OPENED_AT` names another date. Within seven days after
+the opening, the [mail about it](account-billing.md#the-mail-about-the-opening) is held. The command checks the epoch, the journal and the opening date, marks the copy as being prepared, revokes every restored session, repeats the deletions made since the backup and sets the live mark last. A copy whose preparation was cut off is never
 prepared again: start from the backup. It refuses the live database path and never activates or overwrites the live database.
 
 Recovery preserves the job store and the spend ledger as of the backup; the next ingest run brings the jobs up to date. A backup understates spend

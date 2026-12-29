@@ -17,6 +17,7 @@ import { validWireConfiguration } from './hiring-wire-integration.mjs';
 import { createProductRecords } from './product-records.mjs';
 import { SOURCE_COVERAGE_VERSIONS } from './source-coverage.mjs';
 import { createSignInMailer,validateSignInMailConfig } from './sign-in-codes.mjs';
+import { createOpeningMailer } from './opening-mail.mjs';
 import { createStripeBillingRunner,validateStripeBillingConfig } from './stripe-billing.mjs';
 import { createDescriptionReader,descriptionConfigFromEnv } from './descriptions.mjs';
 import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.mjs';
@@ -134,7 +135,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
   const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader},{assertRestoredBillingSettled}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs'),import('./restored-billing.mjs')]);
   // The runner waits twice as long as the API for a write lock, so that one long write elsewhere, such as an
   // import step, does not lose a finished task's result; the API answers readers and waits only 5 s.
-  const store=openStore(config.dbPath,{sharedState:config.sharedState===true,busyTimeoutMs:10_000});let heartbeatTimer,cleanupTimer,mailTimer;
+  const store=openStore(config.dbPath,{sharedState:config.sharedState===true,busyTimeoutMs:10_000});let heartbeatTimer,cleanupTimer,mailTimer,openingTimer;
   try{
     // The runner acts at Stripe by itself.
     assertRestoredBillingSettled(store.db);
@@ -152,6 +153,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,client,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model:companyModel,readingPreferences,...ownership,records});
     const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,client});
     const signInMail=createSignInMailer({db:store.db,config:config.signInMail,client:mailClient,logger:event=>console.warn(JSON.stringify(event))});
+    const openingMail=createOpeningMailer({db:store.db,mailer:signInMail,logger:event=>console.warn(JSON.stringify(event))});
     const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now,report:event=>console.error(JSON.stringify(event))});
     const workerId=`runner-${config.sourceCommit.slice(0,12)}-${createHash('sha256').update(config.buildIdentity).digest('hex').slice(0,12)}`;
     const statusPath=runnerStatusPath(config),{heartbeat}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,classifierVersion:jev?.classifierVersion??null,
@@ -164,9 +166,11 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     cleanupTimer=setInterval(cleanup,60_000);
     // Codes leave on their own timer: a long model task or a full queue never delays them.
     mailTimer=setInterval(()=>{signInMail.sendPending().catch(()=>{ /* the next tick continues with what is still queued */ });},500);
+    // One mail every five seconds, far slower than codes.
+    openingTimer=setInterval(()=>{openingMail.sendNext().catch(()=>{ /* the next tick tries again */ });},5_000);
     return {tasks,handlers:{search_intent:(task,options)=>records.runTask(task,intent.runTask,options),company_resolution:(task,options)=>records.runTask(task,companies.runTask,options),ai_match:(task,options)=>records.runTask(task,matching.runTask,options),hiring_wire:wire.runTask,
       ...Object.fromEntries(billing.kinds.map(kind=>[kind,billing.runTask]))},...createBillingRunnerHooks({billing,onTaskFinished:records.taskFinished,beforeClaim:wire.beforeClaim}),workerId,signInMail,
       // The API hears first that nothing works here any more; mails on their way still need the store.
-      async close(){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);clearInterval(mailTimer);try{writeRunnerStatus({path:statusPath,identity:workerId,config,capabilities:{search:false,companyRequests:false,aiMatching:false},ready:false});}finally{await signInMail.finish();store.close();}}};
-  }catch(error){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);clearInterval(mailTimer);store.close();throw error;}
+      async close(){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);clearInterval(mailTimer);clearInterval(openingTimer);try{writeRunnerStatus({path:statusPath,identity:workerId,config,capabilities:{search:false,companyRequests:false,aiMatching:false},ready:false});}finally{await signInMail.finish();store.close();}}};
+  }catch(error){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);clearInterval(mailTimer);clearInterval(openingTimer);store.close();throw error;}
 }
