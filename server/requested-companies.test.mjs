@@ -96,6 +96,35 @@ test('catalogue and company search: a requested company is in neither, for other
   assert.deepEqual(await f.get('/companies?limit=1'),before);
 });
 
+test('catalogue order, cursors, totals and search are those of a catalogue without the requested company, and publication inserts it',async t=>{
+  const [f,plain]=[await fixture(t),await fixture(t)];
+  const extra=[{id:'a-job',companyId:'alder',companyName:'Alder'},{id:'z-job',companyId:'zelkova',companyName:'Zelkova'}];
+  for(const each of [f,plain]){each.advance(60_000);each.sweep(extra);}
+  const own=[(await f.request('alice')).companyId,(await f.request('alice',candidate('Briarwood',{domain:'briarwood.example.org',websiteUrl:'https://briarwood.example.org/',evidenceUrls:['https://briarwood.example.org/about']}))).companyId];
+  for(const q of ['','quillmoss','quillmoss.example.org','briarwood.example.org','alder','l']) {
+    let cursor='';
+    for(;;) {
+      const path=`/companies?q=${encodeURIComponent(q)}&limit=1${cursor}`,expected=await plain.get(path);
+      for(const viewer of [null,'bob','alice'])assert.deepEqual(withoutRequestId(await f.get(path,viewer)),withoutRequestId(expected),`${viewer} ${path}`);
+      if(!expected.body.nextCursor)break;
+      cursor=`&cursor=${expected.body.nextCursor}`;
+    }
+  }
+  const totals=async(path,viewer)=>{const {total,monitoring}=(await f.get(path,viewer)).body;return [total,monitoring];};
+  for(const viewer of [null,'bob','alice'])assert.deepEqual([await totals('/companies',viewer),await totals('/companies?q=quillmoss',viewer)],[[3,0],[0,0]]);
+  assert.deepEqual(await totals('/account/companies?view=requested&limit=1','alice'),[2,0]);assert.deepEqual(await totals('/account/companies?view=requested','bob'),[0,0]);
+  // The requester's own list has them in the same order and finds them by address.
+  const first=(await f.get('/account/companies?view=requested&limit=1','alice')).body,second=(await f.get(`/account/companies?view=requested&limit=1&cursor=${first.nextCursor}`,'alice')).body;
+  assert.deepEqual([...first.items,...second.items].map(item=>item.id),[own[1],own[0]]);assert.equal(second.nextCursor,null);
+  assert.deepEqual((await f.get('/account/companies?view=requested&q=https://jobs.quillmoss.example.org/eng','alice')).body.items.map(item=>item.id),[own[0]]);
+  assert.deepEqual((await f.get('/account/companies?view=requested&q=quillmoss.example.org','bob')).body.items,[]);
+  // From publication on a page that was already open reaches it.
+  const open=(await f.get('/companies?limit=2')).body;const published=f.recordMonitoring(own[0],{sourceCompanyId:SOURCE});
+  assert.deepEqual((await f.get(`/companies?cursor=${open.nextCursor}`)).body.items.map(item=>item.id),[published,'zelkova']);
+  assert.deepEqual(await totals('/companies',null),[4,1]);
+  assert.deepEqual((await f.get('/companies?q=https://quillmoss.example.org/careers')).body.items.map(item=>item.id),[published]);
+});
+
 test('company address, positions and report: everyone else gets the answer for a company that does not exist',async t=>{
   const f=await fixture(t),{companyId}=await f.request('alice');
   for(const viewer of [null,'bob'])for(const suffix of ['','/positions','/report']) {

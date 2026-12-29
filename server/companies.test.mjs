@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCompanyService, REQUEST_REASONS, validateCompanyUrl } from './companies.mjs';
+import { foldName } from './catalogue.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { createTasks } from './tasks.mjs';
 import { validateCompanyIdentities } from './company-identities.mjs';
@@ -40,7 +41,7 @@ function fixture(t, { companies = [], model = null, recordDeletion = () => {}, m
       Object.assign(task, outcome, { leaseToken: null, leaseUntil: null }); return true;
     },
   };
-  const feed = { companies: () => ({ items: companies }) };
+  const feed = { companiesNamed: (name) => companies.filter((company) => foldName(company.name) === foldName(name)) };
   const service = createCompanyService({ db, feed, tasks, model, recordDeletion, now: () => clock,
     config: { maxCompanyRequestsPerOwner: maxPerOwner } });
   const ctx = (method, path = '/company-requests', body, ownerId = 'owner-a', extra = {}) => ({ method, path, body,
@@ -418,7 +419,7 @@ test('a research task that fails outside its handler leaves the request unresolv
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   let clock = AT;
   const tasks = createTasks({ db, now: () => clock, maxAttempts: 1 });
-  const service = createCompanyService({ db, feed: { companies: () => ({ items: [] }) }, tasks, model: { resolveCompany: async () => candidate() }, now: () => clock });
+  const service = createCompanyService({ db, feed: { companiesNamed: () => [] }, tasks, model: { resolveCompany: async () => candidate() }, now: () => clock });
   const ctx = (method, path = '/company-requests', payload) => ({ method, path, body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
   const first = await service.route(ctx('POST', '/company-requests', body('first')));
   // The runner fails the task itself (a deadline), then a later lease expires during recovery.
@@ -437,7 +438,7 @@ test('a research task that fails outside its handler leaves the request unresolv
 test('a lookup that waited while a release changed is told as interrupted, one without permission as unavailable', async (t) => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   let key = 'release-1', calls = 0; const tasks = createTasks({ db, now: () => AT });
-  const service = createCompanyService({ db, feed: { companies: () => ({ items: [] }) }, tasks, model: { resolveCompany: async () => { calls++; return candidate(); } }, now: () => AT,
+  const service = createCompanyService({ db, feed: { companiesNamed: () => [] }, tasks, model: { resolveCompany: async () => { calls++; return candidate(); } }, now: () => AT,
     ownerAuthority: () => key && { processingPolicy: { key } } });
   const ctx = (method, payload) => ({ method, path: '/company-requests', body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
   const lookup = async (requestKey, next) => {
@@ -498,7 +499,7 @@ test('a runner in another process never sees a research task before its request'
   db.exec('PRAGMA journal_mode = WAL');
   let down = true;
   const tasks = createTasks({ db }), runnerTasks = createTasks({ db: runnerDb });
-  const service = createCompanyService({ db, feed: { companies: () => ({ items: [] }) }, tasks,
+  const service = createCompanyService({ db, feed: { companiesNamed: () => [] }, tasks,
     model: { resolveCompany: async () => { if (down) throw Error('offline'); return candidate(); } } });
   const enqueue = tasks.enqueue; let tries = 0;
   tasks.enqueue = (input) => {

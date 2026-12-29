@@ -4,12 +4,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spendSubject } from './spend-ledger.mjs';
 import { isIP } from 'node:net';
 import { noDeletionJournal } from './deletion-journal.mjs';
+import { isRecruitingHost } from './shared-hosts.mjs';
 import { lastingLimit, transaction as writeTransaction } from './store.mjs';
 import { readerAdmission } from './tasks.mjs';
 
 const KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const COMPANY_EVIDENCE_MAX_BYTES = 384 * 1024;
-const ATS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayjobs.com', 'smartrecruiters.com', 'ashbyhq.com', 'bamboohr.com', 'recruitee.com', 'personio.com', 'personio.de', 'teamtailor.com', 'icims.com', 'jobvite.com', 'successfactors.com', 'oraclecloud.com'];
 const problem = (code, status = 400, message = 'Invalid request.') => Object.assign(new Error(message), { code, status });
 // Control, line-separator and text-direction characters: they could disguise what an operator reads in a terminal.
 const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u;
@@ -46,7 +46,7 @@ const DIRECTORIES = ['wikipedia.org', 'wikimedia.org', 'wikidata.org', 'linkedin
 const SUFFIXES = new Set(['co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp', 'ne.jp', 'or.jp', 'co.in', 'co.za', 'com.br', 'com.cn', 'com.mx', 'com.tr', 'co.kr', 'com.sg', 'com.hk', 'co.il', 'com.ar', 'github.io', 'herokuapp.com', 'pages.dev', 'vercel.app', 'netlify.app']);
 const under = (host, domains) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
 // A host no company owns: a job board or a public suffix alone.
-const notOwnHost = (host) => under(host, ATS) || SUFFIXES.has(host);
+const notOwnHost = (host) => isRecruitingHost(host) || SUFFIXES.has(host);
 // official: the address may be a company's own page. startedOn: the address a lookup started on; a directory's home
 // page may redirect to a page below it only within that lookup.
 export function validateCompanyUrl(value, { official = false, startedOn = null } = {}) {
@@ -218,7 +218,7 @@ function importedCandidate(company) {
 }
 
 export function createCompanyService({ db, feed, tasks, config = {}, now = Date.now, recordDeletion = noDeletionJournal, model = null, availability, readingPreferences, ownerAuthority, records } = {}) {
-  if (!db || !feed?.companies || !tasks?.enqueue || typeof recordDeletion !== 'function') throw new TypeError('Invalid company service configuration.');
+  if (!db || !feed?.companiesNamed || !tasks?.enqueue || typeof recordDeletion !== 'function') throw new TypeError('Invalid company service configuration.');
   const maxPerOwner = config.maxCompanyRequestsPerOwner ?? 32;
   if (!Number.isSafeInteger(maxPerOwner) || maxPerOwner < 1 || maxPerOwner > 96) throw new TypeError('Invalid company request limit.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_company_requests (
@@ -371,8 +371,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     // An answer that repeats the first text is the full name, which the catalogue may have, and so may be a bare host such as E.ON.
     const { lead, answer } = requestParts(input.input);
     const name = answer !== null && (requestWebsites(input.input).alone?.bare || ` ${fold(answer)} `.includes(` ${fold(lead)} `)) ? answer : input.input;
-    const companies = feed.companies({ q: name, limit: 50 }).items;
-    const exact = companies.filter((company) => fold(company.name) === fold(name)).filter((company) => {
+    const exact = feed.companiesNamed(name).filter((company) => {
       if (!input.domain && !input.careerUrl) return true;
       try {
         const knownHost = new URL(validateCompanyUrl(company.websiteUrl, { official: true })).hostname;

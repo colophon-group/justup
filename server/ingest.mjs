@@ -8,6 +8,7 @@ import { openStore, largeShare, SOURCE_WINDOW_MS, MAX_SWEEP_JOBS } from './store
 import { validateCompanyIdentities } from './company-identities.mjs';
 import { EMPLOYMENT_TYPES } from './employment-types.mjs';
 import { MAX_POSTING_TAGS } from './language-tags.mjs';
+import { isRecruitingHost } from './shared-hosts.mjs';
 import { runtimeEnv, booleanEnv, integerEnv, httpsOrigin } from './config.mjs';
 import { createSourceHost, SourceFailure } from './source-host.mjs';
 import { SOURCE_FIELDS, OPTIONAL_FIELDS, carries, contractProblems } from './source-contract.mjs';
@@ -42,9 +43,6 @@ const KEY_MARGIN_MS = 30_000;
 const LOCALE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/u;
 const IDENTIFIER = /^[A-Za-z0-9_-]{1,128}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/gu;
-const ATS_DOMAINS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayjobs.com', 'smartrecruiters.com', 'ashbyhq.com',
-  'bamboohr.com', 'recruitee.com', 'personio.com', 'personio.de', 'teamtailor.com', 'icims.com', 'jobvite.com',
-  'successfactors.com', 'oraclecloud.com'];
 
 const iso = (ms) => new Date(ms).toISOString();
 // A writer that found the database locked asks again after at most this long.
@@ -209,7 +207,7 @@ function officialDomain(website) {
       || !host.includes('.') || !/^[a-z0-9.-]+$/u.test(host)
       || host.split('.').some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))
       || /(?:^|\.)(?:localhost|local|internal|home|lan|invalid|test)$/u.test(host) || /(?:^|\.)localhost\./u.test(host)
-      || ATS_DOMAINS.some((ats) => host === ats || host.endsWith(`.${ats}`))) return null;
+      || isRecruitingHost(host)) return null;
   return host;
 }
 const idFilter = (ids) => `id:=[${ids.map((id) => `\`${id}\``).join(',')}]`;
@@ -350,7 +348,7 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
     let compacted;
     try { compacted = await paced(store.compactSearch(), sleep); } catch { compacted = 'failed'; }
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
-      closed: result.closed, withdrawn: result.withdrawn, ...(result.removed && { removed: result.removed }), failed: result.failed, companiesUnread, companyLookupError, compacted, ...findings(), answerMs, durationMs: now() - startedAt,
+      closed: result.closed, withdrawn: result.withdrawn, ...(result.removed && { removed: result.removed }), failed: result.failed, companiesUnread, companyLookupError, rebuilt: result.rebuilt, compacted, ...findings(), answerMs, durationMs: now() - startedAt,
       hosts: client.stats() };
     log(summary);
     return summary;

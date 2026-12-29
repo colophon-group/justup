@@ -278,6 +278,10 @@ export interface CompanyReport {
 export interface CompanyCataloguePage {
   items: Company[];
   nextCursor: string | null;
+  /** Matching companies across all pages of this view and search. */
+  total: number;
+  /** Public companies currently monitored across the whole catalogue. */
+  monitoring: number;
 }
 /** The signed-in account's own catalogue rows: companies it follows or has requested. */
 export type AccountCatalogueView = "followed" | "requested";

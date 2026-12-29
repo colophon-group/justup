@@ -2,6 +2,7 @@
 // or how the ingest keeps a removed posting out. An entry holds an ID of the source or the hash of an address, and the
 // time. It stays for good.
 import { hash } from 'node:crypto';
+import { updateCatalogue } from './catalogue.mjs';
 import { removeSearchRows } from './job-search.mjs';
 import { removeFromCatalogue } from './requested-companies.mjs';
 
@@ -88,6 +89,7 @@ export function removeForGood(db, kind, id, at, postings = storedPostings(db, ki
     db.prepare('DELETE FROM justup_companies WHERE id=?').run(id);
     if (hasTable(db, 'justup_requested_companies')) removeFromCatalogue(db, id, at);
     db.prepare('DELETE FROM justup_company_aliases WHERE source_company_id=?').run(id);
+    if (hasTable(db, 'justup_catalogue')) updateCatalogue(db);
   }
   return erased;
 }

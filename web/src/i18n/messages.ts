@@ -2234,7 +2234,6 @@ export const messages = {
   "Requested": ["Angefragt", "Demandées", "Richieste", "Solicitadas"],
   "{count} company": ["{count} Unternehmen", "{count} entreprise", "{count} azienda", "{count} empresa"],
   "{count} companies": ["{count} Unternehmen", "{count} entreprises", "{count} aziende", "{count} empresas"],
-  "More than {count} companies": ["Mehr als {count} Unternehmen", "Plus de {count} entreprises", "Più di {count} aziende", "Más de {count} empresas"],
   "Company career pages": ["Karriereseiten der Unternehmen", "Pages carrière des entreprises", "Pagine carriere delle aziende", "Páginas de empleo de empresas"],
   "Already in our catalogue": ["Bereits in unserem Katalog", "Déjà dans notre catalogue", "Già nel nostro catalogo", "Ya está en el catálogo"],
   "Company found": ["Unternehmen gefunden", "Entreprise trouvée", "Azienda trovata", "Empresa encontrada"],

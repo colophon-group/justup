@@ -6,10 +6,10 @@ import { decodeAccountCompanyPage, decodeCompanyRequest } from './decode.ts';
 import type { Session } from './types.ts';
 
 const row = { id: 'meridian', name: 'Meridian', coverage: { state: 'requested' } };
-const page = { accountId: 'reader', view: 'followed', items: [row], nextCursor: null, coverage: { kind: 'imported_snapshot' } };
+const page = { accountId: 'reader', view: 'followed', items: [row], nextCursor: null, total: 1, monitoring: 0, coverage: { kind: 'imported_snapshot' } };
 
 test('account catalogue pages carry their owner and must answer the requested view', () => {
-  assert.deepEqual(decodeAccountCompanyPage(page, 'followed'), { accountId: 'reader', view: 'followed', items: [row], nextCursor: null });
+  assert.deepEqual(decodeAccountCompanyPage(page, 'followed'), { accountId: 'reader', view: 'followed', items: [row], nextCursor: null, total: 1, monitoring: 0 });
   assert.throws(() => decodeAccountCompanyPage(page, 'requested'));
   assert.throws(() => decodeAccountCompanyPage({ ...page, accountId: '' }, 'followed'));
   assert.throws(() => decodeAccountCompanyPage({ ...page, items: [row, row] }, 'followed'));

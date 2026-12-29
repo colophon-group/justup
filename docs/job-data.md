@@ -288,7 +288,7 @@ The timer starts a run at minute 30 of every hour and never two at once: a start
 The run prints one JSON line. On success:
 
 ```json
-{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"companiesUnread":0,"companyLookupError":null,"compacted":false,"answerMs":{"median":1180,"max":2210},"durationMs":1561234,
+{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"companiesUnread":0,"companyLookupError":null,"rebuilt":false,"compacted":false,"answerMs":{"median":1180,"max":2210},"durationMs":1561234,
  "hosts":{"key":{"requests":1,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":null},
           "search":{"requests":196,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":{"limit":600,"remaining":412,"resetSeconds":31,"windowSeconds":60}}}}
 ```
@@ -299,7 +299,8 @@ The run prints one JSON line. On success:
 `updated` those whose listing fields changed or that reopened, `closed` the closures and reservations recorded, `withdrawn` the postings of the window that
 lost their listing without either,
 `failed` the malformed hits and the records withheld as invalid, `companiesUnread` the companies without a
-host that could not be read, and `companyLookupError` the error class that ended those reads, or `null`. `compacted` says
+host that could not be read, and `companyLookupError` the error class that ended those reads, or `null`. `rebuilt` says
+whether this run wrote the search tables anew. `compacted` says
 whether this run merged the title index: `true`, `false`, or `"failed"` when it tried and could not, which only slows title
 searches. `answerMs` is how
 long the search host took to answer, from sending a request to the end of the answer; the run row stores both numbers. `fields` counts, per field, the hits that broke the
@@ -415,8 +416,11 @@ of single postings read through these indexes and the primary key.
 A record whose first observation differs from the stored one is withheld, loses visibility and is counted as failed; a
 changed source company is applied. A `last_seen_at` later than the run's observation counts as the observation time.
 
-`justup_companies` holds each source company's ID, name, slug and the first observation of its newest posting. The
-company catalogue and pages read it. A company is never deleted, so it outlives its postings.
+`justup_companies` holds each source company's ID, name, slug and the first observation of its newest posting. A company
+is deleted only on an operator's removal request, so it otherwise outlives its postings. `justup_catalogue` holds every
+public company once in English name and ID order, with its folded name and official hosts (`server/catalogue.mjs`). Each
+sweep commit, publication, unpublication and company removal brings it up to date in the same transaction and writes only
+when something changed. Public catalogue pages read a range of it after the cursor's place in that order.
 
 ### Search tables
 
@@ -430,8 +434,17 @@ company catalogue and pages read it. A company is never deleted, so it outlives 
 | `justup_job_titles` | A three-character index of the folded titles. Terms of one or two characters are looked up in the feed row instead. Titles are folded when a sweep writes them and each term once per query; a term over 100 characters or with more than 30 combining marks in a row matches no title. |
 
 Each run replaces the rows of changed postings and removes sets that no posting uses. Merged companies need no change
-here: the queries resolve them. After the first successful run of each UTC day the ingest merges the title index, in short
-steps of its own, because replaced titles slow title searches.
+here: the queries resolve them. Once each UTC day the ingest merges the title index after its run, because replaced
+titles slow title searches. It does so in short writes with pauses, and a merge that stops halfway goes on after the next
+run.
+
+`justup_search_rules` records the version of the rules that wrote these rows: `SEARCH_RULES` in `server/job-search.mjs`.
+The number in it is raised when `fold`, `languageRanges`, `widerEmploymentTypes`, `fingerprint` or the filter values of a
+posting give another result; a test fails until it is. The rest is the Unicode and locale data version of Node. A run that
+finds another version writes a second set of the tables from its whole window, in batches of 10,000 postings with pauses,
+and its commit puts that set in place. Readers see the earlier set until then and never a mix. Between a release with new
+rules and that commit, a search folds its terms by the new rules and the stored titles are folded by the earlier ones. A
+run that stops halfway changes nothing in the search tables, and the next one starts the second set again.
 
 Each run deletes postings first observed before that midnight, and a successful one also run records older than 30 days.
 
@@ -444,7 +457,7 @@ generation.
 
 ## Tests
 
-`npm run test:node -- server/ingest.test.mjs server/source-contract.test.mjs server/descriptions.test.mjs server/store.test.mjs server/feed.test.mjs server/job-search.test.mjs server/sweep-steps.test.mjs`
+`npm run test:node -- server/ingest.test.mjs server/source-contract.test.mjs server/descriptions.test.mjs server/store.test.mjs server/feed.test.mjs server/catalogue.test.mjs server/job-search.test.mjs server/sweep-steps.test.mjs`
 covers paging, closures, lookups, description reads, retries, pacing, 429 back-off and rate-limit headers, runs
 that end after any step, freshness, cursor stability and the search tables. The tests use a
 fake source (`server/fixtures/job-source.mjs`) behind an injected `fetch`; none reaches a real host.
