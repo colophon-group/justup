@@ -129,8 +129,8 @@ test('a restore stops until somebody states when Plus opened, and names what the
   const f = await store(t);
   // A backup from before the opening knows no date.
   await f.start({}, OPENING - 5 * DAY); f.copy();
-  await assert.rejects(f.prepare(undefined), /State when Plus opened/); assert.equal(f.stored(f.backup), null);
-  await assert.rejects(f.prepare('2027-02-30T08:00:00Z'), /Invalid opening date/);
+  await assert.rejects(f.prepare(undefined), { code: 'opening_date_invalid', message: /State when Plus opened/ }); assert.equal(f.stored(f.backup), null);
+  await assert.rejects(f.prepare('2027-02-30T08:00:00Z'), { code: 'opening_date_invalid', message: /Invalid opening date/ });
   assert.deepEqual((await f.prepare(null)).plusOpening, { backup: null, stated: null });
   await assert.rejects(f.start({ ...ON }, OPENING + 2 * DAY, f.backup), /state it with --plus-opened-at/);
   assert.deepEqual((await f.prepare(OPENED_AT)).plusOpening, { backup: null, stated: OPENED_AT });
@@ -154,7 +154,7 @@ test('the columns for a mail about the opening stay at 0 through the opening, a 
 
 test('a backup with billing accounts cannot be declared to be from before the opening', async t => {
   const f = await store(t); await f.bought(OPENING - DAY); f.copy();
-  await assert.rejects(f.prepare(null), /Plus has opened/); assert.equal(f.stored(f.backup), iso(OPENING));
+  await assert.rejects(f.prepare(null), { code: 'plus_has_opened', message: /Plus has opened/ }); assert.equal(f.stored(f.backup), iso(OPENING));
 });
 
 test('free access has no end before the opening, and then ends a week after it or with the own week', async t => {

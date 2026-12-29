@@ -9,7 +9,7 @@ const iso = at => at === null ? null : new Date(at).toISOString().replace('.000Z
 function openingTime(value) {
   if (value === undefined || value === null) return null;
   const at = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value) ? Date.parse(value) : NaN;
-  if (!Number.isSafeInteger(at) || at <= 0 || iso(at) !== value) throw new TypeError('Invalid opening date of Plus.');
+  if (!Number.isSafeInteger(at) || at <= 0 || iso(at) !== value) throw Object.assign(new TypeError('Invalid opening date of Plus.'), { code: 'opening_date_invalid' });
   return at;
 }
 export function validatePlusConfig({ plusOpenedAt } = {}) { openingTime(plusOpenedAt); }
@@ -78,12 +78,12 @@ export function settlePlusSale({ db, config, now, report = () => {} }) {
 // What an operator states about a restored database: when Plus opened, or null for never. The backup can be older than the
 // opening or than its last change, so this decides and the difference is returned.
 export function statePlusOpening({ db, plusOpenedAt }) {
-  if (plusOpenedAt === undefined) throw new Error('State when Plus opened.');
+  if (plusOpenedAt === undefined) throw Object.assign(new Error('State when Plus opened.'), { code: 'opening_date_invalid' });
   const stated = openingTime(plusOpenedAt);
   createTable(db);
   return transaction(db, () => {
     const backup = storedOpening(db)?.opens_at ?? null;
-    if (stated === null && sold(db)) throw new Error('The backup holds billing accounts, so Plus has opened. State when.');
+    if (stated === null && sold(db)) throw Object.assign(new Error('The backup holds billing accounts, so Plus has opened. State when.'), { code: 'plus_has_opened' });
     store(db, stated, true);
     return { backup: iso(backup), stated: iso(stated) };
   });
