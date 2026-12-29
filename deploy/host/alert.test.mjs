@@ -816,3 +816,20 @@ test('a time still to come hides neither a cut-off activation nor that no backup
   assert.equal(mail.subject, 'Justup: New: no backup is made'); assert.match(mail.text, /names a time still to come/u);
   site.units['justup-backup.service'].ended = 5; backup(site.now); assert.equal((await site.ends())[0].subject, 'Justup: Over: no backup is made');
 });
+
+test('cards-only failures and disputes without a known charge are mailed without missing fields', async t => {
+  const site = await host(t); site.fresh = true;
+  site.events.push({ event: 'cards_only_failed', accountId: 'account-secret', subscriptionId: 'sub_Owner' }, { event: 'cards_only_failed', accountId: 'account-secret', subscriptionId: 'sub_Owner' }, { event: 'cards_only_failed', accountId: 'account-other', subscriptionId: 'reader@example.org' });
+  const [cardsMail, ...extraCards] = await site.look();
+  assert.deepEqual([cardsMail.subject, extraCards], ['Justup: New: a subscription is not limited to cards', []]);
+  assert.match(cardsMail.text, /^Stripe: It refused three times to let only cards pay these subscriptions\.[^\n]*\n2 since 2026-01-01 00:05 UTC: sub_Owner, 1 without a readable ID, see the logs of the API and the runner\.\n$/u);
+  assert.doesNotMatch(cardsMail.text, /undefined|account-secret|reader@/u);
+  site.events.push({ event: 'cards_only_failed', accountId: 'account-secret', subscriptionId: 'sub_Owner' });
+  assert.deepEqual(await site.look(), []);
+
+  site.events.push({ event: 'dispute_without_charge', type: 'charge.dispute.created' }, { event: 'dispute_without_charge', type: 'charge.dispute.updated' });
+  const [disputeMail, ...extraDispute] = await site.look();
+  assert.deepEqual([disputeMail.subject, extraDispute], ['Justup: New: Stripe sent a dispute without a known charge', []]);
+  assert.match(disputeMail.text, /^Stripe: It sent a dispute that names no known charge\.[^\n]*\n2 since 2026-01-01 00:15 UTC\. See the log of the API, which names the event type\.\n$/u);
+  assert.doesNotMatch(disputeMail.text, /undefined/u);
+});
