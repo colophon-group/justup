@@ -6,7 +6,7 @@ import test from 'node:test';
 import { createAuth } from './auth.mjs';
 import { createProductRecords } from './product-records.mjs';
 import { createTasks } from './tasks.mjs';
-import { createAccessReader } from './entitlements.mjs';
+import { accessTier, createAccessReader } from './entitlements.mjs';
 import { createFeed } from './feed.mjs';
 import { openStore } from './store.mjs';
 import { FREE_WEEK_CONFIG, endFreeWeek, openPlus } from './sign-in-test-helper.mjs';
@@ -195,6 +195,7 @@ test('deletion during provider reconciliation cannot recreate account access', a
   } });
   await entered;
   assert.equal(f.auth.session(token).access.kind, 'pending');
+  assert.equal(accessTier(f.auth.session(token).access), 'open', 'a first payment is not confirmed yet');
   await f.auth.deleteAccount(token);
   finishReconcile({ accountId: account.id, subscriptionId: 'subscription-0001',
     observedAt: f.now(), status: 'active', plan: 'weekly', paidThroughAt: f.now() + 7 * DAY });
@@ -223,6 +224,12 @@ test('an unverified billing event cannot award access, while an authoritative en
     snapshot: { status: 'ended', plan: null, paidThroughAt: null } });
   assert.equal(revoked.access.fullAccess, false);
   assert.equal(g.auth.session(buyer.token).access.kind, 'expired');
+  assert.equal(accessTier(g.auth.session(buyer.token).access), 'open');
+  assert.equal(accessTier({ kind: 'free', fullAccess: true, legacy: false }), 'trial');
+  assert.equal(accessTier({ kind: 'free', fullAccess: true, legacy: true }), 'trial');
+  assert.equal(accessTier({ kind: 'paid', fullAccess: true }), 'paid');
+  assert.equal(accessTier({ kind: 'cancelled', fullAccess: true }), 'paid');
+  assert.equal(accessTier({ kind: 'past_due', fullAccess: true }), 'paid');
 });
 
 test('grants survive restore and a failed deletion, and erasure removes them', async t => {

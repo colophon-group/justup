@@ -1,5 +1,7 @@
 import { openPage, pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
+import { dailyResetTime } from "../../i18n/locales.ts";
+import { useDailyResetPassed } from "../../i18n/useDailyResetPassed.ts";
 // A request records a supported identity, never an invented company or crawler start.
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { ApiClient } from '../../api/client';
@@ -70,6 +72,8 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   // The form starts empty after a finished request.
   useLayoutEffect(() => { if (flow.request?.status === 'accepted') editLead('', ''); }, [flow.request]);
   const request = flow.request;
+  const dailyLimit = ['research_limit_own', 'research_limit_free', 'research_limit_day'].includes(request?.reason ?? '');
+  const limitOver = useDailyResetPassed(dailyLimit && request?.reasonAt ? Date.parse(request.reasonAt) : null);
   const details = clarification?.requestId === request?.id ? clarification?.text ?? '' : '';
   // A question about the link itself is answered with another one, which replaces the lead.
   const replacesLead = request?.status === 'clarification' && request.reason !== undefined;
@@ -124,7 +128,11 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   const addedId = request?.companyId ?? request?.company?.id;
   const stage = request?.status === 'accepted' ? 'add' : request?.status === 'candidate' || request?.status === 'clarification' ? 'confirm' : 'find';
   const looking = flow.busy && (!request || request.status === 'pending' || request.status === 'clarification');
-  const unresolved = request?.status !== 'unresolved' ? '' : request.reason === 'research_limit_day' ? t("Company research has reached today’s limit. Try again after 00:00 UTC.")
+  const unresolved = request?.status !== 'unresolved' ? '' : limitOver ? t("This request reached a daily limit that has since been renewed. Try again.")
+    : request.reason === 'research_limit_own' ? t("You have reached today’s limit for company requests. New requests are back at {time}.", { time: dailyResetTime(locale) })
+    : request.reason === 'research_limit_free' ? t("Today’s free company requests are used up. They are back at {time}.", { time: dailyResetTime(locale) })
+    : request.reason === 'research_limit_free_month' ? t("Free company requests have reached their limit for the last 32 days. Try again later.")
+    : request.reason === 'research_limit_day' ? t("Company research has reached today’s limit. Try again after {time}.", { time: dailyResetTime(locale) })
     : request.reason === 'research_limit_month' ? t("Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.")
     : request.reason === 'research_interrupted' ? t("The search for this company was interrupted. You can try again now.")
     : request.reason === 'research_unavailable' ? t("Company requests are unavailable right now. Please try again later.")

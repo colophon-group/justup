@@ -6,10 +6,13 @@ import type { ApiClient } from "./client.ts";
 import type { SearchScope, Task, TaskResult } from "./types.ts";
 export class TaskFailure extends ApiError {
   readonly retryable: boolean;
-  constructor(code: string, message: string, retryable: boolean) {
+  /** When the task failed, which can be days before it is read. */
+  readonly failedAt: number;
+  constructor(code: string, message: string, retryable: boolean, failedAt: number) {
     super(503, code, message);
     this.name = "TaskFailure";
     this.retryable = retryable;
+    this.failedAt = failedAt;
   }
 }
 function wait(ms: number, signal: AbortSignal): Promise<void> {
@@ -102,10 +105,11 @@ export async function pollTask(
         task.error?.code ?? "task_failed",
         task.error?.message ?? "The background check failed. Please try again.",
         task.error?.retryable ?? false,
+        Date.parse(task.updatedAt),
       );
     // A finished task without a usable result ends the wait instead of polling on.
     if (task.status !== "pending" && task.status !== "running")
-      throw new TaskFailure("task_failed", "The background check failed. Please try again.", true);
+      throw new TaskFailure("task_failed", "The background check failed. Please try again.", true, Date.parse(task.updatedAt));
     await pause(waited < FAST_POLLING_MS ? Math.min(5000, 700 * attempt) : SLOW_POLL_MS);
   }
   throw new ApiError(

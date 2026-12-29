@@ -23,7 +23,7 @@ const intentCases = readCases('intent').cases;
 
 function setup(t, ceilingNanodollars = 1_000_000_000, answers) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: ceilingLimits(ceilingNanodollars) } });
+  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: ceilingLimits(ceilingNanodollars) }, openedAt: () => null });
   let calls = 0;
   return { db, ledger, client: createFakeModelClient({ ledger, answers, onRequest: () => calls++ }), calls: () => calls };
 }
@@ -154,7 +154,7 @@ test('an unsatisfied requirement must name the unsatisfiable term, not any other
 test('the run stops at the ceiling before the ledger would cross it', async (t) => {
   const { db, client, calls } = setup(t, 6_000_000, { search_intent: expectedInterpretation });
   const result = await evaluateIntent({ client, db });
-  assert.equal(result.status, 'interrupted'); assert.equal(result.interruption, 'model_budget_exhausted');
+  assert.equal(result.status, 'interrupted'); assert.equal(result.interruption, 'model_budget_exhausted_month');
   assert.ok(calls() >= 1 && calls() < 32); assert.equal(result.cases.length, calls() + 1);
   assert.ok(ledgerSpend(db).recordedNanodollars <= 6_000_000);
 });
@@ -192,7 +192,7 @@ test('company resolution is scored for the official domain, ambiguity and verifi
   const stopped = await evaluateCompanies({ model: { available: () => true, resolveCompany: async () => { throw Object.assign(new Error('x'), { code: 'budget_exhausted' }); } }, db });
   assert.equal(stopped.status, 'interrupted'); assert.equal('mostlyFailing' in stopped, false);
   // The local fake research resolves every typed name, ambiguous ones included, through the real checks and ledger.
-  const companyLedger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: ceilingLimits(2_000_000_000) } });
+  const companyLedger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: ceilingLimits(2_000_000_000) }, openedAt: () => null });
   const research = createFakeCompanyResearch({ ledger: companyLedger }), meter = companyMeter();
   let refused = 0;
   const fetchPage = meter.watchFetch(async (url, options) => {

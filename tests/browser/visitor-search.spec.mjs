@@ -70,6 +70,77 @@ test('a visitor interpretation limit preserves the accepted search and unsent ed
   expect(calls.filter(call => call.key === 'PATCH /visitor/searches/search-1')).toHaveLength(1);
 });
 
+test.describe('when today’s free searches are used up', () => {
+  // 00:00 UTC is 17:00 in Phoenix all year.
+  test.use({ timezoneId: 'America/Phoenix' });
+  test('a visitor sees when they are back, in local time, and no sign-in', async ({ page }) => {
+    let refusal = { code: 'search_limit', message: 'You have reached today’s limit for new searches. New searches are back at 00:00 UTC. Your saved searches and their results still work.' };
+    await mockApi(page, {
+      'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+      'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
+      'PATCH /visitor/searches/search-1': () => ({ status: 429, body: { error: refusal } }),
+    });
+    await page.goto('/'); await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
+    await submit(page, 'Library jobs without night shifts');
+    await expect(page.locator('#visitor-sign-in')).toBeVisible();
+    refusal = { code: 'free_searches_used', message: 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.' };
+    await submit(page, 'Library jobs without weekend shifts');
+    await expect(page.locator('#search-status')).toContainText('Today’s free searches are used up. They are back at 17:00.');
+    await expect(page.locator('#search-status')).not.toContainText('Try again after');
+    await expect(page.locator('#visitor-sign-in')).toHaveCount(0);
+  });
+  test('a search refused on an earlier day does not call today’s searches used up', async ({ page }) => {
+    let updatedAt = new Date().toISOString();
+    await mockApi(page, {
+      'GET /session': visitor(), 'GET /visitor/searches': { items: [{ ...search(0), status: 'pending', draft: { query: 'Remote library jobs', taskId: 'refused-task' } }] },
+      'GET /visitor/workspace': { revision: 1, state: { activeSearchId: 'search-1', drafts: {} }, viewed: [], recoveredDrafts: [] },
+      'GET /visitor/tasks/refused-task': () => ({ ...task('refused-task', 'failed'), updatedAt, error: { code: 'free_searches_used', message: 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.', retryable: false } }),
+    });
+    const status = page.locator('#search-status');
+    await page.goto('/'); await expect(status).toContainText('Today’s free searches are used up. They are back at 17:00.');
+    updatedAt = new Date(Date.now() - 86_400_000).toISOString();
+    const read = page.waitForResponse(response => response.url().includes('/visitor/tasks/refused-task'));
+    await page.reload(); await read;
+    await expect(page.locator('#query')).toHaveValue('Remote library jobs'); await expect(status).toHaveText('');
+  });
+  for (const [status, text] of [['own_checks_used', 'You have reached today’s limit for AI filter checks. Checks are back at 17:00.'],
+    ['free_checks_used', 'Today’s free AI filter checks are used up. They are back at 17:00.'],
+    ['visitor_checks_used', 'The AI filter has reached today’s limit for searches without an account. It is back at 17:00.'],
+    ['visitor_checks_used_month', 'The AI filter has reached its 32-day limit for searches without an account. Try again later.'],
+    ['free_checks_used_month', 'Free AI filter checks have reached their limit for the last 32 days. Try again later.'],
+    ['budget_exhausted', 'The AI filter has reached today’s limit. It is back at 17:00.'], ['budget_exhausted_month', 'The AI filter has reached its limit for the last 32 days. Try again in a few days.']]) {
+    test(`the AI filter paused by ${status} says so under the results`, async ({ page }) => {
+      await mockApi(page, {
+        'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+        'GET /visitor/searches/search-1/results': { ...completed([]), continuation: { state: 'paused', cursor: 'next', retryAfterMs: 60_000 }, ai: { status } },
+      });
+      await page.goto('/');
+      await expect(page.locator('#feed-status')).toContainText(text);
+      await expect(page.locator('#resume-results')).toHaveCount(status.endsWith('_month') ? 0 : 1);
+    });
+  }
+});
+
+test('a limit that names a time stays on the page while the search retries, and goes when that time comes', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-11-02T23:50:00Z') });
+  let state = 'paused';
+  await mockApi(page, {
+    'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': () => ({ ...completed([]), continuation: { state, cursor: 'next', retryAfterMs: 60_000 },
+      ai: { status: 'free_checks_used' } }),
+    'PATCH /visitor/searches/search-1': { status: 429, body: { error: { code: 'free_searches_used', message: 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.' } } },
+  });
+  const checks = page.locator('#feed-status'), searches = page.locator('#search-status');
+  await page.goto('/'); await expect(checks).toContainText('Today’s free AI filter checks are used up.');
+  await submit(page, 'Library jobs without weekend shifts'); await expect(searches).toContainText('Today’s free searches are used up.');
+  state = 'pending';
+  const retried = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
+  await page.locator('#resume-results').click(); await (await retried).finished(); await page.clock.runFor(1000);
+  await expect(checks).toContainText('Today’s free AI filter checks are used up.'); await expect(checks).not.toContainText('Looking for more matches');
+  await page.clock.fastForward(11 * 60_000);
+  await expect(checks).not.toContainText('used up'); await expect(searches).not.toContainText('used up');
+});
+
 test('a shared request-rate pause never suggests that signing in bypasses it', async ({ page }) => {
   await mockApi(page, {
     'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
@@ -323,9 +394,12 @@ test('known matches stay on the page while newer positions are unchecked, and th
   ai = { status: 'waiting', newerUnchecked: true }; await page.reload();
   await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are not all checked yet.');
   ai = { status: 'budget_exhausted', newerUnchecked: true }; state = 'paused'; await page.reload();
-  await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow.');
-  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('#feed-status')).toContainText('Not every position is checked yet. Checking continues tomorrow.');
+  await expect(page.locator('#newer-unchecked')).toContainText('These are the matches so far. Newer positions are not all checked yet. The AI filter has reached today’s limit. It is back at ');
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('#feed-status')).toContainText('The AI filter has reached today’s limit. It is back at ');
   await expect(page.locator('#feed-status')).not.toContainText('No older matches');
+  ai = { status: 'budget_exhausted_month', newerUnchecked: true }; state = 'paused'; await page.reload();
+  await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are not all checked yet. The AI filter has reached its limit for the last 32 days. Try again in a few days.');
+  await expect(page.locator('#newer-unchecked')).not.toContainText(/tomorrow|00:00/i);
   ai = { status: 'complete', newerUnchecked: false }; state = 'exhausted'; await page.reload();
   await expect(page.locator('[data-job]')).toHaveCount(2); await expect(page.locator('#newer-unchecked')).toHaveCount(0);
 });
@@ -345,7 +419,7 @@ test('the footer keeps saying that the limit is used up while the page asks agai
     new MutationObserver(() => { const text = document.querySelector('#feed-status')?.textContent; if (text && window.footerTexts.at(-1) !== text) window.footerTexts.push(text); })
       .observe(document, { childList: true, subtree: true, characterData: true });
   });
-  const footer = page.locator('#feed-status'), said = 'Not every position is checked yet. Checking continues tomorrow.';
+  const footer = page.locator('#feed-status'), said = 'The AI filter has reached today’s limit. It is back at ';
   await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
   await expect.poll(() => reads).toBe(2); await expect(footer).toContainText(said);
   await page.locator('#resume-results').click(); await expect.poll(() => reads).toBe(3); await expect(footer).toContainText(said);

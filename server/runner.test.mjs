@@ -241,7 +241,7 @@ test('a runner process ends in time after SIGTERM and pays an answer once',async
     import { createFakeModelClient } from ${module('./model-fake.mjs')};import { createSpendLedger } from ${module('./spend-ledger.mjs')};import { GEMINI_PROVIDER, readModelLimits } from ${module('./gemini.mjs')};
     const wait=signal=>new Promise((resolve,reject)=>{console.log('calling');signal.addEventListener('abort',()=>reject(signal.reason),{once:true});if(process.env.TEST_ANSWER_MS)setTimeout(()=>resolve({answer:'kept'}),Number(process.env.TEST_ANSWER_MS));});
     export async function createRunnerDependencies(){
-      const db=new DatabaseSync(process.env.TEST_DB),client=createFakeModelClient({ledger:createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}}),answers:{search_intent:(_,{signal})=>wait(signal)}});
+      const db=new DatabaseSync(process.env.TEST_DB),client=createFakeModelClient({ledger:createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null}),answers:{search_intent:(_,{signal})=>wait(signal)}});
       setInterval(()=>{},1000);
       return {tasks:createTasks({db}),pollMs:10,graceMs:Number(process.env.TEST_GRACE_MS),handlers:{search_intent:async(task,{signal})=>{
         const {data}=await client.call({workload:'search_intent',system:'Fixed.',input:{},schema:{type:'object',additionalProperties:false,required:['answer'],properties:{answer:{type:'string'}}},signal});

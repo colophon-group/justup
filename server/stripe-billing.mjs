@@ -9,7 +9,7 @@ import {tidy} from './maintenance.mjs';
 import {createEntitlements} from './entitlements.mjs';
 import {refuseUnlessOnSale} from './plus-sales.mjs';
 import {problem,transaction} from './store.mjs';
-import {readerAdmission} from './tasks.mjs';
+import {TASK_ERROR_CODES,readerAdmission} from './tasks.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const exact=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).sort().join(',')===[...keys].sort().join(',');
@@ -41,7 +41,7 @@ const HOSTED_PAGES={kinds:"'checkout','portal'",most:32,within:DAILY_MS},READER_
 const CHECK_KEY='scheduled check';
 const KINDS=['billing_checkout','billing_portal','billing_reconcile','billing_terminate'];
 const BILLING_FAILURES=new Set(['billing_unavailable','billing_termination_pending','billing_operator_reconciliation_required','billing_evidence_invalid','billing_configuration_mismatch','processing_unavailable']);
-const RECEIPT_FAILURES=new Set([...BILLING_FAILURES,'task_failed','task_timeout','task_interrupted','revision_conflict','provider_unavailable','provider_down','timeout','rate_limit','provider_rate_limit']);
+const RECEIPT_FAILURES=new Set([...BILLING_FAILURES,...TASK_ERROR_CODES]);
 
 export function validateStripeBillingConfig(value,{role='queue'}={}) {
   if(value===undefined||exact(value,['enabled'])&&value.enabled===false)return value;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
-import { messages, type MessageKey } from './messages.ts';
+import { DAILY_RESET, messages, type MessageKey } from './messages.ts';
 
 type Translated = 'de' | 'fr' | 'es';
 const column = { de: 0, fr: 1, it: 2, es: 3 } as const;
@@ -25,7 +25,8 @@ test('every message is used by the web application, the server or the edge Worke
     const text = readFileSync(new URL(name, root), 'utf8');
     return name === catalogue ? text.slice(text.indexOf('} as const satisfies')) : text;
   }).join('\n');
-  const quoted = (key: string) => ['"', "'", '`'].some(quote => source.includes(quote + key.replaceAll(quote, `\\${quote}`) + quote));
+  // A server notice names a daily limit's end in UTC where the message has {time}.
+  const quoted = (key: string) => [key, key.replace('{time}', DAILY_RESET)].some(text => ['"', "'", '`'].some(quote => source.includes(quote + text.replaceAll(quote, `\\${quote}`) + quote)));
   assert.deepEqual(entries.map(([key]) => key).filter(key => !quoted(key)), []);
 });
 

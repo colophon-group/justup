@@ -1,10 +1,11 @@
 import { translateCount, type MessageKey } from "../../i18n/messages.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
-import { formattingLocale } from "../../i18n/locales.ts";
+import { dailyResetTime, formattingLocale } from "../../i18n/locales.ts";
+import { useDailyResetPassed } from "../../i18n/useDailyResetPassed.ts";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
 import { useLiveResults } from "./useLiveResults.ts";
 import { useReadingAnchor } from "./useReadingAnchor.ts";
-import { useEffect, useRef, type SyntheticEvent } from "react";
+import { useEffect, useRef, useState, type SyntheticEvent } from "react";
 import type { ApiClient } from "../../api/client.ts";
 import type { Search, Session } from "../../api/types.ts";
 import { useFocusAfterRemoval } from "../../shared/useFocusAfterRemoval.ts";
@@ -15,6 +16,16 @@ import { CHECKING_MS, useFeed } from "./useFeed.ts";
 import { AccessNotice } from "./AccessNotice.tsx";
 import { feedAccess } from "./access.ts";
 import { pageHref } from "../../app/useRoute.ts";
+const SPEND_LIMITS = [
+  "own_checks_used",
+  "free_checks_used",
+  "visitor_checks_used",
+  "free_checks_used_month",
+  "visitor_checks_used_month",
+  "budget_exhausted",
+  "budget_exhausted_month",
+] as const;
+type SpendLimit = (typeof SPEND_LIMITS)[number];
 interface Props {
   client: ApiClient;
   search: Search;
@@ -85,6 +96,23 @@ export function ResultFeed({
   // Why the AI filter stopped with postings left to check. The page asks again in the background, and the text stays the same meanwhile.
   const pauseReason = ["pending", "paused"].includes(feed.continuation.state) ? uncheckedStatus(feed.ai.status) : null;
   const checksPaused = pauseReason !== null && pauseReason !== "matching" && pauseReason !== "waiting";
+  const spendLimit: SpendLimit | null = SPEND_LIMITS.find(code => code === feed.ai.status) ?? null;
+  const dailySpendLimit = spendLimit !== null && !spendLimit.endsWith("_month");
+  const [limitSince, setLimitSince] = useState<{ limit: SpendLimit; at: number } | null>(null);
+  useEffect(() => {
+    if (!dailySpendLimit || !spendLimit) { setLimitSince(null); return; }
+    setLimitSince(previous => previous?.limit === spendLimit ? previous : { limit: spendLimit, at: Date.now() });
+  }, [dailySpendLimit, spendLimit, feed.key]);
+  const resetPassed = useDailyResetPassed(dailySpendLimit ? limitSince?.at ?? Date.now() : null);
+  const activeLimit = resetPassed ? null : spendLimit;
+  const spendLimitText = (limit: SpendLimit) =>
+    limit === "own_checks_used" ? t("You have reached today’s limit for AI filter checks. Checks are back at {time}.", { time: dailyResetTime(locale) })
+    : limit === "free_checks_used" ? t("Today’s free AI filter checks are used up. They are back at {time}.", { time: dailyResetTime(locale) })
+    : limit === "visitor_checks_used" ? t("The AI filter has reached today’s limit for searches without an account. It is back at {time}.", { time: dailyResetTime(locale) })
+    : limit === "visitor_checks_used_month" ? t("The AI filter has reached its 32-day limit for searches without an account. Try again later.")
+    : limit === "free_checks_used_month" ? t("Free AI filter checks have reached their limit for the last 32 days. Try again later.")
+    : limit === "budget_exhausted" ? t("The AI filter has reached today’s limit. It is back at {time}.", { time: dailyResetTime(locale) })
+    : t("The AI filter has reached its limit for the last 32 days. Try again in a few days.");
   const followedOnly = search.options?.followedOnly === true;
   // Without a stream the reader checks by hand, and a check replaces the list.
   const streams = session?.capabilities.sse === true && stream.status !== "full";
@@ -121,9 +149,9 @@ export function ResultFeed({
           ? (feed.coverage.description ? notice(feed.coverage.description) : "") || t("Listings are out of date. Results return with the next update.")
           : feed.continuation.state === "failed"
             ? t("Requirement checks failed. These positions are not included.")
-            : feed.ai.status === "budget_exhausted" ? t("Not every position is checked yet. Checking continues tomorrow.")
-            : t("Search paused. There may be more matches.")}{" "}
-        <button className="text-link" id="resume-results" onClick={tryAgain}>{t("Check again")}</button>
+            : activeLimit ? spendLimitText(activeLimit)
+            : t("Search paused. There may be more matches.")}
+        {!activeLimit || dailySpendLimit ? <>{" "}<button className="text-link" id="resume-results" onClick={tryAgain}>{t("Check again")}</button></> : null}
       </>
     );
   else if (feed.continuation.state === "exhausted") {
@@ -190,9 +218,10 @@ export function ResultFeed({
         </div>
         {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} current={current} asking={feed.continuation.state === "exhausted" && !feed.hiddenRested} checking={feed.continuation.state === "pending" || !!feed.ai.pending} plusOnSale={plusOnSale} onSignIn={() => onSignIn()} /> : null}
         {feed.ai.newerUnchecked ? <p id="newer-unchecked" className="small-print" role="status">
-          {t(feed.ai.status === "budget_exhausted" ? "These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow."
-            : feed.ai.status === "matching" ? "These are the matches so far. Newer positions are still being checked."
-            : "These are the matches so far. Newer positions are not all checked yet.")}
+          {activeLimit
+            ? `${t("These are the matches so far. Newer positions are not all checked yet.")} ${spendLimitText(activeLimit)}`
+            : t(feed.ai.status === "matching" ? "These are the matches so far. Newer positions are still being checked."
+              : "These are the matches so far. Newer positions are not all checked yet.")}
         </p> : null}
         <div id="feed">
           {visible.map((job, index) => (

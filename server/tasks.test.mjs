@@ -4,7 +4,7 @@ import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore } from './store.mjs';
-import { createTasks, DEFAULT_LANES, WIRE_PAUSE_MS } from './tasks.mjs';
+import { createTasks, DEFAULT_LANES, readerAdmission, WIRE_PAUSE_MS } from './tasks.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
 function setup(t, config = {}) {
   const s = openStore(); t.after(() => s.close()); let at = 100_000;
@@ -347,10 +347,10 @@ test('deletion and cancellation invalidate running work and public view omits pr
 
 test('safe transient task failures report retryable while validation and unknown failures do not', (t) => {
   const { tasks } = setup(t), task = tasks.enqueue(input());
-  for (const code of ['task_interrupted', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit']) {
+  for (const code of ['task_interrupted', 'provider_unavailable', 'dependency_unavailable', 'task_timeout', 'rate_limit']) {
     assert.equal(tasks.publicView({ ...task, status: 'failed', errorCode: code }).error.retryable, true);
   }
-  for (const code of ['invalid_output', 'unsupported_requirements', 'provider_secret_value']) {
+  for (const code of ['invalid_output', 'free_searches_used_month', 'provider_secret_value']) {
     assert.equal(tasks.publicView({ ...task, status: 'failed', errorCode: code }).error.retryable, false);
   }
 });
@@ -471,4 +471,9 @@ test('cleanup removes finished records after the retention without new work, and
   advance(999); tasks.cleanup(); assert.equal(tasks.get('a', done.id).status, 'succeeded');
   advance(1); tasks.cleanup();
   assert.equal(tasks.get('a', done.id), null); assert.equal(tasks.get('a', waiting.id).status, 'pending'); assert.equal(tasks.get('closing', closing.id).status, 'succeeded');
+});
+test('the lane of a request follows accessTier, and every free account is trial', () => {
+  const access = viewer => readerAdmission({ viewer, networkKey: 'n1' }).access;
+  assert.deepEqual([{}, { access: { kind: 'free', fullAccess: true } }, { access: { kind: 'free', fullAccess: true, legacy: true } }, { access: { kind: 'paid', fullAccess: true } }, { access: { kind: 'pending', fullAccess: false } }].map(access),
+    ['open', 'trial', 'trial', 'paid', 'open']);
 });

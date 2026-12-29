@@ -6,8 +6,9 @@ import { mkdtempSync,readFileSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider,createModelProvider,createHarnessProvider } from './runner-adapter.mjs';
-import { GEMINI_PROVIDER,readModelLimits } from './gemini.mjs';
+import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider,createModelProvider,createHarnessProvider,readRunnerModelLimits } from './runner-adapter.mjs';
+import { GEMINI_PROVIDER,WORKLOADS as GEMINI_WORKLOADS,geminiHarnessReservation,readModelLimits } from './gemini.mjs';
+import { largestCompanyReservation } from './company-resolution.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { CLASSIFIER_VERSION,JEV_PROVIDER,readJevLimits } from './jev.mjs';
 import { LANGUAGES,REQUIRED_CALLS } from './jev-qualification.mjs';
@@ -36,7 +37,7 @@ test('operator JSON cannot duplicate or override the build identities',()=>{
 test('the runner configuration turns the AI filter off or on with the live client only',async()=>{
   for(const jev of [undefined,{client:'live',timeoutMs:5000,maxRetries:0}])assert.deepEqual(bindRunnerConfig({...config(),jev},env).jev,jev);
   for(const jev of [null,{},{client:'fake'},{client:'other'},{client:'live',token:'x'},{client:'live',projectId:'x'}])assert.throws(()=>bindRunnerConfig({...config(),jev},env),/configuration is unavailable/);
-  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[JEV_PROVIDER]:readJevLimits({})}});
+  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[JEV_PROVIDER]:readJevLimits({})},openedAt:()=>null});
   try{
     const read=[];
     const watched=new Proxy({TYPESAFE_API_KEY:'synthetic-key-value'},{get(target,key){read.push(key);return target[key];}});
@@ -56,7 +57,7 @@ test('the runner configuration turns the AI filter off or on with the live clien
 test('the Gemini client is off or live as configured, and only live reads the key',()=>{
   for(const gemini of [undefined,{client:'live'}])assert.deepEqual(bindRunnerConfig({...config(),gemini},env).gemini,gemini);
   for(const gemini of [null,{},{client:'fake'},{client:'other'},{client:'live',apiKey:'x'},{client:'live',model:'gemini-2.5-flash'}])assert.throws(()=>bindRunnerConfig({...config(),gemini},env),/configuration is unavailable/);
-  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
+  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null});
   try{
     const read=[];
     const watched=new Proxy({GEMINI_API_KEY:'synthetic-gemini-key-value'},{get(target,key){read.push(key);return target[key];}});
@@ -67,10 +68,18 @@ test('the Gemini client is off or live as configured, and only live reads the ke
   }finally{db.close();}
 });
 
+test('the runner refuses limits under which a reader could not run one company lookup',()=>{
+  assert.deepEqual(readRunnerModelLimits({}),readModelLimits({}));
+  const lookup=largestCompanyReservation({reservation:geminiHarnessReservation,model:GEMINI_WORKLOADS.company_resolution.model});
+  assert.throws(()=>readRunnerModelLimits({JUSTUP_GEMINI_COMPANY_DAILY_LIMIT_NANODOLLARS:String(2*lookup)}),/could not run company_resolution once/u);
+  assert.throws(()=>readRunnerModelLimits({JUSTUP_GEMINI_ACCOUNT_DAILY_LIMIT_NANODOLLARS:String(lookup-1)}),/could not run company_resolution once/u);
+  assert.equal(readRunnerModelLimits({JUSTUP_GEMINI_ACCOUNT_DAILY_LIMIT_NANODOLLARS:String(lookup)}).accountDailyNanodollars,lookup);
+});
+
 test('company research is off without a harness and uses the Gemini harness when configured',()=>{
   for(const harness of [undefined,{client:'gemini'}])assert.deepEqual(bindRunnerConfig({...config(),harness},env).harness,harness);
   for(const harness of [null,{},{client:'fake'},{client:'gemini',executable:'/opt/gemini'},{client:'gemini',flags:['--bare']}])assert.throws(()=>bindRunnerConfig({...config(),harness},env),/configuration is unavailable/);
-  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
+  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null});
   try{
     const key={GEMINI_API_KEY:'synthetic-gemini-key-value'};
     assert.equal(createHarnessProvider({config:undefined,ledger,env:key}),null);

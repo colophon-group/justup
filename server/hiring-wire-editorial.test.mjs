@@ -16,7 +16,7 @@ function context(t) {
   return {db,input:{period,facts,previousEditions:[{id:'2026-10-26',items:[{company:{id:'fixture-company',name:'Earlier Works',url:'https://example.org/'}}]}]}};
 }
 function editorialFor(db,answer,{onRequest}={}) {
-  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
+  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null});
   return {ledger,editorial:createHiringWireEditorial({client:createFakeModelClient({ledger,answers:{hiring_wire:answer},onRequest})})};
 }
 test('one call reads aggregates only and returns a metric and five phrases per item',async t=>{

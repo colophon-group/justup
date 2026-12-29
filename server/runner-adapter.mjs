@@ -6,7 +6,7 @@ import { dirname,isAbsolute,join,resolve } from 'node:path';
 import { createHash,randomUUID } from 'node:crypto';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
-import { createCompanyResolver } from './company-resolution.mjs';
+import { createCompanyResolver,largestCompanyReservation } from './company-resolution.mjs';
 import { createHarness } from './harness.mjs';
 import { runtimeEnv } from './config.mjs';
 import { createVisitorIdentity } from './visitor.mjs';
@@ -22,8 +22,9 @@ import { createDescriptionReader,descriptionConfigFromEnv } from './descriptions
 import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.mjs';
 import { assertJevQualified,JEV_QUALIFICATION } from './jev-qualification.mjs';
 import { tidy } from './maintenance.mjs';
+import { createOpeningReader } from './plus-sales.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { GEMINI_PROVIDER,createGeminiHarnessAdapter,createModelClient,readGeminiApiKey,readModelChoice,readModelLimits } from './gemini.mjs';
+import { GEMINI_PROVIDER,WORKLOADS as GEMINI_WORKLOADS,assertReaderRoom,createGeminiHarnessAdapter,createModelClient,geminiHarnessReservation,readGeminiApiKey,readModelChoice,readModelLimits } from './gemini.mjs';
 
 function validSourceCoverage(value) {
   return value===undefined||value!==null&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype
@@ -108,10 +109,16 @@ export function createHarnessProvider({config,ledger,env=process.env}){
   if(config.client!=='gemini')throw new Error('The harness configuration is unavailable.');
   return createHarness({ledger,adapter:createGeminiHarnessAdapter({apiKey:readGeminiApiKey(env),models:readModelChoice(env)})});
 }
+// The model limits, refused at startup when a reader's part does not cover one search or one company lookup.
+export function readRunnerModelLimits(env=process.env){
+  const limits=readModelLimits(env),models=readModelChoice(env);
+  assertReaderRoom(limits,'company_resolution',largestCompanyReservation({reservation:geminiHarnessReservation,model:models.company_resolution??GEMINI_WORKLOADS.company_resolution.model}));
+  return limits;
+}
 export async function createRunnerDependencies(){
   const config=readRunnerConfig();
   // Limits are checked before anything opens, so an unsafe limit stops startup.
-  const jevLimits=readJevLimits(process.env),modelLimits=readModelLimits(process.env);
+  const jevLimits=readJevLimits(process.env),modelLimits=readRunnerModelLimits(process.env);
   // Shared-state startup checks the service's operator-owned umask; never change
   // a caller's process mask silently or point this at another application's DB.
   if(config.sharedState===true&&(process.umask()&0o070)!==0)throw new Error('Shared runner state requires group access.');
@@ -136,7 +143,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
     const records=createProductRecords({db:store.db,tasks,ownerAuthority:identity.principal});
     const readingPreferences=createReadingPreferencesService({db:store.db,feed,ownerAuthority:identity.principal});
-    const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits,[GEMINI_PROVIDER]:modelLimits}});
+    const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits,[GEMINI_PROVIDER]:modelLimits},openedAt:createOpeningReader(store.db)});
     const jev=jevClient?jevClient({ledger}):createJevProvider({config:config.jev,ledger});
     const client=modelClient?modelClient({ledger}):createModelProvider({config:config.gemini,ledger});
     const research=companyResearch?companyResearch({ledger}):{harness:createHarnessProvider({config:config.harness,ledger})};

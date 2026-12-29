@@ -501,17 +501,19 @@ test('the resolver runs both stages through the harness and the ledger and recor
   assert.equal(settled,metric.costNanodollars);
   assert.equal(db.prepare("SELECT sum(settled_nano) n FROM justup_model_spend WHERE scope='account' AND scope_key='owner-1'").get().n,settled);
 });
-test('a ledger refusal stops resolution before any agent runs and makes research unavailable',async t=>{
+test('a ledger refusal stops resolution before any agent runs and a halt makes research unavailable',async t=>{
   const db=ledgerDb(t);let calls=0;
   const {createSpendLedger}=await import('./spend-ledger.mjs'),{GEMINI_PROVIDER,readModelLimits}=await import('./gemini.mjs');
   const limits=readModelLimits({});
-  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:{...limits,workloadDailyNanodollars:{...limits.workloadDailyNanodollars,company_resolution:1000}}}});
+  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:{...limits,workloadDailyNanodollars:{...limits.workloadDailyNanodollars,company_resolution:1000}}},openedAt:()=>null});
   const harness=createFakeHarness({ledger,onRequest:()=>calls++,answers:{grounded_decision:()=>companyCandidate()}});
   const resolver=createCompanyResolver({harness,fetchPage:async url=>page(url)});
   await assert.rejects(()=>resolver.resolveCompany(companyTask()),{code:'budget_exhausted'});
   assert.equal(calls,0);
   ledger.reserve({provider:GEMINI_PROVIDER,workload:'company_resolution',subject:null,amountNanodollars:1000});
-  assert.equal(resolver.available('company_resolution'),false);
+  assert.equal(resolver.available('company_resolution'),true,'budget exhaustion leaves the capability on');
+  ledger.halt(GEMINI_PROVIDER,'provider_auth');
+  assert.equal(resolver.available('company_resolution'),false,'a halt makes research unavailable');
   assert.equal(createCompanyResolver({harness:null}).available('company_resolution'),false);
   await assert.rejects(()=>createCompanyResolver({harness:null}).resolveCompany(companyTask()),{code:'dependency_unavailable'});
 });

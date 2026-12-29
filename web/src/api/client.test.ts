@@ -125,7 +125,7 @@ test('a hidden page makes no task request and uses up no patience; after a minut
   const client = new ApiClient({ fetch: async () => {
     times.push(Date.now());
     if (times.length === hideAt) page.hidden = true;
-    return json({ id: 'slow-task', kind: 'search_intent', status: times.length < 20 ? 'pending' : 'failed', result: null,
+    return json({ id: 'slow-task', kind: 'search_intent', updatedAt: '2026-12-06T08:00:00.000Z', status: times.length < 20 ? 'pending' : 'failed', result: null,
       error: times.length < 20 ? null : { code: 'task_failed', message: 'This task could not finish.', retryable: false } });
   } });
   client.setSession(session());
@@ -151,7 +151,7 @@ test('suspension cancels a recorded task poll while it is between GET requests',
   let reads = 0;
   const client = new ApiClient({ fetch: async () => {
     reads++;
-    return json({ id: 'existing-task', kind: 'search_intent', status: 'pending', result: null, error: null });
+    return json({ id: 'existing-task', kind: 'search_intent', updatedAt: '2026-12-06T08:00:00.000Z', status: 'pending', result: null, error: null });
   } });
   client.setSession(session());
   const controller = new AbortController();
@@ -245,7 +245,7 @@ test("the time limit passing while the answer is read is a timeout, not an unrea
 test("task states reject failures without a reason and mixed results/errors", () => {
   const task = {
     id: "t",
-    kind: "search_intent",
+    kind: "search_intent", updatedAt: "2026-12-06T08:00:00.000Z",
     status: "pending",
     result: null,
     error: null,
@@ -263,7 +263,7 @@ test("task polling rejects a different identity before applying a result", async
     fetch: async () =>
       json({
         id: "other",
-        kind: "search_intent",
+        kind: "search_intent", updatedAt: "2026-12-06T08:00:00.000Z",
         status: "pending",
         result: null,
         error: null,
@@ -405,6 +405,8 @@ test("an error states a wait under two minutes in seconds, up to an hour in minu
   assert.equal(wait(3600), "Limit reached. Try again after 60 minutes.");
   assert.equal(wait(3601), "Limit reached. Try again after 2 hours.");
   assert.equal(wait(86_400), "Limit reached. Try again after 24 hours.");
+  const used = "Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.";
+  assert.equal(errorText(new ApiError(429, "free_searches_used", used, undefined, 7200)), used, "a message that names the time needs no wait");
 });
 
 // A server whose guest cookie has run out: only the token of the latest session read is accepted.
@@ -481,7 +483,7 @@ test('a lookup whose task record is gone is over, like a failed one; other error
   let status = 404;
   const client = new ApiClient({ fetch: async () => status === 404
     ? new Response(JSON.stringify({ error: { code: 'not_found', message: 'Not found.' } }), { status: 404, headers: { 'content-type': 'application/json' } })
-    : json({ id: 'lookup', kind: 'company_resolution', status: 'failed', result: null, error: { code: 'task_failed', message: 'This task could not finish.', retryable: true } }) });
+    : json({ id: 'lookup', kind: 'company_resolution', updatedAt: '2026-12-06T08:00:00.000Z', status: 'failed', result: null, error: { code: 'task_failed', message: 'This task could not finish.', retryable: true } }) });
   client.setSession(session());
   const gone = await pollTask(client, 'lookup', new AbortController().signal).then(() => null, (error: unknown) => error);
   assert.equal(taskOver(gone), true);

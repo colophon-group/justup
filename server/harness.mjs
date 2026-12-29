@@ -83,7 +83,12 @@ export function createHarness({ ledger, adapter, provider = adapter?.provider ??
       || !plain(adapter.prices?.models) || !count(adapter.prices.webSearchNanodollars) || typeof adapter.version !== 'string') {
     throw new TypeError('A spend ledger and a harness adapter are required.');
   }
-  const available = (workload) => HARNESS_WORKLOADS.includes(workload) && ledger.status(provider, workload).available;
+  // A used-up budget is not "unavailable": reserve() refuses with the exact limit scope.
+  const available = (workload) => {
+    if (!HARNESS_WORKLOADS.includes(workload)) return false;
+    const state = ledger.status(provider, workload);
+    return state.available || state.reason === 'budget_exhausted';
+  };
 
   async function run(task) {
     const t = checkedTask(task), started = now(), model = adapter.modelFor(t.workload);

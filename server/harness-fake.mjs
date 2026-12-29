@@ -42,7 +42,7 @@ export function fakeHarnessAdapter({ answers = {}, onRequest = () => {} } = {}) 
 
 // ledger: the spend ledger, or a db to keep one with the default limits.
 export function createFakeHarness({ ledger, db, answers, onRequest, now } = {}) {
-  ledger ??= createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) } });
+  ledger ??= createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, openedAt: () => null });
   return createHarness({ ledger, adapter: fakeHarnessAdapter({ answers, onRequest }), now });
 }
 

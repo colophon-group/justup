@@ -6,7 +6,7 @@ import type { ApiClient } from "./client.ts";
 import { decodeTask } from "./decode.ts";
 import { pollTask, SEARCH_CHECK, TaskFailure, whenAllowed } from "./tasks.ts";
 import type { Task } from "./types.ts";
-const pending: Task = { id: "check", kind: "search_intent", status: "pending", result: null, error: null } as Task;
+const pending: Task = { id: "check", kind: "search_intent", status: "pending", updatedAt: "2026-12-06T08:00:00.000Z", result: null, error: null };
 const search = { id: "s", revision: 1, query: "Library jobs", title: "Library", status: "ready", requirements: [], warnings: [] };
 const done = { ...pending, status: "succeeded", result: { search } } as unknown as Task;
 const down = () => { throw new ApiError(503, "unavailable", "The service could not complete this request."); };
@@ -51,11 +51,16 @@ test("a company check keeps its minute and reports a failed read at once", async
 });
 test("a check that another change ended reads as an interrupted one", async t => {
   for (const status of ["cancelled", "succeeded", "warning"]) {
-    const ended = decodeTask({ id: "check", kind: "search_intent", status, result: null, error: null });
+    const ended = decodeTask({ id: "check", kind: "search_intent", status, updatedAt: "2026-12-06T08:00:00.000Z", result: null, error: null });
     const { error } = await read(t, () => ended, SEARCH_CHECK);
     assert.ok(error instanceof TaskFailure && error.retryable && error.code === "task_superseded" && /was interrupted/u.test(error.message));
     t.mock.timers.reset();
   }
+});
+test("a failed check says when it failed, not when it is read", async t => {
+  const failed = decodeTask({ ...pending, status: "failed", error: { code: "free_searches_used", message: "Used up.", retryable: false } });
+  const { error } = await read(t, () => failed, SEARCH_CHECK);
+  assert.ok(error instanceof TaskFailure && error.failedAt === Date.parse("2026-12-06T08:00:00.000Z"));
 });
 test("a request over a limit is repeated after exactly the wait, until it is allowed or cancelled", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
