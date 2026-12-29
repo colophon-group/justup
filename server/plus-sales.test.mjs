@@ -13,6 +13,7 @@ import { createFreeWeekRecords } from './free-week.mjs';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { createOpeningReader, settlePlusSale, statePlusOpening, validatePlusConfig } from './plus-sales.mjs';
 import { skipRestoredBilling } from './restored-billing.mjs';
+import { applySchema } from './schema.mjs';
 import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
 
 const DAY = 86_400_000, WEEK = 7 * DAY, OPENED_AT = '2027-01-15T08:00:00Z', OPENING = Date.parse(OPENED_AT);
@@ -117,7 +118,7 @@ test('the release from before the opening starts without a date, follows the sto
 });
 
 test('a runner that starts before the opening date is stored follows it once it is', () => {
-  const db = new DatabaseSync(':memory:'), runner = createOpeningReader(db);
+  const db = new DatabaseSync(':memory:'); applySchema(db); const runner = createOpeningReader(db);
   try {
     assert.equal(runner(), null);
     settlePlusSale({ db, config: ON, now: () => OPENING - DAY }); assert.equal(runner(), OPENING);
@@ -133,7 +134,7 @@ test('a restore stops until somebody states when Plus opened, and names what the
   await assert.rejects(f.prepare('2027-02-30T08:00:00Z'), { code: 'opening_date_invalid', message: /Invalid opening date/ });
   // A future (planned) opening date is refused before the copy is marked as being prepared.
   await assert.rejects(f.prepare('2027-01-20T08:00:00Z'), { code: 'opening_date_invalid', message: /in the future/ });
-  const mem = new DatabaseSync(':memory:');
+  const mem = new DatabaseSync(':memory:'); applySchema(mem);
   try { assert.throws(() => statePlusOpening({ db: mem, plusOpenedAt: '2027-01-20T08:00:00Z', now: () => OPENING + 2 * DAY }), { code: 'opening_date_invalid', message: /in the future/ }); } finally { mem.close(); }
   assert.equal(checkDatabase(f.backup, { state: 'copy' }), LIVE_MARK);
   assert.deepEqual((await f.prepare(null)).plusOpening, { backup: null, stated: null });
@@ -165,7 +166,7 @@ test('a backup with billing accounts cannot be declared to be from before the op
 });
 
 test('free access has no end before the opening, and then ends a week after it or with the own week', async t => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   let at; const auth = createAuth({ db, config: { freeWeekKey }, now: () => at, billingEventVerifier: event => event }), runner = createAccessReader({ db, now: () => at });
   const joined = (time, email) => { at = time; return auth.signIn({ email }).account.id; };
   // The last millisecond with access and the first one without.
@@ -193,7 +194,7 @@ test('free access has no end before the opening, and then ends a week after it o
 });
 
 test('paid access comes first, then free access, then a payment that is due', t => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); let at = OPENING - 10 * DAY; statePlusOpening({ db, plusOpenedAt: OPENED_AT, now: () => OPENING });
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db); let at = OPENING - 10 * DAY; statePlusOpening({ db, plusOpenedAt: OPENED_AT, now: () => OPENING });
   const auth = createAuth({ db, config: { freeWeekKey }, now: () => at }), { id } = auth.signIn({ email: 'reader@example.test' }).account;
   db.prepare('INSERT INTO access_subscriptions (subscription_hash,account_id,state_version,status,plan,paid_through_at,reconcile_pending) VALUES(?,?,?,?,?,?,?)').run('synthetic', id, at, 'past_due', 'weekly', OPENING + DAY, 0);
   const seen = time => { at = time; const { kind, fullAccess, paymentDue = false, until } = auth.accessForAccount(id); return [kind, fullAccess, paymentDue, until]; };

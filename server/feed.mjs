@@ -2,14 +2,14 @@
 // Pages, companies and single postings are read by index; every read applies the
 // source window, the reader's access and the freshness gate, then publicJob.
 import { randomBytes } from 'node:crypto';
-import { accountCataloguePage, cataloguePage, companyIdsNamed, foldName, initializeCatalogue, monitoredCompanies } from './catalogue.mjs';
+import { accountCataloguePage, cataloguePage, companyIdsNamed, foldName, monitoredCompanies } from './catalogue.mjs';
 import { createCursors } from './cursors.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, problem, transaction } from './store.mjs';
-import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
+import { canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
 import { countMatches, matchingIds, searchPage } from './job-search.mjs';
 import { placeName } from './places.mjs';
-import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
-import {initializeRequestedCompanies,createRequestedCompanies} from './requested-companies.mjs';
+import {createCompanyProgress} from './company-progress.mjs';
+import {createRequestedCompanies} from './requested-companies.mjs';
 
 // How many of a posting's technologies a result row names.
 const ROW_SKILLS = 3;
@@ -57,10 +57,6 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   const window = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;
   if (!db || !window(currentTtlMs, DAY_MS) || !window(sweepTtlMs, DAY_MS)) throw new TypeError('Invalid feed configuration.');
   const cursors = createCursors({ secret: cursorSecret });
-  initializeCompanyIdentities(db);
-  initializeCompanyProgress(db);
-  initializeRequestedCompanies(db);
-  initializeCatalogue(db);
   const requests=createRequestedCompanies({db});
   const canonicalId=id=>canonicalCompanyId(db,requests.catalogueId(id));
   const setup=createCompanyProgress({db,canonicalCompanyId:canonicalId,now});

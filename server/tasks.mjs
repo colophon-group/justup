@@ -111,21 +111,6 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
       || Object.keys(lanes).length !== laneSizes.length || laneSizes.reduce((a, b) => a + b, 0) > 96 || maxReceiptsPerOwner > 256
       || maxReceiptsPerOwner < maxPendingPerOwner || maxCleanupReceipts > 96 || retentionMs > 30 * DAY_MS)
     throw new TypeError('Invalid task configuration.');
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_tasks (
-    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, request_key TEXT NOT NULL,
-    payload_json TEXT NOT NULL, output_json TEXT, status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','warning','failed','cancelled')),
-    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, lease_until INTEGER, lease_token TEXT, worker_id TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0, error_code TEXT, lane TEXT NOT NULL, network_key TEXT,
-    access TEXT, UNIQUE(owner_id,kind,request_key)
-  ) STRICT;
-  CREATE INDEX IF NOT EXISTS justup_tasks_owner ON justup_tasks(owner_id);
-  CREATE INDEX IF NOT EXISTS justup_tasks_queue ON justup_tasks(status,created_at);
-  -- The 30-day cleanup finds finished records by status and age without walking them all.
-  CREATE INDEX IF NOT EXISTS justup_tasks_age ON justup_tasks(status,updated_at);`);
-  // Per place: the next slot of its cycle and the next other-lane turn. Kept
-  // apart from task rows, which owners can delete.
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_task_turn (place TEXT PRIMARY KEY CHECK(place IN ('reader','background','billing')),
-    slot INTEGER NOT NULL CHECK(slot >= 0), position INTEGER NOT NULL CHECK(position >= 0)) STRICT`);
   // Called in the same transaction as each terminal failure of their kind, with
   // {id, ownerId, kind, errorCode}, however the task failed: by its handler, by
   // the runner, or by recovery of an expired lease.

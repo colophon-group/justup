@@ -27,12 +27,11 @@ const exact = (value, keys) => value !== null && typeof value === 'object' && Ob
 // A service composed without a journal cannot delete account data.
 export const noDeletionJournal = () => { throw unavailable(); };
 
-const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
-const closing = (db, id) => hasTable(db, 'justup_billing_accounts') && Boolean(db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id=? AND closing_revision>0').get(id));
+const closing = (db, id) => Boolean(db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id=? AND closing_revision>0').get(id));
 // Whether the deletion is still to be done. A removal is done when the database remembers it, whether or not it ever held the posting, and an account to close is open.
 const stored = (db, { kind, id }) => REMOVAL_KINDS.includes(kind)
   ? !hasRemoval(db, { kind, id })
-  : hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id)) && !(kind === 'account_closing' && closing(db, id));
+  : Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id)) && !(kind === 'account_closing' && closing(db, id));
 
 // The first line is {journal,since}: the journal's identity and the time from
 // which it is complete. Then {at,kind,id} per deletion, with the IDs of its `postings` for a removed company or address, and {kept} for a
@@ -135,8 +134,6 @@ function exists(path) {
 
 // What the database noted about its journal: the identity, when it last saw it, and
 // the newest deletion in it. A backup carries the note as of the time it was taken.
-const createNote = db => db.exec(`CREATE TABLE IF NOT EXISTS justup_deletion_journal(id INTEGER PRIMARY KEY CHECK(id=1),
-  journal_id TEXT NOT NULL,seen_at INTEGER NOT NULL,last_at INTEGER,last_id TEXT) STRICT`);
 const readNote = db => db.prepare('SELECT * FROM justup_deletion_journal WHERE id=1').get();
 const writeNote = (db, { journal, at, last }) => db.prepare('INSERT OR REPLACE INTO justup_deletion_journal VALUES(1,?,?,?,?)').run(journal, at, last?.at ?? null, last?.id ?? null);
 const newest = entries => entries.findLast(entry => !entry.kept);
@@ -283,7 +280,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
   }
 
   transaction(db, () => {
-    const note = hasTable(db, 'justup_deletion_journal') ? readNote(db) : null;
+    const note = readNote(db);
     if (!note) throw refusal('database_no_journal_note');
     if (!exists(path)) throw new Error('The deletion journal of this database is missing. Put its latest copy back.');
     const state = read(path), last = state.entries.at(-1), problem = mismatch(note, state);
@@ -301,7 +298,6 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
 // The journal of a new database: its note first, then its file, which fails with EEXIST when a journal is there.
 export function noteNewDeletionJournal({ db, now = Date.now }) {
   const journal = randomUUID(), at = now();
-  createNote(db);
   writeNote(db, { journal, at, last: null });
   return { journal, since: at, entries: [] };
 }
@@ -312,7 +308,6 @@ export const placeNewDeletionJournal = (path, state) => place(path, state, linkS
 // by the new one. Cut off at any point, it can run again: the name always has the old file or the new one.
 export function startNewDeletionJournal({ db, path, now = Date.now }) {
   return transaction(db, () => {
-    createNote(db);
     const note = readNote(db);
     let entries = [];
     if (exists(path)) {
@@ -397,14 +392,14 @@ export function takeOverDeletions({ db, path, from }) {
 // Whether the database noted a deletion that this journal lacks. It reads only the note, so an unreadable record elsewhere in
 // the database does not look like a gap in the journal.
 export function lacksNotedDeletion({ db, path }) {
-  const note = hasTable(db, 'justup_deletion_journal') ? readNote(db) : null;
+  const note = readNote(db);
   return Boolean(note) && mismatch(note, read(path)) !== null;
 }
 
 // The deletions a restored database must repeat, oldest first, and the time of the
 // newest one in the journal. Refuses a backup the journal cannot vouch for.
 export function deletionsToReplay({ db, path }) {
-  const state = read(path), note = hasTable(db, 'justup_deletion_journal') ? readNote(db) : null;
+  const state = read(path), note = readNote(db);
   if (!note || note.journal_id !== state.journal || note.seen_at < state.since) throw new Error('The deletion journal does not cover this backup.');
   const problem = mismatch(note, state);
   if (problem) throw new Error(problem);

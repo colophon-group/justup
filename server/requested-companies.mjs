@@ -12,14 +12,6 @@ const sameCompany=(a,b)=>fold(a.name)===fold(b.name)||addressOf(a.websiteUrl)===
 // Entries for one company under different names can lead to one catalogue ID; the first published gives the wording.
 const PUBLICATION_ORDER='ORDER BY published_at,id';
 const companyIdOf="json_extract(candidate_json,'$.companyId')";
-const createTables=`CREATE TABLE IF NOT EXISTS justup_requested_companies(
-    id TEXT PRIMARY KEY,domain TEXT NOT NULL,data_json TEXT NOT NULL,catalogue_id TEXT,published_at INTEGER,
-    CHECK((catalogue_id IS NULL)=(published_at IS NULL))
-  ) STRICT;
-  CREATE INDEX IF NOT EXISTS justup_requested_companies_domain ON justup_requested_companies(domain);
-  CREATE INDEX IF NOT EXISTS justup_requested_companies_catalogue ON justup_requested_companies(catalogue_id);
-  CREATE TABLE IF NOT EXISTS justup_requested_company_handles(handle TEXT PRIMARY KEY,company_id TEXT NOT NULL) STRICT;
-  CREATE INDEX IF NOT EXISTS justup_requested_company_handles_company ON justup_requested_company_handles(company_id);`;
 /** What the catalogue will show: the name and website the operator reviews, never a requester's evidence links. */
 const entryOf=(id,{name,websiteUrl})=>({id,name,slug:null,logoUrl:null,websiteUrl,coverage:{state:'requested'},history:null,evidence:[]});
 
@@ -35,10 +27,6 @@ export function requestedEntry(db,id) {
   if(!found)return null;
   const {name,websiteUrl}=JSON.parse(found.data_json);
   return {catalogueId:found.catalogue_id,name,websiteUrl};
-}
-
-export function initializeRequestedCompanies(db) {
-  db.exec(createTables);
 }
 
 /** Puts a private entry into the catalogue for everyone, as the company `catalogueId` with the reviewed name and website. */

@@ -169,8 +169,6 @@ test('acceptance survives reopen and failed deletion; final deletion erases it',
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const f = await fixture(t, { config: { dbPath: databaseFile(join(root, 'accounts.sqlite'), { now: () => START }) } });
   const older = f.app.auth.signIn({ email: 'older-account@example.test' });
-  f.app.store.db.exec('DROP TABLE auth_terms_acceptances');
-  // Existing storage acquires only the empty feature-owned table.
   createAuth({ db: f.app.store.db, config: f.config, now: () => START });
   assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM auth_terms_acceptances').get().n, 0);
   const result = await f.signIn('reader@example.test', acceptance());

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request as httpRequest } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
+import { applySchema } from './schema.mjs';
 import { createHandler } from './http.mjs';
 import { localPersonCheck, TEST_SITE_KEY, TEST_TOKEN } from './local-providers.mjs';
 import { createPersonCheck } from './person-check.mjs';
@@ -163,7 +164,7 @@ test('used-up free searches answer 429 with their own text, at submission and on
   const login = await s.login();
   const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
   assert.equal(r.res.status, 429); assert.equal(r.res.headers.get('retry-after'), '3600');
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   const failed = createTasks({ db }).publicView({ id: 'task', ownerId: 'reader', kind: 'search_intent', status: 'failed', errorCode: 'free_searches_used' }).error;
   for (const error of [r.body.error, failed]) {
     assert.equal(error.code, 'free_searches_used');

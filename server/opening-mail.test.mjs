@@ -70,8 +70,7 @@ test('everybody from before the opening gets one mail from the opening on, and n
 test('who has bought, owes a payment or is deleted gets none; one mail leaves at a time', async t => {
   const f = await opened(t, ['paid', 'due', 'checked', 'ended', 'deleted', 'closing', 'free']), { people } = f;
   f.subscribe(people.paid.account, 'active', OPENING + 30 * DAY); f.subscribe(people.due.account, 'past_due'); f.subscribe(people.checked.account, 'unknown'); f.subscribe(people.ended.account, 'ended');
-  f.db.exec('CREATE TABLE justup_billing_accounts(account_id TEXT PRIMARY KEY,closing_revision INTEGER NOT NULL)');
-  f.db.prepare('INSERT INTO justup_billing_accounts VALUES(?,1)').run(people.closing.account.id);
+  f.db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key,closing_revision) VALUES(?,'ref-closing','en','p',1)").run(people.closing.account.id);
   await f.auth.deleteAccount(people.deleted.token);
   f.set(OPENING); await f.next(); assert.deepEqual(f.got(), ['ended']);
   await f.run(DAY); assert.deepEqual(f.got(), ['ended', 'free']);
@@ -84,7 +83,6 @@ test('a lost answer or a runner that stops while sending leads to a repeat, neve
   f.provider.state.answer = mail => mail.email.startsWith('lost') ? 'after' : null;
   await f.run(HOUR); assert.deepEqual(f.got(), ['lost', 'other']); assert.ok(f.provider.state.requests > 3);
   // The same text goes out again although the reader has chosen another language since.
-  f.db.exec('CREATE TABLE IF NOT EXISTS justup_preferences(owner_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,interface_locale TEXT) STRICT');
   f.db.prepare("INSERT INTO justup_preferences VALUES(?,1,'de')").run(f.people.lost.account.id);
   f.start(); await f.run(2 * DAY); assert.deepEqual(f.got(), ['lost', 'other'], 'not after Resend has forgotten the key either');
   assert.deepEqual(f.events.filter(({ event }) => event === 'opening_mail_unconfirmed'), [{ event: 'opening_mail_unconfirmed', accountId: f.people.lost.account.id }]);
@@ -184,14 +182,13 @@ test('a restore outside the week of the opening holds nothing', t => {
   statePlusOpening({ db: f.db, plusOpenedAt: null, now: () => OPENING - 1 });
   assert.equal(f.db.prepare('SELECT mail_held FROM justup_plus_opening').get(), undefined);
   for (const [at, held] of [[OPENING, 1], [OPENING + 7 * DAY - 1, 1], [OPENING + 7 * DAY, 0]]) {
-    f.db.exec('DROP TABLE IF EXISTS justup_plus_opening'); statePlusOpening({ db: f.db, plusOpenedAt: OPENED_AT, now: () => at });
+    f.db.exec('DELETE FROM justup_plus_opening'); statePlusOpening({ db: f.db, plusOpenedAt: OPENED_AT, now: () => at });
     assert.equal(f.db.prepare('SELECT mail_held FROM justup_plus_opening').get().mail_held, held);
   }
 });
 
 test('the mail uses the chosen language, else the newest Terms acceptance, else English', async t => {
   const f = await opened(t, ['chosen', 'accepted', 'fallback']), { people } = f;
-  f.db.exec('CREATE TABLE IF NOT EXISTS justup_preferences(owner_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,interface_locale TEXT) STRICT');
   f.db.prepare("INSERT INTO justup_preferences VALUES(?,1,'fr')").run(people.chosen.account.id);
   const accept = (id, at, version, locale) => f.db.prepare("INSERT INTO auth_terms_acceptances VALUES(?,?,?,?,?,1,'{}')").run(id, at, version, locale, locale);
   accept(people.chosen.account.id, OPENING - 5 * DAY, 'v1', 'de');

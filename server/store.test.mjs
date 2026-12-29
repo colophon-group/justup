@@ -27,7 +27,7 @@ test('a shared database reopens without changing modes on files owned by the oth
   try {
     chmodSync(directory, 0o2770);
     api = openStore(databaseFile(path, { sharedState: true }), { sharedState: true });
-    api.db.exec('CREATE TABLE shared_probe (value TEXT);');
+    api.db.exec("INSERT INTO justup_companies(id,name,newest_posting_at) VALUES('probe','api',1);");
     for (const file of files) assert.equal(lstatSync(file).mode & 0o7777, 0o660);
 
     const originalChmod = fs.chmodSync;
@@ -38,8 +38,8 @@ test('a shared database reopens without changing modes on files owned by the oth
     syncBuiltinESMExports();
 
     runner = openStore(path, { sharedState: true });
-    runner.db.prepare('INSERT INTO shared_probe VALUES (?)').run('runner');
-    assert.equal(api.db.prepare('SELECT value FROM shared_probe').get().value, 'runner');
+    runner.db.prepare("UPDATE justup_companies SET name=? WHERE id='probe'").run('runner');
+    assert.equal(api.db.prepare("SELECT name FROM justup_companies WHERE id='probe'").get().name, 'runner');
     for (const file of files) assert.equal(lstatSync(file).mode & 0o7777, 0o660);
   } finally {
     t.mock.restoreAll();
@@ -214,10 +214,10 @@ test('the commit refuses to withdraw a large share of listed postings unless the
 test('staging a sweep takes no lock: another process writes and reads the previous window until the commit', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-sweep-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = databaseFile(join(dir, 'store.sqlite')), s = openStore(path), api = openStore(path); t.after(() => { s.close(); api.close(); });
-  api.db.exec('PRAGMA busy_timeout = 0; CREATE TABLE probe(value TEXT)');
+  api.db.exec('PRAGMA busy_timeout = 0');
   const sweep = s.beginSweep(AT), jobs = () => api.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE listed=1').get().n;
   assert.deepEqual(sweep.stage([fixture('a'), fixture('a'), { ...fixture('b'), title: '' }, fixture('c')]), { added: 2, rejected: ['b'] });
-  api.db.prepare('INSERT INTO probe VALUES (?)').run('written while staging');
+  api.db.prepare("INSERT INTO justup_companies(id,name,newest_posting_at) VALUES('probe',?,1)").run('written while staging');
   assert.equal(jobs(), 0);
   assert.equal(sweep.commit({ verifiedAt: AT, found: 2 }).new, 2); sweep.discard();
   assert.equal(jobs(), 2);

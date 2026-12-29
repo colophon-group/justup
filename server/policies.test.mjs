@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { applySchema } from './schema.mjs';
 import { policyState,requestLocale,validatePolicyConfig } from './policies.mjs';
 import { createProcessingAdmission } from './processing-admission.mjs';
 import { configFromEnv } from './main.mjs';
@@ -41,6 +42,7 @@ test('localized approval needs exact retained asset proof and changed hashes rev
   assert.equal(policyState({...c,policyLocales:{fr:entry('fr',false)}},'fr').reviewed,false);
   assert.equal(policyState({...c,policyAssetProof:{...c.policyAssetProof,locales:{fr:{...c.policyAssetProof.locales.fr,version:'other'}}}},'fr').reviewed,false);
   const db=new DatabaseSync(':memory:');try{
+    applySchema(db);
     const api=createProcessingAdmission({db,config:c,now:()=>100_000,availability:()=>true});const prior=api.processingPolicy('fr').key;
     c.policyAssetProof.locales.fr.privacySha256='f'.repeat(64);api.refreshAvailability();assert.notEqual(api.processingPolicy('fr').key,prior);
     delete c.policyAssetProof;api.refreshAvailability();assert.equal(api.processingAvailable('fr'),false);
@@ -67,10 +69,10 @@ test('trusted environment JSON validates fixed locale URLs and fallback targets'
   for(const patch of [{JUSTUP_POLICY_LOCALES:'[]'},{JUSTUP_POLICY_LOCALES:'bad'},{JUSTUP_POLICY_LOCALES:JSON.stringify({de:{...entry('de'),reviewed:'true'}})},{JUSTUP_POLICY_FALLBACKS:'{"it":"en"}'}])assert.throws(()=>configFromEnv({...env,...patch}),/policy/);
 });
 
-test('shared admission replaces a proof table of another shape and binds exact policy scope, build and expiry',()=>{
+test('shared admission binds exact policy scope, build and expiry',()=>{
   const db=new DatabaseSync(':memory:');let time=100_000;
   try{
-    db.exec("CREATE TABLE justup_processing_admission(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL,source_commit TEXT,build_identity TEXT,policy_version TEXT,private_generation TEXT,checked_at INTEGER NOT NULL) STRICT; INSERT INTO justup_processing_admission VALUES(1,1,'prior','prior','prior','prior',1)");
+    applySchema(db);
     const c={...config,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',policyAssetProof:assetProof(['en'])};
     const queue=createProcessingAdmission({db,config:c,now:()=>time});assert.equal(queue.processingAvailable(),false);
     assert.equal(db.prepare('SELECT count(*) n FROM justup_processing_admission').get().n,0);

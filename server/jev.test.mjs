@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_CANDIDATES, JEV_MAX_BILL_NANODOLLARS, JEV_MAX_RESERVATION_NANODOLLARS, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
 import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
+import { applySchema } from './schema.mjs';
 
 const at = Date.parse('2026-10-31T16:00:00Z');
 const account = { scope: 'account', id: 'private-owner' };
@@ -19,7 +20,7 @@ const response = (request, choice = 'accepted') => ({ model: JEV_MODEL, answers:
 usage: { input_tokens: 300, output_tokens: 24 } });
 const reply = async (_url, options) => Response.json(response(JSON.parse(options.body)));
 function fixture(t, fetch = reply, { limits = readJevLimits({}), maxRetries = 0, timeoutMs, openedAt = () => 0 } = {}) {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: limits }, now: () => at, openedAt });
   const client = createJevClient({ ledger, apiKey: 'synthetic-test-key', fetch, now: () => at, sleep: async () => {}, maxRetries, ...(timeoutMs ? { timeoutMs } : {}) });
   const spend = () => ({ ...db.prepare("SELECT coalesce(sum(calls),0) AS calls, coalesce(sum(reserved_nano),0) AS reserved, coalesce(sum(settled_nano),0) AS settled FROM justup_model_spend WHERE scope='app'").get() });
@@ -61,7 +62,7 @@ test('the key is read only from the supplied environment and must be present', (
   assert.equal(readJevApiKey({ TYPESAFE_API_KEY: 'synthetic-key-value' }), 'synthetic-key-value');
   for (const env of [{}, { TYPESAFE_API_KEY: '' }, { TYPESAFE_API_KEY: 'short' }, { TYPESAFE_API_KEY: 'with newline\n' }])
     assert.throws(() => readJevApiKey(env), /TYPESAFE_API_KEY/);
-  const db = new DatabaseSync(':memory:'), ledger = createSpendLedger({ db });
+  const db = new DatabaseSync(':memory:'); applySchema(db); const ledger = createSpendLedger({ db });
   assert.throws(() => createJevClient({ ledger }), /API key/);
   db.close();
 });
@@ -148,7 +149,7 @@ test('a rejected key halts the provider instead of retrying and paying each time
 test('a retry is a new request with its own reservation, and respects Retry-After', async (t) => {
   const jobs = [job()], bound = reservationFor(jobs);
   let calls = 0; const delays = [];
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) }, now: () => at, openedAt: () => 0 });
   const client = createJevClient({ ledger, apiKey: 'synthetic-test-key', now: () => at, sleep: async (ms) => { delays.push(ms); },
     fetch: async (url, options) => { calls++; return calls === 1 ? new Response('{}', { status: 429, headers: { 'Retry-After': '2' } }) : reply(url, options); } });
@@ -218,7 +219,7 @@ test('malformed, incomplete, extra, wrong-model and weak answers cannot become a
 });
 
 test('the fake client answers the real request shape through the same ledger', async (t) => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) }, now: () => at, openedAt: () => 0 });
   const requests = [];
   const client = createFakeJevClient({ ledger, now: () => at, onRequest: (r) => requests.push(r) });

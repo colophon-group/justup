@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createAuth } from './auth.mjs';
+import { applySchema } from './schema.mjs';
 import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
 
 const EMAIL = 'reader@example.test';
@@ -13,6 +14,7 @@ const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
 
 function fixture(t, options = {}) {
   const db = new DatabaseSync(':memory:');
+  applySchema(db);
   let timestamp = START;
   const auth = createAuth({ db, now: () => timestamp, config: { ...FREE_WEEK_CONFIG, ...options.config }, beforeAccountDelete: options.beforeAccountDelete,
     deleteAccountData: options.deleteAccountData?.(db) });

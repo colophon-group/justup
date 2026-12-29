@@ -99,57 +99,6 @@ export function bindStripeScope(db,settings) {
     throw Object.assign(new Error(`This database holds customers of Stripe ${owner}.`),{code:'billing_mode_changed',status:503});
   });
 }
-function initialize(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_billing_accounts(
-    account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id) ON DELETE RESTRICT,billing_reference TEXT NOT NULL UNIQUE,
-    customer_id TEXT UNIQUE,subscription_id TEXT UNIQUE,settled_invoice_id TEXT,
-    locale TEXT NOT NULL,policy_key TEXT NOT NULL,closing_revision INTEGER NOT NULL DEFAULT 0,
-    termination_revision INTEGER,termination_verified_at INTEGER,current_checkout_operation_id TEXT,
-    next_check_at INTEGER,check_failures INTEGER NOT NULL DEFAULT 0,period_ends_at INTEGER,renewal_stopped INTEGER NOT NULL DEFAULT 0,
-    cancel_requested INTEGER NOT NULL DEFAULT 0,cancel_subscription_id TEXT) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_billing_operations(
-    id TEXT PRIMARY KEY,account_id TEXT NOT NULL REFERENCES auth_accounts(id) ON DELETE RESTRICT,
-    kind TEXT NOT NULL,request_key TEXT NOT NULL,input_hash TEXT NOT NULL,plan TEXT,
-    locale TEXT NOT NULL,policy_key TEXT NOT NULL,session_hash TEXT,
-    configuration_hash TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,expires_at INTEGER,
-    status TEXT NOT NULL,resource_kind TEXT,resource_id TEXT,url TEXT,error_code TEXT,
-    task_id TEXT,attempt INTEGER NOT NULL DEFAULT 0,UNIQUE(account_id,kind,request_key)) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_billing_charges(
-    charge_id TEXT PRIMARY KEY,account_id TEXT REFERENCES auth_accounts(id) ON DELETE RESTRICT,subscription_id TEXT,
-    recorded_at INTEGER NOT NULL,read_at INTEGER NOT NULL,dispute_reported INTEGER NOT NULL DEFAULT 0) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_billing_charges_account ON justup_billing_charges(account_id);
-    CREATE TABLE IF NOT EXISTS justup_billing_restore(id INTEGER PRIMARY KEY CHECK(id=1),
-    state TEXT NOT NULL CHECK(state IN ('pending','checked','skipped')),updated_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_billing_unknown_customers(customer_id TEXT PRIMARY KEY,reported_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_billing_scope(id INTEGER PRIMARY KEY CHECK(id=1),
-    mode TEXT NOT NULL CHECK(mode IN ('test','live')),stripe_account_id TEXT NOT NULL) STRICT;`);
-  // Accounts from before checks were scheduled are checked at once.
-  const scheduled=()=>db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='next_check_at');
-  if(!scheduled())transaction(db,()=>{if(!scheduled())db.exec(`ALTER TABLE justup_billing_accounts ADD COLUMN next_check_at INTEGER;
-    ALTER TABLE justup_billing_accounts ADD COLUMN check_failures INTEGER NOT NULL DEFAULT 0;
-    UPDATE justup_billing_accounts SET next_check_at=0;`);});
-  // So are those from before the renewal was recorded, which the check fills in.
-  const renewing=()=>db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='cancel_requested');
-  if(!renewing())transaction(db,()=>{if(!renewing())db.exec(`ALTER TABLE justup_billing_accounts ADD COLUMN period_ends_at INTEGER;
-    ALTER TABLE justup_billing_accounts ADD COLUMN renewal_stopped INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE justup_billing_accounts ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE justup_billing_accounts ADD COLUMN cancel_subscription_id TEXT;
-    UPDATE justup_billing_accounts SET next_check_at=0 WHERE closing_revision=0;`);});
-  db.exec('CREATE INDEX IF NOT EXISTS justup_billing_accounts_check ON justup_billing_accounts(next_check_at)');
-  const anchored=()=>db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='current_checkout_operation_id');
-  // Older rows have no durable generation pointer. One checkout can be
-  // provider-confirmed; competing or missing history requires reconciliation.
-  if(!anchored())transaction(db,()=>{if(!anchored()){
-    db.exec(`ALTER TABLE justup_billing_accounts ADD COLUMN current_checkout_operation_id TEXT;
-      UPDATE justup_billing_accounts SET current_checkout_operation_id=(
-        SELECT min(id) FROM justup_billing_operations WHERE account_id=justup_billing_accounts.account_id AND kind='checkout');
-      UPDATE justup_billing_accounts SET current_checkout_operation_id='legacy-unresolved' WHERE current_checkout_operation_id IS NULL;
-      UPDATE justup_billing_operations SET status='ambiguous',error_code='billing_operator_reconciliation_required'
-        WHERE kind='checkout' AND (account_id IN (SELECT account_id FROM justup_billing_operations WHERE kind='checkout' GROUP BY account_id HAVING count(*)>1));
-      UPDATE justup_billing_accounts SET termination_revision=NULL,termination_verified_at=NULL;
-      UPDATE justup_billing_operations SET status='failed',error_code='billing_termination_pending' WHERE kind='terminate';`);
-  }});
-}
 const accountRow=(db,owner)=>db.prepare('SELECT * FROM justup_billing_accounts WHERE account_id=?').get(owner);
 function liveOwner(db,owner){return db.prepare('SELECT id FROM auth_accounts WHERE id=?').get(owner);}
 function liveSession(db,owner,sessionHash,now){return typeof sessionHash==='string'&&/^[a-f0-9]{64}$/.test(sessionHash)&&Boolean(db.prepare('SELECT 1 FROM auth_sessions WHERE account_id=? AND token_hash=? AND expires_at>?').get(owner,Buffer.from(sessionHash,'hex'),now()));}
@@ -286,7 +235,7 @@ const UNKNOWN_CUSTOMER_MS=30*86_400_000;
 const CLOSING_EVENTS=['customer.subscription.deleted','checkout.session.expired','invoice.voided','invoice.marked_uncollectible','charge.refunded'];
 
 export function createStripeBillingApi({db,tasks,config={},now=Date.now,terms=createTermsAcceptance({db,config,now}),availability=()=>false,processingAvailability,recordDeletion=noDeletionJournal,report=()=>{},bindScope=true}={}) {
-  initialize(db);const settings=validateStripeBillingConfig(config.stripeBilling,{role:'api'}),mode=settings?.mode??'off',configured=mode!=='off';
+  const settings=validateStripeBillingConfig(config.stripeBilling,{role:'api'}),mode=settings?.mode??'off',configured=mode!=='off';
   if(configured&&settings.origin!==config.allowedOrigin)fail();
   if(bindScope)bindStripeScope(db,settings);
   const admission=createProcessingAdmission({db,config,now,availability:processingAvailability});
@@ -447,7 +396,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,terms=cr
   function reportOverdue(){for(const {account_id:accountId} of db.prepare(`SELECT o.account_id FROM justup_billing_operations o JOIN justup_billing_accounts a ON a.account_id=o.account_id
     WHERE o.kind='terminate' AND o.created_at<=? AND (a.termination_verified_at IS NULL OR a.termination_revision IS NOT a.closing_revision)`).all(now()-DAILY_MS))
     tellOverdue({event:'account_deletion_overdue',accountId},now());}
-  function deleteAccountData(owner){if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='auth_accounts' AND type='table'").get())return;
+  function deleteAccountData(owner){
     for(const table of ['justup_billing_charges','justup_billing_operations'])db.prepare(`DELETE FROM ${table} WHERE account_id=?`).run(owner);
     db.prepare('DELETE FROM justup_billing_accounts WHERE account_id=?').run(owner);}
   // Refuses a header that signs nothing, before the body is read.
@@ -496,7 +445,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,terms=cr
 }
 
 export function createStripeBillingRunner({db,tasks,config={},now=Date.now,client,report=()=>{},catalogue=PRICES}={}) {
-  initialize(db);const settings=validateStripeBillingConfig(config.stripeBilling),mode=settings?.mode??'off',enabled=mode!=='off';
+  const settings=validateStripeBillingConfig(config.stripeBilling),mode=settings?.mode??'off',enabled=mode!=='off';
   bindStripeScope(db,settings);
   if(enabled)client??=createStripeClient({mode,apiKey:settings.apiKey,accountId:settings.accountId});
   const admission=createProcessingAdmission({db,config,now});

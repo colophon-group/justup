@@ -46,24 +46,6 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     throw new TypeError('Invalid authentication configuration.');
   }
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS auth_accounts (
-      id TEXT PRIMARY KEY,
-      email TEXT NOT NULL UNIQUE,
-      created_at INTEGER NOT NULL,
-      browser_secret BLOB NOT NULL DEFAULT (randomblob(16)),
-      browsers_known_from INTEGER NOT NULL DEFAULT 0
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS auth_sessions (
-      token_hash BLOB PRIMARY KEY,
-      account_id TEXT NOT NULL REFERENCES auth_accounts(id) ON DELETE CASCADE,
-      created_at INTEGER NOT NULL,
-      expires_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS auth_sessions_account ON auth_sessions(account_id);
-    CREATE INDEX IF NOT EXISTS auth_sessions_expiry ON auth_sessions(expires_at);
-  `);
-
   const entitlements = createEntitlements({ db, now, freeWeeks, billingEventVerifier, onAccessTransition });
   const byEmail = db.prepare('SELECT * FROM auth_accounts WHERE email = ?');
   const accountEmail = db.prepare('SELECT email FROM auth_accounts WHERE id = ?');
@@ -252,8 +234,8 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     prepareRestoredSignIn(db);
     // A browser shut out since the backup would be known again.
     renewAllBrowserSecrets.run();
-    if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get())db.prepare('UPDATE justup_billing_accounts SET termination_verified_at=NULL,termination_revision=NULL').run();
-    if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_operations'").get())db.prepare('UPDATE justup_billing_operations SET url=NULL').run();
+    db.prepare('UPDATE justup_billing_accounts SET termination_verified_at=NULL,termination_revision=NULL').run();
+    db.prepare('UPDATE justup_billing_operations SET url=NULL').run();
     return { sessionsDeleted: removeAllSessions.run().changes };
   }
 

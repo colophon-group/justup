@@ -12,6 +12,7 @@ import { createRunner, failureLine } from './runner.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createTasks, WIRE_PAUSE_MS } from './tasks.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { applySchema } from './schema.mjs';
 
 function queue(kind='search_intent') {
   const record={id:'task',ownerId:'owner',kind,status:'pending',leaseToken:'lease',output:null};let claims=0,completions=0,beats=0;
@@ -38,7 +39,7 @@ test('deleting a running task prevents a late successful handler from recreating
 });
 // A queue of its own with one task of each given kind, and a handler that runs until `finish`, or until it is aborted.
 function stopping(t,{kinds=['search_intent'],now=Date.now,...options}={}) {
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db,now}),shutdown=new AbortController(),calls=[],codes=[];
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);const tasks=createTasks({db,now}),shutdown=new AbortController(),calls=[],codes=[];
   const queued=kinds.map((kind,index)=>tasks.enqueue({ownerId:`owner-${index}`,kind,requestKey:'one',payload:{}}));
   let begun;const started=new Promise(resolve=>{begun=resolve;});
   const handler=(task,{signal})=>new Promise((resolve,reject)=>{
@@ -93,7 +94,7 @@ test('an aborted handler that has ended its task is taken at its word, and a bil
   }
 });
 test('fixed maintenance hook enqueues before a claim, once for both places',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);const tasks=createTasks({db}),order=[];
   const runner=createRunner({tasks,beforeClaim:()=>{
     tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
     tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',admission:{networkKey:'k',access:'paid'},payload:{}});
@@ -101,7 +102,7 @@ test('fixed maintenance hook enqueues before a claim, once for both places',asyn
   await runner.runOnce();await runner.runOnce();assert.deepEqual(order,['search','wire']);
 });
 test('preemption cannot resurrect Wire when cancellation invalidated its lease',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db});
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);const tasks=createTasks({db});
   const wire=tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
   const runner=createRunner({tasks,pollMs:10,handlers:{hiring_wire:async(_,{signal})=>{
     tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});
@@ -111,7 +112,7 @@ test('preemption cannot resurrect Wire when cancellation invalidated its lease',
   await runner.runOnce();assert.equal(tasks.get(wire.ownerId,wire.id).status,'cancelled');
 });
 test('a started company lookup finishes when a search arrives, and the search runs next',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);const tasks=createTasks({db}),order=[];
   const company=tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});
   let started,finish,aborted=false;
   const active=new Promise(resolve=>started=resolve);
@@ -136,7 +137,7 @@ test('a started company lookup finishes when a search arrives, and the search ru
   assert.equal(tasks.get('owner',search.id).status,'succeeded');
 });
 test('a waiting company lookup still preempts Wire, which yields and runs after it',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=Date.now();const tasks=createTasks({db,now:()=>at}),order=[];
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);let at=Date.now();const tasks=createTasks({db,now:()=>at}),order=[];
   const wire=tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
   let started,attempt=0;const active=new Promise(resolve=>started=resolve);
   const runner=createRunner({tasks,pollMs:10,handlers:{
@@ -160,7 +161,7 @@ test('a waiting company lookup still preempts Wire, which yields and runs after 
   assert.equal(tasks.get(wire.ownerId,wire.id).status,'succeeded');
 });
 test('a preempted Wire handler that ignores its abort keeps its lease instead of pausing',async t=>{
-  let at=1_000;const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db,now:()=>at});
+  let at=1_000;const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);const tasks=createTasks({db,now:()=>at});
   const wire=tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
   let started;const active=new Promise(resolve=>started=resolve);
   const runner=createRunner({tasks,pollMs:10,settleMs:30,handlers:{hiring_wire:()=>{started();return new Promise(()=>{});}}});
@@ -170,7 +171,7 @@ test('a preempted Wire handler that ignores its abort keeps its lease instead of
   at+=30_000;assert.equal(tasks.claim({workerId:'next',place:'background'}).kind,'company_resolution');
 });
 test('a lookup and a paid search run side by side, and the lookup is not interrupted',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);const tasks=createTasks({db}),order=[];
   const company=tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});
   let started,finish;const active=new Promise(resolve=>started=resolve);
   const runner=createRunner({tasks,pollMs:10,handlers:{
@@ -185,7 +186,7 @@ test('a lookup and a paid search run side by side, and the lookup is not interru
   assert.deepEqual(order,['search','company']);assert.equal(tasks.get('owner',company.id).status,'succeeded');
 });
 for(const [place,kind,ownerId] of [['background','hiring_wire','__hiring_wire__'],['billing','billing_checkout','buyer'],['reader','search_intent','owner']])test(`a timed-out ${place} task holds its place until its cancelled request settles`,async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=Date.now();const tasks=createTasks({db,now:()=>at++});
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);let at=Date.now();const tasks=createTasks({db,now:()=>at++});
   const first=tasks.enqueue({ownerId,kind,requestKey:'week',payload:{}});
   tasks.enqueue({ownerId,kind,requestKey:'next',payload:{}});
   let cleaning,releaseCleanup;const cancelling=new Promise(resolve=>cleaning=resolve);
@@ -199,7 +200,7 @@ for(const [place,kind,ownerId] of [['background','hiring_wire','__hiring_wire__'
   assert.equal(tasks.get(ownerId,first.id).status,'failed');assert.equal(tasks.get(ownerId,first.id).errorCode,'task_timeout');
 });
 test('AI filter batches run in the reader place; company research and the Wire take turns in the background place',async t=>{
-  let at=1_000;const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db,now:()=>at++}),order=[];
+  let at=1_000;const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);const tasks=createTasks({db,now:()=>at++}),order=[];
   tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
   tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});
   tasks.enqueue({ownerId:'owner',kind:'ai_match',requestKey:'match',payload:{}});
@@ -254,7 +255,7 @@ test('a runner process ends in time after SIGTERM and pays an answer once',async
     ['not answered in time',{graceMs:100,signals:1},{status:'pending',output:null}],
     ['a second signal ends the grace',{graceMs:60_000,signals:2},{status:'pending',output:null}],
   ])await t.test(name,async t=>{
-    const path=join(root,`${name}.sqlite`),db=new DatabaseSync(path);t.after(()=>db.close());const tasks=createTasks({db}),{id}=tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'one',payload:{}});
+    const path=join(root,`${name}.sqlite`),db=new DatabaseSync(path);t.after(()=>db.close());applySchema(db);const tasks=createTasks({db}),{id}=tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'one',payload:{}});
     const child=spawn(process.execPath,['--disable-warning=ExperimentalWarning','--import',preload,fileURLToPath(new URL('./runner.mjs',import.meta.url))],{stdio:['ignore','pipe','inherit'],env:{PATH:process.env.PATH,TEST_DB:path,TEST_ANSWER_MS:answerMs,TEST_GRACE_MS:String(graceMs)}});
     t.after(()=>child.kill('SIGKILL'));
     let printed='';child.stdout.on('data',chunk=>{printed+=chunk;});const ended=once(child,'exit');await once(child.stdout,'data');
@@ -285,7 +286,7 @@ test('the entry point tells the operator why the AI filter keeps it from startin
   assert.equal(start('{"schemaVersion":1,"pass":null}',{JUSTUP_BUILD_ID:'private-canary'}),'Runner could not start.\n');
 });
 test('billing work runs in its own place while a search and a lookup are running',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db});
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);const tasks=createTasks({db});
   const hold=()=>{let finish;const done=new Promise(resolve=>finish=resolve);return {finish,done};},search=hold(),lookup=hold();let started=0,ready;const both=new Promise(resolve=>ready=resolve);
   const runner=createRunner({tasks,pollMs:10,handlers:{
     search_intent:async()=>{if(++started===2)ready();await search.done;return {status:'succeeded'};},

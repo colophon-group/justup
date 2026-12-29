@@ -38,10 +38,6 @@ function grantEnd(row) {
   return row.paid_through_at + (row.status === 'active' ? RENEWAL_ALLOWANCE_MS : 0);
 }
 
-function tableExists(db, name) {
-  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
-}
-
 // How a reader's access counts for shared limits: 'paid', 'trial' (a free week)
 // or 'open' (everyone else, and any access that cannot be read).
 export function accessTier(access) {
@@ -54,24 +50,21 @@ export function accessTier(access) {
 export function createAccessReader({ db, now = Date.now } = {}) {
   if (!db || typeof now !== 'function') throw new TypeError('Access reader needs a database and clock.');
   const openedAt = createOpeningReader(db);
-  const hasAccounts = tableExists(db, 'auth_accounts');
-  const account = hasAccounts ? db.prepare('SELECT id FROM auth_accounts WHERE id=?') : null;
-  const freePeriod = tableExists(db, 'access_free_periods') ? db.prepare('SELECT kind, ends_at FROM access_free_periods WHERE account_id=?') : null;
-  const subscriptions = tableExists(db, 'access_subscriptions')
-    ? db.prepare('SELECT status, plan, paid_through_at FROM access_subscriptions WHERE account_id=? ORDER BY paid_through_at DESC') : null;
-  const hasRenewal=tableExists(db,'justup_billing_accounts')&&db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='cancel_requested');
-  const billingAccount=tableExists(db,'justup_billing_accounts')?db.prepare(`SELECT closing_revision${hasRenewal?',period_ends_at,renewal_stopped,cancel_requested':''} FROM justup_billing_accounts WHERE account_id=?`):null;
+  const account = db.prepare('SELECT id FROM auth_accounts WHERE id=?');
+  const freePeriod = db.prepare('SELECT ends_at FROM access_free_periods WHERE account_id=?');
+  const subscriptions = db.prepare('SELECT status, plan, paid_through_at FROM access_subscriptions WHERE account_id=? ORDER BY paid_through_at DESC');
+  const billingAccount = db.prepare('SELECT closing_revision,period_ends_at,renewal_stopped,cancel_requested FROM justup_billing_accounts WHERE account_id=?');
 
   return function accessForAccount(accountId) {
-    if (typeof accountId !== 'string' || !accountId || !account) return null;
+    if (typeof accountId !== 'string' || !accountId) return null;
     const at = now();
     if (!account.get(accountId) || !validTime(at)) return null;
-    const billing=billingAccount?.get(accountId);
-    if(billing?.closing_revision>0)return limited('pending','Your account is being deleted.');
+    const billing = billingAccount.get(accountId);
+    if (billing?.closing_revision > 0) return limited('pending', 'Your account is being deleted.');
     // The reader has cancelled, and no check has seen that at Stripe yet.
     const cancelling = billing?.cancel_requested === 1;
-    const trial = freePeriod?.get(accountId) ?? null, freeEnd = freeAccessEnd(trial?.ends_at, openedAt());
-    const paymentRows = subscriptions?.all(accountId) ?? [];
+    const trial = freePeriod.get(accountId) ?? null, freeEnd = freeAccessEnd(trial?.ends_at, openedAt());
+    const paymentRows = subscriptions.all(accountId);
     // Deleting the account would end such a subscription, also while its payment is late or being checked.
     // A cancelled one stays recorded, but has nothing left to end once its paid time is over.
     const subscribed = paymentRows.some((row) => row.status !== 'ended'
@@ -92,7 +85,7 @@ export function createAccessReader({ db, now = Date.now } = {}) {
         description: cancelled ? 'Paid access remains active until the paid period ends.'
           : pastDue ? 'Payment needs attention; access remains active until the paid period ends.' : 'Paid access is active.' };
     }
-    if (freeEnd === null || freeEnd > at) return { kind: 'free', fullAccess: true, legacy: trial?.kind === 'legacy',
+    if (freeEnd === null || freeEnd > at) return { kind: 'free', fullAccess: true, legacy: false,
       premium: false, billingEnabled: false, until: freeEnd === null ? null : new Date(freeEnd).toISOString(),
       ...(paymentRows.some((row) => row.status === 'past_due') ? { paymentDue: true, ...(cancelling ? { cancelling } : {}) } : renewal),
       ...subscribed, description: 'Free access is active.' };
@@ -112,36 +105,9 @@ export function createEntitlements({ db, now = Date.now, freeWeeks = createFreeW
   if (!db || typeof now !== 'function' || (billingEventVerifier !== null && typeof billingEventVerifier !== 'function')) {
     throw new TypeError('Invalid entitlement dependencies.');
   }
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS access_free_periods (
-      account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id) ON DELETE CASCADE,
-      kind TEXT NOT NULL CHECK(kind IN ('standard','legacy')),
-      started_at INTEGER NOT NULL,
-      ends_at INTEGER NOT NULL CHECK(ends_at > started_at)
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS access_subscriptions (
-      subscription_hash TEXT PRIMARY KEY,
-      account_id TEXT NOT NULL REFERENCES auth_accounts(id) ON DELETE CASCADE,
-      state_version INTEGER NOT NULL CHECK(state_version > 0),
-      status TEXT NOT NULL CHECK(status IN ('unknown','active','cancelled','past_due','ended')),
-      plan TEXT CHECK(plan IN ('weekly','monthly')),
-      paid_through_at INTEGER,
-      reconcile_pending INTEGER NOT NULL CHECK(reconcile_pending IN (0,1))
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS access_subscriptions_account ON access_subscriptions(account_id);
-    CREATE TABLE IF NOT EXISTS access_billing_events (
-      event_hash TEXT PRIMARY KEY,
-      canonical_hash TEXT NOT NULL,
-      account_id TEXT NOT NULL REFERENCES auth_accounts(id) ON DELETE CASCADE,
-      subscription_hash TEXT NOT NULL,
-      applied_version INTEGER NOT NULL,
-      received_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS access_billing_events_account ON access_billing_events(account_id);
-  `);
   const accessForAccount = createAccessReader({ db, now });
   const account = db.prepare('SELECT id FROM auth_accounts WHERE id=?');
-  const insertPeriod = db.prepare('INSERT INTO access_free_periods (account_id,kind,started_at,ends_at) VALUES (?,?,?,?)');
+  const insertPeriod = db.prepare('INSERT INTO access_free_periods (account_id,started_at,ends_at) VALUES (?,?,?)');
   const subscription = db.prepare('SELECT * FROM access_subscriptions WHERE subscription_hash=?');
   const insertSubscription = db.prepare('INSERT INTO access_subscriptions VALUES (?,?,?,?,?,?,?)');
   const reserveSubscription = db.prepare('UPDATE access_subscriptions SET state_version=?,reconcile_pending=1 WHERE subscription_hash=?');
@@ -170,7 +136,7 @@ export function createEntitlements({ db, now = Date.now, freeWeeks = createFreeW
     // The record holds a date, so it can lie some hours after a week from now.
     const endsAt = used === null ? week : Math.min(used, week);
     if (used === null) freeWeeks.recordUse(email, endsAt);
-    insertPeriod.run(accountId, 'standard', endsAt - WEEK_MS, endsAt);
+    insertPeriod.run(accountId, endsAt - WEEK_MS, endsAt);
     if (used === null) try{onAccessTransition({ownerId:accountId,event:'free_activated',key:'free-period',viewer:{access:accessForAccount(accountId)},outcome:'active'});}catch{}
   }
   async function applyBillingEvent(rawEvent) {

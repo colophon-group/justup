@@ -11,6 +11,7 @@ import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
+import { applySchema } from './schema.mjs';
 import { COMPANY_EVIDENCE_MAX_BYTES, requestWebsites, validateCompanyUrl } from './companies.mjs';
 import { createCompanyResolver, fetchCompanyEvidence, publicIpv4, resolveCompanyIdentity as resolveIdentity } from './company-resolution.mjs';
 import { createFakeCompanyResearch, createFakeHarness, withToolCalls } from './harness-fake.mjs';
@@ -295,7 +296,7 @@ test('candidate URLs/domain/name must be grounded in the exact retained official
   ])await assert.rejects(()=>resolveCompanyIdentity(companyTask(),{fetchPage:async url=>page(url),executeStage:async()=>({data:companyCandidate(change),usage,toolCalls:0})}),{code:'invalid_output'});
 });
 test('a stopped lookup ends only when its model call has ended and its spend is settled',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const stop=new AbortController();let ended=false;
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);const stop=new AbortController();let ended=false;
   const harness=createFakeHarness({db,answers:{web_discovery:(_,{signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>setTimeout(()=>{ended=true;reject(new Error('killed'));},600),{once:true}))}});
   const lookup=resolveIdentity({input:'Example Company',domain:null,careerUrl:null,scope:null},{harness,signal:stop.signal});
   await new Promise(resolve=>setImmediate(resolve));stop.abort();
@@ -480,7 +481,7 @@ test('company clarification locale is enum-only and cannot translate identity ev
 });
 
 
-function ledgerDb(t){const db=new DatabaseSync(':memory:');t.after(()=>db.close());return db;}
+function ledgerDb(t){const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);return db;}
 test('the resolver runs both stages through the harness and the ledger and records model, usage and cost',async t=>{
   const db=ledgerDb(t),metrics=[],requests=[];
   const harness=createFakeHarness({db,onRequest:request=>requests.push(request),answers:{

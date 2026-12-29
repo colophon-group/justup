@@ -11,10 +11,7 @@ export const REMOVAL_KINDS = Object.freeze(['posting', 'company', 'address']);
 /** The ID of a posting's address, by which a posting is known again under a new ID of the source. */
 export const addressKey = (address) => hash('sha256', address, 'base64url');
 
-export function initializeRemovals(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_removals (
-    kind TEXT NOT NULL CHECK (kind IN ('posting','company','address')), id TEXT NOT NULL, removed_at INTEGER NOT NULL, PRIMARY KEY (kind,id)
-  ) STRICT, WITHOUT ROWID`);
+export function registerRemovalFunctions(db) {
   db.function('justup_address_key', { deterministic: true }, addressKey);
 }
 /**
@@ -41,8 +38,6 @@ export function withholdRemoved(db) {
   return { count: withheld.length, companies: new Set([...new Set(withheld)].filter((id) => !staged.get(id))) };
 }
 
-const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
-
 /**
  * Set the newest posting of companies whose postings were removed. A company counts as hiring by it; without one it stays
  * known, like a company whose postings expired.
@@ -56,14 +51,11 @@ function erasePostings(db, postingIds) {
   const ids = JSON.stringify(postingIds), LISTED = '(SELECT value FROM json_each(?))';
   const companies = db.prepare(`SELECT DISTINCT company_id AS id FROM justup_jobs WHERE id IN ${LISTED}`).all(ids).map((row) => row.id);
   removeSearchRows(db, ids);
-  const viewedMarks = hasTable(db, 'justup_viewed') ? Number(db.prepare(`DELETE FROM justup_viewed WHERE job_id IN ${LISTED}`).run(ids).changes) : 0;
-  if (hasTable(db, 'justup_match_decisions')) {
-    const conditions = new Set(db.prepare(`DELETE FROM justup_match_decisions WHERE job_id IN ${LISTED} RETURNING condition_id`).all(ids).map((row) => row.condition_id));
-    const bump = db.prepare('UPDATE justup_match_conditions SET removals=removals+1 WHERE id=?');
-    for (const id of conditions) bump.run(id);
-  }
-  if (hasTable(db, 'justup_match_work'))
-    db.prepare(`UPDATE justup_match_work SET delivered_at=NULL,delivered_id=NULL WHERE delivered_id IN ${LISTED}`).run(ids);
+  const viewedMarks = Number(db.prepare(`DELETE FROM justup_viewed WHERE job_id IN ${LISTED}`).run(ids).changes);
+  const conditions = new Set(db.prepare(`DELETE FROM justup_match_decisions WHERE job_id IN ${LISTED} RETURNING condition_id`).all(ids).map((row) => row.condition_id));
+  const bump = db.prepare('UPDATE justup_match_conditions SET removals=removals+1 WHERE id=?');
+  for (const id of conditions) bump.run(id);
+  db.prepare(`UPDATE justup_match_work SET delivered_at=NULL,delivered_id=NULL WHERE delivered_id IN ${LISTED}`).run(ids);
   const postings = Number(db.prepare(`DELETE FROM justup_jobs WHERE id IN ${LISTED}`).run(ids).changes);
   dateCompanies(db, companies);
   return { postings, viewedMarks };
@@ -87,9 +79,9 @@ export function removeForGood(db, kind, id, at, postings = storedPostings(db, ki
   const erased = erasePostings(db, postings);
   if (kind === 'company') {
     db.prepare('DELETE FROM justup_companies WHERE id=?').run(id);
-    if (hasTable(db, 'justup_requested_companies')) removeFromCatalogue(db, id, at);
+    removeFromCatalogue(db, id, at);
     db.prepare('DELETE FROM justup_company_aliases WHERE source_company_id=?').run(id);
-    if (hasTable(db, 'justup_catalogue')) updateCatalogue(db);
+    updateCatalogue(db);
   }
   return erased;
 }

@@ -22,24 +22,11 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
   if(!db || !Number.isSafeInteger(ttl)||ttl<60_000||ttl>7*DAY || !Number.isSafeInteger(maxVisitors)||maxVisitors<1||maxVisitors>20_000
       || !Number.isSafeInteger(maxSubmissions)||maxSubmissions<1||maxSubmissions>16 || !Number.isSafeInteger(maxSearches)||maxSearches<1||maxSearches>5
       || accessForAccount!=null&&typeof accessForAccount!=='function'||visitorAvailability!=null&&typeof visitorAvailability!=='function') throw new TypeError('Invalid visitor configuration.');
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_visitors (
-    id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
-    submissions INTEGER NOT NULL DEFAULT 0, handed_to TEXT, handed_at INTEGER) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_visitors_expiry ON justup_visitors(expires_at);
-    CREATE INDEX IF NOT EXISTS justup_visitors_handed_to ON justup_visitors(handed_to) WHERE handed_to IS NOT NULL;
-    CREATE TABLE IF NOT EXISTS justup_retired_visitor_tokens(token_hash TEXT PRIMARY KEY,expires_at INTEGER NOT NULL) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_retired_visitor_tokens_expiry ON justup_retired_visitor_tokens(expires_at);
-    CREATE TABLE IF NOT EXISTS justup_workspaces (owner_id TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_recovered_drafts(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,text TEXT NOT NULL,created_at INTEGER NOT NULL) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_recovered_drafts_owner ON justup_recovered_drafts(owner_id);
-    CREATE TABLE IF NOT EXISTS justup_viewed (owner_id TEXT NOT NULL, job_id TEXT NOT NULL, first_viewed_at INTEGER NOT NULL, PRIMARY KEY(owner_id,job_id)) STRICT;`);
-  if(!db.prepare('PRAGMA table_info(justup_workspaces)').all().some(c=>c.name==='revision'))db.exec('ALTER TABLE justup_workspaces ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
-  if(!db.prepare('PRAGMA table_info(justup_visitors)').all().some(c=>c.name==='interface_locale'))db.exec("ALTER TABLE justup_visitors ADD COLUMN interface_locale TEXT NOT NULL DEFAULT 'en'");
   const visitorRow=id=>db.prepare('SELECT * FROM justup_visitors WHERE id=? AND handed_to IS NULL AND expires_at>?').get(id,now());
   const {processingAvailable,refreshAvailability,processingPolicy}=createProcessingAdmission({db,now,config,availability:visitorAvailability});
   function principal(id,{allowUnavailable=false,locale}={}) {
     if(typeof id!=='string')return null;
-    locale??=id.startsWith('visitor:')?visitorRow(id)?.interface_locale:db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_preferences'").get()?db.prepare('SELECT interface_locale FROM justup_preferences WHERE owner_id=?').get(id)?.interface_locale:null;
+    locale??=id.startsWith('visitor:')?visitorRow(id)?.interface_locale:db.prepare('SELECT interface_locale FROM justup_preferences WHERE owner_id=?').get(id)?.interface_locale;
     locale??='en';
     const policy=allowUnavailable?null:processingPolicy(locale);
     if(!allowUnavailable&&!policy)return null;
@@ -98,7 +85,7 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
 // Backups may hold visitors who deleted their data since. In a restored database
 // every visitor is expired: no cookie reaches it, and the first cleanup erases it.
 export function expireRestoredVisitors(db) {
-  if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_visitors'").get())db.prepare('UPDATE justup_visitors SET expires_at=0').run();
+  db.prepare('UPDATE justup_visitors SET expires_at=0').run();
 }
 
 export function createVisitorService({db,feed,tasks,intent,matching,identity,config={},now=Date.now,recordDeletion=noDeletionJournal,records}={}) {

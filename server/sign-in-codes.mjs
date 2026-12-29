@@ -41,27 +41,9 @@ const validKey = value => typeof value === 'string' && /^[\x21-\x7e]{32,512}$/.t
 const exact = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join(',') === [...keys].sort().join(',');
 
-function initialize(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_sign_in_challenges(
-    token_hash TEXT PRIMARY KEY, mail_id TEXT NOT NULL UNIQUE,
-    purpose TEXT NOT NULL CHECK(purpose IN ('sign_in','delete_account')), account_id TEXT,
-    email TEXT NOT NULL, locale TEXT NOT NULL, acceptance_json TEXT,
-    state TEXT NOT NULL CHECK(state IN ('queued','sending','sent','failed')),
-    code_hash BLOB, attempts INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_sign_in_challenges_state ON justup_sign_in_challenges(state,created_at);
-    CREATE TABLE IF NOT EXISTS justup_sign_in_mail_usage(period TEXT PRIMARY KEY, sends INTEGER NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_sign_in_unused(day TEXT PRIMARY KEY, codes INTEGER NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_sign_in_delivery(id INTEGER PRIMARY KEY CHECK(id=1), key_sha256 TEXT NOT NULL,
-      daily INTEGER NOT NULL, monthly INTEGER NOT NULL, quota TEXT, quota_until INTEGER NOT NULL DEFAULT 0) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_sign_in_day_usage(day TEXT NOT NULL, subject_hash BLOB NOT NULL, requests INTEGER NOT NULL,
-      PRIMARY KEY(day,subject_hash)) STRICT;`);
-}
-
 // Ends outstanding codes for one address: all, or those requested before a time, except the one of the browser holding `keep`.
 export function clearSignInChallenges(db, email, { before = Number.MAX_SAFE_INTEGER, keep = '' } = {}) {
-  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_sign_in_challenges'").get())
-    db.prepare('DELETE FROM justup_sign_in_challenges WHERE email=? AND created_at<? AND token_hash<>?').run(email, before, sha256(keep));
+  db.prepare('DELETE FROM justup_sign_in_challenges WHERE email=? AND created_at<? AND token_hash<>?').run(email, before, sha256(keep));
 }
 
 const periods = at => { const day = new Date(at).toISOString().slice(0, 10); return { day, month: day.slice(0, 7) }; };
@@ -95,7 +77,6 @@ function pausedMail(db, at, audience, waiting = 0) {
 // counts half of each total limit as used in the current day and month: the mail
 // sent since the backup is unknown, and sign-in stays open.
 export function prepareRestoredSignIn(db, at = Date.now()) {
-  initialize(db);
   db.exec('DELETE FROM justup_sign_in_challenges');
   for (const { period, limit } of mailLimits(db, at, 'deletion')) {
     db.prepare('INSERT INTO justup_sign_in_mail_usage VALUES(?,?) ON CONFLICT(period) DO UPDATE SET sends=max(sends,excluded.sends)').run(period, Math.ceil(limit / 2));
@@ -104,7 +85,6 @@ export function prepareRestoredSignIn(db, at = Date.now()) {
 
 // API side. `mailReady` reports the runner's current ability to send.
 export function createSignInCodes({ db, config = {}, now = Date.now, mailReady = () => false }) {
-  initialize(db);
   const key = config.signInCodeKey;
   if (key !== undefined && !validKey(key)) throw new TypeError('Invalid sign-in code key.');
   const live = db.prepare('SELECT * FROM justup_sign_in_challenges WHERE token_hash=? AND expires_at>? AND attempts<?');
@@ -242,7 +222,6 @@ export function validateSignInMailConfig(value, { clientInjected = false } = {})
 // gets events without addresses. `acceptsMail` tells whether a domain has a mail server; an injected client sends
 // nothing, so it needs none. `wait` and `clock` are replaced only by tests.
 export function createSignInMailer({ db, config, now = Date.now, client, acceptsMail = client ? async () => true : createMailServerCheck(), logger = () => {}, wait = delay, clock = () => performance.now() }) {
-  initialize(db);
   validateSignInMailConfig(config, { clientInjected: client !== undefined });
   const requeue = db.prepare("UPDATE justup_sign_in_challenges SET state='queued',mail_id=?,code_hash=NULL WHERE mail_id=?");
   if (config) {

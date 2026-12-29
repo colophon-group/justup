@@ -3,16 +3,15 @@
 import { lstatSync, chmodSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { checkCompanyIdentities,initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
-import { initializeCatalogue, updateCatalogue } from './catalogue.mjs';
+import { checkCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
+import { updateCatalogue } from './catalogue.mjs';
 import { EMPLOYMENT_TYPES } from './employment-types.mjs';
-import { buildSearchTables, dropLeftovers, dropSearchStages, dropStepRows, initializeJobSearch, mergeTitles, removeFeedRows, SEARCH_RULES, searchRules, stageSearchRows, swapSearchTables, UNUSED_SETS } from './job-search.mjs';
+import { buildSearchTables, dropLeftovers, dropSearchStages, dropStepRows, mergeTitles, removeFeedRows, SEARCH_RULES, searchRules, stageSearchRows, swapSearchTables, UNUSED_SETS } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
-import { dateCompanies, initializeRemovals, REMOVAL_KINDS, removalCheck, removeForGood, STAGED_REMOVED, storedPostings, withholdRemoved } from './removals.mjs';
-import { initializeRequestedCompanies } from './requested-companies.mjs';
+import { dateCompanies, registerRemovalFunctions, REMOVAL_KINDS, removalCheck, removeForGood, STAGED_REMOVED, storedPostings, withholdRemoved } from './removals.mjs';
 import { places } from './places.mjs';
 
-import { SCHEMA_VERSION } from './schema.mjs';
+import { applySchema, SCHEMA_VERSION } from './schema.mjs';
 import { checkDatabase, connectDatabase, newDatabase, startLog, truncateLog } from './database.mjs';
 export { databaseBusy } from './database.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
@@ -164,62 +163,17 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
   try {
     if (file) applyStorageMode(path, mode);
     startLog(db);
-    db.exec(`PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = ${MAX_PAGES}; PRAGMA journal_size_limit = 67108864;`);
+    db.exec(`PRAGMA synchronous = FULL; PRAGMA max_page_count = ${MAX_PAGES}; PRAGMA journal_size_limit = 67108864;`);
     if (file) for (const name of sidecars) applyStorageMode(name, mode, true);
+    if (!existing) {
+      applySchema(db);
+      db.prepare('INSERT INTO justup_search_rules(one,version) VALUES(1,?)').run(SEARCH_RULES);
+    }
+    registerRemovalFunctions(db);
   } catch (error) {
     db.close();
     throw error;
   }
-  transaction(db, () => db.exec(`
-    CREATE TABLE IF NOT EXISTS justup_ingest_runs (
-      id INTEGER PRIMARY KEY, generation TEXT UNIQUE, status TEXT NOT NULL CHECK (status IN ('succeeded','failed')),
-      started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, newest_source_at INTEGER, found INTEGER,
-      seen INTEGER NOT NULL DEFAULT 0, new INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0,
-      closed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, error TEXT,
-      -- Companies without a known official host whose lookup failed; the next run asks again.
-      companies_unread INTEGER NOT NULL DEFAULT 0,
-      -- Distinct place IDs of the run that the table of places does not have.
-      unknown_places INTEGER NOT NULL DEFAULT 0,
-      -- How long the source's search took to answer, in milliseconds.
-      answer_ms_median INTEGER, answer_ms_max INTEGER,
-      -- 1 for a run whose large loss an operator accepted. Runs before it no longer count for the loss of a day.
-      drop_accepted INTEGER NOT NULL DEFAULT 0 CHECK (drop_accepted IN (0,1)),
-      -- 1 for the run that filled an empty store: its postings were there from the start, not new that day.
-      baseline INTEGER NOT NULL DEFAULT 0 CHECK (baseline IN (0,1)),
-      -- How many of its postings no longer count for the loss of a day: a later sweep deleted them by age.
-      expired INTEGER NOT NULL DEFAULT 0,
-      -- Postings the source sent and an operator had removed.
-      removed INTEGER NOT NULL DEFAULT 0,
-      CHECK ((status = 'succeeded') = (generation IS NOT NULL AND error IS NULL))
-    ) STRICT;
-    -- The sweep that is writing. A later one takes over, and the earlier one stops at its next step.
-    CREATE TABLE IF NOT EXISTS justup_ingest_writer (one INTEGER PRIMARY KEY CHECK (one = 1), token TEXT NOT NULL) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_ingest_runs_succeeded ON justup_ingest_runs(id) WHERE status = 'succeeded';
-    CREATE TABLE IF NOT EXISTS justup_jobs (
-      id TEXT PRIMARY KEY, company_id TEXT NOT NULL, first_seen_at INTEGER NOT NULL,
-      active INTEGER NOT NULL CHECK (active IN (0,1)), reserved INTEGER NOT NULL CHECK (reserved IN (0,1)),
-      -- 1 while the last sweep that wrote returned the posting; only such a job is shown.
-      listed INTEGER NOT NULL CHECK (listed IN (0,1)),
-      closed_observed_at INTEGER, -- when a lookup found it closed or reserved
-      -- When Justup first listed the posting: finished_at of that run. Never changed while the row exists,
-      -- except by the run that completes an unfinished first import.
-      first_listed_at INTEGER NOT NULL,
-      data_json TEXT NOT NULL,
-      CHECK (listed = 0 OR (active = 1 AND reserved = 0))
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_jobs_order ON justup_jobs(first_seen_at DESC, id);
-    CREATE INDEX IF NOT EXISTS justup_jobs_listed ON justup_jobs(first_seen_at DESC, id) WHERE listed = 1;
-    CREATE INDEX IF NOT EXISTS justup_jobs_company ON justup_jobs(company_id, first_seen_at DESC, id);
-    CREATE TABLE IF NOT EXISTS justup_companies (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT, newest_posting_at INTEGER NOT NULL
-    ) STRICT;
-    PRAGMA user_version = ${SCHEMA_VERSION};
-  `));
-  initializeCompanyIdentities(db);
-  initializeJobSearch(db);
-  initializeRemovals(db);
-  initializeRequestedCompanies(db);
-  initializeCatalogue(db);
   const latestSweep = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
   const latestRun = () => db.prepare('SELECT * FROM justup_ingest_runs ORDER BY id DESC LIMIT 1').get() ?? null;
   // One sweep of the source window: stage records as they arrive, then write

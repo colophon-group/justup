@@ -65,14 +65,6 @@ export function openingMail(locale, endsAt) {
   return { subject: COPY[locale].subject(date), text: COPY[locale].text(date) };
 }
 
-// Mails about an account that must arrive once, or until they do. `sent_at` is the mark that a mail is settled, and goes
-// with the account. `email` is empty for the present address of the account; `about_at` is the date in the text.
-const initialize = db => db.exec(`CREATE TABLE IF NOT EXISTS justup_account_mails(
-  mail_id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES auth_accounts(id) ON DELETE CASCADE,
-  email TEXT, kind TEXT NOT NULL, locale TEXT NOT NULL,
-  created_at INTEGER NOT NULL, about_at INTEGER, sent_at INTEGER) STRICT;
-  CREATE INDEX IF NOT EXISTS justup_account_mails_account ON justup_account_mails(account_id);`);
-const hasTable = (db, name) => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name) !== undefined;
 // The same account always has the same mail ID, in the form of a UUID.
 const mailIdOf = accountId => createHash('sha256').update(`${KIND}:${accountId}`).digest('hex').slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
 
@@ -87,9 +79,8 @@ function* untold(db, now, opensAt) {
 const freeEnd = access => access?.kind === 'free' && access.until !== null && !access.subscribed && !access.paymentDue ? Date.parse(access.until) : null;
 
 function localeOf(db, accountId) {
-  const chosen = hasTable(db, 'justup_preferences') ? db.prepare('SELECT interface_locale locale FROM justup_preferences WHERE owner_id=?').get(accountId)?.locale : null;
-  const accepted = hasTable(db, 'auth_terms_acceptances')
-    ? db.prepare('SELECT locale FROM auth_terms_acceptances WHERE account_id=? ORDER BY accepted_at DESC, usage_version DESC LIMIT 1').get(accountId)?.locale : null;
+  const chosen = db.prepare('SELECT interface_locale locale FROM justup_preferences WHERE owner_id=?').get(accountId)?.locale;
+  const accepted = db.prepare('SELECT locale FROM auth_terms_acceptances WHERE account_id=? ORDER BY accepted_at DESC, usage_version DESC LIMIT 1').get(accountId)?.locale;
   const locale = chosen ?? accepted;
   return LOCALES.includes(locale) ? locale : 'en';
 }
@@ -103,7 +94,6 @@ function openingMailCounts({ db, now, opensAt }) {
 // Runner side. `mailer` is the code mailer, which owns the Resend client, the count of mails and their pace. `logger` gets
 // events without addresses.
 export function createOpeningMailer({ db, mailer, now = Date.now, logger = () => {} }) {
-  initialize(db);
   const log = event => { try { logger(event); } catch { /* Logging cannot stop the mail. */ } };
   const triedAt = new Map(), refusedAt = new Map();
   let reportedAt = -Infinity, reported = '', warnedAt = -Infinity, ended = false, running = false, refusals = 0, pausedUntil = -Infinity, pauseToldAt = -Infinity;
@@ -185,7 +175,6 @@ export function createOpeningMailer({ db, mailer, now = Date.now, logger = () =>
 // With the number that was counted it marks their accounts and lets the mail go on, all at once or not at all. Once the
 // mail goes on, the same adds marks that were missing.
 export function resumeOpeningMail({ db, addresses, readers = null, now = Date.now }) {
-  initialize(db);
   return transaction(db, () => {
     const sale = readPlusSale(db); if (!sale) throw new Error('Plus was never put on sale, so there is no such mail.');
     const accounts = [...new Set(addresses)].map(address => db.prepare('SELECT id FROM auth_accounts WHERE email=?').get(address)?.id), told = new Set(accounts.filter(Boolean));

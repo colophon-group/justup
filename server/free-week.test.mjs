@@ -13,6 +13,7 @@ import { databaseFile } from './fixtures/database-file.mjs';
 import { createFreeWeekRecords, FREE_WEEK_RECORD_DAYS } from './free-week.mjs';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { skipRestoredBilling } from './restored-billing.mjs';
+import { applySchema } from './schema.mjs';
 import { FREE_WEEK_CONFIG, openPlus } from './sign-in-test-helper.mjs';
 import { openStore } from './store.mjs';
 
@@ -24,6 +25,7 @@ const iso = at => new Date(at).toISOString();
 
 function fixture(t, { path = ':memory:', config = FREE_WEEK_CONFIG } = {}) {
   const db = new DatabaseSync(path); t.after(() => { if (db.isOpen) db.close(); });
+  applySchema(db);
   openPlus(db); const events = []; let at = START;
   const open = (config, connection = db) => createAuth({ db: connection, config, now: () => at, billingEventVerifier: event => event, onAccessTransition: event => events.push(event.event) });
   const auth = open(config), rows = () => db.prepare('SELECT * FROM access_free_week_uses').all();

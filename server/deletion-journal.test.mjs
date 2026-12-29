@@ -293,7 +293,7 @@ test('only an explicit command replaces a lost or damaged journal, and earlier b
 test('a damaged journal hands its readable deletions to the new one with their dates, and is gone after three days', t => {
   const files = storage(t); let clock = AT; const now = () => clock, events = [];
   const store = openStore(files.dbPath); t.after(() => store.close());
-  store.db.exec("CREATE TABLE justup_searches(id TEXT PRIMARY KEY); INSERT INTO justup_searches VALUES('stays')");
+  store.db.exec("INSERT INTO justup_searches(id,owner_id,created_at,updated_at) VALUES('stays','owner',1,1)");
   const open = () => openDeletionJournal({ db: store.db, path: files.journalPath, now, report: event => events.push(event) }), journal = open(), DAY = 86_400_000;
   store.transaction(() => journal.record('search', 'first')); clock += DAY;
   store.transaction(() => journal.record('search', 'stays')); journal.settle();

@@ -37,29 +37,6 @@ export const precedes = (a, b) => a.first > b.first || a.first === b.first && a.
  * transaction, since a sweep in another process can end between two of them.
  */
 export function createVerdicts({ db, now, generation }) {
-  db.exec(`
-    -- One number for each condition and classifier version, never reused. No owner here.
-    CREATE TABLE IF NOT EXISTS justup_match_conditions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL UNIQUE,
-      changes INTEGER NOT NULL DEFAULT 0, -- grows whenever verdicts are kept
-      removals INTEGER NOT NULL DEFAULT 0 -- grows whenever verdicts are deleted before they expire
-    ) STRICT;
-    -- Stored in feed order, so a walk down the feed reads neighbouring verdicts.
-    CREATE TABLE IF NOT EXISTS justup_match_decisions (
-      condition_id INTEGER NOT NULL, first_seen_at INTEGER NOT NULL, job_id TEXT NOT NULL,
-      evidence_key TEXT NOT NULL, -- justup_job_feed.evidence_key of the posting that was judged
-      decision TEXT NOT NULL CHECK (decision IN ('accepted','rejected','insufficient_evidence')),
-      expires_at INTEGER NOT NULL, PRIMARY KEY (condition_id, first_seen_at DESC, job_id)
-    ) STRICT, WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS justup_match_decisions_shown ON justup_match_decisions(condition_id, decision, first_seen_at DESC, job_id) WHERE decision<>'rejected';
-    CREATE INDEX IF NOT EXISTS justup_match_decisions_expiry ON justup_match_decisions(expires_at);
-    -- Which searches use a condition. Verdicts of a condition without a link are deleted.
-    CREATE TABLE IF NOT EXISTS justup_match_links (
-      owner_id TEXT NOT NULL, search_id TEXT NOT NULL, condition_id INTEGER NOT NULL, used_at INTEGER NOT NULL,
-      PRIMARY KEY (owner_id, search_id, condition_id)
-    ) STRICT, WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS justup_match_links_condition ON justup_match_links(condition_id);`);
-
   // Null until some search has linked the condition: then no verdict joins.
   const conditionId = ({ conditionHash }) => db.prepare('SELECT id FROM justup_match_conditions WHERE hash=?').get(conditionHash)?.id ?? null;
 

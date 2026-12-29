@@ -14,12 +14,14 @@ import { AT,END,wireFixture } from './hiring-wire-fixtures.mjs';
 import { createFakeModelClient,fakeWireItem,providerError } from './model-fake.mjs';
 import { GEMINI_PROVIDER,readModelLimits } from './gemini.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
+import { applySchema } from './schema.mjs';
 
 const model={enabled:true};
 const sourceCoverage={directory:'/protected/history',sourceVersion:SOURCE_COVERAGE_VERSION};
 const published=api=>api.publicRoute({method:'GET',path:'/hiring-wire'}).body;
 function state(t,{path=':memory:',at=AT}={}) {
   const db=new DatabaseSync(path);t.after(()=>{try{db.close();}catch{}});
+  if(!db.prepare('PRAGMA user_version').get().user_version)applySchema(db);
   let instant=at;const now=()=>instant,tasks=createTasks({db,now});
   return {db,tasks,now,setNow:value=>instant=value};
 }
