@@ -75,12 +75,14 @@ async function fixture(temporary) {
   await writeFile(join(repository, 'web/index.html'), committedIndex);
   for (const name of ['privacy.html', 'usage.html']) await writeFile(join(repository, 'web/public', name), '<h1>Policy</h1>');
   await writeFile(join(repository, 'web/build-fixture.mjs'), `
-    import {mkdirSync,copyFileSync,writeFileSync,existsSync} from 'node:fs';
+    import {mkdirSync,copyFileSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
     import {shared} from '../shared/example.mjs';
-    if (!existsSync('shared/example.d.mts') || existsSync('server/unrelated.mjs')) throw new Error('Wrong staged build inputs');
+    if (!existsSync('shared/example.d.mts') || !existsSync('deploy/frontend/person-check.mjs') || existsSync('server/unrelated.mjs')) throw new Error('Wrong staged build inputs');
     mkdirSync('web/dist/assets',{recursive:true});
     mkdirSync('web/worker-dist',{recursive:true});
-    copyFileSync('deploy/frontend/worker.mjs','web/worker-dist/worker.mjs');
+    const personCheck = readFileSync('deploy/frontend/person-check.mjs','utf8').replace(/^export /gm,'');
+    const worker = readFileSync('deploy/frontend/worker.mjs','utf8').replace(/^import .* from '\\.\\/person-check\\.mjs';\\n/m, personCheck + '\\n');
+    writeFileSync('web/worker-dist/worker.mjs', worker);
     copyFileSync('web/index.html','web/dist/index.html');
     for(const name of ['privacy.html','usage.html']) copyFileSync('web/public/'+name,'web/dist/'+name);
     writeFileSync('web/dist/assets/app.fixture.js',JSON.stringify({privateBuildValue:process.env.VITE_PRIVATE_CANARY??null, shared}));
@@ -88,6 +90,7 @@ async function fixture(temporary) {
     writeFileSync('web/dist/assets/lazy.fixture.js','export const deferred = true;');
   `);
   await writeFile(join(repository, 'deploy/frontend/worker.mjs'), await readFile(new URL('deploy/frontend/worker.mjs', root)));
+  await writeFile(join(repository, 'deploy/frontend/person-check.mjs'), await readFile(new URL('deploy/frontend/person-check.mjs', root)));
   git('add', '.'); git('commit', '-qm', 'Fixture');
   return { repository, git, sha: git('rev-parse', 'HEAD') };
 }

@@ -1,8 +1,10 @@
-// Deterministic stand-ins for search interpretation, job descriptions and the mail provider. The
+// Deterministic stand-ins for search interpretation, job descriptions, the mail provider and the person check. The
 // local run (scripts/local.mjs), its seed, the assembled browser runtime and the
 // fake model client (server/model-fake.mjs) use them; the deployed runner
 // composes the real providers. Company research has its own fake
 // (server/harness-fake.mjs).
+import { createHash } from 'node:crypto';
+
 const FILTERS = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
 const REASON = 'Synthetic title evidence.';
 // Recognized words in a query. Everything else falls back to the engineering interpretation.
@@ -71,4 +73,12 @@ export function createConsoleMailClient({ write = line => console.log(line) } = 
       return { sent: true };
     },
   };
+}
+
+// Cloudflare's published test key of a widget that lets everyone through, and the token it gives.
+export const TEST_SITE_KEY = '1x00000000000000000000AA', TEST_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
+// Stands in for the frontend Worker, which asks Cloudflare whether a person wants a sign-in code. The page runs the real
+// widget with the test key.
+export function localPersonCheck() {
+  return { siteKey: TEST_SITE_KEY, answer: (token, hostname) => ({ token: createHash('sha256').update(token).digest('base64url'), success: token === TEST_TOKEN, hostname, action: 'sign_in_code' }) };
 }

@@ -3,7 +3,7 @@
 // that needs stored data gets it from the local seed. The runner's work is done by the local stand-ins.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -14,6 +14,7 @@ import { openLocalRunner } from '../../server/local-runtime.mjs';
 import { createConfiguredApplication } from '../../server/main.mjs';
 import { describeNotices } from '../../server/policy-proof.mjs';
 import { writeRunnerStatus } from '../../server/runner-adapter.mjs';
+import { personCheckHeader } from '../../server/sign-in-test-helper.mjs';
 import { apiConfig, exampleSettings, render, unitEnvironment } from './config.mjs';
 import { RUNNER_BASE } from './settings.mjs';
 
@@ -69,7 +70,8 @@ async function host({ root, open, dbPath }) {
   const code = async email => { await queue.deps.signInMail.sendPending(); return /code is (\d{8})$/u.exec(mail.findLast(line => line.includes(` ${email} `)))[1]; };
   async function signIn(call, email, status = 200) {
     await call('GET', '/session');
-    await call('POST', '/auth/code', { body: { email, acceptance: { usageVersion: VERSION, locale: 'en', adultAndCapable: true } }, status: 202 });
+    const token = randomUUID();
+    await call('POST', '/auth/code', { headers: personCheckHeader(ORIGIN, token), body: { email, acceptance: { usageVersion: VERSION, locale: 'en', adultAndCapable: true }, personCheck: token }, status: 202 });
     return call('POST', '/auth/session', { body: { code: await code(email) }, status });
   }
   return { db: app.store.db, maintenance: app.maintenance, secrets, called, browser, work, code, signIn };

@@ -63,8 +63,9 @@ searches, drafts and viewed postings into the account.
 
 ## Accounts and access
 
-- People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). The first sign-in
-  creates the account. Sessions last 30 days. A short message confirms the sign-in.
+- People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). On a browser that
+  has not signed in with the address, a check that a person is asking comes first; most readers do not see it.
+  The first sign-in creates the account. Sessions last 30 days. A short message confirms the sign-in.
 - The free week starts with the account, once per address ([rules](account-billing.md#the-free-week)).
 - The session says whether Plus is on sale (`plusOnSale`). While it is, the interface shows prices, plans and the
   way to them. While it is not, nobody without a subscription (`hasSubscription`: Plus, or one whose payment failed
@@ -80,7 +81,7 @@ searches, drafts and viewed postings into the account.
   sign in. During a free week, welcome month or Plus it shows that access with its end or renewal date when
   the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
-  plan); with a subscription, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
+  plan, after accepting the current Terms on this page if the account has not yet); with a subscription, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
   of the paid period. When a payment failed and no paid period runs (`past_due`, or `paymentDue` in a free
   period), it says so and offers "Manage plan ↗", which then opens the unpaid invoice's own Stripe page, where
   the reader pays with another card. An account whose payment or deletion is being

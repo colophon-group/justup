@@ -35,7 +35,7 @@ test('the first sign-in creates one account per normalised address and later one
   assert.notEqual(second.token, first.token);
   assert.equal(signIn('reader+jobs@example.test').created, true, 'plus addresses are separate accounts');
   assert.equal(count('auth_accounts'), 2);
-  assert.throws(() => db.prepare('INSERT INTO auth_accounts VALUES (?,?,?)').run('other', EMAIL, START), /UNIQUE/);
+  assert.throws(() => db.prepare('INSERT INTO auth_accounts (id,email,created_at) VALUES (?,?,?)').run('other', EMAIL, START), /UNIQUE/);
   assert.deepEqual(auth.session(second.token).account, first.account);
   for (const value of ['', 'reader', 'reader@example', ' reader@example.test', 'a@b@example.test', null, 1]) assert.throws(() => signIn(value), { code: 'invalid_input' });
   const hashes = db.prepare('SELECT token_hash FROM auth_sessions').all().map(row => Buffer.from(row.token_hash));

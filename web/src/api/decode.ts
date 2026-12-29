@@ -690,6 +690,9 @@ export function decodeBillingOperation(value: unknown): BillingOperation {
     error: error === null ? null : { code: text(error.code, "billing error"), retryable: flag(error.retryable, "billing error") },
   };
 }
+function decodePersonCheck(value: Record<string, unknown>) {
+  return { siteKey: text(value.siteKey, "person check key"), action: text(value.action, "person check action"), required: flag(value.required, "person check need") };
+}
 function decodePendingCode(value: Record<string, unknown>) {
   const purpose = value.purpose === 'sign_in' ? 'sign_in' as const : value.purpose === 'delete_account' ? 'delete_account' as const : fail("code purpose");
   return { purpose, email: text(value.email, "code address"), expiresAt: date(value.expiresAt) };
@@ -740,6 +743,7 @@ export function decodeSession(value: unknown): Session {
       codesEnabled: flag(auth.codesEnabled, "sign-in code availability"),
       codesResumeAt: auth.codesResumeAt === null ? null : date(auth.codesResumeAt),
       reason: nullableText(auth.reason, "authentication reason"),
+      personCheck: auth.personCheck === null ? null : decodePersonCheck(record(auth.personCheck, "person check")),
       pendingCode: auth.pendingCode === null ? null : decodePendingCode(record(auth.pendingCode, "pending code")),
     },
     policies: decodePolicies(policies),
