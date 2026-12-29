@@ -11,6 +11,7 @@ import { dateCompanies, initializeRemovals, REMOVAL_KINDS, removalCheck, removeF
 
 import { SCHEMA_VERSION } from './schema.mjs';
 import { checkDatabase, connectDatabase, newDatabase, startLog, truncateLog } from './database.mjs';
+export { databaseBusy } from './database.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
 export const SOURCE_WINDOW_MS = 14 * DAY_MS;
@@ -139,7 +140,7 @@ const DROP_STAGES = ['swept_jobs', 'swept_closures', 'swept_companies', 'sweep_c
 
 // Opens the live database, or one in memory. The commands that work on a backup name another
 // `state` of checkDatabase, and createDatabase names 'new' for its empty file.
-export function openStore(path = ':memory:', { sharedState = false, state = 'live' } = {}) {
+export function openStore(path = ':memory:', { sharedState = false, state = 'live', busyTimeoutMs } = {}) {
   const mode = sharedState ? 0o660 : 0o600;
   const sidecars = [`${path}-wal`, `${path}-shm`];
   const file = path !== ':memory:', existing = file && state !== 'new';
@@ -151,7 +152,7 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
         || (sharedState && ((directory.mode & 0o7777) !== 0o2770 || process.umask() !== 0o007))) throw new Error('Shared application storage requires a setgid 02770 directory and umask 0007.');
     for (const name of [path, ...sidecars]) applyStorageMode(name, mode, true);
   }
-  const db = existing ? connectDatabase(path, { state }) : newDatabase(path);
+  const db = existing ? connectDatabase(path, { state, busyTimeoutMs }) : newDatabase(path, { busyTimeoutMs });
   try {
     if (file) applyStorageMode(path, mode);
     startLog(db);

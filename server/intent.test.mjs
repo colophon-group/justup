@@ -301,8 +301,9 @@ test('identical model input is answered from the cache for ten minutes and compi
   // A changed catalogue changes the model input, so the answer is asked for again; a cached answer the catalogue rejects is never accepted.
   f.sweep(f.jobs.map(j=>({...j,locations:[{name:'Bern, Switzerland',workplace:'onsite'}]})));
   const third=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'three'});await f.run(third.body.task.id);assert.equal(calls,3,'a new input misses, and its rejected answer gets one repair');
+  const again=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'again'});await f.run(again.body.task.id);assert.equal(calls,5,'rejected answers are not cached, so the same text asks the model again');
   f.sweep();f.setClock(at+INTENT_CACHE_TTL_MS+1);
-  const fourth=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'four'});await f.run(fourth.body.task.id);assert.equal(calls,4,'an expired entry misses');
+  const fourth=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'four'});await f.run(fourth.body.task.id);assert.equal(calls,6,'an expired entry misses');
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_intent_cache').get().n,1,'expired entries are removed on write');
   f.db.exec('BEGIN');f.service.deleteAccountData('owner');f.db.exec('COMMIT');
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_intent_cache').get().n,0,'entries first written for a deleted owner go with it');

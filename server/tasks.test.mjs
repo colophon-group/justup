@@ -462,3 +462,13 @@ test('the billing place claims two from the billing lane for each one of system 
   for (let lease; (lease = tasks.claim({ workerId: 'worker', place: 'billing' }));) { order.push(lease.ownerId); tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded', output: {} }); }
   assert.deepEqual(order, ['buyer-1', 'buyer-2', 'checked-1', 'buyer-3', 'checked-2']);
 });
+test('cleanup removes finished records after the retention without new work, and keeps active work and termination receipts', (t) => {
+  const { tasks, advance } = setup(t, { retentionMs: 1000 });
+  const finish = (task) => { const lease = tasks.claim({ workerId: 'worker', kinds: [task.kind] }); assert.equal(lease.id, task.id); tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded' }); };
+  const done = tasks.enqueue(input({ requestKey: 'done' })); finish(done);
+  const closing = tasks.enqueue(input({ ownerId: 'closing', kind: 'billing_terminate', requestKey: 'termination:1', payload: { operationId: 'op' } })); finish(closing);
+  const waiting = tasks.enqueue(input({ requestKey: 'waiting' }));
+  advance(999); tasks.cleanup(); assert.equal(tasks.get('a', done.id).status, 'succeeded');
+  advance(1); tasks.cleanup();
+  assert.equal(tasks.get('a', done.id), null); assert.equal(tasks.get('a', waiting.id).status, 'pending'); assert.equal(tasks.get('closing', closing.id).status, 'succeeded');
+});

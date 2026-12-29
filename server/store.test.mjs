@@ -230,3 +230,10 @@ test('a source time ahead of the observation is clamped to it', (t) => {
   store.importSnapshot(snapshot([ahead]));
   assert.equal(store.latestSweep().newest_source_at, AT);
 });
+test('the runner waits twice as long for a write lock as the API', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'justup-busy-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = databaseFile(join(dir, 'state.sqlite')), timeout = (options) => { const s = openStore(path, options); try { return s.db.prepare('PRAGMA busy_timeout').get().timeout; } finally { s.close(); } };
+  assert.equal(timeout(), 5000);
+  assert.equal(timeout({ busyTimeoutMs: 10_000 }), 10_000);
+  assert.throws(() => openStore(path, { busyTimeoutMs: -1 }), TypeError);
+});

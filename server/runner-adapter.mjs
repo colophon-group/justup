@@ -125,7 +125,9 @@ export async function createRunnerDependencies(){
 // descriptions, and its console mail client.
 export async function composeRunnerDependencies({config,jevLimits,modelLimits,modelClient,companyResearch,jevClient,descriptions,mailClient}){
   const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader},{assertRestoredBillingSettled}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs'),import('./restored-billing.mjs')]);
-  const store=openStore(config.dbPath,{sharedState:config.sharedState===true});let heartbeatTimer,cleanupTimer,mailTimer;
+  // The runner waits twice as long as the API for a write lock, so that one long write elsewhere, such as an
+  // import step, does not lose a finished task's result; the API answers readers and waits only 5 s.
+  const store=openStore(config.dbPath,{sharedState:config.sharedState===true,busyTimeoutMs:10_000});let heartbeatTimer,cleanupTimer,mailTimer;
   try{
     // The runner acts at Stripe by itself.
     assertRestoredBillingSettled(store.db);
@@ -149,7 +151,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
       paidProviders:[...(jev?[JEV_PROVIDER]:[]),...(client||research.harness?[GEMINI_PROVIDER]:[])],
       capabilities:{search:()=>client?.available('search_intent')===true,companyRequests:()=>companyModel.available('company_resolution'),aiMatching:()=>matching.available(),
         signInCodes:()=>signInMail.available(),...(config.stripeBilling!==undefined?{stripeBilling:()=>billing.available()}: {})}});
-    const cleanup=()=>{tidy(matching.cleanup);tidy(intent.cleanup);};
+    const cleanup=()=>{tidy(tasks.cleanup);tidy(matching.cleanup);tidy(intent.cleanup);};
     cleanup();heartbeat();
     heartbeatTimer=setInterval(()=>{try{heartbeat();}catch{ /* stale status fails closed in the API */ }},10_000);
     cleanupTimer=setInterval(cleanup,60_000);

@@ -106,3 +106,27 @@ test('runner status publishes each capability as its client reports it',t=>{
   search=false;at+=10_000;publisher.heartbeat();
   assert.equal(status().updatedAt,new Date(at).toISOString());assert.equal(status().capabilities.search,false);
 });
+test('the runner removes finished task records past 30 days when it starts, and waits 10 s for a write lock', async t => {
+  const { openStore } = await import('./store.mjs'), { createTasks } = await import('./tasks.mjs'), { openLocalRunner, newLocalKeys } = await import('./local-runtime.mjs');
+  const { databaseFile } = await import('./fixtures/database-file.mjs');
+  const { spawn } = await import('node:child_process');
+  const root = mkdtempSync(join(tmpdir(), 'justup-runner-deps-'));
+  const dbPath = databaseFile(join(root, 'application.sqlite')), DAY = 86_400_000;
+  let old, deps;
+  t.after(async () => { await deps?.close(); rmSync(root, { recursive: true, force: true }); });
+  { const store = openStore(dbPath), tasks = createTasks({ db: store.db });
+    old = tasks.enqueue({ ownerId: 'a', kind: 'search_intent', requestKey: 'old', payload: { query: 'Private text' } });
+    const lease = tasks.claim({ workerId: 'worker' }); tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded' });
+    store.db.prepare('UPDATE justup_tasks SET updated_at=? WHERE id=?').run(Date.now() - 30 * DAY - 1000, old.id); store.close(); }
+  ({ deps } = await openLocalRunner({ runner: { dbPath, runnerStatusPath: join(root, 'runner-status.json'), sourceCommit: '0'.repeat(40), buildIdentity: 'local',
+    sweepTtlMs: DAY, sharedState: false, signInMail: { codeKey: newLocalKeys().signInCodeKey, maxDaily: 10, maxMonthly: 100, alertReserveDaily: 1, alertReserveMonthly: 1 } } }, { log: () => {} }));
+  assert.equal(deps.tasks.get('a', old.id), null);
+  // Another process holds the write lock for 7 s, past the API's 5 s; the runner's write waits for it.
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(${JSON.stringify(dbPath)});db.exec('BEGIN IMMEDIATE');console.log('held');setTimeout(()=>{db.exec('COMMIT');db.close();},7000);`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  await new Promise(resolve => child.stdout.once('data', resolve));
+  const started = Date.now();
+  assert.equal(deps.tasks.enqueue({ ownerId: 'b', kind: 'search_intent', requestKey: 'new', payload: {} }).status, 'pending');
+  assert.ok(Date.now() - started > 5000, 'it waited past the API timeout');
+  await exited;
+});

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { ApiClient, ApiError, errorText } from "./client.ts";
 import { decodeSession, decodeTask, decodeJob } from "./decode.ts";
 import type { Session } from "./types.ts";
-import { pollTask, SEARCH_CHECK } from "./tasks.ts";
+import { pollTask, SEARCH_CHECK, taskOver } from "./tasks.ts";
 const session = () =>
   decodeSession({
     user: null,
@@ -476,4 +476,18 @@ test("a visitor found by a renewal is the reader a later renewal compares with",
   client.setSession(session()); await post(client, "/visitor/searches"); assert.equal(changed, 0);
   id = "visitor-2"; valid = "renewed-2";
   await assert.rejects(post(client, "/visitor/searches"), { name: "AbortError" }); assert.equal(changed, 1);
+});
+test('a lookup whose task record is gone is over, like a failed one; other errors are not', async () => {
+  let status = 404;
+  const client = new ApiClient({ fetch: async () => status === 404
+    ? new Response(JSON.stringify({ error: { code: 'not_found', message: 'Not found.' } }), { status: 404, headers: { 'content-type': 'application/json' } })
+    : json({ id: 'lookup', kind: 'company_resolution', status: 'failed', result: null, error: { code: 'task_failed', message: 'This task could not finish.', retryable: true } }) });
+  client.setSession(session());
+  const gone = await pollTask(client, 'lookup', new AbortController().signal).then(() => null, (error: unknown) => error);
+  assert.equal(taskOver(gone), true);
+  status = 200;
+  const failed = await pollTask(client, 'lookup', new AbortController().signal).then(() => null, (error: unknown) => error);
+  assert.equal(taskOver(failed), true);
+  assert.equal(taskOver(new ApiError(503, 'dependency_unavailable', 'Unavailable.')), false);
+  assert.equal(taskOver(new ApiError(429, 'rate_limit', 'Too many requests.')), false);
 });

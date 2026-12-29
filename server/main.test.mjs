@@ -168,3 +168,16 @@ test('disk restore preparation invalidates sessions while preserving durable ide
   assert.deepEqual({...reopened.store.db.prepare("SELECT reason FROM justup_model_spend_halts WHERE provider='typesafe'").get()},{reason:'restored_database'});
   assert.deepEqual(createSpendLedger({db:reopened.store.db,limits:{typesafe:readJevLimits({})}}).status('typesafe'),{available:false,reason:'budget_halted'});
 });
+test('a running application deletes finished task records 30 days after they ended, without new work', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'justup-task-age-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ended = Date.UTC(2026, 10, 1), path = databaseFile(join(dir, 'application.sqlite'), { now: () => ended });
+  const open = (at) => createApplication({ now: () => at, config: { dbPath: path, allowedOrigin: 'https://preview.example' }, authFactory: () => ({ cleanup() {} }) });
+  let application = await open(ended);
+  const finished = application.tasks.enqueue({ ownerId: 'a', kind: 'search_intent', requestKey: 'old', payload: { query: 'Private text' } });
+  const lease = application.tasks.claim({ workerId: 'worker' }); application.tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded' });
+  const waiting = application.tasks.enqueue({ ownerId: 'b', kind: 'search_intent', requestKey: 'waiting', payload: {} });
+  await application.close();
+  application = await open(ended + 30 * 86_400_000); t.after(() => application.close());
+  assert.equal(application.tasks.get('a', finished.id), null);
+  assert.equal(application.tasks.get('b', waiting.id).status, 'pending');
+});

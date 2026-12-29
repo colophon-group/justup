@@ -6,8 +6,10 @@ import { closeSync, constants, existsSync, lstatSync, openSync, readSync } from 
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { locked } from './maintenance.mjs';
 import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
+
+/** Whether SQLite refused because another connection holds the database past the busy timeout. */
+export const databaseBusy = (error) => error?.code === 'ERR_SQLITE_ERROR' && (error.errcode & 0xff) === 5;
 
 // SQLite's application_id of a live database: the letters "JUST".
 export const LIVE_MARK = 0x4A555354;
@@ -74,17 +76,20 @@ export function checkDatabase(path, { state = 'live' } = {}) {
   if (own ? isThere(`${path}-wal`) && !usesLog && !readHeader(path).usesLog : hasSideFile(path)) throw refusal('database_has_old_wal');
   return mark;
 }
+// A connection waits busyTimeoutMs for another one's write lock before SQLite refuses with SQLITE_BUSY.
 function open(location, options = {}) {
-  const db = new DatabaseSync(location, { ...options, timeout: 5000 });
+  const { busyTimeoutMs = 5000, ...rest } = options;
+  if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 60_000) throw new TypeError('Invalid busy timeout.');
+  const db = new DatabaseSync(location, { ...rest, timeout: busyTimeoutMs });
   // Overwrites deleted rows with zeros. The setting belongs to the connection, so each one needs it.
   try { db.exec('PRAGMA secure_delete = ON'); return db; } catch (error) { db.close(); throw error; }
 }
 // One in memory, or the empty file that createDatabase fills.
-export const newDatabase = path => open(path);
-export function connectDatabase(path, { state = 'live', readOnly = false } = {}) {
+export const newDatabase = (path, { busyTimeoutMs } = {}) => open(path, { busyTimeoutMs });
+export function connectDatabase(path, { state = 'live', readOnly = false, busyTimeoutMs } = {}) {
   const mark = checkDatabase(path, { state });
   // These modes never create a file, also when it disappears after the check.
-  const db = open(`${pathToFileURL(resolve(path)).href}?mode=${readOnly ? 'ro' : 'rw'}`, { readOnly });
+  const db = open(`${pathToFileURL(resolve(path)).href}?mode=${readOnly ? 'ro' : 'rw'}`, { readOnly, busyTimeoutMs });
   try {
     assertCurrentSchema(db);
     // What SQLite reads, with the log, has to say the same as the file.
@@ -97,7 +102,7 @@ export function connectDatabase(path, { state = 'live', readOnly = false } = {})
 export function startLog(db) {
   for (const until = performance.now() + 5000; ;) {
     try { db.exec('PRAGMA journal_mode = WAL'); return; }
-    catch (error) { if (!locked(error) || performance.now() >= until) throw error; }
+    catch (error) { if (!databaseBusy(error) || performance.now() >= until) throw error; }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   }
 }

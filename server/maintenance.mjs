@@ -1,6 +1,7 @@
 // Runs the cleanup of the accounts and of every service once a minute, each on
 // its own. Read when changing what a failing cleanup may stop or how it is shown.
 import { errorFacts } from './error-facts.mjs';
+import { databaseBusy } from './store.mjs';
 
 const INTERVAL_MS = 60_000;
 // Another process holds the write lock, for example the ingest. The work is tried
@@ -9,12 +10,11 @@ const LOCK_RETRY_MS = 5_000;
 const LOCK_TOLERANCE_MS = 120_000;
 // Another process in the way of emptying the write-ahead log is normal for minutes.
 const LOG_TOLERANCE_MS = 3_600_000;
-export const locked = (error) => error?.code === 'ERR_SQLITE_ERROR' && (error.errcode & 0xff) === 5;
 // For a request that tidies up on its way: what a cleanup removes is refused by its
 // date whether or not it is erased yet, so a failing cleanup never fails the request.
 export function tidy(cleanup) { try { cleanup(); } catch { /* The next pass repeats and reports it. */ } }
 
-export function createMaintenance({ auth, services, journal, db = null, halts = () => [], truncateLog = () => null, now = Date.now, report = () => {} }) {
+export function createMaintenance({ auth, tasks = null, services, journal, db = null, halts = () => [], truncateLog = () => null, now = Date.now, report = () => {} }) {
   let accountsClean = false, failing = new Set(), lockedSince = null, timer = null, halted = new Set(), logKeptSince = null, logReported = false;
   const tell = (event) => { try { report(event); } catch { /* Reporting cannot stop the cleanup. */ } };
   function show(errors) {
@@ -49,7 +49,7 @@ export function createMaintenance({ auth, services, journal, db = null, halts = 
       try {
         if (typeof work()?.then === 'function') throw new TypeError('A cleanup must be synchronous.');
       } catch (error) {
-        if (locked(error)) throw error;
+        if (databaseBusy(error)) throw error;
         if (!errors.has(service)) errors.set(service, error);
       }
     };
@@ -57,6 +57,8 @@ export function createMaintenance({ auth, services, journal, db = null, halts = 
       if (typeof auth.cleanup === 'function') {
         attempt('accounts', () => auth.cleanup());
         accountsClean = !errors.has('accounts');
+        // Finished task records go after 30 days whether or not new work arrives.
+        if (tasks) attempt('tasks', () => tasks.cleanup());
         for (const service of services) attempt(service.name ?? 'unnamed', () => service.cleanup?.());
       }
       for (const service of services) attempt(service.name ?? 'unnamed', () => service.refreshAvailability?.());
