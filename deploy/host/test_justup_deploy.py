@@ -1348,7 +1348,7 @@ class DeployTest(unittest.TestCase):
         for change in ("  ExecStart=/bin/sh", "User = root", "\tUser=root", "SupplementaryGroups=docker", "SupplementaryGroups = justup-preview-state docker",
                        "BindPaths=/etc:/var/tmp", "BindPaths=/srv/justup_preview/tmp/api:/etc", "ReadWritePaths=/srv/justup_preview/state /etc", "ReadWritePaths=/srv/justup_preview/../../etc",
                        "EnvironmentFile=-/etc/environment", "AmbientCapabilities=CAP_NET_ADMIN", "BindReadOnlyPaths=/root", "TTYPath=/dev/tty1", "# note \\\nUser=root", "\u00a0User=root", "[Install]\nAlias=docker.service", "StandardOutput=file:/etc/passwd", "StandardError=append:/root/x", "NoNewPrivileges=no", "ProtectSystem=", "SystemCallFilter=", "SystemCallFilter=@mount", "IPAddressDeny=", "RestrictNamespaces=no", "InaccessiblePaths=",
-                       "ExecStart=/srv/justup_preview/current/runtime/bin/node other.mjs", "[Nothing]\nUser=root", "IPAddressAllow=any", "IPAddressAllow=127.0.0.1/32 0.0.0.0/0"):
+                       "ExecStart=/srv/justup_preview/current/runtime/bin/node other.mjs", "[Nothing]\nUser=root", "IPAddressAllow=any", "IPAddressAllow=127.0.0.1/32 0.0.0.0/0", "KillMode=none", "KillMode=process"):
             with self.subTest(change), self.assertRaises(tool.Refused):
                 tool.check_unit("justup-preview-api.service", api.replace("[Service]", f"[Service]\n{change}"))
         tool.check_unit("justup-preview-api.service", api.replace("User=", "  User = "))

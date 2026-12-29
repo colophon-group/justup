@@ -159,6 +159,16 @@ test('a waiting company lookup still preempts Wire, which yields and runs after 
   assert.deepEqual(order,['company','wire']);
   assert.equal(tasks.get(wire.ownerId,wire.id).status,'succeeded');
 });
+test('a preempted Wire handler that ignores its abort keeps its lease instead of pausing',async t=>{
+  let at=1_000;const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db,now:()=>at});
+  const wire=tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
+  let started;const active=new Promise(resolve=>started=resolve);
+  const runner=createRunner({tasks,pollMs:10,settleMs:30,handlers:{hiring_wire:()=>{started();return new Promise(()=>{});}}});
+  const running=runner.runPlace('background');await active;
+  tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});
+  await running;assert.equal(tasks.get(wire.ownerId,wire.id).status,'running');assert.equal(tasks.get(wire.ownerId,wire.id).errorCode,null);
+  at+=30_000;assert.equal(tasks.claim({workerId:'next',place:'background'}).kind,'company_resolution');
+});
 test('a lookup and a paid search run side by side, and the lookup is not interrupted',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
   const company=tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});

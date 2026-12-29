@@ -294,7 +294,7 @@ test('candidate URLs/domain/name must be grounded in the exact retained official
     {evidenceUrls:['https://unrelated.com/']}, {name:'Unrelated Company'}, {evidenceUrls:['https://acme.com/','https://acme.com/']}
   ])await assert.rejects(()=>resolveCompanyIdentity(companyTask(),{fetchPage:async url=>page(url),executeStage:async()=>({data:companyCandidate(change),usage,toolCalls:0})}),{code:'invalid_output'});
 });
-test('a stopped lookup ends only when its model process has ended and its spend is settled',async t=>{
+test('a stopped lookup ends only when its model call has ended and its spend is settled',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());const stop=new AbortController();let ended=false;
   const harness=createFakeHarness({db,answers:{web_discovery:(_,{signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>setTimeout(()=>{ended=true;reject(new Error('killed'));},600),{once:true}))}});
   const lookup=resolveIdentity({input:'Example Company',domain:null,careerUrl:null,scope:null},{harness,signal:stop.signal});
