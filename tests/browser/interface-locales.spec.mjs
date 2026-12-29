@@ -154,7 +154,7 @@ for (const saves of [true, false]) test(`a new account ${saves ? 'keeps and save
   await page.locator('#account-open').click();
   await expect(page.locator('#interface-language')).toBeEnabled();
   await expect(page.locator('#interface-language')).toHaveValue('de');
-  if (!saves) return;
+  if (!saves) { expect(writes()).toBe(1); return; }
   await page.reload();
   await expect(page.locator('#account-open .account-initials')).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('lang','de');

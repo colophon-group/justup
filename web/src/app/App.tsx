@@ -451,7 +451,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     left?.focus({ preventScroll: true });
     if (!left || document.activeElement !== left) focusMain();
   }, [route, returnFocus, focusMain]);
-  const interfaceLanguage = useAccountLocale(client, session);
+  const onLocaleAdopted = useCallback(() => { void refreshSession(); }, [refreshSession]);
+  const interfaceLanguage = useAccountLocale(client, session, onLocaleAdopted);
   const follows = useFollows(client, session);
   const place = route.page === 'company' ? `company/${route.id}` : route.page;
   const reportCompany = route.page === 'company' && companyDocument?.id === route.id ? companyDocument.state.company : undefined;

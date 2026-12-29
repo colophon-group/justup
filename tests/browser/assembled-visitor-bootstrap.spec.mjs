@@ -414,6 +414,7 @@ test('a real new account takes over the language its visitor chose and sends it 
   await page.goto(runtime.origin); await expect(page.locator('html')).toHaveAttribute('lang', 'es');
   await page.locator('#query').fill('  Engineer  '); await login(page);
   await expect.poll(async () => (await (await page.request.get(runtime.origin + '/api/v1/preferences')).json()).interfaceLocale).toBe('es');
+  await expect.poll(() => runtime.calls.filter(call => call.session?.user).at(-1)?.session.policies.locale).toBe('es');
   await expect(page.locator('html')).toHaveAttribute('lang', 'es'); await expect(page.locator('#query')).toHaveValue('  Engineer  ');
   expect(runtime.modelCalls()).toBe(0);
   await page.locator('#job-search button[type=submit]').click(); await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toBeVisible();
