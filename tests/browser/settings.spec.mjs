@@ -30,9 +30,9 @@ const offSale = {
 // D38: the product never reads as unfinished or gated.
 const unfinished = /payments are not enabled|preview|beta|coming soon|not open yet|invite|invitation/i;
 
-const openSettings = async (page, current) => {
+const openSettings = async (page, current, handlers = {}) => {
   await page.clock.setFixedTime(now);
-  await mockApi(page, { 'GET /session': current });
+  await mockApi(page, { 'GET /session': current, ...handlers });
   await page.goto('/');
   await page.locator('#account-open').click();
   const dialog = page.locator('#settings-dialog');
@@ -124,7 +124,12 @@ for (const width of [1411, 390]) {
     });
 
     test('signing out other devices names a failure and a later sign-in, then succeeds, and fits in every language', async ({ page }) => {
-      const dialog = await openSettings(page, session({ access: access.plus })), refused = Promise.withResolvers();
+      let revision = 0, interfaceLocale = null;
+      const preferences = () => ({ accountId: 'reader', revision, interfaceLocale, supportedInterfaceLocales: ['en', 'de', 'fr', 'it', 'es'], defaultInterfaceLocale: 'en', resolvedInterfaceLocale: interfaceLocale ?? 'en' });
+      const dialog = await openSettings(page, session({ access: access.plus, capabilities: { ...session().capabilities, preferences: true } }), {
+        'GET /preferences': preferences,
+        'PATCH /preferences': call => { revision++; interfaceLocale = call.body.interfaceLocale; return preferences(); },
+      }), refused = Promise.withResolvers();
       let calls = 0;
       await page.route('**/api/v1/session/logout-others', async route => {
         if (++calls > 1) { await route.fulfill({ json: { othersLoggedOut: calls > 2 } }); return; }

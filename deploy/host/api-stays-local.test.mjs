@@ -144,6 +144,7 @@ test('no route of the API tries to reach another machine', async t => {
     await second('PATCH', '/visitor/workspace', { body: { expectedRevision: 0, activeSearchId: null, drafts: { new: 'Another draft' } } }); await signIn(second, PLUS);
     const workspace = await second('GET', '/workspace');
     await second('POST', '/workspace/recovered-drafts/:id', { ids: [workspace.recoveredDrafts[0].id], body: { expectedRevision: workspace.revision, action: 'use' } });
+    await second('POST', '/session/logout-others');
     await second('POST', '/session/logout');
 
     const buyer = browser(); await signIn(buyer, NEW_READER);

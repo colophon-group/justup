@@ -304,14 +304,29 @@ export function createSignInMailer({ db, config, now = Date.now, client, accepts
     catch (error) { log({ event: 'sign_in_mail_server_unknown', reason: typeof error?.code === 'string' ? error.code : 'unknown' }); return true; }
   }
   // At most WORKERS mails go out at a time, in the order in which their domains were found.
-  let free = WORKERS; const waiting = [];
+  let free = WORKERS, finishing = false; const waiting = [];
   async function inTurn(work) {
-    if (free > 0) free--; else await new Promise(resolve => waiting.push(resolve));
-    try { return await work(); } finally { const following = waiting.shift(); if (following) following(); else free++; }
+    if (finishing) return false;
+    if (free > 0) free--; else {
+      await new Promise(resolve => waiting.push(resolve));
+      if (finishing) return false;
+    }
+    try { await work(); return true; } finally {
+      const following = !finishing && waiting.shift();
+      if (following) following(); else free++;
+    }
   }
   async function deliver(row) {
     const { email, counted, mail_id: mailId } = row;
-    if (await hasMailServer(email)) { await inTurn(() => send(row)); return; }
+    if (await hasMailServer(email)) {
+      if (await inTurn(() => send(row))) return;
+      // Stopping before this mail went out: give it back to the queue and its count back to the day.
+      transaction(db, () => {
+        for (const period of counted) db.prepare('UPDATE justup_sign_in_mail_usage SET sends=max(0,sends-1) WHERE period=?').run(period);
+        requeue.run(randomUUID(), mailId);
+      });
+      return;
+    }
     log({ event: 'sign_in_mail_failed', reason: 'no_mail_server' });
     // Nothing goes out, so the mail count gets its place back.
     for (const period of counted) db.prepare('UPDATE justup_sign_in_mail_usage SET sends=max(0,sends-1) WHERE period=?').run(period);
@@ -337,7 +352,6 @@ export function createSignInMailer({ db, config, now = Date.now, client, accepts
   // Each claimed row is delivered on its own, so neither a slow
   // address nor a failing claim holds back or loses another code.
   const active = new Set();
-  let finishing = false;
   function fill() {
     if (finishing) return;
     report();
@@ -355,6 +369,7 @@ export function createSignInMailer({ db, config, now = Date.now, client, accepts
     // next start, and its reader a second mail that ends the first code.
     async finish(waitMs = 5_000) {
       finishing = true;
+      for (const wake of waiting.splice(0)) wake();
       let timer; const late = new Promise(resolve => { timer = setTimeout(resolve, waitMs); });
       await Promise.race([Promise.all(active), late]); clearTimeout(timer);
     },

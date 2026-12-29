@@ -132,7 +132,7 @@ const openDeletion = async page => {
 
 test('a deletion code runs the check only when the server asks for it, and a box to tick is announced', async ({ page }) => {
   const sent = await openDeletion(page); await page.locator('#delete-resend').click();
-  await expect(page.locator('#delete-account-status')).toHaveText('Tick the box to get your code.'); await page.locator('#person-box').check();
+  await expect(page.locator('#delete-account-status')).toHaveText('Tick the box to get your code.'); await page.locator('#person-box').click();
   await expect(page.locator('#delete-account-status')).toHaveText('New code sent.');
   expect(sent()).toEqual([{}, {}, { personCheck: fresh }]);
 });
@@ -141,6 +141,6 @@ test('a new check outlives the deletion code sent before', async ({ page }) => {
   await page.clock.install(); const sent = await openDeletion(page); await page.clock.runFor(595_000);
   await page.locator('#delete-resend').click(); await expect(page.locator('#person-box')).toBeVisible();
   await page.clock.runFor(10_000); await expect(page.locator('#delete-code')).toHaveCount(0); await expect(page.locator('#delete-account-status')).toHaveText('Tick the box to get your code.');
-  await page.locator('#person-box').check(); await expect(page.locator('#delete-account-status')).toHaveText('New code sent.');
+  await page.locator('#person-box').click(); await expect(page.locator('#delete-account-status')).toHaveText('New code sent.');
   await expect(page.locator('#delete-code')).toBeEnabled(); expect(sent()).toEqual([{}, {}, { personCheck: fresh }]);
 });

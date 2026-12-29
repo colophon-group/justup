@@ -516,7 +516,7 @@ test('a stopping runner claims no more mails and waits for those on their way', 
   for (const release of releases) release(); await finishing; await loop.mailer.sendPending();
   assert.equal(sent.length, 4); assert.deepEqual(loop.states().sort(), ['queued', 'queued', 'sent', 'sent', 'sent', 'sent']);
 
-  const stuck = mailLoop(t, () => new Promise(() => {})); void stuck.mailer.sendPending(); while (stuck.states()[0] !== 'sending') await new Promise(resolve => setImmediate(resolve));
+  let started = false; const stuck = mailLoop(t, () => { started = true; return new Promise(() => {}); }); void stuck.mailer.sendPending(); while (!started) await new Promise(resolve => setImmediate(resolve));
   await stuck.mailer.finish(20); assert.deepEqual(stuck.states(), ['sending']);
 });
 
