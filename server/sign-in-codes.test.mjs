@@ -369,6 +369,17 @@ test('a failing claim loses no code that was already claimed', async t => {
   assert.deepEqual(loop.states(), Array(3).fill('sent'));
 });
 
+test('a stopping runner claims no more mails and waits for those on their way', async t => {
+  const sent = [], releases = []; const loop = mailLoop(t, async mail => { sent.push(mail); await new Promise(resolve => releases.push(resolve)); }, { rows: 6 });
+  void loop.mailer.sendPending(); while (releases.length < 4) await new Promise(resolve => setImmediate(resolve));
+  let finished = false; const finishing = loop.mailer.finish().then(() => { finished = true; }); await delay(20); assert.equal(finished, false);
+  for (const release of releases) release(); await finishing; await loop.mailer.sendPending();
+  assert.equal(sent.length, 4); assert.deepEqual(loop.states().sort(), ['queued', 'queued', 'sent', 'sent', 'sent', 'sent']);
+
+  const stuck = mailLoop(t, () => new Promise(() => {})); void stuck.mailer.sendPending(); while (stuck.states()[0] !== 'sending') await new Promise(resolve => setImmediate(resolve));
+  await stuck.mailer.finish(20); assert.deepEqual(stuck.states(), ['sending']);
+});
+
 test('a restarted runner sends a new code for a request it was sending', async t => {
   const sent = []; let hang = true; const loop = mailLoop(t, async mail => { sent.push(mail); if (hang) await new Promise(() => {}); });
   void loop.mailer.sendPending(); while (!sent.length) await new Promise(resolve => setImmediate(resolve)); assert.deepEqual(loop.states(), ['sending']);

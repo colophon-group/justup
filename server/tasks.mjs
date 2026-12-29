@@ -23,7 +23,7 @@ export const QUEUE_BUSY_MESSAGES = Object.freeze({
   billing_queue_busy: 'Many billing requests are waiting.',
 });
 const busyCode = (kind) => kind === 'company_resolution' ? 'company_queue_busy' : kind.startsWith('billing_') ? 'billing_queue_busy' : 'queue_busy';
-const RETRYABLE_TASK_ERRORS = new Set(['dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', ...Object.keys(QUEUE_BUSY_MESSAGES)]);
+const RETRYABLE_TASK_ERRORS = new Set(['task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', ...Object.keys(QUEUE_BUSY_MESSAGES)]);
 const TERMINAL = new Set(['succeeded', 'warning', 'failed', 'cancelled']);
 const KIND = /^[a-z][a-z0-9_.-]{0,63}$/;
 const WIRE_KIND = 'hiring_wire', WIRE_OWNER = '__hiring_wire__';
@@ -214,14 +214,20 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
     db.prepare('UPDATE justup_tasks SET status=\'failed\',error_code=?,network_key=NULL,updated_at=? WHERE id=?').run(busyCode(victim.kind), now(), victim.id);
     failed([db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(victim.id)]);
   }
-  function recoverWithinTransaction() {
-    const exhausted = db.prepare("SELECT id FROM justup_tasks WHERE status='running' AND lease_until<=? AND attempts>=?").all(now(), maxAttempts);
-    db.prepare(`UPDATE justup_tasks SET status=CASE WHEN attempts>=? THEN 'failed' ELSE 'pending' END,
+  // Ends the lease of the running tasks that match. Each waits again, or fails when that was its last attempt.
+  function interrupt(where, ...values) {
+    const rows = db.prepare(`UPDATE justup_tasks SET status=CASE WHEN attempts>=? THEN 'failed' ELSE 'pending' END,
       error_code=CASE WHEN attempts>=? THEN 'task_interrupted' ELSE NULL END,network_key=CASE WHEN attempts>=? THEN NULL ELSE network_key END,updated_at=?,lease_until=NULL,lease_token=NULL,worker_id=NULL
-      WHERE status='running' AND lease_until<=?`).run(maxAttempts, maxAttempts, maxAttempts, now(), now());
-    failed(exhausted.map(({ id }) => db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(id)).filter((row) => row?.status === 'failed'));
+      WHERE status='running' AND ${where} RETURNING *`).all(maxAttempts, maxAttempts, maxAttempts, now(), ...values);
+    failed(rows.filter((row) => row.status === 'failed'));
+    return rows;
   }
+  function recoverWithinTransaction() { interrupt('lease_until<=?', now()); }
   function recover() { return transaction(db, recoverWithinTransaction); }
+  // Gives back a task that its worker cannot finish, as if its lease had ended. Returns its status, or null without a live lease.
+  function release(id, leaseToken) {
+    return transaction(db, () => interrupt('id=? AND lease_token=? AND lease_until>?', id, leaseToken, now())[0]?.status ?? null);
+  }
   // Claims the next task of a place, or null while that place already runs one.
   // Without a place, kinds that all belong to one place name it.
   function claim({ workerId, kinds = null, leaseMs = 60_000,
@@ -329,5 +335,5 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
       result: completed ? result : null,
       error: failed ? { code: SAFE_TASK_ERRORS.has(task.errorCode) ? task.errorCode : 'task_failed', message: TASK_ERROR_MESSAGES[task.errorCode] ?? 'This task could not finish.', retryable: RETRYABLE_TASK_ERRORS.has(task.errorCode) } : null };
   }
-  return { enqueue, get, claim, heartbeat, complete, recover, onTerminalFailure, waitingAhead, pauseBackground, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView };
+  return { enqueue, get, claim, heartbeat, complete, release, recover, onTerminalFailure, waitingAhead, pauseBackground, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView };
 }
