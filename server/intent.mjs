@@ -12,7 +12,7 @@ import { fold, observedSeniority, observedValues } from './job-search.mjs';
 import { widerEmploymentTypes } from './employment-types.mjs';
 import { languageMatcher, languageRanges } from './language-tags.mjs';
 import { readerAdmission } from './tasks.mjs';
-import { isSentName, placeValue, placeValueName, places, sentName, widerPlaces, WORLDWIDE } from './places.mjs';
+import { describePlaceValue, isSentName, placeValue, placeValueName, places, sentName, widerPlaces, WORLDWIDE } from './places.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
 const schema = JSON.parse(schemaBytes);
@@ -224,12 +224,12 @@ export function compileIntent(raw, capabilities,{query,prior}={}) {
     asked.add(String(values));
     const count=total>values.length?`${total} places, and the ${values.length} largest are searched`:'several places, and all of these are searched';
     warnings.push({code:'ambiguous_place',message:`"${value}" can mean ${count}: ${placeNames(values).join('; ')}. Add a country or a region to choose one.`,
-      requirementIds:data.requirements.filter(r=>r.bindings.some(b=>b.field==='locations'&&b.values.some(v=>sameValues(normalizeValue(catalogue,b.field,v).values,values)))).map(r=>r.id),places:values,total});
+      requirementIds:data.requirements.filter(r=>r.bindings.some(b=>b.field==='locations'&&b.values.some(v=>sameValues(normalizeValue(catalogue,b.field,v).values,values)))).map(r=>r.id),input:value,places:values,total});
   }
   for(const [key,{values,text,id}] of doubtful){
     if(certain.has(key)||asked.has(key)||values.every(value=>kept.has(value)))continue;
     const where=placeNames(values).join('; ');
-    warnings.push({code:'ambiguous_place',message:`The search is limited to ${where}, but "${text}" may mean something else. Name the place, as in "in ${where}", to be certain.`,requirementIds:[id],places:values,total:values.length});
+    warnings.push({code:'ambiguous_place',message:`The search is limited to ${where}, but "${text}" may mean something else. Name the place, as in "in ${where}", to be certain.`,requirementIds:[id],text,places:values,total:values.length});
   }
   const labels={companyInclude:'Companies',companyExclude:'Exclude companies',titleAny:'Title contains any',locations:'Places',workplaces:'Workplace',employmentTypes:'Employment',postingLanguages:'Posting languages',seniority:'Seniority'};
   // Description is derived from the normalized configuration, never trusted model prose.
@@ -361,11 +361,14 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     }
     caps.values.companies.sort((a,b)=>a.id.localeCompare(b.id));return caps;
   }
+  const publicWarning=(warning)=>warning.code==='ambiguous_place'&&Array.isArray(warning.places)
+    ?{...warning,places:warning.places.map(describePlaceValue)}:warning;
+  const withPlaces=(entry)=>({...entry,places:(entry.configuration?.filters?.locations??[]).map(describePlaceValue),warnings:(entry.warnings??[]).map(publicWarning)});
   function publicSearch(r) {
     if(!r) return null;
     const accepted=r.accepted_json?JSON.parse(r.accepted_json):{id:r.id,revision:r.revision,query:JSON.parse(r.draft_json)?.query??'',title:'',description:'',configuration:null,requirements:[],warnings:[],status:'pending'};
     const proposal=db.prepare('SELECT proposal_json FROM justup_search_proposals WHERE owner_id=? AND search_id=? AND expected_revision=? AND task_id=?').get(r.owner_id,r.id,r.revision,r.task_id);
-    return {...accepted,options:searchOptions(r.owner_id,r.id),...(r.draft_json?{draft:JSON.parse(r.draft_json)}:{}),...(proposal?{proposal:JSON.parse(proposal.proposal_json)}:{})};
+    return {...withPlaces(accepted),options:searchOptions(r.owner_id,r.id),...(r.draft_json?{draft:JSON.parse(r.draft_json)}:{}),...(proposal?{proposal:withPlaces(JSON.parse(proposal.proposal_json))}:{})};
   }
   function invalidateSearch(owner,id) {
     const current=row(owner,id);if(!current)return;
@@ -402,7 +405,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     if(task.kind!=='search_intent'||task.ownerId!==ownerOf(ctx)||!['succeeded','warning'].includes(task.status)) return undefined;
     const r=row(ownerOf(ctx),task.output?.searchId);
     if(!r) return undefined;
-    if(task.status==='warning') { const p=db.prepare('SELECT proposal_json FROM justup_search_proposals WHERE id=? AND owner_id=? AND search_id=? AND expected_revision=? AND task_id=?').get(task.output?.proposalId,ownerOf(ctx),r.id,r.revision,task.id); return p?{proposal:JSON.parse(p.proposal_json)}:undefined; }
+    if(task.status==='warning') { const p=db.prepare('SELECT proposal_json FROM justup_search_proposals WHERE id=? AND owner_id=? AND search_id=? AND expected_revision=? AND task_id=?').get(task.output?.proposalId,ownerOf(ctx),r.id,r.revision,task.id); return p?{proposal:withPlaces(JSON.parse(p.proposal_json))}:undefined; }
     return r.revision===task.output?.revision&&r.accepted_json?{search:publicSearch(r)}:undefined;
   }
   const taskAuthority=task=>{const current=authority(task.ownerId,false,task.payload.presentationLocale);return current&&(!current.processingPolicy||current.processingPolicy.key===task.payload.policyKey)?current:null;};
@@ -551,7 +554,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
         const {proposalId,searchId,expectedRevision,...data}=JSON.parse(p.proposal_json),search={id,revision:expected+1,...data,options:searchOptions(ownerOf(ctx),id),status:'ready'};
         db.prepare('UPDATE justup_searches SET revision=?,accepted_json=?,draft_json=NULL,task_id=NULL,updated_at=? WHERE id=? AND owner_id=?').run(search.revision,JSON.stringify(search),now(),id,ownerOf(ctx));
         db.prepare('DELETE FROM justup_search_proposals WHERE search_id=? AND owner_id=?').run(id,ownerOf(ctx));
-        return {status:200,body:{search}};
+        return {status:200,body:{search:publicSearch(row(ownerOf(ctx),id))}};
       });
     }
     const creating=ctx.method==='POST'&&ctx.path==='/searches',editing=ctx.method==='PATCH'&&ctx.path===`/searches/${id}`;

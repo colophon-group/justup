@@ -33,6 +33,7 @@ export function InterfacePresentation({ initialPublicPage, children }: {
         if (values.length === 1 && values[0] && values[0].length <= limit && !/[\u0000-\u001f\u007f]/u.test(values[0])) target.searchParams.set(key, values[0]);
       }
     }
+    if (route.page === 'company' && location.hash === '#positions') target.hash = '#positions';
     navigate(target.href);
   };
   return <InterfaceLocaleProvider

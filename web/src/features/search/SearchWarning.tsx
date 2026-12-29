@@ -1,5 +1,6 @@
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import type { CompanyRequestPrefill, Warning } from "../../api/types.ts";
+import { warningText } from "./format.ts";
 
 export function SearchWarning({
   warning,
@@ -8,11 +9,11 @@ export function SearchWarning({
   warning: Warning;
   onCompanyRequest: (prefill: CompanyRequestPrefill) => void;
 }) {
-  const { t } = useInterfaceLocale();
+  const { t, locale } = useInterfaceLocale();
   const prefill = warning.companyRequestPrefill;
   return (
     <p className="model-warning">
-      {warning.message}
+      {warningText(warning, locale)}
       {prefill ? (
         <>
           {" "}

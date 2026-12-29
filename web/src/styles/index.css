@@ -177,7 +177,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .job-title a { font: inherit; }
 .job-facts { display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: 12px; line-height: 1.7; }
 .job-salary { overflow-wrap: anywhere; margin-top: 6px; font-size: var(--text-meta); font-weight: 600; line-height: 1.5; font-variant-numeric: tabular-nums; }
-.job-fact, .job-pay { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.job-fact, .job-pay { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow-wrap: break-word; }
 .job-pay { vertical-align: top; }
 /* Restrained listing cues share one line weight and inherit the viewed colour. */
 .listing-icon { display: inline-block; width: 13px; height: 13px; flex: 0 0 13px; }

@@ -7,7 +7,7 @@ import { createCursors } from './cursors.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, problem, transaction } from './store.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
 import { countMatches, matchingIds, searchPage } from './job-search.mjs';
-import { placeName } from './places.mjs';
+import { publicPlace } from './places.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
 import {initializeRequestedCompanies,createRequestedCompanies} from './requested-companies.mjs';
 
@@ -28,7 +28,7 @@ export function publicJob(job) {
   return {
     id: job.id, title: job.title, company: { id: job.companyId, name: job.companyName, logoUrl: null },
     sourceUrl: job.sourceUrl, firstObserved: job.firstObserved,
-    locations: job.locations.map((l) => ({ name: placeName(l), workplace: l.workplace })),
+    locations: job.locations.map(publicPlace),
     employmentTypes: job.employmentTypes, postingLanguages: job.locales,
     seniority: job.seniority, salary: job.salary,
     skills: rowSkills(job.technologies),

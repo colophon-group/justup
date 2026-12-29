@@ -86,16 +86,18 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   }, [client, id, fullAccess, initialReport, reportRetry]);
   const keepFocus = useFocusAfterRemoval();
   const [retry, setRetry] = useState(0);
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   useEffect(() => {
     if (initialCompany?.id === id && retry === 0) return;
     const controller = new AbortController(); setCompany(null); setError(null);
     client.getCompany(id, controller.signal).then(result => {
       if (controller.signal.aborted) return;
       if (result.id === id) setCompany(result);
-      else replaceLocation(pageHref('company', locale, result.id) + location.hash);
+      else replaceLocation(pageHref('company', localeRef.current, result.id) + location.hash);
     }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setError({ message: errorText(failure), missing: failure instanceof ApiError && failure.status === 404 }); });
     return () => controller.abort();
-  }, [client, id, retry, initialCompany, locale]);
+  }, [client, id, retry, initialCompany]);
   useEffect(() => {
     onDocumentState?.(id, { outcome: error ? error.missing ? 'not-found' : 'unavailable' : company ? 'ready' : 'pending', company: company ?? undefined });
   }, [id, company, error, onDocumentState]);
