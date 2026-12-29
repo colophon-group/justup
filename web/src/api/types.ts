@@ -282,6 +282,8 @@ export interface Job {
   locations: { name: string | null; workplace?: string }[];
   employmentTypes: string[];
   salary: Salary | null;
+  /** Technology names from the source, three at most; never translated. */
+  skills: string[];
   isNew?: boolean;
 }
 export type ContinuationState =

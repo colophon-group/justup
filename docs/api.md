@@ -151,7 +151,8 @@ Results example:
     "employmentTypes":["full_time"],
     "postingLanguages":["en"],
     "seniority":null,
-    "salary":null
+    "salary":null,
+    "skills":["Go","Terraform"]
   }],
   "continuation":{"cursor":"opaque","state":"open","retryAfterMs":null},
   "ai":{"status":"not_required"},
@@ -160,6 +161,8 @@ Results example:
 ```
 
 A location's `name` is `null` when the source sends a place without a name; its `workplace` still counts.
+
+`skills` holds up to three technology names from the source, in its order, and is empty when the source names none.
 
 Use continuation states `open`, `pending`, `paused`, `exhausted`, `failed`. Empty pending/open batches are not exhaustion. A cursor continues after the last row served, across ingest runs and without an age limit. It is bound to the owner, search, revision and access mode (full or limited): another one gives `409 stale_cursor`, a changed cursor `400 invalid_cursor`. Ordering is descending source first-observed time with stable posting ID as tie-breaker.
 

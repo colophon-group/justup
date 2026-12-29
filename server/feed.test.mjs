@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore, DAY_MS } from './store.mjs';
-import { createFeed, CURRENT_TTL_MS, SWEEP_TTL_MS } from './feed.mjs';
+import { createFeed, publicJob, CURRENT_TTL_MS, SWEEP_TTL_MS } from './feed.mjs';
 import { listRequestedCompany } from './company-test-fixtures.mjs';
 const AT = Date.parse('2026-10-31T12:00:00Z'), iso = (v) => new Date(v).toISOString();
 // The whole window in feed order: a search without filters.
@@ -28,6 +28,19 @@ test('guest 48h boundary and signed-in 14d boundary are enforced before projecti
   const text = JSON.stringify(list(feed));
   for (const forbidden of ['fresh', 'bodyText', 'evidenceHash', 'bodyUrl', 'evidence']) assert.ok(!text.includes(forbidden));
   assert.equal(list(feed).items[0].locations[0].workplace, null);
+});
+test('a public posting names at most three technologies, in source order and without their IDs', () => {
+  const posting = { id: 'a', title: 'Role', companyId: 'company', companyName: 'Example', locations: [] };
+  const technologies = ['Go', 'Terraform', 'Kafka', 'AWS'].map((name, index) => ({ id: `technology-${index}`, name }));
+  assert.deepEqual(publicJob({ ...posting, technologies }).skills, ['Go', 'Terraform', 'Kafka']);
+  assert.deepEqual(publicJob({ ...posting, technologies: [] }).skills, []);
+  for (const invalid of [undefined, null, 'Go', { name: 'Go' }]) assert.deepEqual(publicJob({ ...posting, technologies: invalid }).skills, []);
+  const messy = [
+    null, undefined, 'Go', { id: '1', name: null }, { id: '2', name: 42 }, { id: '3', name: '' }, { id: '4', name: '   ' },
+    { id: '5', name: ' Go ' }, { id: '6', name: 'Go' }, { id: '7', name: 'Terraform' }, { id: '8', name: 'Terraform ' },
+    { id: '9', name: 'Kafka' }, { id: '10', name: 'AWS' },
+  ];
+  assert.deepEqual(publicJob({ ...posting, technologies: messy }).skills, ['Go', 'Terraform', 'Kafka']);
 });
 test('independent age expiry and sweep age never invent closure', (t) => {
   const { s, feed, add, advance } = setup(t); add([['expiry', 14], ['valid', 3]]);

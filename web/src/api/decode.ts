@@ -783,6 +783,7 @@ export function decodeJob(value: unknown): Job {
       "employment types",
     ),
     salary: decodeSalary(o.salary),
+    skills: list(o.skills ?? [], (v) => text(v, "skill"), "skills"),
     ...(o.isNew == null ? {} : { isNew: flag(o.isNew, "arrival state") }),
   };
 }
