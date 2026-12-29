@@ -11,7 +11,7 @@ import { createRateLimiter } from './rate-limit.mjs';
 import { TASK_ERROR_MESSAGES, QUEUE_BUSY_MESSAGES } from './tasks.mjs';
 
 const DISABLED = { sse: false };
-// Bodies read at once: for one account or site, and for all webhook requests together.
+// Bodies read at once: for one account, visitor or site, and for all webhook requests together.
 const READER_BODIES = 32, WEBHOOK_BODIES = 16, WEBHOOK_BODY_MS = 5000;
 const GUEST_ACCESS = { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false, until: null };
 const SAFE_ERRORS = new Map([
@@ -179,10 +179,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       res.end(serialized);
     };
     try {
-      const network = ingressNetwork(req);
-      // Task admission, company host counts and live-result places compare networks (an IPv4 address or an IPv6 /48) only for equality,
-      // so they get a keyed hash, never the address.
-      const networkKey = digest(`task-network:${clientSite(network)}`);
+      // The key under which everything of one client site is counted; no address leaves this function.
+      // Task admission, company host counts and live-result places compare sites only for equality.
+      const network = ingressNetwork(req), site = clientSite(network), networkKey = digest(`network:${site}`);
       const url = new URL(req.url, origin.origin);
       if (!url.pathname.startsWith('/api/v1/')) throw problem('not_found', 404);
       const path = url.pathname.slice('/api/v1'.length), method = req.method;
@@ -195,11 +194,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         // never counted and never refused for its address: Stripe sends other accounts' events, signed with their
         // secrets, from the same addresses as ours, and only the body tells them apart.
         category='webhook';
-        const refuse=error=>{limit(clientSite(network),category);throw error;},signature=req.headers['stripe-signature'];
+        const refuse=error=>{limit(networkKey,category);throw error;},signature=req.headers['stripe-signature'];
         if(method!=='POST'||[...url.searchParams].length)refuse(problem('not_found',404));
         if(req.headers.origin!==undefined||req.headersDistinct?.['stripe-signature']?.length!==1)refuse(problem('invalid_provider_signature',400));
         try{billing.checkWebhook(signature);}catch(error){refuse(error);}
-        const result=await billing.handleWebhook({body:await readWebhook(req,clientSite(network)),signature});
+        const result=await billing.handleWebhook({body:await readWebhook(req,site),signature});
         return finish(result.status,result.body);
       }
       const explicitLocale=req.headers['x-justup-locale'];
@@ -211,14 +210,14 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const readingPreferences=services.find(s=>typeof s.preferences==='function');
       const interfaceLocale=requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:viewer?readingPreferences?.preferences(viewer.account.id).interfaceLocale??null:undefined});
       let guestToken = parsedCookies[csrfCookie] ?? randomBytes(32).toString('base64url');
-      const visitorToken=parsedCookies[visitorCookie]??null;
+      const visitorToken=parsedCookies[visitorCookie]??null,visitorSession=viewer?null:visitorService?.liveSession(visitorToken)??null,visitorId=visitorSession?.visitor.id??null;
       const visitorRoute=Boolean(visitorService)&&/^\/visitor\/(?:searches(?:\/[^/]+(?:\/(?:confirm|results(?:\/shown)?|options))?)?|search-options|tasks\/[^/]+|workspace(?:\/recovered-drafts\/[^/]+)?|viewed|session)$/.test(path);
       const authRoute = method === 'POST' && ['/auth/code', '/auth/session'].includes(path);
       const mutation = method !== 'GET';
       // Asking which shown rows still match changes nothing. It is a POST only because its list is too long for an address.
       const shownRows = method === 'POST' && /^(?:\/visitor)?\/searches\/[^/]+\/results\/shown$/.test(path);
       category = authRoute ? 'auth' : mutation && !shownRows ? 'mutation' : path === '/health' || path === '/version' ? 'health' : 'read';
-      if (category !== 'health') limit(network, category);
+      if (category !== 'health') limit.request(category === 'read' ? 'read' : 'mutation', { network, site: networkKey, accountId: viewer?.account.id, visitorId });
       let body;
       if (mutation) {
         if (req.headers.origin !== origin.origin) throw problem('forbidden', 403);
@@ -230,7 +229,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           const state = authentication(interfaceLocale);
           if (!state.loginEnabled) throw problem(state.reason, 503);
         }
-        body = await readPlaced(viewer?.account.id??clientSite(network),READER_BODIES,()=>Object.assign(problem('rate_limit',429),{retryAfter:5}),
+        body = await readPlaced(viewer?.account.id??visitorId??site,READER_BODIES,()=>Object.assign(problem('rate_limit',429),{retryAfter:5}),
           ()=>readBody(req,method==='PATCH'&&['/workspace','/visitor/workspace'].includes(path)?65_536:maxBodyBytes));
         if(body.presentationLocale!==undefined&&body.presentationLocale!==interfaceLocale)throw problem('invalid_input');
       }
@@ -238,7 +237,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         let visitor=null;
         if (!viewer) {
           // Closed policies or maintenance end no visitor. Without the name the page would drop what its reader typed.
-          visitor=visitorService?.liveSession(visitorToken)??null;
+          visitor=visitorSession;
           const validHint=Boolean(visitorService)&&visitorToken===visitorHint(guestToken)&&!visitorService.tokenRetired(visitorToken);
           // A stale cookie pair must not deterministically bootstrap the same
           // future owner in two browsers. Only a live owner or valid current
@@ -392,7 +391,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         }
         let ownerToken=visitorToken,opened;
         const mayAllocate=hint=>hint===visitorHint(guestToken)&&!visitorService.tokenRetired(hint);
-        const allocation={locale:interfaceLocale,beforeAllocate:()=>{limit(network,'visitor');limit(clientSite(network),'visitorSite');}};
+        const allocation={locale:interfaceLocale,beforeAllocate:()=>{if(site!==network)limit(network,'visitor');limit(networkKey,'visitorSite');}};
         if((path==='/visitor/workspace'&&['GET','PATCH'].includes(method)||path==='/visitor/searches'&&method==='GET')&&!viewer&&!visitorService.currentSession(ownerToken,{locale:interfaceLocale})){
           if(!mayAllocate(ownerToken))throw problem('unauthenticated',401);
           if(method==='GET')return finish(200,path==='/visitor/searches'?{items:[]}:visitorService.emptyWorkspace());

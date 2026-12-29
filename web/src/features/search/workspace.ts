@@ -8,10 +8,11 @@ export interface Workspace {
   busy: boolean;
   deletedIds: ReadonlySet<string>;
 }
-export const emptyWorkspace = (): Workspace => ({
+/** `unsaved` holds edits this page could not store before the sign-in that opened this workspace. */
+export const emptyWorkspace = (unsaved: SavedWorkspaceState | null = null): Workspace => ({
   searches: [],
-  selectedId: null,
-  drafts: {},
+  selectedId: unsaved?.activeSearchId ?? null,
+  drafts: { ...unsaved?.drafts },
   status: "",
   busy: false,
   deletedIds: new Set(),
@@ -49,6 +50,15 @@ export function savedWorkspace(state: Workspace, omitEmptyNew = false): SavedWor
 /** The texts on this page that are missing from the stored copy. */
 export const unsavedTexts = (drafts: Record<string, string>, stored: SavedWorkspaceState) =>
   Object.entries(drafts).filter(([id, text]) => text.trim() !== '' && text !== stored.drafts[id]).map(([, text]) => text);
+/** The drafts that differ from the stored copy, with the selection, or null when there are none. */
+export function unsavedEdits(stored: SavedWorkspaceState, local: SavedWorkspaceState): SavedWorkspaceState | null {
+  const drafts = Object.fromEntries(Object.entries(local.drafts).filter(([id, text]) => text !== (stored.drafts[id] ?? "")));
+  return Object.keys(drafts).length ? { activeSearchId: local.activeSearchId, drafts } : null;
+}
+/** The stored copy without the drafts whose text differs here. */
+export function withoutClashes(stored: SavedWorkspaceState, local: SavedWorkspaceState): SavedWorkspaceState {
+  return { ...stored, drafts: Object.fromEntries(Object.entries(stored.drafts).filter(([id, text]) => local.drafts[id] === undefined || local.drafts[id] === text)) };
+}
 // Only this browser's changes replace a newer stored copy after explicit review.
 export function mergeWorkspaceEdits(base: SavedWorkspaceState, local: SavedWorkspaceState, remote: SavedWorkspaceState): SavedWorkspaceState {
   const drafts = { ...remote.drafts };
