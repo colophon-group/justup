@@ -233,7 +233,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const checks = !undecided ? { state: 'exhausted', status: lacking ? 'insufficient_evidence' : 'complete', retryAfterMs: null }
       : work?.retry_at > now() ? { state: 'paused', status: work.pause_code, retryAfterMs: work.retry_at - now() }
       : !available() ? { state: 'paused', status: pausedToday(work) ? work.pause_code : 'dependency_unavailable', retryAfterMs: 5000 }
-      : { state: 'pending', status: work?.pause_code ?? (reading(() => checking(search, work, viewer)) ? 'matching' : 'waiting'), retryAfterMs: 1000 };
+      : { state: 'pending', status: work?.pause_code ?? (reading(() => checking(search, work, viewer)) ? 'matching' : 'waiting'), retryAfterMs: 3000 };
     const { state, retryAfterMs } = rows.length > limit ? { state: 'open', retryAfterMs: null } : checks;
     return { ...envelope, items, ai: { status: checks.status, newerUnchecked },
       continuation: { position: state === 'exhausted' ? null : last ? { first: last.first, id: last.id } : position, state, retryAfterMs } };

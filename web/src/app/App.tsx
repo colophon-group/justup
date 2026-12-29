@@ -5,7 +5,7 @@ import { useAccountLocale } from "../i18n/useAccountLocale.ts";
 import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiClient, errorText, isAbortError } from "../api/client.ts";
-import type { CompanyRequestPrefill, Session } from "../api/types.ts";
+import type { CompanyRequestPrefill, SavedWorkspaceState, Session } from "../api/types.ts";
 import { AccountButton, AccountControls } from "../features/account/AccountControls.tsx";
 import { DEFAULT_SIGN_IN_REASON } from "../features/account/SignInDialog.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
@@ -60,8 +60,11 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   /** For another reader. After a sign-in made here the marks stay, and those not stored yet go to the account. */
   const forgetViewed = useCallback(() => { unsentViewed.clear(); setViewed(new Set()); }, [unsentViewed]);
   const markViewed = useCallback((jobId: string) => workspaceBridge.current?.markViewed(jobId), []);
+  // Edits a visitor could not store before signing in. Only the workspace that the sign-in opens gets them.
+  const unsavedBeforeSignIn = useRef<SavedWorkspaceState | null>(null);
+  const [unsavedAtSignIn, setUnsavedAtSignIn] = useState<SavedWorkspaceState | null>(null);
   const persistenceReady = useCallback((bridge: WorkspaceBridge | null) => { workspaceBridge.current = bridge; }, []);
-  const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { await workspaceBridge.current?.flush(signal); }, []);
+  const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { unsavedBeforeSignIn.current = await workspaceBridge.current?.flushBeforeSignIn(signal) ?? null; }, []);
   const [session, setSession] = useState<Session | null>(null),
     [notice, setNotice] = useState("Connecting to the edition…"),
     [connecting, setConnecting] = useState(true),
@@ -161,6 +164,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     client.setSession(null);
     sessionRef.current = null;
     setSession(null);
+    unsavedBeforeSignIn.current = null;
+    setUnsavedAtSignIn(null);
     setCompanyPrefill(null);
     forgetViewed();
     setEpoch((value) => value + 1);
@@ -260,11 +265,15 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         // Search handoff must reload the merged server workspace, while a
         // company lead prepared by this visitor remains in its own editor.
         setEnded(null);
+        setUnsavedAtSignIn(unsavedBeforeSignIn.current);
+        unsavedBeforeSignIn.current = null;
         setSearchGeneration((value) => value + 1);
         setDialog(null);
       } else if (strangerArrived || previous && !keepsReader && !reclaimedVisitor) {
         heldFocus.current = null;
         setEnded(visitorEnded ? { text: workspaceBridge.current?.typedText() ?? "", status: "Your searches without an account no longer exist." } : null);
+        unsavedBeforeSignIn.current = null;
+        setUnsavedAtSignIn(null);
         setEpoch((value) => value + 1);
         setCompanyPrefill(null);
         // Signed out elsewhere, or another visitor. An expired account finds its lead again after signing in.
@@ -559,6 +568,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             unsentViewed={unsentViewed}
             onPersistenceReady={persistenceReady}
             ended={ended}
+            unsaved={unsavedAtSignIn}
             onVisitorRebootstrap={rebootstrapVisitor}
             onLiveInvalidated={reason => { if (reason === 'reconnect') { void recheckOffer(); return; } if (reason === 'authority_lost' && !mayHaveRetiredVisitor()) ownerInDoubt.current = true; void refreshSession(); }}
           /> : null}

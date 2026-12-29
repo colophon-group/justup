@@ -11,8 +11,8 @@ import { createRateLimiter } from './rate-limit.mjs';
 import { TASK_ERROR_MESSAGES, QUEUE_BUSY_MESSAGES } from './tasks.mjs';
 
 const DISABLED = { sse: false };
-// Bodies read at once: for one account or site, and for all webhook requests together.
-const READER_BODIES = 32, WEBHOOK_BODIES = 16, WEBHOOK_BODY_MS = 5000;
+// Bodies read at once: for one account, visitor or site, and for all webhook requests together.
+const READER_BODIES = 32, WEBHOOK_BODIES = 16, WEBHOOK_BODY_MS = 5000, WEBHOOK_BODY_BYTES = 262_144;
 const GUEST_ACCESS = { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false, until: null };
 const SAFE_ERRORS = new Map([
   ['invalid_input', 'Invalid request.'], ['unauthenticated', 'Sign in to continue.'],
@@ -58,17 +58,25 @@ function cookies(header) {
   }
   return result;
 }
+// Holds one body in a buffer of the largest size. Kept as they arrive, one-byte pieces would each cost far more
+// memory than their byte.
+function createBodyBuffer(maxBytes) {
+  const buffer = Buffer.allocUnsafe(maxBytes); let size = 0;
+  return {
+    add(chunk) {
+      if (size + chunk.length > maxBytes) throw problem('invalid_json');
+      chunk.copy(buffer, size); size += chunk.length;
+    },
+    bytes: () => buffer.subarray(0, size),
+  };
+}
 async function readBody(req, maxBytes) {
   if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) throw problem('invalid_json');
   if (Number(req.headers['content-length'] ?? 0) > maxBytes) throw problem('invalid_json');
-  const chunks = []; let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > maxBytes) throw problem('invalid_json');
-    chunks.push(chunk);
-  }
+  const received = createBodyBuffer(maxBytes);
+  for await (const chunk of req) received.add(chunk);
   let body;
-  try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))); } catch { throw problem('invalid_json'); }
+  try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(received.bytes())); } catch { throw problem('invalid_json'); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw problem('invalid_json');
   return body;
 }
@@ -78,8 +86,8 @@ function createWebhookReader(maxMs) {
   const unfinished=new Set();
   return async function read(req,site){
     if(!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type']??'')
-        ||Number(req.headers['content-length']??0)>262_144)throw problem('invalid_json');
-    const place={site,chunks:[],over:false};let timer;
+        ||Number(req.headers['content-length']??0)>WEBHOOK_BODY_BYTES)throw problem('invalid_json');
+    const place={site,received:createBodyBuffer(WEBHOOK_BODY_BYTES)};let timer;
     const ended=new Promise((_,reject)=>{place.end=reject;timer=setTimeout(()=>reject(problem('invalid_json')),maxMs);});
     unfinished.add(place);
     if(unfinished.size>WEBHOOK_BODIES){
@@ -88,12 +96,11 @@ function createWebhookReader(maxMs) {
       unfinished.delete(given);given.end(Object.assign(problem('billing_unavailable',503),{retryAfter:5}));
     }
     async function readAll(){
-      let bytes=0;
-      for await(const chunk of req){if(place.over)continue;bytes+=chunk.length;if(bytes>262_144)throw problem('invalid_json');place.chunks.push(chunk);}
-      return Buffer.concat(place.chunks);
+      for await(const chunk of req)place.received?.add(chunk);
+      return place.received?.bytes();
     }
     const reading=readAll();reading.catch(()=>{ /* A body that was given up ends with its connection. */ });
-    try{return await Promise.race([reading,ended]);}finally{clearTimeout(timer);unfinished.delete(place);place.over=true;place.chunks=[];}
+    try{return await Promise.race([reading,ended]);}finally{clearTimeout(timer);unfinished.delete(place);place.received=null;}
   };
 }
 // Limits how many bodies are read at once for one key, so that whoever sends slowly takes only their own places.
@@ -179,10 +186,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       res.end(serialized);
     };
     try {
-      const network = ingressNetwork(req);
-      // Task admission, company host counts and live-result places compare networks (an IPv4 address or an IPv6 /48) only for equality,
-      // so they get a keyed hash, never the address.
-      const networkKey = digest(`task-network:${clientSite(network)}`);
+      // The key under which everything of one client site is counted; no address leaves this function.
+      // Task admission, company host counts and live-result places compare sites only for equality.
+      const network = ingressNetwork(req), site = clientSite(network), networkKey = digest(`network:${site}`);
       const url = new URL(req.url, origin.origin);
       if (!url.pathname.startsWith('/api/v1/')) throw problem('not_found', 404);
       const path = url.pathname.slice('/api/v1'.length), method = req.method;
@@ -195,11 +201,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         // never counted and never refused for its address: Stripe sends other accounts' events, signed with their
         // secrets, from the same addresses as ours, and only the body tells them apart.
         category='webhook';
-        const refuse=error=>{limit(clientSite(network),category);throw error;},signature=req.headers['stripe-signature'];
+        const refuse=error=>{limit(networkKey,category);throw error;},signature=req.headers['stripe-signature'];
         if(method!=='POST'||[...url.searchParams].length)refuse(problem('not_found',404));
         if(req.headers.origin!==undefined||req.headersDistinct?.['stripe-signature']?.length!==1)refuse(problem('invalid_provider_signature',400));
         try{billing.checkWebhook(signature);}catch(error){refuse(error);}
-        const result=await billing.handleWebhook({body:await readWebhook(req,clientSite(network)),signature});
+        const result=await billing.handleWebhook({body:await readWebhook(req,site),signature});
         return finish(result.status,result.body);
       }
       const explicitLocale=req.headers['x-justup-locale'];
@@ -211,14 +217,16 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const readingPreferences=services.find(s=>typeof s.preferences==='function');
       const interfaceLocale=requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:viewer?readingPreferences?.preferences(viewer.account.id).interfaceLocale??null:undefined});
       let guestToken = parsedCookies[csrfCookie] ?? randomBytes(32).toString('base64url');
-      const visitorToken=parsedCookies[visitorCookie]??null;
+      const visitorToken=parsedCookies[visitorCookie]??null,visitorSession=viewer?null:visitorService?.liveSession(visitorToken)??null,visitorId=visitorSession?.visitor.id??null;
       const visitorRoute=Boolean(visitorService)&&/^\/visitor\/(?:searches(?:\/[^/]+(?:\/(?:confirm|results(?:\/shown)?|options))?)?|search-options|tasks\/[^/]+|workspace(?:\/recovered-drafts\/[^/]+)?|viewed|session)$/.test(path);
       const authRoute = method === 'POST' && ['/auth/code', '/auth/session'].includes(path);
       const mutation = method !== 'GET';
       // Asking which shown rows still match changes nothing. It is a POST only because its list is too long for an address.
       const shownRows = method === 'POST' && /^(?:\/visitor)?\/searches\/[^/]+\/results\/shown$/.test(path);
       category = authRoute ? 'auth' : mutation && !shownRows ? 'mutation' : path === '/health' || path === '/version' ? 'health' : 'read';
-      if (category !== 'health') limit(network, category);
+      // A live stream computes a page when it opens. Without a reader there is nothing to compute, only a refusal.
+      const resultPage = method === 'GET' && (viewer || visitorId) && /^(?:\/visitor)?\/(?:searches\/[^/]+\/results|workspace\/events)$/.test(path);
+      if (category !== 'health') limit.request(resultPage ? 'results' : category === 'read' ? 'read' : 'mutation', { network, site: networkKey, accountId: viewer?.account.id, visitorId });
       let body;
       if (mutation) {
         if (req.headers.origin !== origin.origin) throw problem('forbidden', 403);
@@ -230,7 +238,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           const state = authentication(interfaceLocale);
           if (!state.loginEnabled) throw problem(state.reason, 503);
         }
-        body = await readPlaced(viewer?.account.id??clientSite(network),READER_BODIES,()=>Object.assign(problem('rate_limit',429),{retryAfter:5}),
+        body = await readPlaced(viewer?.account.id??visitorId??site,READER_BODIES,()=>Object.assign(problem('rate_limit',429),{retryAfter:5}),
           ()=>readBody(req,method==='PATCH'&&['/workspace','/visitor/workspace'].includes(path)?65_536:maxBodyBytes));
         if(body.presentationLocale!==undefined&&body.presentationLocale!==interfaceLocale)throw problem('invalid_input');
       }
@@ -238,7 +246,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         let visitor=null;
         if (!viewer) {
           // Closed policies or maintenance end no visitor. Without the name the page would drop what its reader typed.
-          visitor=visitorService?.liveSession(visitorToken)??null;
+          visitor=visitorSession;
           const validHint=Boolean(visitorService)&&visitorToken===visitorHint(guestToken)&&!visitorService.tokenRetired(visitorToken);
           // A stale cookie pair must not deterministically bootstrap the same
           // future owner in two browsers. Only a live owner or valid current
@@ -392,7 +400,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         }
         let ownerToken=visitorToken,opened;
         const mayAllocate=hint=>hint===visitorHint(guestToken)&&!visitorService.tokenRetired(hint);
-        const allocation={locale:interfaceLocale,beforeAllocate:()=>{limit(network,'visitor');limit(clientSite(network),'visitorSite');}};
+        const allocation={locale:interfaceLocale,beforeAllocate:()=>{if(site!==network)limit(network,'visitor');limit(networkKey,'visitorSite');}};
         if((path==='/visitor/workspace'&&['GET','PATCH'].includes(method)||path==='/visitor/searches'&&method==='GET')&&!viewer&&!visitorService.currentSession(ownerToken,{locale:interfaceLocale})){
           if(!mayAllocate(ownerToken))throw problem('unauthenticated',401);
           if(method==='GET')return finish(200,path==='/visitor/searches'?{items:[]}:visitorService.emptyWorkspace());
