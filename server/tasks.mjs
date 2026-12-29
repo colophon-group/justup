@@ -113,7 +113,9 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
     access TEXT, UNIQUE(owner_id,kind,request_key)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS justup_tasks_owner ON justup_tasks(owner_id);
-  CREATE INDEX IF NOT EXISTS justup_tasks_queue ON justup_tasks(status,created_at);`);
+  CREATE INDEX IF NOT EXISTS justup_tasks_queue ON justup_tasks(status,created_at);
+  -- The 30-day cleanup finds finished records by status and age without walking them all.
+  CREATE INDEX IF NOT EXISTS justup_tasks_age ON justup_tasks(status,updated_at);`);
   // Per place: the next slot of its cycle and the next other-lane turn. Kept
   // apart from task rows, which owners can delete.
   db.exec(`CREATE TABLE IF NOT EXISTS justup_task_turn (place TEXT PRIMARY KEY CHECK(place IN ('reader','background','billing')),
@@ -161,8 +163,7 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
         if (existing.payload_json !== json) throw problem('idempotency_conflict', 409, 'This request key was already used.');
         return hydrate(existing);
       }
-      db.prepare("DELETE FROM justup_tasks WHERE updated_at<=? AND kind<>? AND status IN ('succeeded','warning','failed','cancelled')")
-        .run(now() - retentionMs, CLEANUP_KIND);
+      cleanup();
       if (kind === CLEANUP_KIND) {
         // Account termination has a small bounded reserve. Its receipt can be released
         // only after billing has absorbed the outcome.
@@ -335,5 +336,11 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
       result: completed ? result : null,
       error: failed ? { code: SAFE_TASK_ERRORS.has(task.errorCode) ? task.errorCode : 'task_failed', message: TASK_ERROR_MESSAGES[task.errorCode] ?? 'This task could not finish.', retryable: RETRYABLE_TASK_ERRORS.has(task.errorCode) } : null };
   }
-  return { enqueue, get, claim, heartbeat, complete, release, recover, onTerminalFailure, waitingAhead, pauseBackground, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView };
+  // Finished records older than retentionMs go, termination receipts aside, whether or not new work arrives.
+  // Enqueue, the minute maintenance and restore preparation call it.
+  function cleanup() {
+    db.prepare("DELETE FROM justup_tasks WHERE updated_at<=? AND kind<>? AND status IN ('succeeded','warning','failed','cancelled')")
+      .run(now() - retentionMs, CLEANUP_KIND);
+  }
+  return { enqueue, cleanup, get, claim, heartbeat, complete, release, recover, onTerminalFailure, waitingAhead, pauseBackground, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView };
 }

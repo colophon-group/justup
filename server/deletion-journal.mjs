@@ -4,9 +4,8 @@ import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, ls
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { LIVE_MARK, refusal } from './database.mjs';
-import { locked } from './maintenance.mjs';
 import { hasRemoval, REMOVAL_KINDS } from './removals.mjs';
-import { problem, transaction } from './store.mjs';
+import { databaseBusy, problem, transaction } from './store.mjs';
 
 // Backups expire at this age, and so does an entry: every backup older than it is gone.
 export const DELETION_RETENTION_MS = 7 * 86_400_000;
@@ -275,7 +274,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
       });
       setWorking(true);
     } catch (error) {
-      if (locked(error)) throw error;
+      if (databaseBusy(error)) throw error;
       setWorking(false, error);
     }
   }

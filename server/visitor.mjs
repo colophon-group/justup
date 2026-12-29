@@ -2,8 +2,8 @@
 // changing anonymous retention, admission, workspace state or shared-browser isolation.
 import { createHash, randomUUID } from 'node:crypto';
 import { POLICY_LOCALES } from './policies.mjs';
-import { locked,tidy } from './maintenance.mjs';
-import { lastingLimit,problem,transaction } from './store.mjs';
+import { tidy } from './maintenance.mjs';
+import { databaseBusy,lastingLimit,problem,transaction } from './store.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { createProcessingAdmission } from './processing-admission.mjs';
 
@@ -120,8 +120,8 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     // One transaction per batch lets the queue write in between.
     // A visitor that cannot be deleted is skipped and does not keep the others.
     for(let batch;(batch=expired.all(at,CLEANUP_BATCH,kept)).length;)try{visitorDeletion(()=>{for(const row of batch)deleteVisitor(row.id);});}catch(error){
-      if(locked(error)||db.isTransaction)throw error;
-      for(const row of batch)try{visitorDeletion(()=>deleteVisitor(row.id));}catch(error){if(locked(error))throw error;kept++;failure??=error;}
+      if(databaseBusy(error)||db.isTransaction)throw error;
+      for(const row of batch)try{visitorDeletion(()=>deleteVisitor(row.id));}catch(error){if(databaseBusy(error))throw error;kept++;failure??=error;}
     }
     if(db.prepare('SELECT 1 FROM justup_retired_visitor_tokens WHERE expires_at<=? LIMIT 1').get(at))db.prepare('DELETE FROM justup_retired_visitor_tokens WHERE expires_at<=?').run(at);
     if(failure)throw failure;

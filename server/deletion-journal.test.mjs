@@ -642,3 +642,12 @@ test('preparing a restored backup removes company host asks older than an hour a
   const db = new DatabaseSync(backup, { readOnly: true }); t.after(() => db.close());
   for (const table of ['justup_company_host_asks', 'justup_company_request_deletions']) assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n, 0, table);
 });
+test('preparing a restored backup removes finished task records past their 30 days', async t => {
+  const files = storage(t), f = await start(t, files), insert = f.db.prepare(`INSERT INTO justup_tasks (id,owner_id,kind,request_key,payload_json,status,created_at,updated_at,lane)
+    VALUES (?,'owner','search_intent',?,'{"query":"Private text"}',?,?,?,'open')`);
+  insert.run('old-finished', 'old', 'succeeded', AT, AT); insert.run('old-waiting', 'waiting', 'pending', AT, AT);
+  const backup = f.backup('restored.sqlite'); await f.close();
+  await prepareRestoredDatabase({ plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath: backup, journalPath: files.journalPath, now: () => AT + 30 * 86_400_000 });
+  const db = new DatabaseSync(backup, { readOnly: true }); t.after(() => db.close());
+  assert.deepEqual(db.prepare('SELECT id FROM justup_tasks ORDER BY id').all().map(row => row.id), ['old-waiting']);
+});
