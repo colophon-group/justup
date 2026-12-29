@@ -72,7 +72,7 @@ export async function missingRecords(site, resolver) {
   return missing;
 }
 
-function credentials(env) {
+export function credentials(env) {
   const names = ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'];
   for (const name of names) if (!env[name]) throw new Error(`Set ${name}`);
   return Object.fromEntries(names.map(name => [name, env[name]]));
@@ -100,13 +100,13 @@ async function servedOrigins(site, { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
   return [...named].filter(([hostname]) => own.includes(hostname)).map(([, origin]) => origin);
 }
 
-async function inPrivateDirectory(use) {
+export async function inPrivateDirectory(use) {
   const directory = await mkdtemp(join(tmpdir(), 'justup-site-'));
   try { return await use(directory); } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
 // Wrangler sees the two credentials it needs and an empty home, so no stored login or configuration can stand in for them.
-function wranglerIn(home, secrets, env, run) {
+export function wranglerIn(home, secrets, env, run) {
   const base = { PATH: env.PATH, HOME: home, CI: 'true', WRANGLER_SEND_METRICS: 'false' };
   run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: path('./wrangler'), env: base });
   return (...args) => run(process.execPath, [path('./wrangler/node_modules/wrangler/bin/wrangler.js'), ...args], { cwd: home, env: { ...base, ...secrets } });
@@ -246,7 +246,7 @@ export async function smokeSite(directory, buildId, state, { site = SITE, reques
   return inPrivateDirectory(async home => smoke(site.publicOrigin, (await configuredWeb(directory, buildId, site, home)).web, request, state));
 }
 
-function execute(command, args, options) {
+export function execute(command, args, options) {
   // Wrangler's own output goes to the operator; standard output stays the command's result.
   const output = execFileSync(command, args, { ...options, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', process.stderr] });
   process.stderr.write(output);

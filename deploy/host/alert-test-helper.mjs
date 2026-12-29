@@ -19,14 +19,14 @@ export async function host(t) {
     units: { 'justup-preview-api.service': healthy(), 'justup-preview-runner.service': healthy(), 'justup-preview-tunnel.service': healthy(),
       'justup-ingest.service': { active: 'inactive', sub: 'dead', restarts: 0 }, 'justup-ingest.timer': { active: 'active', sub: 'waiting', restarts: 0 },
       'justup-backup.service': { active: 'inactive', sub: 'dead', restarts: 0 }, 'justup-backup.timer': { active: 'active', sub: 'waiting', restarts: 0 } },
-    health: { ready: true, paused: false, lastRun: { status: 'succeeded' }, acceptedAt: start, changedAt: start, journalOk: true, maintenanceOk: true, spendOk: true, storageOk: true, sweepOk: true },
+    health: { ready: true, paused: false, lastRun: { status: 'succeeded' }, acceptedAt: start, changedAt: start, failing: [] },
     async look(minutes = 5) {
       self.now += minutes * MINUTE;
       if (self.fresh) self.health.changedAt = self.now;
       const before = self.mails.length;
       await check({ volume, now: self.now, maxDaily: self.maxDaily, free: path => self.free[path], signIn: async () => self.signIn,
         // The API calls listings current for three hours after the source's last change.
-        health: async () => self.health && { outdated: self.now - self.health.changedAt >= 3 * HOUR, ...self.health }, command: (program, ...args) => {
+        health: async watcher => { self.named = watcher; return self.health && { watchers: { since: self.apiSince ?? 0, outside: self.outsideSeenAt === 'never' ? null : self.outsideSeenAt ?? self.now, host: self.now }, outdated: self.now - self.health.changedAt >= 3 * HOUR, ...self.health }; }, command: (program, ...args) => {
         self.commands.push([program, ...args]);
         if (self.silent) throw new Error('no answer');
         if (args.includes('--show-cursor')) {
