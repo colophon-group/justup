@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {createConfiguredApplication} from './main.mjs';
 import {createIntentService} from './intent.mjs';
 import {createCompanyProgress} from './company-progress.mjs';
-import {createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode} from './sign-in-test-helper.mjs';
+import {createCodeMailbox,FREE_WEEK_CONFIG,deleteAccountWithCode,endFreeWeek,SIGN_IN_CONFIG,signInWithCode} from './sign-in-test-helper.mjs';
 import {listRequestedCompany} from './company-test-fixtures.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
 import {createFakeModelClient} from './model-fake.mjs';
@@ -21,7 +21,7 @@ async function fixture(t){
   const dir=mkdtempSync(join(tmpdir(),'justup-backend-integration-')),statusPath=join(dir,'runner-status.json'),sourceCommit='a'.repeat(40),buildIdentity='synthetic-build';
   writeFileSync(statusPath,JSON.stringify({schemaVersion:1,identity:'fixture-queue',sourceCommit,buildIdentity,ready:true,updatedAt:new Date(AT).toISOString(),capabilities:{search:true,companyRequests:true,aiMatching:false,signInCodes:true}}),{mode:0o640});
   const policy={privacyUrl:ORIGIN+'/privacy.html',usageUrl:ORIGIN+'/usage.html',version:'synthetic-reviewed',reviewed:true};
-  const app=await createConfiguredApplication({config:{dbPath:':memory:',servicesEnabled:true,allowedOrigin:ORIGIN,allowInsecureLocalhost:true,signInCodeKey:SIGN_IN_CONFIG.signInCodeKey,
+  const app=await createConfiguredApplication({config:{dbPath:':memory:',servicesEnabled:true,allowedOrigin:ORIGIN,allowInsecureLocalhost:true,...FREE_WEEK_CONFIG,signInCodeKey:SIGN_IN_CONFIG.signInCodeKey,
     sourceCommit,buildIdentity,runnerStatusPath:statusPath,policiesReviewed:true,policyLocales:{en:policy},policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit,version:policy.version}),liveResults:{pollMs:10,heartbeatMs:30}},now:()=>AT});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
   t.after(async()=>{app.server.closeAllConnections();await app.close();rmSync(dir,{recursive:true,force:true});});
@@ -65,7 +65,7 @@ test('composed draft, retry, sign-in, language/follow, live-policy and deletion 
   assert.equal((await c.call(`/visitor/searches/${id}/results?revision=1`)).body.items.length,2);
   const before=f.count('justup_journey_events'),visitor=f.db.prepare('SELECT id FROM justup_visitors').get().id;
   const registered=await signInWithCode({post:(path,body)=>c.call(path,'POST',body),mailbox:f.mailbox,email:'composed-account@example.test',usageVersion:'synthetic-reviewed'});assert.equal(registered.status,201);assert.equal(registered.body.visitorHandoff.status,'complete');
-  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events WHERE owner_id=?').get(visitor).n,0);assert.equal(f.count('justup_journey_events'),before+1);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events WHERE owner_id=?').get(visitor).n,0);assert.equal(f.count('justup_journey_events'),before+2);assert.equal(f.db.prepare("SELECT count(*) n FROM justup_journey_events WHERE event='free_activated'").get().n,1);
   assert.equal((await c.call('/follows/existing','PATCH',{followed:true,expectedRevision:0})).status,200);
   const options=await c.call(`/searches/${id}/options`,'PATCH',{expectedRevision:1,followedOnly:true,postingLanguages:['fr']});assert.equal(options.status,200);assert.equal(options.body.search.revision,2);
   assert.deepEqual((await c.call(`/searches/${id}/results?revision=2`)).body.items.map(job=>job.id),['french']);assert.equal(f.modelCalls(),1);
@@ -84,7 +84,7 @@ test('composed known-company priority stores its access grant and measures setup
   const account=(await signInWithCode({post:(path,body)=>a.call(path,'POST',body),mailbox:f.mailbox,email:'priority-owner@example.test',usageVersion:'synthetic-reviewed'})).body.user;
   await signInWithCode({post:(path,body)=>b.call(path,'POST',body),mailbox:f.mailbox,email:'other-owner@example.test',usageVersion:'synthetic-reviewed'});
   let target;for(let i=0;i<25;i++)target=listRequestedCompany({db:f.db,feed:f.app.feed},{name:`Company ${String(i).padStart(2,'0')}`,domain:`company${i}.example.org`,websiteUrl:`https://company${i}.example.org/`,evidenceUrls:[]});
-  const path=`/account/companies/${target}/priority`;assert.equal((await a.call(path,'POST',{requestKey:'known'})).status,403);
+  endFreeWeek(f.db,account.id);const path=`/account/companies/${target}/priority`;assert.equal((await a.call(path,'POST',{requestKey:'known'})).status,403);
   f.db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'active','monthly',?,0)").run('synthetic-paid',account.id,AT+DAY);
   const priority=await a.call(path,'POST',{requestKey:'known'});assert.equal(priority.status,200);assert.equal(priority.body.request.setup.priority,'premium');assert.equal(priority.body.request.setup.state,'queued');
   assert.equal((await a.call(path,'POST',{requestKey:'known-retry'})).body.request.id,priority.body.request.id);assert.equal(f.count('justup_tasks'),0);assert.equal(f.modelCalls(),0);

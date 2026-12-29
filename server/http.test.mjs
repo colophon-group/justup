@@ -12,7 +12,6 @@ async function setup(t, options = {}) {
     acceptPolicy: () => null,
     session: (value) => value === token && signedIn ? { account, expiresAt: Date.now() + 60_000, access: { kind: 'account', fullAccess: true, legacy: false, billingEnabled: false, until: null } } : null,
     signIn: (proof, { consume }) => { consume(); signedIn = true; mutations++; return { account, token, expiresAt: Date.now() + 60_000, created: false }; },
-    ...(options.activation?{activateFreePeriod:()=>{if(options.activationError)throw Object.assign(new Error('safe'),options.activationError);mutations++;}}:{}),
     logout: () => { signedIn = false; mutations++; },
     deleteAccount: async (_token, { consume }) => { consume(); signedIn = false; mutations++; return { deleted: true }; },
   };
@@ -202,10 +201,14 @@ test('explicit public edition reads can report capability while public writes re
   assert.equal(denied.res.status,401);assert.equal(reads,1);
 });
 
-test('access activation requires signed-in Origin and CSRF, an empty body and returns the refreshed session',async t=>{
-  const s=await setup(t,{activation:true}),login=await s.login(),headers={Origin:ORIGIN,'X-CSRF-Token':login.body.csrfToken,Cookie:login.cookie,'Content-Type':'application/json'};
-  assert.equal((await s.request('/access/activate',{method:'POST',headers:{...headers,Origin:'https://elsewhere.example'},body:'{}'})).res.status,403);
-  assert.equal((await s.request('/access/activate',{method:'POST',headers,body:'{"fullAccess":true}'})).res.status,400);
-  const activated=await s.request('/access/activate',{method:'POST',headers,body:'{}'});assert.equal(activated.res.status,200);assert.equal(activated.body.user.id,'account-a');assert.equal(activated.res.headers.getSetCookie().length,0);assert.equal(activated.res.headers.get('x-robots-tag'),'noindex');
-  const rejected=await setup(t,{activation:true,activationError:{code:'free_period_unavailable',status:409}}),account=await rejected.login();const result=await rejected.request('/access/activate',{method:'POST',headers:{Origin:ORIGIN,'X-CSRF-Token':account.body.csrfToken,Cookie:account.cookie,'Content-Type':'application/json'},body:'{}'});assert.equal(result.res.status,409);assert.equal(result.body.error.code,'free_period_unavailable');
+test('no route starts a free week',async t=>{
+  const s=await setup(t),login=await s.login(),headers={Origin:ORIGIN,'X-CSRF-Token':login.body.csrfToken,Cookie:login.cookie,'Content-Type':'application/json'};
+  const result=await s.request('/access/activate',{method:'POST',headers,body:'{}'});assert.equal(result.res.status,404);assert.equal(result.body.error.code,'not_found');
+});
+
+test('the session says whether Plus is on sale, to visitors and accounts alike',async t=>{
+  for(const plusOnSale of [undefined,false,true]){
+    const s=await setup(t,{config:{plusOnSale}});assert.equal(s.guest.body.plusOnSale,plusOnSale===true);
+    assert.equal((await s.login()).body.plusOnSale,plusOnSale===true);
+  }
 });

@@ -110,12 +110,6 @@ export const messages = {
     "Questa funzione non è disponibile al momento. Riprova più tardi.",
     "Esta función no está disponible ahora. Vuelve a intentarlo más tarde."
   ],
-  "The free period is unavailable.": [
-    "Der kostenlose Zeitraum ist nicht verfügbar.",
-    "La période gratuite est indisponible.",
-    "Il periodo gratuito non è disponibile.",
-    "El periodo gratuito no está disponible."
-  ],
   "Choose a supported interface language.": [
     "Wähle eine unterstützte Sprache für die Oberfläche.",
     "Choisissez une langue d’interface prise en charge.",
@@ -434,12 +428,6 @@ export const messages = {
     "Votre paiement n’a pas encore pu être confirmé. Veuillez réessayer plus tard.",
     "Non è stato ancora possibile confermare il tuo pagamento. Riprova più tardi.",
     "Aún no se ha podido confirmar tu pago. Inténtalo de nuevo más tarde."
-  ],
-  "Your free period is ready to start.": [
-    "Dein kostenloser Zeitraum kann beginnen.",
-    "Votre période gratuite est prête à commencer.",
-    "Il tuo periodo gratuito è pronto per iniziare.",
-    "Tu periodo gratuito está listo para empezar."
   ],
 
 "Interface preferences are unavailable.": ["Spracheinstellungen sind nicht verfügbar.", "Les préférences de langue sont indisponibles.", "Le preferenze di lingua non sono disponibili.", "Las preferencias de idioma no están disponibles."],
@@ -1612,6 +1600,36 @@ export const messages = {
     "Accedi per una settimana gratuita di accesso completo. Le offerte meno recenti sono qui sotto.",
     "Entra y disfruta de una semana gratis de acceso completo. Las coincidencias anteriores están disponibles abajo."
   ],
+  "Sign in to see the newest matches.": [
+    "Melde dich an, um die neuesten Treffer zu sehen.",
+    "Connectez-vous pour voir les dernières offres.",
+    "Accedi per vedere le offerte più recenti.",
+    "Inicia sesión para ver las últimas coincidencias."
+  ],
+  "Older matches are available below.": [
+    "Ältere Treffer findest du unten.",
+    "Des offres plus anciennes sont disponibles ci-dessous.",
+    "Le offerte meno recenti sono qui sotto.",
+    "Las coincidencias anteriores están disponibles abajo."
+  ],
+  "You have full access.": [
+    "Du hast vollen Zugang.",
+    "Vous avez un accès complet.",
+    "Hai l’accesso completo.",
+    "Tienes acceso completo."
+  ],
+  "You see matches {hours} hours after we first find them. Your searches and followed companies stay saved.": [
+    "Du siehst Treffer {hours} Stunden, nachdem wir sie zuerst gefunden haben. Deine Suchen und die Unternehmen, denen du folgst, bleiben gespeichert.",
+    "Vous voyez les offres {hours} heures après leur découverte. Vos recherches et entreprises suivies restent enregistrées.",
+    "Vedi le offerte {hours} ore dopo che le abbiamo trovate per la prima volta. Le tue ricerche e le aziende seguite restano salvate.",
+    "Ves las coincidencias {hours} horas después de que las encontramos por primera vez. Tus búsquedas y empresas seguidas se conservan."
+  ],
+  "You have full access until {date}. After that, you see matches {hours} hours after we first find them.": [
+    "Du hast vollen Zugang bis {date}. Danach siehst du Treffer {hours} Stunden, nachdem wir sie zuerst gefunden haben.",
+    "Vous avez un accès complet jusqu’au {date}. Ensuite, vous verrez les offres {hours} heures après leur découverte.",
+    "Hai l’accesso completo fino al giorno {date}. Dopo vedrai le offerte {hours} ore dopo che le abbiamo trovate per la prima volta.",
+    "Tienes acceso completo hasta el {date}. Después verás las coincidencias {hours} horas después de que las encontremos por primera vez."
+  ],
   "Start your free week ↗": [
     "Kostenlose Woche starten ↗",
     "Commencer votre semaine gratuite ↗",
@@ -2103,10 +2121,11 @@ export const messages = {
   "Priority already requested for {company}": ["Priorität für {company} bereits angefragt", "Priorité déjà demandée pour {company}", "Priorità già richiesta per {company}", "Prioridad ya solicitada para {company}"],
   "Follow companies and keep them in your edition.": ["Folge Unternehmen und behalte sie in deiner Ausgabe.", "Suivez des entreprises et retrouvez-les dans votre édition.", "Segui le aziende e tienile nella tua edizione.", "Sigue empresas y consérvalas en tu edición."],
   "Sign in to request priority for this company.": ["Melde dich an, um Priorität für dieses Unternehmen anzufragen.", "Connectez-vous pour demander la priorité pour cette entreprise.", "Accedi per chiedere la priorità per questa azienda.", "Inicia sesión para solicitar prioridad para esta empresa."],
-  "Plus priority": ["Plus-Priorität", "Priorité Plus", "Priorità Plus", "Prioridad Plus"],
+  "Priority request": ["Anfrage mit Priorität", "Demande prioritaire", "Richiesta prioritaria", "Solicitud prioritaria"],
   "Standard request": ["Standardanfrage", "Demande standard", "Richiesta standard", "Solicitud estándar"],
   "Requested {date}": ["Angefragt am {date}", "Demandée le {date}", "Richiesta: {date}", "Solicitada el {date}"],
-  "Active free or paid access is required for company priority.": ["Priorität für Unternehmen gibt es nur mit aktivem kostenlosem oder bezahltem Zugang.", "La priorité pour une entreprise nécessite un accès gratuit ou payant actif.", "La priorità per un’azienda richiede un accesso gratuito o a pagamento attivo.", "La prioridad para una empresa requiere un acceso gratuito o de pago activo."],
+  "Your access does not include priority for companies.": ["Dein Zugang umfasst keine Priorität für Unternehmen.", "Votre accès ne comprend pas la priorité pour les entreprises.", "Il tuo accesso non include la priorità per le aziende.", "Tu acceso no incluye la prioridad para empresas."],
+  "Plus is not on sale. Nothing was charged.": ["Plus wird nicht verkauft. Es wurde nichts abgebucht.", "Plus n’est pas en vente. Rien n’a été débité.", "Plus non è in vendita. Non è stato addebitato nulla.", "Plus no está a la venta. No se ha cobrado nada."],
   "Your companies start here.": ["Deine Unternehmen beginnen hier.", "Vos entreprises commencent ici.", "Le tue aziende iniziano qui.", "Tus empresas empiezan aquí."],
   "Follow companies to find them here.": ["Folge Unternehmen, um sie hier zu finden.", "Suivez des entreprises pour les retrouver ici.", "Segui le aziende per trovarle qui.", "Sigue empresas para encontrarlas aquí."],
   "No followed companies match.": ["Kein Unternehmen, dem du folgst, passt.", "Aucune entreprise suivie ne correspond.", "Nessuna azienda seguita corrisponde.", "Ninguna empresa seguida coincide."],
@@ -2174,7 +2193,7 @@ export const messages = {
   "Keep your edition coming.": ["Bleib bei deiner Ausgabe.", "Gardez votre édition.", "Continua con la tua edizione.", "Sigue con tu edición."],
   "Full access.": ["Voller Zugang.", "Accès complet.", "Accesso completo.", "Acceso completo."],
   "See the newest matches from company career pages, always in recency order.": ["Sieh die neuesten Treffer von Unternehmens-Karriereseiten, immer nach Aktualität sortiert.", "Consultez les dernières offres des pages carrière des entreprises, toujours de la plus récente à la plus ancienne.", "Consulta le offerte più recenti dalle pagine carriere delle aziende, sempre in ordine di data.", "Consulta las últimas coincidencias de las páginas de empleo de las empresas, siempre por fecha."],
-  "Every eligible match from the last 14 days": ["Alle passenden Stellen der letzten 14 Tage", "Toutes les offres correspondantes des 14 derniers jours", "Tutte le offerte pertinenti degli ultimi 14 giorni", "Todas las coincidencias de los últimos 14 días"],
+  "Matches from the last 14 days, including the newest": ["Treffer der letzten 14 Tage, auch die neuesten", "Les offres correspondantes des 14 derniers jours, y compris les plus récentes", "Offerte pertinenti degli ultimi 14 giorni, comprese le più recenti", "Coincidencias de los últimos 14 días, incluidas las más recientes"],
   "Live updates as matching jobs arrive": ["Live-Updates bei neuen passenden Stellen", "Mises à jour en direct des nouvelles offres", "Aggiornamenti in tempo reale all’arrivo di nuove offerte", "Actualizaciones en directo de nuevas coincidencias"],
   "Saved searches and followed companies": ["Gespeicherte Suchen und Unternehmen, denen du folgst", "Recherches enregistrées et entreprises suivies", "Ricerche salvate e aziende seguite", "Búsquedas guardadas y empresas seguidas"],
   "Priority for your company requests": ["Priorität für deine Unternehmensanfragen", "Priorité pour vos demandes d’ajout d’entreprise", "Priorità per le tue richieste di aziende", "Prioridad para tus solicitudes de empresas"],

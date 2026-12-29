@@ -8,13 +8,13 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
 import { createDatabase } from '../../server/create-database.mjs';
 import { checkDatabase } from '../../server/database.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { finish, openStore, transaction } from '../../server/store.mjs';
+import { createStripeBillingApi } from '../../server/stripe-billing.mjs';
 import { generatedJobs, searchState, seededRandom, WINDOW_AT } from '../../server/fixtures/window-store.mjs';
 import { recordDeletion, takeOver, withdrawDeletion } from './operator.mjs';
 import { KEPT_SETS, backUp, backupSettings, bytesForNewSet, createList, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
@@ -124,7 +124,7 @@ test('a backup between two steps of an import is restored whole, and the next im
   site.now = at;
   const { set } = await site.run(), directory = join(site.backups, set), restored = join(site.volume, 'restored.sqlite');
   await opens(directory); copyFileSync(join(directory, DATABASE), restored);
-  await prepareRestoredDatabase({ dbPath: restored, journalPath: site.journalPath, now: () => at });
+  await prepareRestoredDatabase({ dbPath: restored, journalPath: site.journalPath, plusOpenedAt: null, now: () => at });
   const store = openStore(restored);
   try {
     assert.deepEqual(store.db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check), ['ok']);
@@ -154,7 +154,7 @@ test('a set can be restored with a later journal, and is refused with one older 
   await opens(set);
   copyFileSync(join(set, DATABASE), restored);
   site.now += HOUR; site.remove('account-later');
-  assert.equal((await prepareRestoredDatabase({ dbPath: restored, journalPath: site.journalPath, now: () => site.now })).journalLastEntryAt, new Date(site.now).toISOString());
+  assert.equal((await prepareRestoredDatabase({ dbPath: restored, journalPath: site.journalPath, plusOpenedAt: null, now: () => site.now })).journalLastEntryAt, new Date(site.now).toISOString());
   copyFileSync(older, join(set, JOURNAL));
   assert.throws(() => checkSet(set), /lacks deletions that the database knows/u);
   rmSync(join(set, JOURNAL));
@@ -411,29 +411,24 @@ test('a set from the future counts as expired, and the set just taken is the one
   assert.equal(readManifest(site.open(site.keys('sets').at(-1)), { publicKey: HOST, now: site.now }).set, setName(start));
 });
 
-test('the drill of the guide starts the API on an opened backup', async t => {
-  const site = host(t), drill = join(site.volume, 'drill'), port = 20_000 + process.pid % 20_000;
+test('the drill of the guide starts the API on an opened backup that knows a buyer, and never on an unprepared copy', async t => {
+  const site = host(t), { block } = guide(site), port = 20_000 + process.pid % 20_000, opened = join(site.volume, 'opened'), drill = join(opened, 'drill');
+  site.store.db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL) STRICT; INSERT INTO auth_accounts VALUES('buyer','buyer@example.test',1)");
+  createStripeBillingApi({ db: site.store.db });
+  site.store.db.exec("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('buyer','reference','en','policy')");
   site.now = Date.now(); await site.run();
-  const set = site.open(site.keys('sets')[0]), journal = site.open(site.keys('journals')[0]);
-  await opens(set);
-  mkdirSync(drill, { mode: 0o700 });
-  const env = { PATH: process.env.PATH, JUSTUP_DB_PATH: join(drill, DATABASE), JUSTUP_ORIGIN: `http://127.0.0.1:${port}`, JUSTUP_ALLOW_LOCAL_HTTP: 'true',
-    JUSTUP_PORT: String(port), JUSTUP_TRUSTED_INGRESS_SECRET: 'A'.repeat(43) }, main = fileURLToPath(new URL('../../server/main.mjs', import.meta.url));
-  copyFileSync(join(journal, JOURNAL), join(drill, JOURNAL)); chmodSync(join(drill, JOURNAL), 0o600);
-  copyFileSync(join(set, DATABASE), join(drill, 'restored.sqlite'));
-  const prepared = spawnSync(process.execPath, [main, '--prepare-restored-db', join(drill, 'restored.sqlite')], { env, encoding: 'utf8' });
-  assert.equal(prepared.status, 0, prepared.stderr);
-  renameSync(join(drill, 'restored.sqlite'), join(drill, DATABASE));
-  const skipped = spawnSync(process.execPath, [fileURLToPath(new URL('../../server/restored-billing.mjs', import.meta.url)), '--skip'], { env, encoding: 'utf8' });
-  assert.equal(skipped.status, 0, skipped.stderr);
-  const api = spawn(process.execPath, [main], { env, stdio: 'ignore' }), ended = once(api, 'exit');
-  t.after(async () => { api.kill('SIGTERM'); await ended; });
-  let health;
-  for (let attempt = 0; !health && attempt < 100; attempt++) {
-    try { health = await (await fetch(`http://127.0.0.1:${port}/api/v1/health`, { headers: { 'X-Justup-Ingress': 'A'.repeat(43), 'X-Justup-Client-IP': '127.0.0.1' } })).json(); }
-    catch { await sleep(100); }
-  }
-  assert.deepEqual(health?.deletionJournal, { ok: true });
+  const checkout = fileURLToPath(new URL('../../', import.meta.url));
+  mkdirSync(opened, { mode: 0o700 });
+  renameSync(site.open(site.keys('sets').at(-1)), join(opened, 'set')); renameSync(site.open(site.keys('journals').at(-1)), join(opened, 'journal'));
+  const run = date => {
+    const script = block('Drill', '--prepare-restored-db').replace('<backupPublicKey>', HOST).replace('<plusOpenedAt>', date).replace('127.0.0.1:8787', `127.0.0.1:${port}`)
+      .replace(/^( *)node (\S+)/gmu, `$1'${process.execPath}' '${checkout}$2'`);
+    return spawnSync('bash', ['-c', `umask 077\n${script}`], { cwd: site.volume, env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', JUSTUP_PORT: String(port) }, encoding: 'utf8', timeout: 60_000 });
+  };
+  const refused = run('never'); assert.notEqual(refused.status, 0); assert.match(refused.stderr, /holds billing accounts/u);
+  assert.doesNotMatch(refused.stdout, /deletionJournal/u); assert.ok(!existsSync(join(drill, DATABASE)));
+  const answered = run('2026-01-02T08:00:00Z'); assert.match(answered.stdout, /"deletionJournal":\{"ok":true\}/u, answered.stderr);
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/api/v1/health`), 'the drill leaves no API running');
 });
 
 test('a failed upload fails the run, and the next one sends the same set', async t => {
@@ -502,7 +497,7 @@ test('a restored database of shared storage stays open to its group', async t =>
   for (const [sharedState, mode] of [['true', 0o660], ['false', 0o600]]) {
     copyFileSync(join(site.backups, set, DATABASE), restored); chmodSync(restored, 0o660);
     const env = { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', JUSTUP_DB_PATH: join(site.state, DATABASE), JUSTUP_DELETION_JOURNAL_PATH: site.journalPath, JUSTUP_SHARED_STATE: sharedState };
-    const done = spawnSync(process.execPath, [fileURLToPath(new URL('../../server/main.mjs', import.meta.url)), '--prepare-restored-db', restored], { env, encoding: 'utf8' });
+    const done = spawnSync(process.execPath, [fileURLToPath(new URL('../../server/main.mjs', import.meta.url)), '--prepare-restored-db', restored, '--plus-opened-at', 'never'], { env, encoding: 'utf8' });
     assert.equal(done.status, 0, done.stderr);
     assert.equal(statSync(restored).mode & 0o777, mode);
     rmSync(restored);
@@ -599,7 +594,7 @@ function guide(site) {
     return found[0];
   };
   const here = script => [['/srv/justup_preview/current/app', checkout], ['/srv/justup_preview/current/runtime/bin/node', process.execPath], ['../runtime/bin/node', process.execPath],
-    ['/srv/justup_preview', site.volume], ['/var/tmp', work], ['<backupPublicKey>', HOST], // Only GNU's mv has -T.
+    ['/srv/justup_preview', site.volume], ['/var/tmp', work], ['<backupPublicKey>', HOST], ['<plusOpenedAt>', 'never'], // Only GNU's mv has -T.
     ...process.platform === 'linux' ? [] : [['mv -T ', `${process.execPath} -e "fs.renameSync(...process.argv.slice(1))" `]]]
     .reduce((all, [from, to]) => all.replaceAll(from, to), script);
   const functions = block('Run a program of a release', 'run_as()'), stand = `
@@ -726,6 +721,10 @@ test('the guide restores a set without any journal, keeps what only the log hold
   rmSync(join(site.volume, 'restore/set'), { recursive: true });
   works(bring); works(check); works(place);
   assert.deepEqual([aside('old'), aside('replaced-').length], [['old'], 1]);
+  rmSync(site.journalPath); works(start);
+  assert.match(works(prepare.replace('<plusOpenedAt>', '2026-01-02T08:00:00Z')), /"plusOpening":\{"backup":null,"stated":"2026-01-02T08:00:00Z"\}/u);
+  works(finish);
+  assert.deepEqual([accounts(), aside('old'), aside('replaced-').length], [['also', 'gone', 'stays'], [], 2]);
 });
 
 test('in a new shell without the functions, no step of the restore without a journal changes anything', async t => {

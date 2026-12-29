@@ -382,30 +382,49 @@ above, into `opened/set` and `opened/journal`, and starts the API on them. `back
 synthetic data:
 
 ```sh
-mkdir opened/drill
-export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=http://127.0.0.1:8787 JUSTUP_ALLOW_LOCAL_HTTP=true
-export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
-node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
-cp opened/journal/deletion-journal.jsonl opened/drill/
-cp opened/set/preview.sqlite opened/drill/restored.sqlite
-node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite
-mv opened/drill/restored.sqlite opened/drill/preview.sqlite
-node server/restored-billing.mjs --skip
-node server/main.mjs &
-curl -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-IP: 127.0.0.1' http://127.0.0.1:8787/api/v1/health
-kill %1 && rm -r opened
+(
+  set -e
+  export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=https://drill.example
+  export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
+  export JUSTUP_STRIPE_TEST_BILLING_ENABLED=true JUSTUP_STRIPE_TEST_ACCOUNT_ID=acct_drill JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID=bpc_drill
+  export JUSTUP_STRIPE_TEST_WEBHOOK_SECRET=whsec_$(printf 'A%.0s' $(seq 16))
+  export JUSTUP_STRIPE_TEST_OFFERS='{"weekly":{"priceId":"price_week","currency":"usd","amount":300},"monthly":{"priceId":"price_month","currency":"usd","amount":1000}}'
+  rm -rf opened/drill
+  mkdir opened/drill
+  node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
+  cp opened/journal/deletion-journal.jsonl opened/drill/
+  cp opened/set/preview.sqlite opened/drill/restored.sqlite
+  node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite --plus-opened-at <plusOpenedAt>
+  mv opened/drill/restored.sqlite opened/drill/preview.sqlite
+  node server/restored-billing.mjs --skip
+  node server/main.mjs &
+  curl --retry 10 --retry-delay 1 --retry-connrefused -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-IP: 127.0.0.1' \
+    http://127.0.0.1:8787/api/v1/health || :
+  kill $!
+)
 ```
 
-The drill has worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people:
-delete `opened` and the downloaded objects at once.
+`<plusOpenedAt>` is when Plus [opened](../../docs/account-billing.md#open-and-close-the-sale), as `2026-01-15T08:00:00Z`, or `never` when it has not opened yet, also when the opening is planned. The billing settings are invented: the API does not
+start without any when somebody in the backup has begun to buy, and it asks Stripe for nothing. The drill ends at the first
+command that fails, before the API starts, and can be repeated. It has worked when the answer has
+`"deletionJournal":{"ok":true}`. The files hold the data of real people: delete `opened` and the downloaded objects at once.
+
+```sh
+rm -r opened
+```
 
 ### Restore
 
 `status` lists the sets on the volume. A restore stops Justup for some minutes:
 
 ```sh
-ssh justup-deploy@<host> restore <set> <set>
+ssh justup-deploy@<host> restore <set> <set> <plus-opened-at>
 ```
+
+`<plus-opened-at>` says when Plus [opened](../../docs/account-billing.md#open-and-close-the-sale), as `2026-01-15T08:00:00Z`, or is `never`, also when the opening is only planned. A backup
+can be older than the opening, so there is no default. A word that is neither, or a time to come, is refused before anything
+stops. `never` is refused with `plus_has_opened` when the backup or the present database knows somebody who has begun to buy; the old database then runs again,
+unless an earlier restore has not ended; then Justup stays stopped.
 
 `justup-deploy` copies the set and the latest journal to where only root and the restore can reach them and checks the
 room, all before it stops anything. The restore then checks signature, age and content, repeats the deletions from the
@@ -421,7 +440,7 @@ Put a later copy back or, when there is none, [recover the journal](../../server
 `check-billing`, which starts Justup again.
 
 The same request sent again, after a lost answer for example, is refused: it would take away what was written since. To do
-it on purpose, add the time `endedAt` of `lastRestore` in `status`: `restore <set> <set> <time>`.
+it on purpose, add the time `endedAt` of `lastRestore` in `status`: `restore <set> <set> <plus-opened-at> <time>`.
 
 A refused restore ends with one of these words:
 
@@ -502,7 +521,7 @@ After losing the host:
    ```sh
    ssh root@<host> install -d -m 700 /srv/justup_preview/restore
    scp -r opened/set opened/journal root@<host>:/srv/justup_preview/restore/
-   ssh root@<host> justup-deploy restore-opened <backupPublicKey> /root/justup-release <build-id>
+   ssh root@<host> justup-deploy restore-opened <backupPublicKey> /root/justup-release <build-id> <plus-opened-at>
    ssh root@<host> rm -r /root/justup-release /root/justup-release.tar.gz
    ```
 
@@ -685,7 +704,9 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    `--new-deletion-journal` a second time in this attempt.
 
 5. Prepare a copy, which repeats these deletions, ends all sessions, pauses paid access and halts both model providers, and put it in
-   place. The copy is made by SQLite, because after a killed process the newest changes are only in the `-wal`. When a command
+   place. In place of `<plusOpenedAt>` write when Plus [opened](../../docs/account-billing.md#open-and-close-the-sale), as
+   `2026-01-15T08:00:00Z`, or `never` when it has not opened yet, also when the opening is planned. The set can be older than the
+   opening, so nothing else knows it. `plusOpening` in the answer shows the date in the set and the one you wrote. The copy is made by SQLite, because after a killed process the newest changes are only in the `-wal`. When a command
    fails, the ones after it do not run. First prepare it:
 
    ```sh
@@ -695,11 +716,12 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
        const { DatabaseSync } = require("node:sqlite"), path = process.env.JUSTUP_DB_PATH;
        new DatabaseSync(path, { readOnly: true }).prepare("VACUUM INTO ?").run(path.replace(/preview\.sqlite$/u, "restored.sqlite"));' &&
      as_api /bin/chmod 660 $state/restored.sqlite &&
-     as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite
+     as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite --plus-opened-at <plusOpenedAt>
    ```
 
    `deletionsRepeated` in the answer must be the number after `In the set:` in step 4. **With another number do not go on:** the
-   database in `state/` is unchanged, so look at the lines again and prepare again. With the right number, put the copy in place:
+   database in `state/` is unchanged, so look at the lines again and prepare again. When the preparation fails, for example because
+   the date is refused, repeat only this step: the undo would put the deletions written in step 4 aside too. With the right number, put the copy in place:
 
    ```sh
    : ${state:?} ${aside:?} && stopped && as_api /bin/sh -euc '
@@ -803,7 +825,7 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can l
 | `deploy <build-id>` | Reads `config/` and `justup-release.tar.gz` from standard input, checks every file, switches `current` and restarts Justup's services. |
 | `rollback <release>` | Activates the previous release with the configuration it was deployed with. The name is the `slot` that `status` prints for `previous`, because two releases can have one build ID and different configurations. Sent again, it changes nothing. |
 | `logs <service> [<lines>]` | Prints the last 200, or up to 999, log lines of `api`, `runner`, `tunnel`, `ingest`, `alert` or `backup`, or of `audit`. |
-| `restore <set> <set> [<time>]` | [Restores](#restore) a backup of this host. The time is needed only to repeat the last restore. |
+| `restore <set> <set> <plus-opened-at> [<time>]` | [Restores](#restore) a backup of this host. `<plus-opened-at>` is when Plus opened, or `never`. The time is needed only to repeat the last restore. |
 | `check-billing` | Finishes a restore that has left Justup stopped: compares the database with Stripe and starts the services. With no restore open it only compares again, and says so. |
 | `skip-billing` | The same without a comparison, when the restore could not find out whether anybody paid. Refused otherwise. |
 | `accept-drop <stored> <received>` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete` and these numbers, and when more of the listings were `redated` than `missing`. |
@@ -1077,6 +1099,9 @@ be read by its service. `check` in place of `write` repeats all of this for exis
 node deploy/host/config.mjs check release <private-directory>/config
 ```
 
+Neither sees the live database, so both accept a `JUSTUP_PLUS_OPENED_AT` that is already past. The API refuses it when no opening date is
+stored yet, or when the sale begins with it: set a later one, run `write` and deploy again ([sale](../../docs/account-billing.md#open-and-close-the-sale)).
+
 | File | Read by |
 | --- | --- |
 | `api.env` | The API; `justup-deploy` reads the origin, the ingress secret and the approved notices. |
@@ -1244,7 +1269,7 @@ while no restore is open, and start none before the last command has succeeded:
    ```
 
 `restore` refuses a set from before the change with `signature_invalid`. As root, copy it to
-`/srv/justup_preview/restore/set` and use `justup-deploy restore-opened <old backupPublicKey>`. When the old key has leaked, its
+`/srv/justup_preview/restore/set` and use `justup-deploy restore-opened <old backupPublicKey> <plus-opened-at>`. When the old key has leaked, its
 signature proves nothing by itself: use only a set that never left the host, or an object that the bucket shows as stored
 before the leak.
 
