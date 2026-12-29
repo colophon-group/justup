@@ -92,6 +92,7 @@ the public site. It mails the operator through Resend, from the same address as 
   that is off until an operator clears it. The log names the part.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB, and when the database has used
   [three quarters of its allowed size](../ingest/README.md#when-the-database-is-nearly-full).
+- For an accepted ingest that left out many postings as unusable, by the [rule of the health answer](../../docs/job-data.md#run-log).
 - At most `JUSTUP_ALERT_MAX_DAILY` mails a UTC day, because sign-in codes go out under the same Resend plan. The second
   half of them is kept for problems that were not told that day. The last one says that no more follow. The first mail of
   the next day lists what is wrong then.
@@ -233,12 +234,13 @@ public=(-p RestrictAddressFamilies='AF_UNIX AF_INET AF_INET6' -p IPAddressAllow=
 for range in localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7 $(hostname -I); do
   public+=(-p IPAddressDeny=$range)
 done
-stopped() {   # whether nothing of Justup can write to state/; an accepted drop has a state only once it was started
-  local states
-  states=$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
-    justup-ingest.service justup-backup.service 'justup-ingest-accept-drop@*.service') &&
-    [ "$(grep -cE '^(inactive|failed)$' <<< "$states")" -ge 4 ] && ! grep -qvE '^(inactive|failed)?$' <<< "$states" ||
-    { echo 'Refused: Justup runs. Stop it first.' >&2; false; }
+stopped() {   # whether nothing of Justup can write to state/
+  local running
+  running=$(systemctl list-units --plain --no-legend --state=active,activating,reloading,deactivating 'justup-ingest-accept-drop@*.service') &&
+    [ -z "$running" ] &&
+    [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
+      justup-ingest.service justup-backup.service |
+      grep -cE '^(inactive|failed)$')" = 4 ] || { echo 'Refused: Justup runs. Stop it first.' >&2; false; }
 }
 hand_over() {   # copies for the API's user, which as_api shows it as /var/tmp
   rm -rf $aside/work && install -d -o justup-preview-api -g justup-preview-api -m 700 $aside/work &&
@@ -382,9 +384,14 @@ ssh justup-deploy@<host> restore <set> <set>
 room, all before it stops anything. The restore then checks signature, age and content, repeats the deletions from the
 live journal, ends all sessions and pauses paid access. When the live journal is missing, it takes the newest signed copy
 that covers the set and prints when that was made. A copy older than the database of the set, or one that lacks a deletion
-the present database knows, is refused, and nothing replaces a live journal. When anything is refused, the old database runs again. Otherwise it moves to
-`backups/replaced-<UTC time>/`, which the backup deletes within seven days. The next backup takes a set of the restored
-database, also when there is one of that day.
+the present database knows, is refused, and nothing replaces a live journal. A live journal that lacks such a deletion is an
+older copy and refused too. After a refusal the old database runs again, except when the live journal is damaged or an older copy.
+When nothing is refused, it moves to `backups/replaced-<UTC time>/`, which the backup deletes within seven days. The next backup takes a set
+of the restored database, also when there is one of that day.
+
+The API refuses such a journal too, so Justup then stays stopped. An older copy shows as `live_journal_lacks_known_deletions`.
+Put a later copy back or, when there is none, [recover the journal](../../server/README.md#recover-the-journal). Then send
+`check-billing`, which starts Justup again.
 
 The same request sent again, after a lost answer for example, is refused: it would take away what was written since. To do
 it on purpose, add the time `endedAt` of `lastRestore` in `status`: `restore <set> <set> <time>`.
@@ -401,6 +408,7 @@ A refused restore ends with one of these words:
 | `journal_copy_lacks_known_deletions` | The present database knows a deletion that the copy lacks | Bring a later copy of the journal |
 | `live_journal_damaged` | The journal on this host cannot be read, so every set is refused | Put its latest copy back, or follow [this section](#when-the-journal-is-lost-everywhere) |
 | `live_journal_does_not_cover_set` | The journal on this host is older than the set | Put its latest copy back, or restore an earlier set |
+| `live_journal_lacks_known_deletions` | The journal on this host is an older copy that lacks deletions the present database knows | Put a later copy back or, when there is none, [recover the journal](../../server/README.md#recover-the-journal), then send `check-billing` |
 | `live_journal_of_another_database` | The journal on this host began after the set, or belongs to another installation. It repeats deletions that the set does not know | Restore a set taken after the time that the answer names. Without one, the owner decides what is given up; only then move the journal out of `journal/` as root, keep it, and send the request again |
 
 When the database file is gone while the API or the runner still runs, the first request stops nothing and says so. The same
@@ -427,13 +435,15 @@ A restore that cannot end leaves Justup stopped, also after a restart of the hos
 true. When Justup does not become healthy at the end of a restore, everything is stopped again. The answer
 names the reason, and `logs audit` shows which set and journal are in place and the last deletion the journal knows. Until
 the restore has ended, a deployment and a rollback only switch the release and start nothing. A restore that was cut off while
-it still copied has stopped nothing: `restoreUnfinished` is true, Justup runs, every request works as usual, and `check-billing`
-only deletes the copies. To end a restore that has stopped Justup:
+it still copied has stopped nothing: `restoreUnfinished` is true, Justup runs, every request works as usual, and
+`deploy`, `rollback` and `check-billing` delete its copies. To end a restore that has stopped Justup:
 
 - Send `check-billing`. It compares again and starts Justup, also when the host restarted in the middle of the restore, and
   deletes the copies of the backup that a restore which was cut off left on the volume. When the new database was not in place
   yet, the old one first gets its log back from `backups/replaced-…`. When Stripe refused the key, deploy
-  a configuration with a working one first.
+  a configuration with a working one first. The answer `not_restored` can mean that the restore was cut off before it stopped
+  anything. The command then starts nothing: when you stopped the API and the runner yourself, start them with
+  `systemctl enable --now`.
 - When the present database was another one, lost or damaged, nothing shows whether somebody paid after the backup, and a
   host without a key asks: if nobody ever paid, send `skip-billing`. Otherwise deploy a configuration with the key and send
   `check-billing`; people who paid would stay charged without access. `skip-billing` is refused in every other case, also
@@ -615,6 +625,41 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    Other deletions cannot be found. The owner decides before the site opens how the people with an account are told that
    something they deleted may be back.
 
+   This prints every deletion that step 5 will repeat, with who added it and the address of its account, and at the end how many of
+   them are in the set:
+
+   ```sh
+   as_api $node --no-warnings -e '
+     const { DatabaseSync } = require("node:sqlite"), db = new DatabaseSync(process.env.JUSTUP_DB_PATH, { readOnly: true }), lines = [];
+     for (const line of require("node:fs").readFileSync(process.env.JUSTUP_DELETION_JOURNAL_PATH, "utf8").trim().split("\n").slice(1).map(text => JSON.parse(text))) {
+       if (line.kept) { for (const one of lines) one.withdrawn ||= one.id === line.kept; } else { lines.push(line); }
+     }
+     const names = { account: "email FROM auth_accounts", search: "id FROM justup_searches", company_request: "id FROM justup_company_requests", recovered_draft: "id FROM justup_recovered_drafts" };
+     let present = 0;
+     for (const { at, kind, id, by, withdrawn } of lines) {
+       if (withdrawn) { continue; }
+       const row = db.prepare(`SELECT ${names[kind]} WHERE id = ?`).get(id);
+       if (row) { present++; }
+       console.log(new Date(at).toISOString(), kind, id, by ?? "justup", row ? row.email ?? "in the set" : "NOT IN THE SET");
+     }
+     console.log("In the set:", present);'
+   ```
+
+   Each `operator` line, from this attempt or an undone one, must show the account of its request or number. Withdraw a wrong one
+   and add the right one:
+
+   ```sh
+   justup-deploy withdraw-deletion <account-id>
+   ```
+
+   Lines marked `justup` were recorded by Justup itself, and `withdraw-deletion` refuses them with `recorded_by_justup`. It also
+   refuses an ID that is not recorded or no longer in the database. Run the list command again after every change, and go on only
+   when it is right.
+
+   When a command says that the journal is damaged, undo and begin again with the check of the set. Move the journal out as
+   `begun-…`; `take-over-deletions` then takes every line that can be read and prints how many cannot. Do not run
+   `--new-deletion-journal` a second time in this attempt.
+
 5. Prepare a copy, which repeats these deletions, ends all sessions, pauses paid access and halts both model providers, and put it in
    place. The copy is made by SQLite, because after a killed process the newest changes are only in the `-wal`. When a command
    fails, the ones after it do not run. First prepare it:
@@ -629,9 +674,8 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
      as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite
    ```
 
-   `deletionsRepeated` in the answer must be the last `deletionsToRepeat` of step 4. Without a recorded deletion it is 0, or, when
-   step 3 took over deletions from a damaged journal, at most its `deletionsKept`. **With another number do not go on:** the
-   database in `state/` is unchanged, so look for the cause. With the right number, put the copy in place:
+   `deletionsRepeated` in the answer must be the number after `In the set:` in step 4. **With another number do not go on:** the
+   database in `state/` is unchanged, so look at the lines again and prepare again. With the right number, put the copy in place:
 
    ```sh
    : ${state:?} ${aside:?} && stopped && as_api /bin/sh -euc '
@@ -660,7 +704,8 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    ```
 
    When `restoreUnfinished` is true, send `skip-billing` instead of this command; if it answers that nothing has to be
-   skipped, send `check-billing`.
+   skipped, send `check-billing`. When the API and the runner do not run after the answer `not_restored`, that restore had
+   stopped nothing: then start them yourself.
 
    Then start the API and the runner with `systemctl enable --now`.
 7. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
@@ -683,11 +728,15 @@ deletes no database and no journal of the host. The unfinished directory stays a
 
 ```sh
 rm -rf /srv/justup_preview/restore/checked /srv/justup_preview/restore/work/set /srv/justup_preview/restore/work/journal
-states=$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
-  justup-ingest.service justup-backup.service 'justup-ingest-accept-drop@*.service')
 if [ ! -d /srv/justup_preview/restore/old ]; then
   echo 'Nothing to put back: state/ is untouched, or its restore was completed.'
-elif [ "$(grep -cE '^(inactive|failed)$' <<< "$states")" -lt 4 ] || grep -qvE '^(inactive|failed)?$' <<< "$states"; then
+elif ! {
+  running=$(systemctl list-units --plain --no-legend --state=active,activating,reloading,deactivating 'justup-ingest-accept-drop@*.service') &&
+    [ -z "$running" ] &&
+    [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
+      justup-ingest.service justup-backup.service |
+      grep -cE '^(inactive|failed)$')" = 4 ]
+}; then
   echo 'Refused: Justup runs. Stop it first.' >&2; false
 else
   { [ ! -e /srv/justup_preview/state ] ||
@@ -708,15 +757,16 @@ from step 4. Only then, move it out before the next attempt:
 : ${aside:?} && stopped && mv -T /srv/justup_preview/journal/deletion-journal.jsonl $aside/begun-$(date -u +%Y%m%dT%H%M%SZ).jsonl
 ```
 
-After step 3 of the next attempt, add the deletions of all these files to the new journal once, and do not look for them again. The
-command prints how many lines it added; they count as added in step 4. The files are read as the API's user, who could have put
-a link in their place:
+After step 3 of the next attempt, take over the deletions of all these files into the new journal once, and do not look for
+them again:
 
 ```sh
-: ${aside:?} && stopped && hand_over $aside/begun-*.jsonl && as_api /bin/sh -euc '
-  grep -hE "^\{\"(at|kept)\":.*\}$" /var/tmp/begun-*.jsonl > /var/tmp/found || [ $? = 1 ]
-  sort -u /var/tmp/found | tee -a "$JUSTUP_DELETION_JOURNAL_PATH" | wc -l'
+justup-deploy take-over-deletions
 ```
+
+It replays the `begun-…` files in order of their names so that a deletion withdrawn in an earlier attempt stays withdrawn,
+adds what remains, and prints `added`, `deletionsToRepeat` and any `unreadableLines` by file name. Look at any file with
+unreadable lines before going on; step 4's list then shows every deletion that is in the set.
 
 ## justup-deploy
 

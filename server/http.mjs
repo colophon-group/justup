@@ -4,7 +4,7 @@ import { errorFacts } from './error-facts.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { POLICY_LOCALES,policyState,policyScopes,requestLocale,validatePolicyConfig } from './policies.mjs';
-import { problem, boundedJson, storageOk } from './store.mjs';
+import { problem, boundedJson, storageOk, sweepOk } from './store.mjs';
 import { sessionHash } from './auth.mjs';
 import { clientSite, createTrustedIngress } from './ingress.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
@@ -162,6 +162,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   return async function handler(req, res) {
     const requestId = randomUUID(), started = now(); let category = 'unknown', route = null, failure = null;
     res.setHeader('X-Request-ID', requestId);
+    // An open page compares it with its own commit when something fails.
+    if (config.sourceCommit) res.setHeader('X-Justup-Release', config.sourceCommit);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -331,7 +333,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       }
       if (method === 'GET' && path === '/health') {
         const readiness = typeof config.readiness === 'function' ? config.readiness() : { ready: true, runner: { ready: false, identity: null } };
-        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), storage: { ok: storageOk(db) }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
+        const ingest = feed.ingestStatus();
+        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), storage: { ok: storageOk(db) }, sweep: { ok: sweepOk(ingest.lastSuccess) }, coverage: feed.coverage(), ingest });
       }
       if (method === 'GET' && path === '/version') return finish(200, {
         sourceCommit: config.sourceCommit ?? null, schemaVersion: SCHEMA_VERSION, buildIdentity: config.buildIdentity ?? null,

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
-import { jobOrder, NO_MEMORY, recheckAfterMs, reconcileLive, withoutNew, RECHECK_MS } from "./liveFeed.ts";
+import { isArrival, jobOrder, newerUnchecked, NO_MEMORY, recheckAfterMs, reconcileLive, uncheckedStatus, withoutNew, RECHECK_MS } from "./liveFeed.ts";
 import { SHOWN_ROWS_LIMIT, type LiveSnapshot } from "../../api/liveResults.ts";
 import type { Job, ResultPage, Search, SearchScope } from "../../api/types.ts";
 interface Feed {
@@ -11,6 +11,8 @@ interface Feed {
   continuation: ResultPage["continuation"];
   ai: ResultPage["ai"];
   hiddenMatches: ResultPage["hiddenMatches"];
+  // The page has stopped asking for the hidden count.
+  hiddenRested: boolean;
   coverage: ResultPage["coverage"];
   bufferVersion: number;
   immediateIds: ReadonlySet<string>;
@@ -26,6 +28,7 @@ const emptyFeed = (key: string): Feed => ({
   continuation: { state: "open", cursor: null, retryAfterMs: null },
   ai: { status: "not_required" },
   hiddenMatches: { status: "unavailable", count: null },
+  hiddenRested: false,
   coverage: undefined,
   bufferVersion: 0,
   immediateIds: new Set(),
@@ -60,7 +63,16 @@ export function useFeed(
   const before = useRef(beforeUpdate); before.current = beforeUpdate;
   const seenIds = useRef(new Set<string>()),
     seenCursors = useRef(new Set<string>());
+  // Hidden count checks since the count last changed.
   const hiddenChecks = useRef(0), liveConnected = useRef(false);
+  const askHiddenAgain = () => {
+    hiddenChecks.current = 0;
+    if (feedRef.current.hiddenRested) updateFeed((current) => ({ ...current, hiddenRested: false }), false);
+  };
+  const noteHidden = (next: Feed["hiddenMatches"]) => {
+    const { status, count } = feedRef.current.hiddenMatches;
+    if (next.status !== status || next.count !== count) askHiddenAgain();
+  };
   const interrupted = useRef<{ cursor: string | null; replace: boolean; metadataOnly: boolean } | null>(null);
   const feedRef = useRef(feed), publishedFeed = useRef(feed);
   // Canonical HTTP and SSE writes share one publication barrier. True arrivals
@@ -189,6 +201,7 @@ export function useFeed(
           );
           return;
         }
+        noteHidden(page.hiddenMatches);
         if (metadataOnly && !recovered) {
           if (!deferredCommit.current) before.current();
           updateFeed(current => current.key === key ? { ...current, received: true, ...aged(current, page.coverage),
@@ -199,7 +212,7 @@ export function useFeed(
         const next = page.continuation.cursor;
         if (
           next &&
-          page.continuation.state !== "pending" &&
+          !["pending", "paused"].includes(page.continuation.state) &&
           (next === cursor || seenCursors.current.has(next))
         )
           throw new Error("The service returned an unreadable response. Please retry.");
@@ -212,28 +225,26 @@ export function useFeed(
           return true;
         });
         if (replace) seenIds.current = new Set(fresh.map(job => job.id));
-        if (!recovered && awaitsMore(feedRef.current)) for (const job of fresh) pendingJoined.current.add(job.id);
+        // Nothing is called new on listings that are not current, nor on the list that replaces them.
+        const isCurrent = page.coverage?.current !== false;
+        const arrived = new Set(isCurrent && !recovered ? fresh.filter(job => isArrival(job, memory.current)).map(job => job.id) : []);
+        for (const id of arrived) pendingArrivals.current.add(id);
+        if (!recovered && awaitsMore(feedRef.current)) for (const job of fresh) if (!arrived.has(job.id)) pendingJoined.current.add(job.id);
         memory.current = { ...memory.current, seen: new Set([...memory.current.seen, ...fresh.map(job => job.id)]) };
         if (!deferredCommit.current) before.current();
-        updateFeed((current) =>
-          current.key === key
-            ? {
-                ...current,
-                received: true,
-                jobs: [...(replace || recovered ? [] : page.coverage?.current === false ? withoutNew(current.jobs) : current.jobs), ...fresh.map(job => ({ ...job, isNew: page.coverage?.current !== false && (current.jobs.find(existing => existing.id === job.id)?.isNew ?? false) }))].sort(jobOrder),
-                ...(page.coverage?.current === false ? { arrivalBatch: null } : {}),
-                continuation: page.continuation,
-                ai: page.ai,
-                hiddenMatches: page.hiddenMatches,
-                coverage: page.coverage,
-                loading: false,
-                error: null,
-              }
-            : current,
-        );
+        updateFeed((current) => {
+          if (current.key !== key) return current;
+          const kept = replace || recovered ? [] : isCurrent ? current.jobs : withoutNew(current.jobs);
+          const jobs = [...kept, ...fresh.map(job => ({ ...job, isNew: isCurrent && (current.jobs.find(existing => existing.id === job.id)?.isNew ?? arrived.has(job.id)) }))].sort(jobOrder);
+          return { ...current, received: true, jobs, ...(isCurrent ? {} : { arrivalBatch: null }), continuation: page.continuation,
+            ai: { ...page.ai, newerUnchecked: newerUnchecked(jobs, page, current.ai.newerUnchecked === true) },
+            hiddenMatches: page.hiddenMatches, coverage: page.coverage, loading: false, error: null };
+        });
       } catch (error) {
         if (epoch === generation.current && !isAbortError(error)) hiddenChecks.current = 30;
         if (epoch === generation.current && cursor && error instanceof ApiError && ['stale_cursor', 'invalid_cursor'].includes(error.code)) {
+          // The reader's access changed: rows it opens were there before, until the next snapshot says what is newer.
+          memory.current = { ...memory.current, newest: undefined };
           recoverCursor = true; return;
         }
         if (isAbortError(error) && epoch === generation.current && !request.signal.aborted) interrupted.current = { cursor, replace, metadataOnly };
@@ -291,21 +302,24 @@ export function useFeed(
     void load(pending.cursor, pending.replace);
   }), [client, active, load]);
   // Hidden matching can outlive visible pagination. Canonical reads schedule
-  // that work; SSE snapshots alone do not. Bound retries because insufficient
-  // evidence can leave a lower bound permanently unfinished.
+  // that work; SSE snapshots alone do not. Stop after 30 checks without a change,
+  // because insufficient evidence can leave a lower bound permanently unfinished.
   useEffect(() => {
     if (!active || !key || feed.key !== key || feed.loading || feed.error ||
         feed.continuation.state !== "exhausted" ||
         !["pending", "lower_bound"].includes(feed.hiddenMatches.status)) return;
     const timer = window.setInterval(() => {
-      if (client.isSessionSuspended() || inFlight.current || document.hidden || document.querySelector("dialog[open]") || liveConnected.current && hiddenChecks.current > 0 ||
-          !["pending", "lower_bound"].includes(feedRef.current.hiddenMatches.status)) return;
-      if (hiddenChecks.current >= 30) { window.clearInterval(timer); return; }
+      if (client.isSessionSuspended() || inFlight.current || document.hidden || document.querySelector("dialog[open]")) return;
+      const { status } = feedRef.current.hiddenMatches;
+      // The server checks hidden postings only while the count is read, and a live snapshot is no read. So the page asks
+      // until the first one has a verdict; from then on a connected stream brings each change of the count.
+      if (!["pending", "lower_bound"].includes(status) || status === "lower_bound" && liveConnected.current && hiddenChecks.current > 0) return;
+      if (hiddenChecks.current >= 30) { window.clearInterval(timer); updateFeed((current) => ({ ...current, hiddenRested: true })); return; }
       hiddenChecks.current++;
       void load(null, false, true);
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [active, key, feed.key, feed.loading, feed.error, feed.continuation.state, feed.hiddenMatches.status, load]);
+  }, [active, key, feed.key, feed.loading, feed.error, feed.continuation.state, feed.hiddenMatches.status, load, updateFeed]);
   // A connected stream reports a change itself. Without one, the page reads again
   // when the server said the listings change state, and each minute while they are
   // not current, so that it follows the next update without a reload.
@@ -337,7 +351,7 @@ export function useFeed(
     before.current(); updateFeed(current => current);
   };
   const retry = () => {
-    hiddenChecks.current = 0;
+    askHiddenAgain();
     publishDeferred();
     const value = feedRef.current;
     if (value.key === key) void load(value.continuation.cursor);
@@ -358,6 +372,7 @@ export function useFeed(
       const reconciled = unavailable ? { jobs: [], arrivals: [], joined: [], memory: memory.current, ask: [], restart: false }
         : reconcileLive(current.jobs, event, memory.current, ended);
       deferredCommit.current = deferred;
+      if (!unavailable) noteHidden(event.page.hiddenMatches);
       if (!deferred) before.current();
       generation.current++; controller.current?.abort(); inFlight.current = false;
       memory.current = reconciled.memory;
@@ -365,7 +380,9 @@ export function useFeed(
       else for (const job of event.page.items) question.current?.ids.delete(job.id);
       seenIds.current = new Set(reconciled.jobs.map(job => job.id));
       for (const id of reconciled.arrivals) pendingArrivals.current.add(id);
-      if (awaitsMore(current)) for (const id of reconciled.joined) pendingJoined.current.add(id);
+      // A row checked late joins above the last one shown even while more rows follow below.
+      const last = uncheckedStatus(current.ai.status) !== null ? current.jobs.at(-1) : undefined;
+      for (const job of event.page.items) if (reconciled.joined.includes(job.id) && (awaitsMore(current) || last && jobOrder(job, last) < 0)) pendingJoined.current.add(job.id);
       if (event.page.coverage?.current === false) pendingArrivals.current.clear();
       const currentIds = new Set(reconciled.jobs.map(job => job.id));
       const immediateIds = new Set([...current.immediateIds, ...reconciled.arrivals].filter(id => currentIds.has(id)));
@@ -374,7 +391,7 @@ export function useFeed(
         ? { state: 'exhausted', cursor: null, retryAfterMs: null }
         : { ...snapshot, cursor: unavailable || reconciled.restart ? null : current.continuation.cursor };
       const updated = { ...current, received: true, loading: false, ...aged(current, event.page.coverage), jobs: reconciled.jobs, immediateIds,
-        continuation, ai: event.page.ai, coverage: event.page.coverage,
+        continuation, ai: { ...event.page.ai, newerUnchecked: newerUnchecked(reconciled.jobs, event.page, current.ai.newerUnchecked === true) }, coverage: event.page.coverage,
         hiddenMatches: unavailable ? { status: 'unavailable' as const, count: null } : event.page.hiddenMatches, error: null };
       updateFeed(() => updated, !deferred);
     },
@@ -386,7 +403,7 @@ export function useFeed(
       updateFeed(() => ({ ...emptyFeed(key), continuation: { state: 'paused', cursor: null, retryAfterMs: null } }));
     },
     refresh: (replace = false) => {
-      hiddenChecks.current = 0;
+      askHiddenAgain();
       publishDeferred();
       generation.current++;
       controller.current?.abort();

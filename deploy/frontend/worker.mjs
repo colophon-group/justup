@@ -59,7 +59,7 @@ function response(body, status, headers = {}, privateResponse = false, robots = 
 }
 
 function unavailable(code = 'dependency_unavailable', status = 503, robots = PRIVATE_ROBOTS) {
-  return response(JSON.stringify({ error: { code, message: status === 403 ? 'Request origin is not allowed.' : 'The service is unavailable.', requestId: crypto.randomUUID(), retryAfter: 30 } }), status, { 'Content-Type': 'application/json', 'Retry-After': '30' }, true, robots);
+  return response(JSON.stringify({ error: { code, message: status === 403 ? 'This request is not allowed.' : 'The service is unavailable. Please try again.', requestId: crypto.randomUUID(), retryAfter: 30 } }), status, { 'Content-Type': 'application/json', 'Retry-After': '30' }, true, robots);
 }
 
 export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocument) {

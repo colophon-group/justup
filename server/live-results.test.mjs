@@ -141,7 +141,6 @@ test('explicit stream locale requires one supported query value and binds replay
   assert.equal((await stream.next('unavailable')).data.reason,'dependency_unavailable');
   const resumed=await s.connect('a',{locale:'fr',headers:{'Last-Event-ID':first.id}});assert.equal((await resumed.next()).data.reason,'recovery');resumed.close();
   const headerOnly=await s.connect('a',{headers:{'X-Justup-Locale':'fr'}});assert.deepEqual(ids(await headerOnly.next()),['eligible']);headerOnly.close();
-  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_search_delegate_cursors').get().n,0);
 });
 
 test('closure, fourteen-day expiry and paid downgrade remove now-ineligible identities while fresh zero differs from outage', async t => {
@@ -155,33 +154,30 @@ test('closure, fourteen-day expiry and paid downgrade remove now-ineligible iden
   s.advance(DAY); const unavailable = await stream.next('unavailable'); assert.equal(unavailable.data.reason, 'reconnect');
 });
 
-test('residual snapshots wait for newest resolution, retain older accepted matches and never move ordinary delivery', async t => {
+test('AI snapshots show every known match, say when newer postings are unchecked and never move ordinary delivery', async t => {
   const s = await setup(t, { classifyDecision: j => j.id === 'newest' ? 'insufficient_evidence' : 'accepted' });
   s.importJobs([job('first', AT - 3 * DAY), job('second', AT - 4 * DAY), job('excluded', AT - 5 * DAY, 'Designer')]); s.search('a', 'search-a', true);
   const stream = await s.connect(); const pending = await stream.next(); assert.deepEqual(ids(pending), []); assert.equal(pending.data.searches[0].continuation.state, 'pending');
-  const scan = s.app.store.db.prepare("SELECT id FROM justup_match_scans WHERE cohort='visible'").get();
-  s.app.store.db.prepare("UPDATE justup_match_jobs SET decision='accepted' WHERE scan_id=? AND position=1").run(scan.id);
-  // Seed the durable decision a completed older batch would commit, while the
-  // newer candidate remains unresolved. Import reconciliation must reuse it.
-  s.app.store.db.prepare(`INSERT INTO justup_match_verdicts
-    SELECT j.cache_key,s.classifier,'accepted',?,?
-    FROM justup_match_jobs j JOIN justup_match_scans s ON s.id=j.scan_id WHERE s.id=? AND j.position=1`).run(AT, AT + DAY, scan.id);
-  // The undecided row keeps it out of the snapshot, but a reader who has it may keep it.
+  const delivered = () => s.app.store.db.prepare("SELECT delivered_id FROM justup_match_work WHERE cohort='visible'").get().delivered_id;
+  // An older posting is decided first, for example by another search with this condition.
+  s.app.store.db.prepare(`INSERT INTO justup_match_decisions SELECT w.condition_id,f.first_seen_at,f.id,f.evidence_key,'accepted',?
+    FROM justup_match_work w,justup_job_feed f WHERE w.cohort='visible' AND f.id='second'`).run(AT + DAY);
+  s.app.store.db.exec('UPDATE justup_match_conditions SET changes=changes+1');
+  const late = await stream.next(); assert.deepEqual(ids(late), ['second']); assert.deepEqual([late.data.searches[0].continuation.state, late.data.searches[0].ai], ['pending', { status: 'matching', newerUnchecked: true }]);
+  assert.equal(delivered(), null);
   assert.deepEqual((await s.shown(['first', 'second'])).body.matching, ['second']);
-  assert.equal(s.app.store.db.prepare('SELECT delivered FROM justup_match_scans WHERE id=?').get(scan.id).delivered, 0);
   await s.work(); const resolved = await stream.next(); assert.deepEqual(ids(resolved), ['first','second']);
-  assert(!JSON.stringify(resolved).includes('excluded')); assert.equal(s.app.store.db.prepare('SELECT delivered FROM justup_match_scans WHERE id=?').get(scan.id).delivered, 0);
-  assert.equal(s.app.store.db.prepare('SELECT count(*) AS n FROM justup_match_cursors').get().n, 0);
+  assert(!JSON.stringify(resolved).includes('excluded')); assert.equal(delivered(), null);
   s.importJobs([job('newest', AT - 2 * DAY), job('first', AT - 3 * DAY), job('second', AT - 4 * DAY)]);
-  const refreshed = await stream.next(); assert.deepEqual(ids(refreshed), []);
+  const refreshed = await stream.next(); assert.deepEqual(ids(refreshed), ['first', 'second']); assert.equal(refreshed.data.searches[0].ai.newerUnchecked, true); assert.ok(!JSON.stringify(refreshed).includes('"newest"'));
   assert.equal(refreshed.data.searches[0].continuation.state, 'pending');
   assert.deepEqual((await s.shown(['newest', 'first', 'second'])).body.matching, ['first', 'second']);
   await s.work();
   const uncertain = await stream.next();
   assert.equal(uncertain.data.searches[0].continuation.state, 'exhausted');
-  assert.deepEqual(uncertain.data.searches[0].ai, { status: 'insufficient_evidence' });
+  assert.deepEqual(uncertain.data.searches[0].ai, { status: 'insufficient_evidence', newerUnchecked: false });
   assert.deepEqual(ids(uncertain), ['first', 'second']);
-  assert.ok(!JSON.stringify(uncertain).includes('newest'));
+  assert.ok(!JSON.stringify(uncertain).includes('"newest"'));
 });
 
 test('a capped reconnect preserves settled uncertainty while leaving ordinary pagination intact', async t => {
@@ -201,10 +197,10 @@ test('a capped reconnect preserves settled uncertainty while leaving ordinary pa
     page = await s.results(page?.continuation.cursor);
     delivered.push(...page.items.map(item => item.id));
     if (page.continuation.state === 'exhausted') break;
-    assert.deepEqual(page.ai, { status: 'matching' });
+    assert.deepEqual(page.ai, { status: 'matching', newerUnchecked: false });
   }
   assert.equal(page.continuation.state, 'exhausted');
-  assert.deepEqual(page.ai, { status: 'insufficient_evidence' });
+  assert.deepEqual(page.ai, { status: 'insufficient_evidence', newerUnchecked: false });
   assert.deepEqual(delivered, confirmed.map(item => item.id));
 
   const resumed = await s.connect('a', { headers: { 'Last-Event-ID': initial.id } });
@@ -279,10 +275,10 @@ test('an unavailable classifier produces a paused active search without inventin
 test('an active revision change closes the stream and cannot initialize work for inactive saved tabs', async t => {
   const s = await setup(t); s.importJobs([job('eligible')]); s.search(); s.search('a', 'inactive-ai', true);
   const stream = await s.connect(); await stream.next();
-  assert.equal(s.app.store.db.prepare('SELECT count(*) AS n FROM justup_match_scans').get().n, 0);
+  assert.equal(s.app.store.db.prepare('SELECT count(*) AS n FROM justup_match_work').get().n, 0);
   s.app.store.db.prepare('DELETE FROM justup_searches WHERE id=?').run('search-a');
   assert.equal((await stream.next('unavailable')).data.reason, 'search_changed');
-  assert.equal(s.app.store.db.prepare('SELECT count(*) AS n FROM justup_match_scans').get().n, 0);
+  assert.equal(s.app.store.db.prepare('SELECT count(*) AS n FROM justup_match_work').get().n, 0);
 });
 
 test('oversize canonical events close safely without publishing a partial snapshot', async t => {
@@ -295,7 +291,7 @@ test('slow consumers retain one bounded frame and release their connection after
   db.exec('CREATE TABLE justup_searches(id TEXT,owner_id TEXT,revision INTEGER,accepted_json TEXT)');
   db.exec("INSERT INTO justup_searches VALUES('search-a','a',1,'{}')");
   let reads = 0;
-  const live = createLiveResultsService({ db, feed: { generation: () => null }, intent: { snapshotKey: () => '', snapshot() { reads++; return {}; } },
+  const live = createLiveResultsService({ db, feed: { generation: () => null, newestVisible: () => null }, intent: { snapshotKey: () => '', snapshot() { reads++; return {}; } },
     config: { liveResults: { pollMs: 10, drainMs: 20 } } }); t.after(() => live.close());
   const req = new EventEmitter(), res = new EventEmitter(); const writes = [];
   Object.assign(res, { writeHead() {}, flushHeaders() {}, write(frame) { writes.push(frame); return false; },
@@ -339,7 +335,7 @@ test('naming shown rows counts as a read, not as a change, and outdated listings
 test('with an AI condition only rows accepted for their current text stay, and asking starts no check', async t => {
   const s = await setup(t); s.importJobs([job('first'), job('second', AT - 4 * DAY)]); s.search('a', 'search-a', true);
   const count = table => s.app.store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
-  assert.deepEqual((await s.shown(['first', 'second'])).body.matching, []); assert.equal(count('justup_match_scans'), 0); assert.equal(count('justup_tasks'), 0);
+  assert.deepEqual((await s.shown(['first', 'second'])).body.matching, []); assert.equal(count('justup_match_work'), 0); assert.equal(count('justup_tasks'), 0);
   const stream = await s.connect(); await stream.next(); await s.work();
   assert.deepEqual((await s.shown(['second', 'first'])).body.matching, ['second', 'first']);
   s.importJobs([job('first'), job('second', AT - 4 * DAY, 'Senior Engineer')]);
@@ -358,10 +354,11 @@ test('an unrelated write recomputes nothing; a sweep and passing time do', async
   const s = await setup(t); s.importJobs([job('older'), job('nearly', AT - 2 * DAY + 30_000)]); s.search(); s.downgrade('a');
   let reads = 0; const snapshot = s.intent.snapshot; s.intent.snapshot = request => { reads++; return snapshot(request); };
   const stream = await s.connect(), first = await stream.next(); assert.deepEqual(ids(first), ['older']); assert.equal(reads, 1);
+  assert.equal(first.data.newestVisible, job('older').firstObserved, 'the withheld posting is not named');
   s.app.store.db.prepare("UPDATE justup_searches SET updated_at=updated_at+1 WHERE owner_id<>'nobody'").run();
   await new Promise(resolve => setTimeout(resolve, 150)); assert.equal(reads, 1);
   // The posting becomes two days old: nothing is written, and the reader gets it within a minute.
-  s.advance(60_000); const aged = await stream.next(); assert.deepEqual(ids(aged), ['nearly', 'older']); assert.equal(aged.data.basis, first.data.basis);
+  s.advance(60_000); const aged = await stream.next(); assert.deepEqual(ids(aged), ['nearly', 'older']); assert.equal(aged.data.newestVisible, new Date(AT - 2 * DAY + 30_000).toISOString()); assert.equal(aged.data.basis, first.data.basis);
   const at = new Date(AT + 60_000).toISOString();
   s.importJobs([job('older'), job('nearly', AT - 2 * DAY + 30_000)].map(row => ({ ...row, lastObserved: at, evidence: { ...row.evidence, metadataFetchedAt: at, bodyFetchedAt: at } }))); const swept = await stream.next();
   assert.deepEqual(ids(swept), ids(aged)); assert.notEqual(swept.data.basis, first.data.basis);

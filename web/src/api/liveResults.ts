@@ -15,6 +15,8 @@ export interface LiveSnapshot {
   basis: string;
   /** Changes with the reader's access alone. */
   access: string;
+  /** When the newest posting this reader may see was first observed. */
+  newestVisible: string | null;
 }
 export type LiveUnavailable = 'authority_lost' | 'search_changed' | 'dependency_unavailable' | 'reconnect';
 export const validEventId = (id: string) => /^[A-Za-z0-9_-]{43}$/.test(id);
@@ -25,12 +27,13 @@ export function decodeLiveSnapshot(value: unknown, searchId: string, revision: n
     || !['initial', 'resumed', 'recovery', 'changed'].includes(String(event.reason))
     || typeof event.asOf !== 'string' || !/^\d{4}-\d\d-\d\dT/.test(event.asOf) || !Number.isFinite(Date.parse(event.asOf))
     || !Array.isArray(searches) || searches.length !== 1) return invalid();
-  const page = decodeResults(searches[0]), { basis, access } = event;
+  const page = decodeResults(searches[0]), { basis, access, newestVisible } = event;
   if (page.searchId !== searchId || page.revision !== revision || page.items.length > 96
     || new Set(page.items.map(item => item.id)).size !== page.items.length
-    || [basis, access].some(value => typeof value !== 'string' || value.length === 0 || value.length > 128)) return invalid();
+    || [basis, access].some(value => typeof value !== 'string' || value.length === 0 || value.length > 128)
+    || newestVisible !== null && (typeof newestVisible !== 'string' || !Number.isFinite(Date.parse(newestVisible)))) return invalid();
   return { schemaVersion: 1, scope: 'active_search', searchId, revision, asOf: event.asOf,
-    reason: event.reason as LiveSnapshot['reason'], page, basis: basis as string, access: access as string };
+    reason: event.reason as LiveSnapshot['reason'], page, basis: basis as string, access: access as string, newestVisible };
 }
 /** How many shown rows one question may name. */
 export const SHOWN_ROWS_LIMIT = 200;

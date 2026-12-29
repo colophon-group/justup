@@ -45,7 +45,7 @@ line (posting languages and "Followed only") and a list of results.
   The first search of an empty workspace has no tab list.
 - **Results.** Rows show structured facts (title, company, locations, workplace, employment type, posting
   language, seniority, salary when reported) and age. Rows do not expand; opening one goes to the employer
-  and marks the posting as viewed, across searches and sessions.
+  and marks the posting as viewed, across searches, company pages and sessions.
 - **Scrolling.** Older matches are revealed one row at a time as the reader scrolls
   ([motion](motion-design.md)). "Looking for more matches" and "No more matches in the last 14 days" are
   distinct states.
@@ -116,8 +116,9 @@ searches, drafts and viewed postings into the account.
 - **Request a company.** The user names a company; known companies resolve immediately, unknown ones go
   through a model-assisted identity lookup and the user confirms or rejects the candidate. A company the
   catalogue already has is not requested: its page opens, or its priority is requested while it is being set up.
-  An accepted
-  company the catalogue does not have is "Being added": only the people who requested it see it, in their
+  While sign-in is closed, the page says so above the form and takes no text from a signed-out reader; a pause of
+  the sign-in codes alone does not close the form.
+  An accepted company the catalogue does not have is "Being added": only the people who requested it see it, in their
   Requested and Followed views, their requests and its page. It is in no public list, search, filter, report or
   Hiring Wire edition, and for everyone else its address is "Page not found". Someone who requests the same
   company joins the request and is not told of an earlier one. The company joins the catalogue for everyone
@@ -129,8 +130,8 @@ searches, drafts and viewed postings into the account.
 
 ## Hiring Wire
 
-A strip under the masthead shows a weekly tape of company hiring changes when a published edition exists
-([Hiring Wire](hiring-wire.md)).
+A strip under the masthead shows a weekly tape of company hiring changes, with the week it is about, when a published
+edition exists ([Hiring Wire](hiring-wire.md)).
 
 ## Public pages and policies
 

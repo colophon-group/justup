@@ -22,6 +22,8 @@ Only an operator who is root on the host can run:
   justup-deploy start-backups new-installation|restored
   justup-deploy restore-opened <backup-public-key> [<extracted-release> <build-id>]
   justup-deploy record-deletion <account-id>
+  justup-deploy withdraw-deletion <account-id>
+  justup-deploy take-over-deletions
 """
 import base64
 import contextlib
@@ -109,6 +111,7 @@ JOURNAL_LEFT = "If this site ever ran, do not create a database and do not remov
 JOURNAL_ADVICE = {
     "live_journal_damaged": "The deletion journal on this host is damaged, so every backup is refused. Put its latest copy back, or follow \"When the journal is lost everywhere\" in the host guide",
     "live_journal_does_not_cover_set": "The deletion journal on this host is older than the backup. Put its latest copy back, or restore an earlier backup",
+    "live_journal_lacks_known_deletions": "The deletion journal on this host is an older copy that lacks deletions the present database knows. Put a later copy back; without one, recover the journal",
     "live_journal_of_another_database": "The deletion journal on this host belongs to another database than the backup, and nothing replaces it, because it repeats what people deleted here. "
                                         "Restore a backup that was taken after this journal began{since}. Without one, the owner decides what to give up",
 }
@@ -1065,6 +1068,7 @@ class Host:
 
     def deploy(self, expected: str, stream) -> dict:
         self.check_ready()
+        self.end_early_restore()
         self.check_logs()
         slot = self.receive(stream, expected)
         try:
@@ -1092,6 +1096,7 @@ class Host:
         have the same build ID and another configuration, so the name is that of the release on the volume."""
         # The disk floor protects against new files; a rollback writes none.
         self.check_mounted()
+        self.end_early_restore()
         current, previous = self.link("current"), self.link("previous")
 
         def activate(slot):
@@ -1418,8 +1423,7 @@ class Host:
         self.check_mounted()
         slot, mark = self.link("current"), self.restore_mark()
         if self.restore_unfinished() and not mark:
-            shutil.rmtree(self.volume / "restore/work", ignore_errors=True)
-            self.end_restore()
+            self.end_early_restore()
             print("Note: the restore was cut off before it stopped anything; its copies are deleted, and nothing was started", file=sys.stderr, flush=True)
             return {"restoredBilling": "not_restored"}
         if not slot:
@@ -1464,12 +1468,16 @@ class Host:
         """A restore that was cut off in the middle of the swap can leave the old database in place and its log beside the backups.
         Without the log its last changes are lost, so it goes back before anything opens that database. Nothing runs then."""
         state = self.volume / "state"
-        for aside in (self.volume / "backups" / entry["aside"] for entry in mark.get("restored", [])):
-            try:
-                same = os.path.samestat((aside / DATABASE).lstat(), (state / DATABASE).lstat())
-            except FileNotFoundError:
+        try:
+            live = (state / DATABASE).lstat().st_ino
+        except FileNotFoundError:
+            return
+        for entry in mark.get("restored", []):
+            # An entry from an earlier version of this program does not say where the log is.
+            if entry.get("old") != live:
                 continue
-            logs = [name for name in LOGS_OF_DATABASE if os.path.lexists(aside / name)] if same else []
+            aside = self.volume / "backups" / entry["aside"]
+            logs = [name for name in LOGS_OF_DATABASE if os.path.lexists(aside / name)]
             for name in logs:
                 os.replace(aside / name, state / name)
                 # Two names of one file stay both. A log that is still there later would go beside a database that went on.
@@ -1518,6 +1526,13 @@ class Host:
         os.sync()
         (self.volume / RESTORING).unlink(missing_ok=True)
         self.sync(self.volume)
+
+    def end_early_restore(self) -> None:
+        """A restore that was cut off before it stopped anything has left copies of every account. This request holds the lock, so
+        that restore no longer runs."""
+        if self.restore_unfinished() and not self.restoring():
+            shutil.rmtree(self.volume / "restore/work", ignore_errors=True)
+            self.end_restore()
 
     def start_all(self, slot: Path) -> None:
         self.note_open(slot)
@@ -1593,15 +1608,65 @@ class Host:
         self.open_release()
         return self.application("clear-halt", provider, reason)
 
-    def record_deletion(self, account: str) -> dict:
-        """A deletion that only a person can prove. Whatever prepares the database next repeats it, so nothing may run on it before."""
+    def check_stopped_for_journal(self, outcome: str) -> None:
         self.check_mounted()
         if not self.link("current"):
             raise Refused("There is no release")
         for unit in (*SERVICES[:2], INGEST[1], ACCEPTED_DROPS, BACKUP[1]):
             if self.runs(unit):
-                raise Refused(f"{unit} runs. Stop Justup first; nothing was recorded")
+                raise Refused(f"{unit} runs. Stop Justup first; {outcome}")
+        self.return_logs(self.restore_mark())
+
+    def record_deletion(self, account: str) -> dict:
+        """A deletion that only a person can prove. Whatever prepares the database next repeats it, so nothing may run on it before."""
+        self.check_stopped_for_journal("nothing was recorded")
         return self.application("record-deletion", account, writes=f"{VOLUME}/state {VOLUME}/journal")
+
+    def withdraw_deletion(self, account: str) -> dict:
+        """Take back a proven deletion that an operator recorded, while the account is still in the database."""
+        self.check_stopped_for_journal("nothing was withdrawn")
+        return self.application("withdraw-deletion", account, writes=f"{VOLUME}/state {VOLUME}/journal")
+
+    def take_over_deletions(self) -> dict:
+        """Replay journals of undone attempts (restore/begun-*.jsonl) and add the deletions that remain to the present journal."""
+        self.check_stopped_for_journal("nothing was taken over")
+        restore, work = self.volume / "restore", self.volume / "restore/work"
+        if not restore.is_dir() or restore.is_symlink():
+            raise Refused("No journal of an undone attempt is in restore")
+        names = sorted(name for name in os.listdir(restore) if re.fullmatch(r"begun-[A-Za-z0-9_.:-]+\.jsonl", name))
+        if not names:
+            raise Refused("No journal of an undone attempt is in restore")
+        shutil.rmtree(work, ignore_errors=True)
+        try:
+            self.make_directory(work, 0o700, *self.account("justup-preview-api"))
+            self.copy_begun(restore, names, work)
+            return self.application("take-over-deletions", temporary=f"{VOLUME}/restore/work", writes=f"{VOLUME}/state {VOLUME}/journal")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def copy_begun(self, source: Path, names: list, target: Path) -> None:
+        """Copy journals of undone attempts for the API's user. The API's user writes journal/, so a moved file could be a link."""
+        directory = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for name in names:
+                try:
+                    descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                except OSError as error:
+                    raise Refused(f"{name} cannot be read: {error.strerror}") from None
+                with open(descriptor, "rb") as file:
+                    info = os.fstat(descriptor)
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > SET_FILES[JOURNAL]:
+                        raise Refused(f"{name} is not a regular file with one name")
+                    if self.free(self.volume) < info.st_size + VOLUME_RESERVE:
+                        raise Refused("The volume has too little free space; nothing was taken over")
+                    with open(target / name, "xb") as copy:
+                        shutil.copyfileobj(file, copy, 1024 * 1024)
+                        self.chown(copy.fileno(), *self.account("justup-preview-api"))
+                        os.fchmod(copy.fileno(), 0o600)
+        except OSError as error:
+            raise Refused(f"The earlier journal cannot be read: {error.strerror}") from None
+        finally:
+            os.close(directory)
 
     def company(self, words: tuple, stdin="") -> dict:
         """The commands of the queue of requested companies, as the API's user and without a network."""
@@ -1767,6 +1832,14 @@ class Host:
     def start_old_database(self, error: BaseException) -> None:
         """After a restore that did nothing. The error that ended it is the one the operator has to read."""
         said = str(error) if isinstance(error, Refused) else "The restore was cut off"
+        mark = self.restore_mark()
+        try:
+            self.return_logs(mark)
+        except OSError as failure:
+            raise Refused(f"{said}. The log of the old database is still beside the backups: {failure.strerror}. Justup is stopped; send check-billing when the volume works again") from None
+        live = self.volume / "state" / DATABASE
+        if (restored := mark.get("restored")) and not live.is_symlink() and live.is_file() and live.lstat().st_ino == restored[-1].get("file"):
+            raise Refused(f"{said}. The restored database is in place. Justup is stopped; send check-billing") from None
         if cause := self.database_refusal(self.link("current")):
             raise Refused(f"{said}. The present database is refused too: {DATABASE_REFUSALS[cause]} ({cause}). Justup is stopped{'' if 'live_journal_' in said else '; restore another backup'}") from None
         try:
@@ -1833,7 +1906,7 @@ class Host:
             self.own(name, os.O_RDONLY | os.O_NONBLOCK, mode, self.account("justup-preview-api")[0], self.group(group), prepared)
         # Noted first: if this is cut off after the swap, the same request must not take away what was written since.
         mark = self.restore_mark()
-        self.write(self.volume / RESTORING, json.dumps({**mark, "restored": [*mark.get("restored", []), {**restored, "aside": aside.name, "file": os.stat(DATABASE, dir_fd=prepared, follow_symlinks=False).st_ino}]}).encode(), 0o600)
+        self.write(self.volume / RESTORING, json.dumps({**mark, "restored": [*mark.get("restored", []), {**restored, "aside": aside.name, "old": live[DATABASE].stat().st_ino if live[DATABASE].exists() else None, "file": os.stat(DATABASE, dir_fd=prepared, follow_symlinks=False).st_ino}]}).encode(), 0o600)
         self.sync(self.volume)
         waiting = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
         old = [name for name in (*new, *LOGS_OF_DATABASE) if not name.endswith("-shm") and live[name].exists()]
@@ -2094,10 +2167,12 @@ def root_work(host: Host, arguments: list):
         return lambda: host.start_backups(values[0])
     if command == "restore-opened" and len(values) in (1, 3) and re.fullmatch(r"[a-f0-9]{64}", values[0]):
         return lambda: host.restore_opened(*values)
-    if command == "record-deletion" and len(values) == 1 and re.fullmatch(r"[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,127}", values[0]):
-        return lambda: host.record_deletion(values[0])
+    if command in ("record-deletion", "withdraw-deletion") and len(values) == 1 and re.fullmatch(r"[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,127}", values[0]):
+        return lambda: (host.record_deletion if command == "record-deletion" else host.withdraw_deletion)(values[0])
+    if arguments == ["take-over-deletions"]:
+        return host.take_over_deletions
     raise Refused("Usage: justup-deploy install <extracted-release> <build-id> [<volume-GiB>, at least 8] | create-database <extracted-release> <build-id> | install-claude <downloaded-program> | check-network | start-ingest | "
-                  "start-backups new-installation|restored | restore-opened <backup-public-key> [<extracted-release> <build-id>] | record-deletion <account-id>")
+                  "start-backups new-installation|restored | restore-opened <backup-public-key> [<extracted-release> <build-id>] | record-deletion <account-id> | withdraw-deletion <account-id> | take-over-deletions")
 
 
 def remote_work(host: Host, request: str, stream):

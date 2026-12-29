@@ -1,7 +1,7 @@
 import { openPage, pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 // A request records a supported identity, never an invented company or crawler start.
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { ApiClient } from '../../api/client';
 import type { CompanyRequestPrefill, Session } from '../../api/types';
 import { CompanyMark } from '../../shared/CompanyMark';
@@ -37,13 +37,15 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   const [scope, setScope] = useState('');
   // Details typed for one question; they stay until that question is answered.
   const [clarification, setClarification] = useState<{ requestId: string; text: string } | null>(null);
+  // A lead sent before the session is known goes out once it is. Editing the lead or leaving the page takes it back.
+  const [waiting, setWaiting] = useState(false);
   const content = useRef<HTMLDivElement>(null);
   // Set by each action: the step it leads to takes focus on its heading or field.
   const moveFocus = useRef(false);
   const [lastDeleted, setLastDeleted] = useState<string | null>(null);
   const flow = useCompanyRequest(client, active, accountEpoch, onFollowsChanged);
   function editLead(input: string, scope: string) {
-    setInput(input); setScope(scope);
+    setInput(input); setScope(scope); setWaiting(false);
     unsent.write(account, { input, scope });
   }
   useLayoutEffect(() => {
@@ -72,7 +74,10 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   // A question about the link itself is answered with another one, which replaces the lead.
   const replacesLead = request?.status === 'clarification' && request.reason !== undefined;
   const detailsLimit = replacesLead ? LEAD_LIMIT : Math.max(0, LEAD_LIMIT - (request?.input.length ?? 0) - DETAILS_JOIN.length);
-  const canSubmit = !session?.user || session.capabilities.companyRequests === true;
+  // Signing in comes before a request. While sign-in is closed, the page says so before a lead is written.
+  // Paused codes do not close it: the sign-in dialog says when codes are sent again, and the lead stays here.
+  const signInClosed = !!session && !session.user && !session.authentication.loginEnabled;
+  const canSubmit = !signInClosed && (!session?.user || session.capabilities.companyRequests === true);
   function act(action: () => unknown) { moveFocus.current = true; void action(); }
   /** Back to the form with the lead as it was sent, details included. */
   function startOver() { act(() => { if (request) editLead(request.input, scope); flow.reset(); }); }
@@ -91,10 +96,19 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!session?.user) { onSignIn('Sign in to request a company. Your lead stays here.'); return; }
+    if (session) sendLead(session); else setWaiting(true);
+  }
+  function sendLead(current: Session) {
+    if (signInClosed) return;
+    if (!current.user) { onSignIn('Sign in to request a company. Your lead stays here.'); return; }
     if (!canSubmit || flow.busy) return;
     act(() => flow.resolveLookup(input.trim(), scope.trim() || null));
   }
+  useEffect(() => {
+    if (!waiting || (active && !session)) return;
+    setWaiting(false);
+    if (active && session) sendLead(session);
+  }, [waiting, active, session]);
   function submitClarification(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!request || !details.trim() || flow.busy) return;
@@ -120,7 +134,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
     : request.reason === 'official_website_needed' ? t("Enter the company’s official website, with https://. Links to application portals don’t work here.")
     : request.reason === 'websites_conflict' ? t("These links lead to different websites. Which one is the company’s official website?")
     : request.clarification || t('Which company did you mean?');
-  const added = request?.status === 'accepted' ? t("{company} is in the catalogue.", { company: candidate?.name ?? request.input }) : '';
+  const added = request?.status === 'accepted' ? t(isBeingAdded(candidate) ? "{company} is being added." : "{company} is in the catalogue.", { company: candidate?.name ?? request.input }) : '';
   const outcome = added || (question ? `${t("A little more to go on.")} ${question}` : unresolved ? `${t("No confirmed match.")} ${unresolved}`
     : request?.status === 'candidate' && candidate ? `${t(listedId ? "Already in our catalogue" : "Company found")}: ${candidate.name}` : '');
   const website = safeSourceUrl(candidate?.websiteUrl);
@@ -130,27 +144,28 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
     <div className="section-heading"><h1>{t("WANTED")}</h1><span className="eyebrow">{t("Request a company")}</span></div>
     <div className="request-layout">
       <aside><p className="request-lead">{t("Your next role could be")}<br />{t("at a company we don’t")}<br />{t("know about. Yet.")}</p>
-        <ol className="request-steps"><li id="step-find" className={stage === 'find' ? 'active' : ''}><span>01</span>{" "}{t("Send us a lead")}</li><li id="step-confirm" className={stage === 'confirm' ? 'active' : ''}><span>02</span>{" "}{t("Confirm it’s the one")}</li><li id="step-add" className={stage === 'add' ? 'active' : ''}><span>03</span>{" "}{t("We start adding it")}</li></ol>
+        <ol className="request-steps"><li id="step-find" className={stage === 'find' ? 'active' : ''}><span>01</span>{" "}{t("Send us a lead")}</li><li id="step-confirm" className={stage === 'confirm' ? 'active' : ''}><span>02</span>{" "}{t("Confirm it’s the one")}</li><li id="step-add" className={stage === 'add' ? 'active' : ''}><span>03</span>{" "}{t("We add it")}</li></ol>
         <p className="request-note">{t("Plus members get priority.")}<br />{t("Help grow the edition.")}</p>
       </aside>
       <div id="request-content" ref={content}>
         {looking ? null : !request ? <>
+          <p id="request-closed" role="status" hidden={!signInClosed}>{t("Sign-in is unavailable right now. Try again later.")}</p>
           <form id="request-form" className="request-form" onSubmit={submit}>
             <label htmlFor="request-query">{t("Company name or website")}</label>
             <div className="query-field">
               <input data-step-focus id="request-query" type="text" required maxLength={LEAD_LIMIT} autoComplete="organization"
-                placeholder={t("Name or website")} value={input} onChange={event => editLead(event.target.value, scope)} />
-              <button className="search-submit" type="submit" disabled={!canSubmit}>{t("Find company")}{" "}<span aria-hidden="true">↵</span></button>
+                placeholder={t("Name or website")} value={input} readOnly={signInClosed} onChange={event => editLead(event.target.value, scope)} />
+              <button className="search-submit" type="submit" disabled={!canSubmit} aria-busy={waiting || undefined}>{t("Find company")}{" "}<span aria-hidden="true">↵</span></button>
             </div>
             <p className="helper">{t("We’ll find the company first. You confirm it before we add it.")}</p>
             <label htmlFor="request-scope">{t("What to include")}{" "}<span className="small-print">{t("(optional)")}</span></label>
             <div className="query-field">
               <input id="request-scope" type="text" maxLength={500}
-                value={scope} onChange={event => editLead(input, event.target.value)}
+                value={scope} readOnly={signInClosed} onChange={event => editLead(input, event.target.value)}
                 placeholder={t("A particular division or career page")} />
             </div>
           </form>
-          {!canSubmit ? <p className="helper">{t("Company requests are unavailable right now. Please try again later.")}</p> : null}
+          {!canSubmit && !signInClosed ? <p className="helper">{t("Company requests are unavailable right now. Please try again later.")}</p> : null}
         </> : request.status === 'pending' ? <button data-step-focus id="refresh-request" className="button outline" onClick={() => act(flow.refresh)}>{t("Check again")}</button>
         : listedId && candidate && status ? <>
           <div className="candidate"><span className="eyebrow">{t("Already in our catalogue")}</span><div className="candidate-heading"><CompanyMark company={candidate} /><h2 data-step-focus tabIndex={-1}>{candidate.name}</h2></div>
@@ -181,7 +196,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
         </> : request.status === 'accepted' ? <>
           <p className="success-stamp" aria-hidden="true">{t("On the list.")}</p>
           <h2 data-step-focus tabIndex={-1} className="success-copy">{added}</h2>
-          {isBeingAdded(candidate) ? <p>{t("Its company profile is ready. Next, we’ll start checking its career page for jobs.")}</p> : null}
+          {isBeingAdded(candidate) ? <p>{t("We review requests one by one.")}{" "}{t("For now, only people who requested this company can see it.")}</p> : null}
           {status ? <div className="candidate"><span className={`status ${status.tone}`}>{status.label}</span>
             {request.priority ? <p className="status-note">{request.priority === 'premium' ? `${t("Plus priority")} · ${t("Your request gets priority.")}` : t("Standard request")}</p> : null}</div> : null}
           <div className="candidate-actions">{addedId ? <a className="button dark" href={pageHref("company", locale, addedId)}>{t("See the company ↗")}</a> : null}
@@ -189,7 +204,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
           {isBeingAdded(candidate) ? <p className="small-print">{t("Jobs will appear once we start checking the company’s career page.")}</p> : null}
         </> : <><h2 data-step-focus tabIndex={-1}>{t("Request unavailable.")}</h2><p>{t("The service returned an unknown request state.")}</p><button className="button outline" onClick={startOver}>{t("Start again")}</button></>}
         <p id="request-status" role="status">{looking ? <span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t("Finding the company…")}</span>
-          : flow.error ? notice(flow.error) : <span className="sr-only">{outcome}</span>}</p>
+          : flow.error ? notice(flow.error) : <span className="sr-only">{waiting ? t("Waiting for the connection. Your text is kept.") : outcome}</span>}</p>
         {flow.error && request?.status === 'pending' ? <button className="text-link" disabled={flow.busy} onClick={startOver}>{t("Try another lead")}</button> : null}
       </div>
     </div>

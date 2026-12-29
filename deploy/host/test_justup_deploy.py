@@ -17,6 +17,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -412,6 +413,8 @@ class DeployTest(unittest.TestCase):
         def wait_for_writes():
             more, deadline = len(written) + 20, time.monotonic() + 30
             while len(written) < more:
+                if writer.done():
+                    writer.result()
                 self.assertFalse(writer.done(), "the writer ended early")
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.01)
@@ -1781,6 +1784,70 @@ class DeployTest(unittest.TestCase):
             with self.subTest(account), self.assertRaisesRegex(tool.Refused, "Usage"):
                 record(account)
 
+    def test_withdraw_and_take_over_deletions_refuse_running_units_and_links(self):
+        self.with_backup()
+        restore_dir = self.volume / "restore"
+        restore_dir.mkdir(exist_ok=True)
+        begun = restore_dir / "begun-20260101T000000Z.jsonl"
+        begun.write_text('{"journal":"j1","since":1}\n')
+        withdraw = lambda account="acc_1": tool.handle(self.host, ["withdraw-deletion", account], "", None)
+        take_over = lambda: tool.handle(self.host, ["take-over-deletions"], "", None)
+        self.commands.clear()
+        drop = "justup-ingest-accept-drop@305.service"
+        for name, call in (("withdraw", withdraw), ("take_over", take_over)):
+            for unit in (tool.INGEST[1], drop, tool.BACKUP[1]):
+                self.unit_states = {**dict.fromkeys((*tool.SERVICES[:2], tool.INGEST[1], tool.BACKUP[1]), "inactive"), unit: "activating"}
+                with self.subTest(name=name, unit=unit), self.assertRaisesRegex(tool.Refused, f"{re.escape(tool.ACCEPTED_DROPS if unit == drop else unit)} runs"):
+                    call()
+        self.assertFalse([command for command in self.commands if command[0] == "systemd-run"])
+
+        # With everything stopped, withdraw-deletion runs in the sandbox and validates its argument.
+        self.unit_states = {**dict.fromkeys((*tool.SERVICES[:2], tool.INGEST[1], tool.BACKUP[1], drop), "inactive")}
+        self.answer = {"event": "withdraw_deletion", "deletionsToRepeat": 1}
+        self.assertEqual(withdraw(), self.answer)
+        self.assertEqual(self.commands[-1][-3:], ("deploy/host/operator.mjs", "withdraw-deletion", "acc_1"))
+        self.assertIn(f"--property=ReadWritePaths={tool.VOLUME}/state {tool.VOLUME}/journal", self.commands[-1])
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"recorded_by_justup"}')
+        with self.assertRaisesRegex(tool.Refused, "withdraw-deletion failed: recorded_by_justup"):
+            withdraw()
+        for account in ("", "--help", "a b"):
+            with self.subTest(account=account), self.assertRaisesRegex(tool.Refused, "Usage"):
+                withdraw(account)
+
+        # take-over-deletions refuses a symlink and a hard link (second name) under begun-….
+        self.commands.clear()
+        secret = self.volume / "secret.jsonl"
+        secret.write_text('{"journal":"j0","since":1}\n')
+        symlink = restore_dir / "begun-20260101T000100Z.jsonl"
+        symlink.symlink_to(secret)
+        with self.assertRaisesRegex(tool.Refused, "begun-20260101T000100Z.jsonl cannot be read"):
+            take_over()
+        symlink.unlink()
+        hardlink = restore_dir / "begun-20260101T000200Z.jsonl"
+        os.link(secret, hardlink)
+        with self.assertRaisesRegex(tool.Refused, "is not a regular file with one name"):
+            take_over()
+        hardlink.unlink()
+        self.assertFalse([command for command in self.commands if command[0] == "systemd-run"])
+        self.assertFalse((restore_dir / "work").exists())
+
+        # With regular single-link begun-*.jsonl files, they are copied into restore/work and cleaned up afterwards.
+        seen = []
+        run_cmd = self.host._run
+
+        def inspect_work(*command, **options):
+            if command[0] == "systemd-run":
+                seen.append(sorted(path.name for path in (restore_dir / "work").iterdir()))
+            return run_cmd(*command, **options)
+
+        self.answer = {"event": "take_over_deletions", "added": 1, "deletionsToRepeat": 1, "unreadableLines": {}}
+        with mock.patch.object(self.host, "_run", inspect_work):
+            self.assertEqual(take_over(), self.answer)
+        self.assertEqual(seen, [["begun-20260101T000000Z.jsonl"]])
+        self.assertEqual(self.commands[-1][-2:], ("deploy/host/operator.mjs", "take-over-deletions"))
+        self.assertIn(f"--property=BindPaths={tool.VOLUME}/restore/work:/var/tmp", self.commands[-1])
+        self.assertFalse((restore_dir / "work").exists())
+
     def test_the_rollback_journal_of_a_lost_database_never_meets_the_restored_one(self):
         self.with_backup()
         live = self.volume / "state/preview.sqlite"
@@ -2263,10 +2330,19 @@ class DeployTest(unittest.TestCase):
         # Nothing was compared, and no service was started again under its readers.
         self.assertEqual(self.commands, [command for command in self.commands if command[1] == "is-active"])
         self.assertEqual((self.ask("status")["restoreUnfinished"], list((self.volume / "restore").iterdir())), (False, []))
-        # A deployment activates its release as always, and another restore begins as the first one.
-        cut()
-        self.deploy(1)
-        self.assertTrue(self.started())
+        # A deployment and a rollback activate their release as always and delete the copies. Another restore begins as the first one.
+        for request in (lambda: self.deploy(1), self.back):
+            cut()
+            if request == self.back:
+                shutil.copytree(self.volume / "restore/work", self.root / "copies")
+                mark = (self.volume / tool.RESTORING).read_bytes()
+                self.deploy(1)
+                shutil.copytree(self.root / "copies", self.volume / "restore/work")
+                (self.volume / tool.RESTORING).write_bytes(mark)
+                self.commands.clear()
+            request()
+            self.assertTrue(self.started())
+            self.assertEqual((self.ask("status")["restoreUnfinished"], list((self.volume / "restore").iterdir())), (False, []))
         cut()
         self.ask(f"restore {SET} {SET}")
         status = self.ask("status")
@@ -2296,6 +2372,80 @@ class DeployTest(unittest.TestCase):
                 self.ask("check-billing")
                 self.assertEqual((seen[0]["preview.sqlite"], seen[0][f"preview.sqlite{log}"]), ("live", "live log"))
                 self.assertEqual([path for path in (self.volume / "backups").glob("replaced-*/preview.sqlite-*")], [])
+
+    def test_an_old_database_whose_log_cannot_go_back_is_not_started(self):
+        for placed, lasting in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(placed=placed, lasting=lasting):
+                self.setUp()
+                self.with_backup()
+                replace, broken, synced = os.replace, [True], self.host.sync
+
+                def failing(source, target, **options):
+                    # The new database cannot be placed or kept, and then the log cannot be put back.
+                    name = Path(target).name
+                    if not placed and name == "preview.sqlite" and "backups" not in str(source) or name == "preview.sqlite-wal" and broken[0]:
+                        broken[0] = lasting or name != "preview.sqlite-wal"
+                        raise OSError(5, "Input/output error")
+                    return replace(source, target, **options)
+
+                def syncing(path):
+                    if placed and path.name == "state" and self.state()["preview.sqlite"] == "prepared":
+                        raise OSError(5, "Input/output error")
+                    synced(path)
+
+                with mock.patch.object(tool.os, "replace", failing), mock.patch.object(self.host, "sync", syncing), self.assertRaises((OSError, tool.Refused)) as raised:
+                    self.ask(f"restore {SET} {SET}")
+                if lasting:
+                    self.assertRegex(str(raised.exception), "log of the old database is still beside the backups.*send check-billing")
+                    self.assertEqual((self.started(), self.ask("status")["restoreUnfinished"]), ([], True))
+                    self.billing = self.failure("not_restored")
+                    self.ask("check-billing")
+                self.assertEqual((self.state()["preview.sqlite"], self.state()["preview.sqlite-wal"], self.started()[-1]), ("live", "live log", tool.SERVICES))
+
+    def test_a_restored_database_that_stayed_after_a_failed_undo_is_not_started_before_billing(self):
+        self.with_backup()
+        replace, synced = os.replace, self.host.sync
+
+        def failing(source, target, **options):
+            if Path(target).name == "preview.sqlite" and "backups" in str(source):
+                raise OSError(5, "Input/output error")
+            return replace(source, target, **options)
+
+        def syncing(path):
+            if path.name == "state" and self.state()["preview.sqlite"] == "prepared":
+                raise OSError(5, "Input/output error")
+            synced(path)
+
+        self.commands.clear()
+        with mock.patch.object(tool.os, "replace", failing), mock.patch.object(self.host, "sync", syncing), self.assertRaises(tool.Refused) as raised:
+            self.ask(f"restore {SET} {SET}")
+        message = str(raised.exception)
+        self.assertRegex(message, r"The restored database is in place\. Justup is stopped; send check-billing")
+        self.assertNotIn("old database is in place", message)
+        self.assertEqual(self.started(), [])
+        self.assertFalse([command for command in self.commands if command[:2] == ("systemctl", "enable")])
+        self.assertEqual((self.ask("status")["restoreUnfinished"], self.state()["preview.sqlite"]), (True, "prepared"))
+        self.assertNotIn("preview.sqlite-wal", self.state())
+        self.assertTrue(list((self.volume / "backups").glob("replaced-*/preview.sqlite-wal")))
+        # check-billing compares with Stripe before starting services.
+        self.commands.clear()
+        self.ask("check-billing")
+        billing_at = next(index for index, command in enumerate(self.commands) if "server/restored-billing.mjs" in command)
+        start_at = next(index for index, command in enumerate(self.commands) if command[:2] == ("systemctl", "start"))
+        self.assertLess(billing_at, start_at)
+        self.assertEqual((self.ask("status")["restoreUnfinished"], self.started()[-1]), (False, tool.SERVICES))
+
+    def test_a_deletion_is_recorded_with_the_log_and_an_entry_that_names_no_directory_is_skipped(self):
+        self.with_backup()
+        self.cut_off(f"restore {SET} {SET}", self.cut_at_replace("preview.sqlite"))
+        mark = self.volume / tool.RESTORING
+        noted = json.loads(mark.read_text())
+        noted["restored"].insert(0, {"set": SET, "journal": None, "opened": False, "file": 1})
+        mark.write_text(json.dumps(noted))
+        self.unit_states, seen = {}, []
+        self.host.application = lambda *words, **options: (seen.append(self.state()), {})[1]
+        tool.handle(self.host, ["record-deletion", "acc_1"], "", None)
+        self.assertEqual(seen[0]["preview.sqlite-wal"], "live log")
 
     def test_a_log_whose_two_names_are_both_left_is_given_back_once(self):
         self.with_backup()
