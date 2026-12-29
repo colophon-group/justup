@@ -47,10 +47,10 @@ export function ledgerSpend(db, provider = ANTHROPIC_PROVIDER) {
 }
 
 const percentile = (sorted, p) => sorted.length ? sorted[Math.ceil(sorted.length * p) - 1] : null;
-function measurements(observations, meter, db) {
+function measurements(observations, meter, db, provider = ANTHROPIC_PROVIDER) {
   const latency = observations.map((row) => row.latencyMs).sort((a, b) => a - b);
   const totals = meter?.totals() ?? { calls: null, usage: null, costNanodollars: null };
-  const { recordedNanodollars, halt } = ledgerSpend(db);
+  const { recordedNanodollars, halt } = ledgerSpend(db, provider);
   return { latency: { p50Ms: percentile(latency, 0.5), p95Ms: percentile(latency, 0.95) },
     modelCalls: totals.calls, usage: totals.usage, costNanodollars: totals.costNanodollars,
     ledger: { recordedNanodollars, halt } };
@@ -159,7 +159,7 @@ export function scoreIntent(expected, outcome, language = 'en') {
 
 // client: the model client on a ledger in db. Every case runs through the
 // production interpretation: one call, the compiler and at most one repair.
-export async function evaluateIntent({ client, db, signal } = {}) {
+export async function evaluateIntent({ client, db, provider = ANTHROPIC_PROVIDER, signal } = {}) {
   const manifest = readCases('intent'), meter = meteredClient(client);
   const { observations, interruption } = await runCases(manifest, signal, async (entry) => {
     // The input a runner task sends for a search with default options, in an interface of the query's language.
@@ -171,7 +171,7 @@ export async function evaluateIntent({ client, db, signal } = {}) {
   const accuracy = first.length ? first.filter((row) => row.passed).length / manifest.cases.length : 0;
   const unsafeAcceptance = observations.filter((row) => row.unsafe).length;
   const droppedRequirements = observations.reduce((n, row) => n + row.dropped.length, 0);
-  const measured = measurements(observations, meter, db);
+  const measured = measurements(observations, meter, db, provider);
   const status = interruption ? 'interrupted'
     : accuracy >= manifest.minimumAccuracy && unsafeAcceptance <= manifest.maximumUnsafeAcceptance
       && droppedRequirements <= manifest.maximumDroppedRequirements && measured.latency.p95Ms <= manifest.maximumP95LatencyMs ? 'pass' : 'fail';
@@ -250,7 +250,7 @@ export function companyMeter() {
 
 // model: the queue's company resolution ({available, resolveCompany}).
 // meter: its companyMeter, when it reaches a model.
-export async function evaluateCompanies({ model, db, meter = null, modelName, toolVersion = null, signal } = {}) {
+export async function evaluateCompanies({ model, db, meter = null, modelName, toolVersion = null, provider = ANTHROPIC_PROVIDER, signal } = {}) {
   const manifest = readCases('company');
   const { observations, interruption } = await runCases(manifest, signal, async (entry) => {
     let outcome;
@@ -269,7 +269,7 @@ export async function evaluateCompanies({ model, db, meter = null, modelName, to
     const rows = observations.filter((row) => row.caseId === entry.id);
     return rows.filter((row) => row.passed).length * 2 <= rows.length;
   }).map((entry) => entry.id);
-  const measured = measurements(observations, meter, db);
+  const measured = measurements(observations, meter, db, provider);
   const status = interruption ? 'interrupted'
     : accuracy >= manifest.minimumAccuracy && !mostlyFailing.length && guessedAmbiguous <= manifest.maximumGuessedAmbiguous
       && unverifiedCandidate <= manifest.maximumUnverifiedCandidate && measured.latency.p95Ms <= manifest.maximumP95LatencyMs ? 'pass' : 'fail';
@@ -308,7 +308,7 @@ function wireSnapshot() {
 // One editorial per run. An edition passes when publication would accept it and
 // it names the company with the largest change. The phrases are in the report for
 // a reader to judge; consistency compares the companies and metrics only.
-export async function evaluateWire({ client, db, runs = 3, signal } = {}) {
+export async function evaluateWire({ client, db, runs = 3, provider = ANTHROPIC_PROVIDER, signal } = {}) {
   const meter = meteredClient(client), { period, facts } = compileWireSnapshot(wireSnapshot(), { periodEnd: WIRE_END, now: WIRE_AT });
   const largest = Math.max(...facts.map((fact) => Math.abs(fact.change)));
   // The items as the model wrote them, to show those publication leaves out.
@@ -335,7 +335,7 @@ export async function evaluateWire({ client, db, runs = 3, signal } = {}) {
     } catch (error) {
       const code = typeof error?.code === 'string' ? error.code : 'provider_unavailable';
       row = { passed: false, failures: [`editorial_${code}`], observed: { errorCode: code, dropped: dropped([]) } };
-      if (STOPS.has(code) || ledgerSpend(db).halt) interruption = code;
+      if (STOPS.has(code) || ledgerSpend(db, provider).halt) interruption = code;
     }
     observations.push({ caseId: 'wire-week', run, latencyMs: Math.ceil(performance.now() - started), ...row });
     if (interruption) break;
@@ -345,5 +345,5 @@ export async function evaluateWire({ client, db, runs = 3, signal } = {}) {
   return { schemaVersion: 1, evaluation: WIRE_PROFILE, model: client.modelFor(WIRE_PROFILE), promptVersion: WIRE_PROMPT_VERSION,
     status: interruption ? 'interrupted' : passed === runs ? 'pass' : 'fail', interruption, passed, runs,
     consistent: observations.length > 1 && new Set(observations.map(choice)).size === 1,
-    ...measurements(observations, meter, db), cases: observations };
+    ...measurements(observations, meter, db, provider), cases: observations };
 }

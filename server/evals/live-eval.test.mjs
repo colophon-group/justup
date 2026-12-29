@@ -234,20 +234,44 @@ test('the Wire check passes an edition naming the largest change and fails a bus
   assert.equal(pass.cases[0].observed.items[0].headlines.en, 'A quieter week at the source');
 });
 
-test('the command line takes a bounded ceiling, never runs live in CI and reads no key on a dry run', async () => {
+test('the command line takes a bounded ceiling, never runs live in CI and reads no key on a dry run', async (t) => {
   assert.deepEqual(parseArguments(['intent']), { evaluation: 'intent', ceilingNanodollars: 1_000_000_000, dryRun: false, saveTo: null });
+  assert.deepEqual(parseArguments(['intent', '--provider=gemini']), { evaluation: 'intent', ceilingNanodollars: 1_000_000_000, dryRun: false, saveTo: null, provider: 'gemini' });
+  assert.deepEqual(parseArguments(['company', '--provider', 'gemini']), { evaluation: 'company', ceilingNanodollars: 1_000_000_000, dryRun: false, saveTo: null, provider: 'gemini' });
   assert.equal(parseArguments(['wire', '--ceiling-usd=0.25', '--dry-run']).ceilingNanodollars, 250_000_000);
-  for (const argv of [[], ['jev'], ['matching', '--ceiling-usd=0.31'], ['matching', '--record', '--dry-run'], ['matching', '--record', '--development'], ['intent', '--record'], ['intent', '--save-to=relative'], ['intent', '--ceiling-usd=6'], ['intent', '--ceiling-usd=0'], ['intent', '--ceiling-usd=0.0000000001'], ['intent', '--key=x']]) assert.throws(() => parseArguments(argv), /Usage/u);
+  for (const argv of [[], ['jev'], ['matching', '--ceiling-usd=0.31'], ['matching', '--record', '--dry-run'], ['matching', '--record', '--development'], ['matching', '--provider=gemini'], ['intent', '--provider=other'], ['intent', '--provider'], ['intent', '--record'], ['intent', '--save-to=relative'], ['intent', '--ceiling-usd=6'], ['intent', '--ceiling-usd=0'], ['intent', '--ceiling-usd=0.0000000001'], ['intent', '--key=x']]) assert.throws(() => parseArguments(argv), /Usage/u);
   await assert.rejects(runLiveEval(['intent'], { env: { CI: 'true', ANTHROPIC_API_KEY: 'k'.repeat(40) } }), /never run in CI/u);
   await assert.rejects(runLiveEval(['company'], { env: { CI: 'true' } }), /never run in CI/u);
   await assert.rejects(runLiveEval(['company', SAVE], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40) } }), /Claude Code executable is not configured/u);
   await assert.rejects(runLiveEval(['company', SAVE], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40), JUSTUP_CLAUDE_CODE_PATH: '/nonexistent/claude' } }), /Claude Code executable is not configured/u);
+  await assert.rejects(runLiveEval(['intent', '--provider=gemini', SAVE], { env: {} }), /GEMINI_API_KEY/u);
+  await assert.rejects(runLiveEval(['company', '--provider', 'gemini', SAVE], { env: {} }), /GEMINI_API_KEY/u);
   const company = await runLiveEval(['company', '--dry-run'], { env: { CI: 'true' } });
   assert.equal(company.model, 'fake-model'); assert.equal(company.toolVersion, 'fake-harness'); assert.equal(company.cases.length, 42);
   await assert.rejects(runLiveEval(['intent'], { env: {} }), /need --save-to/u);
   await assert.rejects(runLiveEval(['intent', SAVE], { env: {} }), /ANTHROPIC_API_KEY/u);
   const dry = await runLiveEval(['intent', '--dry-run'], { env: { CI: 'true' } });
   assert.equal(dry.dryRun, true); assert.equal(dry.model, 'fake-model'); assert.equal(dry.cases.length, 32);
+
+  // Live --provider=gemini path runs against injected fetch and records spend in the gemini ledger.
+  const outDir = mkdtempSync(join(tmpdir(), 'justup-gemini-eval-'));
+  t.after(() => rmSync(outDir, { recursive: true, force: true }));
+  const geminiIntent = await runLiveEval(['intent', '--provider=gemini', `--save-to=${outDir}`], {
+    env: { GEMINI_API_KEY: 'AIzaTestKey-0123456789abcdef' },
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      const input = JSON.parse(body.contents[0].parts[0].text);
+      return Response.json({
+        candidates: [{ content: { role: 'model', parts: [{ text: JSON.stringify(expectedInterpretation(input)) }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 100 },
+        modelVersion: 'gemini-2.5-flash-lite',
+      });
+    },
+  });
+  assert.equal(geminiIntent.status, 'pass');
+  assert.equal(geminiIntent.model, 'gemini-2.5-flash-lite');
+  assert.ok(geminiIntent.costNanodollars > 0);
+  assert.equal(geminiIntent.ledger.recordedNanodollars, geminiIntent.costNanodollars);
 });
 
 test('a live company run names the commit and refuses a checkout with uncommitted changes', (t) => {
