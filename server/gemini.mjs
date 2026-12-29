@@ -146,10 +146,14 @@ function usageOf(value) {
   if (!plain(u) || !count(u.promptTokenCount) || !count(u.candidatesTokenCount)) return null;
   const thoughts = u.thoughtsTokenCount ?? 0;
   const cacheRead = u.cachedContentTokenCount ?? 0;
-  if (!count(thoughts) || !count(cacheRead) || cacheRead > u.promptTokenCount) return null;
+  const toolUse = u.toolUsePromptTokenCount ?? 0;
+  if (!count(thoughts) || !count(cacheRead) || !count(toolUse) || cacheRead > u.promptTokenCount) return null;
+  const inputTokens = (u.promptTokenCount - cacheRead) + toolUse;
+  const outputTokens = u.candidatesTokenCount + thoughts;
+  if (!count(inputTokens) || !count(outputTokens)) return null;
   return {
-    inputTokens: u.promptTokenCount - cacheRead,
-    outputTokens: u.candidatesTokenCount + thoughts,
+    inputTokens,
+    outputTokens,
     cacheReadTokens: cacheRead,
     cacheWriteTokens: 0,
   };
@@ -424,7 +428,11 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
           e?.scope ? { scope: e.scope } : {});
       }
       let settled = false;
-      const settle = (actual) => { settled = true; return ledger.settle(reservation.id, actual).overrun; };
+      const settle = (actual) => {
+        const result = ledger.settle(reservation.id, actual);
+        settled = true;
+        return result.overrun;
+      };
       let backoffMs = 1000 * 2 ** retry, failure;
       try {
         const response = await fetchImpl(url, {
@@ -448,6 +456,7 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
         const usage = usageOf(value);
         if (!usage) throw new ModelError('invalid_output');
         const costNanodollars = costOf(usage, price);
+        if (!count(costNanodollars)) throw new ModelError('invalid_output');
         const reportedModel = typeof value?.modelVersion === 'string' ? value.modelVersion : model;
         const spent = { model: reportedModel, usage, costNanodollars };
         if (settle(costNanodollars)) throw new ModelError('usage_overrun', { spent });
@@ -512,7 +521,7 @@ export function createGeminiHarnessAdapter({ apiKey, fetch: fetchImpl = globalTh
     throw new TypeError('An API key and fetch are required.');
   }
   if (!Object.hasOwn(catalogue, model) || !plain(models)
-      || Object.entries(models).some(([w, m]) => w !== 'company_resolution' || !Object.hasOwn(catalogue, m))
+      || Object.entries(models).some(([w, m]) => !Object.hasOwn(WORKLOADS, w) || !Object.hasOwn(catalogue, m))
       || !Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 1) {
     throw new TypeError('Invalid model configuration.');
   }
@@ -596,6 +605,9 @@ export function createGeminiHarnessAdapter({ apiKey, fetch: fetchImpl = globalTh
         const chunks = Array.isArray(grounding?.groundingChunks) ? grounding.groundingChunks : [];
         const usedSearch = queries.length > 0 || chunks.length > 0;
         const webSearches = usedSearch ? 1 : 0;
+        if (!count(costOf(tokenUsage, catalogue[reqModel], webSearches))) {
+          throw new ModelError('invalid_output', { boundNanodollars: bound });
+        }
         const usage = { [reqModel]: { ...tokenUsage, webSearches } };
         if (!matchesModel(value?.modelVersion, reqModel, catalogue)) throw new ModelError('invalid_output', { usage });
         if (usedSearch && !allowSearch) throw new ModelError('tool_limit', { usage });

@@ -495,3 +495,69 @@ test('intent schema strips cleanly for Gemini responseJsonSchema while full loca
   }
   assert.ok(validateModelData({ title: 'x'.repeat(61) }, intent).length > 0);
 });
+
+test('createGeminiHarnessAdapter accepts multi-workload readModelChoice maps while restricting modelFor to company_resolution', () => {
+  const choices = readModelChoice({
+    JUSTUP_GEMINI_SEARCH_MODEL: 'gemini-2.5-flash',
+    JUSTUP_GEMINI_WIRE_MODEL: 'gemini-2.5-flash-lite',
+    JUSTUP_GEMINI_COMPANY_MODEL: 'gemini-2.5-flash',
+  });
+  const adapter = createGeminiHarnessAdapter({ apiKey: KEY, fetch: async () => Response.json({}), models: choices });
+  assert.equal(adapter.modelFor('company_resolution'), 'gemini-2.5-flash');
+  assert.throws(() => adapter.modelFor('search_intent'), { code: 'invalid_request' });
+  assert.throws(() => adapter.modelFor('hiring_wire'), { code: 'invalid_request' });
+  assert.throws(
+    () => createGeminiHarnessAdapter({ apiKey: KEY, fetch: async () => Response.json({}), models: { unknown_workload: 'gemini-2.5-flash' } }),
+    TypeError,
+  );
+});
+
+test('extreme token counts causing safe-integer overflow settle fail-closed at the upper bound without leaking reservations', async (t) => {
+  // Cost overflow: promptTokenCount is a safe integer, but promptTokenCount * input rate exceeds Number.MAX_SAFE_INTEGER.
+  const costOverflow = setupClient(t, [
+    geminiResponse({ kind: 'alpha', name: 'ok' }, {
+      usageMetadata: { promptTokenCount: Number.MAX_SAFE_INTEGER, candidatesTokenCount: 1 },
+    }),
+  ]);
+  await assert.rejects(costOverflow.call(), { code: 'invalid_output' });
+  assert.equal(costOverflow.spend().reserved, 0, 'reservation must not leak on cost overflow');
+  assert.ok(costOverflow.spend().settled > 0, 'upper bound is settled fail-closed');
+  assert.equal(costOverflow.db.prepare('SELECT count(*) AS n FROM justup_model_spend_reservations').get().n, 0);
+
+  // Summed token overflow: candidatesTokenCount + thoughtsTokenCount exceeds Number.MAX_SAFE_INTEGER.
+  const sumOverflow = setupClient(t, [
+    geminiResponse({ kind: 'alpha', name: 'ok' }, {
+      usageMetadata: { promptTokenCount: 100, candidatesTokenCount: Number.MAX_SAFE_INTEGER, thoughtsTokenCount: 10 },
+    }),
+  ]);
+  await assert.rejects(sumOverflow.call(), { code: 'invalid_output' });
+  assert.equal(sumOverflow.spend().reserved, 0, 'reservation must not leak on token sum overflow');
+  assert.ok(sumOverflow.spend().settled > 0);
+  assert.equal(sumOverflow.db.prepare('SELECT count(*) AS n FROM justup_model_spend_reservations').get().n, 0);
+});
+
+test('toolUsePromptTokenCount is charged at the input token rate and malformed values fail closed', async (t) => {
+  const s = setupClient(t, [
+    geminiResponse({ kind: 'alpha', name: 'ok' }, {
+      usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 100, cachedContentTokenCount: 200, toolUsePromptTokenCount: 350 },
+    }),
+  ]);
+  const res = await s.call();
+  const price = MODELS['gemini-2.5-flash-lite'];
+  // (1000 - 200) + 350 = 1150 input tokens, 200 cacheRead, 100 output.
+  assert.deepEqual(res.usage, { inputTokens: 1150, outputTokens: 100, cacheReadTokens: 200, cacheWriteTokens: 0 });
+  assert.equal(res.costNanodollars, 1150 * price.input + 200 * price.cacheRead + 100 * price.output);
+  assert.deepEqual(s.spend(), { reserved: 0, settled: res.costNanodollars });
+
+  // Malformed toolUsePromptTokenCount (negative, string, or safe-integer overflow) fails closed at upper bound.
+  for (const badToolUse of [-1, '50', 1.5, Number.MAX_SAFE_INTEGER]) {
+    const bad = setupClient(t, [
+      geminiResponse({ kind: 'alpha', name: 'ok' }, {
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, toolUsePromptTokenCount: badToolUse },
+      }),
+    ]);
+    await assert.rejects(bad.call(), { code: 'invalid_output' });
+    assert.equal(bad.spend().reserved, 0);
+    assert.ok(bad.spend().settled > 0);
+  }
+});
