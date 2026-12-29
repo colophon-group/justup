@@ -16,7 +16,8 @@ export const SET_ASIDE_MS = 86_400_000, UNREADABLE_ASIDE_MS = 3 * 86_400_000;
 // later than that note was not made against this copy of the database.
 const SEEN_WINDOW_MS = 3 * 60_000;
 // What an entry can name. Each table has a random `id` that stands for one record for good.
-const TABLES = { account: 'auth_accounts', search: 'justup_searches', company_request: 'justup_company_requests', recovered_draft: 'justup_recovered_drafts' };
+// `account_closing` is an account whose confirmed deletion still waits for its billing to end.
+const TABLES = { account: 'auth_accounts', account_closing: 'auth_accounts', search: 'justup_searches', company_request: 'justup_company_requests', recovered_draft: 'justup_recovered_drafts' };
 const known = kind => Object.hasOwn(TABLES, kind) || REMOVAL_KINDS.includes(kind);
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const RESTORED = 'The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.';
@@ -27,10 +28,11 @@ const exact = (value, keys) => value !== null && typeof value === 'object' && Ob
 export const noDeletionJournal = () => { throw unavailable(); };
 
 const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
-// Whether the deletion is still to be done. A removal is done when the database remembers it, whether or not it ever held the posting.
+const closing = (db, id) => hasTable(db, 'justup_billing_accounts') && Boolean(db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id=? AND closing_revision>0').get(id));
+// Whether the deletion is still to be done. A removal is done when the database remembers it, whether or not it ever held the posting, and an account to close is open.
 const stored = (db, { kind, id }) => REMOVAL_KINDS.includes(kind)
   ? !hasRemoval(db, { kind, id })
-  : hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id));
+  : hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id)) && !(kind === 'account_closing' && closing(db, id));
 
 // The first line is {journal,since}: the journal's identity and the time from
 // which it is complete. Then {at,kind,id} per deletion, with the IDs of its `postings` for a removed company or address, and {kept} for a
@@ -49,7 +51,8 @@ const isEntry = line => (exact(line, 'at,kind,id')
   || exact(line, 'at,kind,id,postings') && validPostings(line.postings))
   && Number.isSafeInteger(line.at) && known(line.kind) && ID.test(line.id);
 const entryLine = ({ at, kind, id, postings, by }) => ({ at, kind, id, ...(postings !== undefined && { postings }), ...(by && { by }) });
-const keep = (entries, id) => { for (const entry of entries) if (entry.id === id) entry.kept = true; };
+// Cancels the open entry of `id` and any earlier copy of the same kind (as when taking over several attempts), without touching an earlier `account_closing` of the same account.
+const keep = (entries, id) => { const last = entries.findLast(item => item.id === id && !item.kept); if (last) for (const entry of entries) if (entry.id === id && entry.kind === last.kind) entry.kept = true; };
 function read(path, options) {
   const text = readBytes(path, options).toString('utf8');
   // An append cut short has no newline, and its SQL transaction never committed.
@@ -227,7 +230,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     unsettled = null;
   }
 
-  // Call once per SQL transaction, inside it and before deleting the record.
+  // Call once per SQL transaction, inside it and before deleting the record or closing the account.
   function record(kind, id, postings) {
     if (!db.isTransaction) throw new TypeError('A deletion is recorded inside its SQL transaction.');
     if (!known(kind) || !ID.test(id) || postings !== undefined && !validPostings(postings)) throw new TypeError('Unknown deletion.');
@@ -405,5 +408,6 @@ export function deletionsToReplay({ db, path }) {
   if (!note || note.journal_id !== state.journal || note.seen_at < state.since) throw new Error('The deletion journal does not cover this backup.');
   const problem = mismatch(note, state);
   if (problem) throw new Error(problem);
-  return { deletions: state.entries.filter(entry => !entry.kept && stored(db, entry)), lastEntryAt: newest(state.entries)?.at ?? null };
+  const deleted = new Set(state.entries.filter(({ kind, kept }) => kind === 'account' && !kept).map(({ id }) => id));
+  return { deletions: state.entries.filter(entry => !entry.kept && stored(db, entry) && !(entry.kind === 'account_closing' && deleted.has(entry.id))), lastEntryAt: newest(state.entries)?.at ?? null };
 }

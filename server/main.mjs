@@ -46,7 +46,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const freeWeeks=createFreeWeekRecords({db:store.db,config,now,report});services.push(freeWeeks);
   services.push(createPersonCheck({config,now,report,browserSecret:email=>auth.browserSecret(email)}));
   const terms=createTermsAcceptance({db:store.db,config,now});
-  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,terms,
+  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,terms,recordDeletion,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
   services.push(billing);
   if (services.some((s) => !s || typeof s.then === 'function')) throw new TypeError('Service factories must synchronously return services.');

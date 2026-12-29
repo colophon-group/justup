@@ -20,7 +20,7 @@ export function createKnownBrowsers({ key, now = Date.now, secretOf }) {
   return {
     // Null without a key or an account: then no browser is known.
     issue(email) {
-      const secret = key === undefined ? null : secretOf(email);
+      const secret = key === undefined ? null : secretOf(normalizedEmail(email));
       if (secret === null) return null;
       const end = Math.floor((now() + KNOWN_BROWSER_TTL_MS) / 1000), start = Buffer.alloc(END_BYTES); start.writeUInt32BE(end);
       return { token: Buffer.concat([start, hash(email, end, secret)]).toString('base64url'), expiresAt: end * 1000 };

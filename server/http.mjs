@@ -33,6 +33,7 @@ const SAFE_ERRORS = new Map([
   ['billing_conflict','Your plan has changed. Reload the page and try again.'],
   ['terms_acceptance_required','Accept the current Terms to continue.'],
   ['billing_payment_due','Your last payment failed. Update your payment method to get full access back.'],
+  ['billing_subscription_ended','Your subscription has ended. Choose a plan to continue.'],
   ['billing_termination_pending','Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.'],
   ['billing_termination_unavailable','Your subscription could not be stopped yet. Your account has not been deleted.'],
   ['billing_operator_reconciliation_required','We need to check your subscription first. Your account has not been deleted.'],
@@ -118,7 +119,7 @@ function createBodyPlaces() {
   };
 }
 // The fixed words of the API's paths. Anything else in a path is written as ':id' to the log.
-const PATH_WORDS = new Set(['access', 'activate', 'account', 'billing', 'checkout', 'manage', 'reconcile', 'operations', 'companies', 'priority', 'deletion-code', 'confirm',
+const PATH_WORDS = new Set(['access', 'activate', 'account', 'billing', 'checkout', 'manage', 'reconcile', 'cancel-renewal', 'resume-renewal', 'operations', 'companies', 'priority', 'deletion-code', 'confirm',
   'auth', 'code', 'stripe', 'webhook', 'positions', 'report', 'company-requests', 'accept', 'follows', 'health', 'version', 'hiring-wire', 'editions', 'jobs',
   'preferences', 'search-options', 'searches', 'results', 'shown', 'options', 'session', 'logout', 'tasks', 'viewed', 'visitor', 'workspace', 'events', 'recovered-drafts']);
 const routePattern = (method, path) => `${method} /${path.split('/').slice(1, 7).map((part) => PATH_WORDS.has(part) ? part : ':id').join('/')}`;
@@ -315,8 +316,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
         return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known.token,check:browser.check}),visitorHandoff});
       }
-      // Signing out and deleting the account stay possible while processing is closed.
-      if(viewer&&mutation&&method!=='DELETE'&&!['/session/logout','/account/deletion-code'].includes(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
+      // Signing out, deleting the account and cancelling a renewal stay possible while processing is closed.
+      if(viewer&&mutation&&method!=='DELETE'&&!(method==='POST'&&['/session/logout','/account/deletion-code','/account/billing/cancel-renewal'].includes(path))){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
       if(billing&&path.startsWith('/account/billing')){
         if(!viewer)throw problem('unauthenticated',401);
         const result=await billing.handleBilling({method,path,url,body,viewer,networkKey,accountId:viewer.account.id,sessionHash:sessionHash(sessionToken),interfaceLocale});

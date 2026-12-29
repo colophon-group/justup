@@ -21,7 +21,7 @@ const CATEGORIES = Object.freeze({
   mutationGuestSite: { ceiling: 600, windowMs: MINUTE },
   // Requests to the Stripe webhook without a well-formed signature header, per site.
   webhook: { ceiling: 30, windowMs: MINUTE },
-  // Requests for a code that only lacked the person check. They do not count as `auth`: the page repeats them with it.
+  // Requests for a code that only lacked the person check. They do not count as mutations: the page repeats them with it.
   unchecked: { ceiling: 12, windowMs: MINUTE },
   // Sign-in codes: requests per network, per address and network, networks with
   // the full allowance per address, and codes entered per address and network.
