@@ -90,8 +90,8 @@ const INFORMATION = {
   // `changesAt` says when `current` or `stale` turns next.
   coverage: ['kind', 'changesAt'],
   // The times, the reason and the counts of a run. Its status and the end of the accepted one are judged.
-  'ingest.lastRun': ['startedAt', 'finishedAt', 'error', 'found', 'seen', 'new', 'updated', 'closed', 'failed', 'newestSourceAt'],
-  'ingest.lastSuccess': ['status', 'startedAt', 'error', 'found', 'seen', 'new', 'updated', 'closed', 'failed', 'newestSourceAt'],
+  'ingest.lastRun': ['startedAt', 'finishedAt', 'error', 'found', 'seen', 'new', 'updated', 'closed', 'failed', 'unknownPlaces', 'newestSourceAt'],
+  'ingest.lastSuccess': ['status', 'startedAt', 'error', 'found', 'seen', 'new', 'updated', 'closed', 'failed', 'unknownPlaces', 'newestSourceAt'],
   // Names the reason when `personCheck.ok` is false, or `not_configured` while sign-in is closed.
   personCheck: ['reason'],
 };

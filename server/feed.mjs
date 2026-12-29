@@ -7,6 +7,7 @@ import { createCursors } from './cursors.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, problem, transaction } from './store.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
 import { countMatches, matchingIds, searchPage } from './job-search.mjs';
+import { placeName } from './places.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
 import {initializeRequestedCompanies,createRequestedCompanies} from './requested-companies.mjs';
 
@@ -27,7 +28,7 @@ export function publicJob(job) {
   return {
     id: job.id, title: job.title, company: { id: job.companyId, name: job.companyName, logoUrl: null },
     sourceUrl: job.sourceUrl, firstObserved: job.firstObserved,
-    locations: job.locations.map((l) => ({ name: l.name, workplace: l.workplace })),
+    locations: job.locations.map((l) => ({ name: placeName(l), workplace: l.workplace })),
     employmentTypes: job.employmentTypes, postingLanguages: job.locales,
     seniority: job.seniority, salary: job.salary,
     skills: rowSkills(job.technologies),
@@ -74,7 +75,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const row = (status) => db.prepare(`SELECT * FROM justup_ingest_runs ${status ? 'WHERE status=?' : ''} ORDER BY id DESC LIMIT 1`).get(...(status ? [status] : [])) ?? null;
     const iso = (value) => value == null ? null : new Date(value).toISOString();
     const run = (r) => r && { status: r.status, startedAt: iso(r.started_at), finishedAt: iso(r.finished_at), error: r.error,
-      found: r.found, seen: r.seen, new: r.new, updated: r.updated, closed: r.closed, failed: r.failed, newestSourceAt: iso(r.newest_source_at) };
+      found: r.found, seen: r.seen, new: r.new, updated: r.updated, closed: r.closed, failed: r.failed, unknownPlaces: r.unknown_places, newestSourceAt: iso(r.newest_source_at) };
     return { lastRun: run(row()), lastSuccess: run(row('succeeded')) };
   }
   // First-observation bounds of the postings one reader may see.
