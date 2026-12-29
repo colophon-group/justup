@@ -102,16 +102,16 @@ export function warningText(warning: Warning, locale: InterfaceLocale = 'en'): s
     const labels = warning.places.map(place => placeText(place, locale)).filter(Boolean);
     if (labels.length) {
       const places = labels.join('; ');
-      if (warning.input && warning.places.length >= 2) {
-        const total = warning.total ?? warning.places.length;
-        if (total > warning.places.length) {
+      if (warning.input && labels.length >= 2) {
+        const total = warning.total ?? labels.length;
+        if (total > labels.length) {
           return translate(
             locale,
             '“{name}” can mean {total} places, and the {shown} largest are searched: {places}. Add a country or a region to choose one.',
             {
               name: warning.input,
               total: new Intl.NumberFormat(locale).format(total),
-              shown: new Intl.NumberFormat(locale).format(warning.places.length),
+              shown: new Intl.NumberFormat(locale).format(labels.length),
               places,
             },
           );
