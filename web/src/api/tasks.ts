@@ -53,6 +53,10 @@ const ONE_MINUTE: Patience = { waitMs: 64_000, repeats: 0 };
 export const SEARCH_CHECK: Patience = { waitMs: 600_000, repeats: 6 };
 const passes = (error: unknown): boolean =>
   error instanceof ApiError && (error.status === 0 || error.status === 429 || error.status >= 500);
+/** Whether polling ended because the task is over: it failed, or its record is gone (finished records are deleted after 30 days). */
+export function taskOver(error: unknown): boolean {
+  return error instanceof TaskFailure || error instanceof ApiError && error.status === 404;
+}
 export async function pollTask(
   client: ApiClient,
   id: string,
