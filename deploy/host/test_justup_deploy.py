@@ -405,6 +405,8 @@ class DeployTest(unittest.TestCase):
         def wait_for_writes():
             more, deadline = len(written) + 20, time.monotonic() + 30
             while len(written) < more:
+                if writer.done():
+                    writer.result()
                 self.assertFalse(writer.done(), "the writer ended early")
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.01)
