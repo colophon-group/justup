@@ -127,6 +127,10 @@ The API refuses a backup that was not prepared with `database_not_live`, as long
 
 While billing is closed, a reader's cancellation is stored and waits, and Stripe goes on charging. To cancel by hand, follow [When billing is closed](../docs/account-billing.md#when-billing-is-closed).
 
+### Delete an account on request by mail
+
+Follow [Delete an account by mail](../docs/auth.md#delete-an-account-by-mail).
+
 ### Recover the journal
 
 `--create-database` makes the journal together with the database and notes its ID there. The API never makes or adopts one: a database without that note is refused with `database_no_journal_note`.

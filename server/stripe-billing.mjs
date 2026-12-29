@@ -370,14 +370,16 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,terms=cr
       return operation;
     });
   }
-  function prepareDeletion({accountId,token}) {
-    const ctx={accountId,sessionHash:hash(token),interfaceLocale:'en'};current(ctx,{cleanup:true});
+  // An operator has no session of the account (delete-account.mjs).
+  function prepareDeletion({accountId,token,byOperator=false}) {
+    const confirmed=()=>byOperator?liveOwner(db,accountId)??fail('not_found',404):current({accountId,sessionHash:hash(token),interfaceLocale:'en'},{cleanup:true});
+    confirmed();
     tidy(cleanup);
     let binding=accountRow(db,accountId);if(!binding)return true;
     if(terminationProven(binding)&&!hasTerminationReceipt(db,accountId))return true;
     if(!enabled())fail('billing_termination_unavailable',503);
     transaction(db,()=>{
-      current(ctx,{cleanup:true});binding=accountRow(db,accountId);
+      confirmed();binding=accountRow(db,accountId);
       if(binding.closing_revision===0){
         // The reader is told that the deletion finishes by itself, so a restored backup has to know of it too.
         recordDeletion('account_closing',accountId);

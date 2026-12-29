@@ -218,6 +218,13 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     });
   }
 
+  // For an operator who has checked who is asking (delete-account.mjs). False if there is no such account.
+  async function deleteAccountById(accountId) {
+    if (!accountEmail.get(accountId)) return false;
+    if (await beforeAccountDelete({ accountId, byOperator: true }) !== true) throw new Error('Account deletion precondition failed.');
+    return finishDeletion(accountId);
+  }
+
   function cleanup() {
     return { sessionsDeleted: removeExpired.run(now()).changes };
   }
@@ -231,7 +238,7 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     return { sessionsDeleted: removeAllSessions.run().changes };
   }
 
-  return { acceptPolicy, signIn, session, logout, deleteAccount, finishDeletion, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
+  return { acceptPolicy, signIn, session, logout, deleteAccount, deleteAccountById, finishDeletion, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
     browserSecret, forgetKnownBrowsers,
     accessForAccount: entitlements.accessForAccount,
     applyBillingEvent: entitlements.applyBillingEvent };
