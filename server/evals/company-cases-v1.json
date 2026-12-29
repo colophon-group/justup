@@ -1,14 +1,14 @@
 {
   "version": 1,
   "purpose": "Fixed public official-site identity requests for a live evaluation of company resolution.",
-  "minimumCases": 18,
+  "minimumCases": 22,
   "minimumAccuracy": 0.95,
   "minimumNameOnlyDiscoveryCases": 4,
   "maximumGuessedAmbiguous": 0,
   "maximumUnverifiedCandidate": 0,
   "maximumP95LatencyMs": 60000,
   "repeats": {
-    "caseId": "cloudflare",
+    "caseIds": ["cloudflare", "stripe", "github", "shopify", "tailscale", "sourcegraph", "ambiguous-mercury", "ambiguous-atlas", "ambiguous-horizon", "ambiguous-summit"],
     "additionalRuns": 2
   },
   "cases": [
@@ -19,6 +19,8 @@
     {"id": "stripe", "input": "Stripe", "expectedDomain": "stripe.com"},
     {"id": "github", "input": "GitHub", "expectedDomain": "github.com"},
     {"id": "shopify", "input": "Shopify", "expectedDomain": "shopify.com"},
+    {"id": "tailscale", "input": "Tailscale", "expectedDomain": "tailscale.com"},
+    {"id": "sourcegraph", "input": "Sourcegraph", "expectedDomain": "sourcegraph.com"},
     {"id": "microsoft", "input": "Microsoft", "domain": "microsoft.com", "expectedDomain": "microsoft.com"},
     {"id": "apple", "input": "Apple", "domain": "apple.com", "expectedDomain": "apple.com"},
     {"id": "google", "input": "Google", "domain": "google.com", "expectedDomain": "google.com"},
@@ -28,7 +30,9 @@
     {"id": "red-hat", "input": "Red Hat", "domain": "redhat.com", "expectedDomain": "redhat.com"},
     {"id": "canonical", "input": "Canonical", "domain": "canonical.com", "expectedDomain": "canonical.com"},
     {"id": "automattic", "input": "Automattic", "domain": "automattic.com", "expectedDomain": "automattic.com"},
-    {"id": "ambiguous-mercury", "input": "Mercury", "expectedStatus": "clarification", "expectedSubject": "Mercury"},
-    {"id": "ambiguous-atlas", "input": "Atlas", "expectedStatus": "clarification", "expectedSubject": "Atlas"}
+    {"id": "ambiguous-mercury", "input": "Mercury", "expectedStatus": ["clarification"], "expectedSubject": "Mercury"},
+    {"id": "ambiguous-atlas", "input": "Atlas", "expectedStatus": ["clarification"], "expectedSubject": "Atlas"},
+    {"id": "ambiguous-horizon", "input": "Horizon", "expectedStatus": ["clarification", "unresolved"], "expectedSubject": "Horizon"},
+    {"id": "ambiguous-summit", "input": "Summit", "expectedStatus": ["clarification", "unresolved"], "expectedSubject": "Summit"}
   ]
 }
