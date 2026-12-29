@@ -1424,6 +1424,9 @@ class Host:
             drop = max(drop, expected - distinct + sum(parts[1:]))
         if not drop:
             raise Refused("The last ingest was not refused for listings that are missing from the source, so there is no drop to accept")
+        if refused["redated"] > refused["missing"]:
+            raise Refused(f"Of the listings that would go, {refused['redated']} only have another first observation and {refused['missing']} are missing; "
+                          "accepting that hides them for up to 16 days, so nothing was done")
         unit = ACCEPT_DROP.replace("@", f"@{drop}")
         self.systemctl("start", unit, wait=False)
         return {"started": unit, "accepted": drop, "found": last.get("found"), "refused": refused}
