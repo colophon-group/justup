@@ -44,5 +44,15 @@ export function createFreeWeekRecords({ db, config = {}, now = Date.now, report 
     },
     // Kept to the next midnight: the exact end would give the minute of the sign-up, and with a mail log the address.
     recordUse(email, endsAt) { record.run(hashes(email)[0], keys[0].id, Math.ceil(endsAt / DAY_MS) * DAY_MS); },
+    // Copies the later date of the old and new addresses' marks to the new address, leaving the old mark intact.
+    // Writes nothing when the old address has no current mark.
+    copyUse(fromEmail, toEmail, at = now()) {
+      if (!keys.length) return;
+      const fromEnd = this.usedUntil(fromEmail, at);
+      if (fromEnd === null) return;
+      const toEnd = this.usedUntil(toEmail, at);
+      const later = toEnd === null ? fromEnd : Math.max(fromEnd, toEnd);
+      this.recordUse(toEmail, later);
+    },
     cleanup() { remove.run(now() - RECORD_MS); } };
 }

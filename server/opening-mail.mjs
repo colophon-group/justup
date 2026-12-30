@@ -73,7 +73,8 @@ const mailIdOf = accountId => createHash('sha256').update(`${KIND}:${accountId}`
 function* untold(db, now, opensAt) {
   const access = createAccessReader({ db, now });
   const rows = db.prepare(`SELECT id,email FROM auth_accounts a WHERE created_at<?
-    AND NOT EXISTS (SELECT 1 FROM justup_account_mails WHERE account_id=a.id AND kind=?) ORDER BY created_at,id`).all(opensAt, KIND);
+    AND NOT EXISTS (SELECT 1 FROM justup_account_mails WHERE account_id=a.id AND kind=?)
+    AND NOT EXISTS (SELECT 1 FROM auth_address_changes WHERE account_id=a.id AND closed_at IS NOT NULL) ORDER BY created_at,id`).all(opensAt, KIND);
   for (const account of rows) { const endsAt = freeEnd(access(account.id)); if (endsAt !== null) yield { ...account, endsAt }; }
 }
 const freeEnd = access => access?.kind === 'free' && access.until !== null && !access.subscribed && !access.paymentDue ? Date.parse(access.until) : null;
@@ -99,7 +100,9 @@ export function createOpeningMailer({ db, mailer, now = Date.now, logger = () =>
   let reportedAt = -Infinity, reported = '', warnedAt = -Infinity, ended = false, running = false, refusals = 0, pausedUntil = -Infinity, pauseToldAt = -Infinity;
   const settle = mailId => { triedAt.delete(mailId); db.prepare('UPDATE justup_account_mails SET sent_at=? WHERE mail_id=? AND sent_at IS NULL').run(now(), mailId); };
   const unanswered = () => db.prepare(`SELECT m.*,a.email address FROM justup_account_mails m JOIN auth_accounts a ON a.id=m.account_id
-    WHERE m.kind=? AND m.sent_at IS NULL ORDER BY m.created_at,m.mail_id`).all(KIND);
+    WHERE m.kind=? AND m.sent_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM auth_address_changes c WHERE c.account_id=m.account_id AND c.closed_at IS NOT NULL)
+    ORDER BY m.created_at,m.mail_id`).all(KIND);
 
   // The next mail: one whose answer is missing, repeated with the same ID and text, else that of the next account. The row
   // is written before the request, so that no crash can lead to a mail with another ID or text.

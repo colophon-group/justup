@@ -335,9 +335,10 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
   // deleted; one that ran keeps a cancelled receipt.
   const CANCEL = "SET status='cancelled',payload_json='null',output_json=NULL,network_key=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?";
   const UNCLAIMED = "status='pending' AND attempts=0 AND kind<>?";
-  function cancelOwner(ownerId) {
-    db.prepare(`DELETE FROM justup_tasks WHERE owner_id=? AND ${UNCLAIMED}`).run(ownerId, CLEANUP_KIND);
-    db.prepare(`UPDATE justup_tasks ${CANCEL} WHERE owner_id=? AND ${ACTIVE}`).run(now(), ownerId);
+  function cancelOwner(ownerId, { keepBilling = false } = {}) {
+    const scope = keepBilling ? `AND NOT (${EVIDENCE})` : '';
+    db.prepare(`DELETE FROM justup_tasks WHERE owner_id=? AND ${UNCLAIMED} ${scope}`).run(ownerId, CLEANUP_KIND);
+    db.prepare(`UPDATE justup_tasks ${CANCEL} WHERE owner_id=? AND ${ACTIVE} ${scope}`).run(now(), ownerId);
   }
   function cancel(ownerId, id) {
     return db.prepare(`DELETE FROM justup_tasks WHERE owner_id=? AND id=? AND ${UNCLAIMED}`).run(ownerId, id, CLEANUP_KIND).changes === 1

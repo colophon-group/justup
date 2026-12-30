@@ -15,35 +15,71 @@ End the input with Ctrl-D. Do not use "echo … |": the shell would keep the add
 // Whether a confirmed deletion waits for the account's billing to end.
 const isClosing = (db, accountId) => Boolean(db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id=? AND closing_revision>0').get(accountId));
 
-/** What the database holds about the account of an address, or null. Row counts are by table and hold no content. */
-export function findAccount({ db, address }) {
+/** What the database holds about the account of an address (current or reserved former), or null. Row counts are by table and hold no content. */
+export function findAccount({ db, address, now = Date.now }) {
   let email;
   try { email = normalizedEmail(address.trim()); } catch { throw new Error('Standard input has to hold one email address.'); }
-  const account = db.prepare('SELECT id,created_at FROM auth_accounts WHERE email=?').get(email);
-  if (!account) return null;
+  const at = now();
+  let account = db.prepare('SELECT id,email,created_at FROM auth_accounts WHERE email=?').get(email);
+  let matched = account ? 'current' : null;
+  let change = account
+    ? db.prepare('SELECT * FROM auth_address_changes WHERE account_id=? AND (undo_until>? OR closed_at IS NOT NULL)').get(account.id, at) ?? null
+    : null;
+  if (!account) {
+    const reserved = db.prepare(`SELECT c.*,a.email AS current_email,a.created_at FROM auth_address_changes c
+      JOIN auth_accounts a ON a.id=c.account_id WHERE c.old_email=? AND (c.undo_until>? OR c.closed_at IS NOT NULL)`).get(email, at);
+    if (!reserved) return null;
+    account = { id: reserved.account_id, email: reserved.current_email, created_at: reserved.created_at };
+    change = reserved;
+    matched = 'previous';
+  }
+  const addresses = [...new Set([account.email, change?.old_email].filter(Boolean))];
   const rows = {};
   for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%' ORDER BY name").all()) {
     const columns = new Set(db.prepare('SELECT name FROM pragma_table_info(?)').all(name).map(column => column.name));
-    const keys = Object.entries({ owner_id: account.id, first_owner_id: account.id, account_id: account.id, email }).filter(([column]) => columns.has(column));
-    if (!keys.length) continue;
-    const { count } = db.prepare(`SELECT count(*) count FROM "${name}" WHERE ${keys.map(([column]) => `${column}=?`).join(' OR ')}`).get(...keys.map(([, value]) => value));
+    const clauses = [], params = [];
+    for (const column of ['owner_id', 'first_owner_id', 'account_id']) {
+      if (columns.has(column)) { clauses.push(`${column}=?`); params.push(account.id); }
+    }
+    if (columns.has('email')) {
+      for (const addr of addresses) { clauses.push('email=?'); params.push(addr); }
+    }
+    if (!clauses.length) continue;
+    const { count } = db.prepare(`SELECT count(*) count FROM "${name}" WHERE ${clauses.join(' OR ')}`).get(...params);
     if (count) rows[name] = count;
   }
-  return { accountId: account.id, createdAt: new Date(account.created_at).toISOString(), closing: isClosing(db, account.id),
+  return {
+    accountId: account.id,
+    createdAt: new Date(account.created_at).toISOString(),
+    matched,
+    closing: isClosing(db, account.id),
+    closed: Boolean(change?.closed_at != null),
+    addressChange: change ? {
+      changedAt: new Date(change.changed_at).toISOString(),
+      undoUntil: new Date(change.undo_until).toISOString(),
+      closedAt: change.closed_at == null ? null : new Date(change.closed_at).toISOString(),
+      requiresPreviousMailbox: change.undo_until > at,
+    } : null,
     subscriptions: db.prepare('SELECT status,paid_through_at FROM access_subscriptions WHERE account_id=?').all(account.id)
-      .map(({ status, paid_through_at: until }) => ({ status, paidThrough: until === null ? null : new Date(until).toISOString() })), rows };
+      .map(({ status, paid_through_at: until }) => ({ status, paidThrough: until === null ? null : new Date(until).toISOString() })),
+    rows,
+  };
 }
 
 /**
  * The same deletion as the reader's own. `input` holds the address and, on the next line, the account ID, which have to
- * belong together. A subscription has to end at Stripe first; until then the account is closed, and the API finishes.
+ * belong together. Within 14 days of an address change, the confirmation must come from the previous address.
+ * A subscription has to end at Stripe first; until then the account is closed, and the API finishes.
  */
-export async function deleteAccount({ db, auth, input }) {
+export async function deleteAccount({ db, auth, input, now = Date.now }) {
   const [address, accountId, ...rest] = input.trim().split(/\s*\n\s*/u);
   if (!/^[a-f0-9-]{36}$/u.test(accountId ?? '') || rest.length) throw new Error('Standard input has to hold the address and, on the next line, the account ID.');
-  const found = findAccount({ db, address })?.accountId ?? null;
+  const found = findAccount({ db, address, now });
   if (found === null && !db.prepare('SELECT 1 FROM auth_accounts WHERE id=?').get(accountId)) return { accountId, deletion: 'no_such_account' };
-  if (found !== accountId) throw new Error('The address and the account ID do not belong together. Nothing was deleted.');
+  if (found?.accountId !== accountId) throw new Error('The address and the account ID do not belong together. Nothing was deleted.');
+  if (found.addressChange?.requiresPreviousMailbox && found.matched !== 'previous') {
+    throw new Error('The address of this account was changed recently. Confirm the deletion from the previous address before deleting.');
+  }
   try { return { accountId, deletion: await auth.deleteAccountById(accountId) ? 'done' : 'no_such_account' }; }
   catch (error) {
     if (error.code !== 'billing_termination_pending' || !isClosing(db, accountId)) throw error;

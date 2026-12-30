@@ -6,6 +6,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { POLICY_LOCALES,policyState,policyScopes,requestLocale,validatePolicyConfig } from './policies.mjs';
 import { problem, boundedJson, storageOk, sweepOk } from './store.mjs';
 import { sessionHash } from './auth.mjs';
+import { normalizedEmail } from './account-provider-clients.mjs';
 import { clientSite, createTrustedIngress } from './ingress.mjs';
 import { PERSON_CHECK_HEADER } from './person-check.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
@@ -28,6 +29,12 @@ const SAFE_ERRORS = new Map([
   ['person_check_unavailable','The check that you’re a person isn’t working right now. Try again in a few minutes or use another browser.'],
   ['code_invalid','That code didn’t work. Check it and try again.'],
   ['code_expired','That code has expired. Send a new one to continue.'],
+  ['address_in_use','There is already an account with this address. Choose another, or delete that account first.'],
+  ['address_unchanged','This is already your address.'],
+  ['address_change_pending','Your address was changed recently. Wait until the 14-day undo period ends before changing it again.'],
+  ['address_changed','The address of this account was changed.'],
+  ['address_change_expired','This address change can no longer be undone.'],
+  ['account_closed','This account is closed and will be deleted when the 14-day period ends.'],
   ['billing_unavailable','Payments are temporarily unavailable. Please try again later.'],
   ['billing_pending','Your last request is still being processed. Please try again in a moment.'],
   ['billing_conflict','Your plan has changed. Reload the page and try again.'],
@@ -119,7 +126,7 @@ function createBodyPlaces() {
   };
 }
 // The fixed words of the API's paths. Anything else in a path is written as ':id' to the log.
-const PATH_WORDS = new Set(['account', 'billing', 'checkout', 'manage', 'reconcile', 'cancel-renewal', 'resume-renewal', 'operations', 'companies', 'priority', 'deletion-code', 'confirm',
+const PATH_WORDS = new Set(['account', 'address', 'address-code', 'address-undo', 'billing', 'checkout', 'manage', 'reconcile', 'cancel-renewal', 'resume-renewal', 'operations', 'companies', 'priority', 'deletion-code', 'confirm',
   'auth', 'code', 'stripe', 'webhook', 'positions', 'report', 'company-requests', 'accept', 'follows', 'health', 'version', 'hiring-wire', 'editions', 'jobs',
   'preferences', 'search-options', 'searches', 'results', 'shown', 'options', 'session', 'logout', 'logout-others', 'tasks', 'viewed', 'visitor', 'workspace', 'events', 'recovered-drafts']);
 const routePattern = (method, path) => `${method} /${path.split('/').slice(1, 7).map((part) => PATH_WORDS.has(part) ? part : ':id').join('/')}`;
@@ -147,13 +154,13 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 || maxBodyBytes > 65_536) throw new TypeError('Invalid body limit.');
   const policies = (locale='en') => policyState(policyConfig,locale);
   // `browser` holds the values of this browser's code and known-browser cookies, and what the Worker says of its person check.
-  function authentication(locale, browser = {}, accountId = null) {
+  function authentication(locale, browser = {}, accountId = null, currentEmail = null) {
     const reason = !policies(locale).reviewed ? 'policy_unavailable'
       : typeof auth.cleanup !== 'function' || config.authMaintenanceReady?.() === false ? 'dependency_unavailable' : null;
     const known = personCheck?.known.remembered(browser.known) === true, resumesAt = reason == null ? signInCodes?.resumesAt({ known }) ?? null : null;
     const check = personCheck?.page(browser.check ?? null, browser.known) ?? null, checkable = check !== null || known;
     return { loginEnabled: reason == null, codesEnabled: reason == null && checkable && signInCodes?.available({ known }) === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
-      method: 'email_code', reason, personCheck: check, pendingCode: signInCodes?.pending({ token: browser.code, accountId }) ?? null };
+      method: 'email_code', reason, personCheck: check, pendingCode: signInCodes?.pending({ token: browser.code, accountId, currentEmail }) ?? null };
   }
   const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
   const digest = (value) => createHmac('sha256', secret).update(value).digest('base64url');
@@ -179,8 +186,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   function sessionBody(viewer, token, guestToken, visitor=null,locale='en',browser={}) {
     const features=capabilities(locale);
     return { serverTime: new Date(now()).toISOString(), user: viewer?.account ?? null, expiresAt: viewer ? new Date(viewer.expiresAt).toISOString() : null,
+      addressChange: viewer?.addressChange ?? null,
       access: viewer?{...viewer.access,billingEnabled:features.billing===true}:GUEST_ACCESS, visitor:visitorService?.publicVisitor(visitor)??null, csrfToken: csrf(token, guestToken), capabilities: features, plusOnSale: config.plusOnSale===true,
-      policies:policies(locale), authentication: authentication(locale,browser,viewer?.account.id??null) };
+      policies:policies(locale), authentication: authentication(locale,browser,viewer?.account.id??null,viewer?.account.email??null) };
   }
   // When this process started, and when each program that watches the site last asked it for its health.
   const watchers = { since: new Date(now()).toISOString(), outside: null, host: null };
@@ -235,7 +243,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       let guestToken = parsedCookies[csrfCookie] ?? randomBytes(32).toString('base64url');
       const visitorToken=parsedCookies[visitorCookie]??null,visitorSession=viewer?null:visitorService?.liveSession(visitorToken)??null,visitorId=visitorSession?.visitor.id??null;
       const visitorRoute=Boolean(visitorService)&&/^\/visitor\/(?:searches(?:\/[^/]+(?:\/(?:confirm|results(?:\/shown)?|options))?)?|search-options|tasks\/[^/]+|workspace(?:\/recovered-drafts\/[^/]+)?|viewed|session)$/.test(path);
-      const authRoute = method === 'POST' && ['/auth/code', '/auth/session'].includes(path);
+      const authRoute = method === 'POST' && ['/auth/code', '/auth/session', '/auth/address-undo'].includes(path);
       const mutation = method !== 'GET';
       // Asking which shown rows still match changes nothing. It is a POST only because its list is too long for an address.
       const shownRows = method === 'POST' && /^(?:\/visitor)?\/searches\/[^/]+\/results\/shown$/.test(path);
@@ -282,7 +290,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         }
         return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale,browser));
       }
-      const requestCode = ({ checkToken, signedIn, ...options }) => {
+      const requestCode = ({ checkToken, signedIn, extraBody = {}, ...options }) => {
         if (!personCheck || !signInCodes) throw problem('dependency_unavailable', 503);
         let admitted;
         try { admitted = personCheck.admit({ check: browser.check, knownToken: browser.known, email: options.email, token: checkToken, signedIn,
@@ -293,7 +301,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         }
         const { token: codeToken, expiresAt } = signInCodes.request({ ...options, ...admitted, locale: interfaceLocale, previousToken: parsedCookies[codeCookie], network, limit });
         res.setHeader('Set-Cookie', cookie(codeCookie, codeToken, expiresAt));
-        return finish(202, { requested: true });
+        return finish(202, { requested: true, ...extraBody });
       };
       const confirmCode = options => signInCodes.confirm({ ...options, token: parsedCookies[codeCookie], code: body.code });
       if (path === '/auth/code' && authRoute) {
@@ -301,6 +309,23 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if (Object.keys(asked).sort().join(',') !== 'acceptance,email' || asked.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
         const acceptance = auth.acceptPolicy(asked.acceptance);
         return requestCode({ purpose: 'sign_in', email: asked.email, acceptance, checkToken });
+      }
+      if (path === '/auth/address-undo' && authRoute) {
+        if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
+        const proof = confirmCode({ purpose: 'sign_in' });
+        let visitorHandoff = { status: 'none' };
+        const afterAuthenticated = context => {
+          const locale = requestLocale({ explicitLocale, cookie: req.headers.cookie, acceptLanguage: req.headers['accept-language'], savedLocale: readingPreferences?.preferences(context.accountId).interfaceLocale ?? null });
+          const state = authentication(locale); if (!state.loginEnabled) throw problem(state.reason, 503);
+          if (visitorToken && visitorService) visitorHandoff = visitorService.handoff(visitorToken, context);
+        };
+        const result = auth.undoAddressChange(proof, { consume: proof.consume, previousToken: sessionToken, afterAuthenticated, locale: interfaceLocale });
+        const signedIn = auth.session(result.token);
+        const known = rememberBrowser(result);
+        res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known.cookies,
+          ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
+        const resolvedLocale = requestLocale({ explicitLocale, cookie: req.headers.cookie, acceptLanguage: req.headers['accept-language'], savedLocale: readingPreferences?.preferences(signedIn.account.id).interfaceLocale ?? null });
+        return finish(200, { ...sessionBody(signedIn, result.token, guestToken, null, resolvedLocale, { known: known.token, check: browser.check }), visitorHandoff, undone: true, wasClosed: result.wasClosed });
       }
       if (authRoute) {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
@@ -341,16 +366,39 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if (Object.keys(body).length) throw problem('invalid_input');
         return finish(200, { othersLoggedOut: auth.logoutOthers(sessionToken, parsedCookies[codeCookie]) });
       }
+      if (method === 'POST' && path === '/account/address-code') {
+        const { personCheck: checkToken, ...asked } = body;
+        if (Object.keys(asked).join(',') !== 'email') throw problem('invalid_input');
+        let targetEmail;
+        try { targetEmail = normalizedEmail(asked.email); } catch { throw problem('email_invalid', 400); }
+        if (targetEmail === viewer.account.email) throw problem('address_unchanged', 409);
+        if (billing?.deletionConfirmed(viewer.account.id)) throw problem('billing_termination_pending', 409);
+        if (auth.addressChangeFor?.(viewer.account.id)) throw problem('address_change_pending', 409);
+        return requestCode({ purpose: 'change_address', email: targetEmail, accountId: viewer.account.id, signedIn: false, checkToken });
+      }
+      if (method === 'POST' && path === '/account/address') {
+        if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
+        const proof = confirmCode({ purpose: 'change_address', accountId: viewer.account.id });
+        const result = auth.changeAddress(sessionToken, { email: proof.email, locale: interfaceLocale, consume: proof.consume });
+        const updated = auth.session(sessionToken);
+        const known = rememberBrowser({ account: result.account, createdAt: now() });
+        res.setHeader('Set-Cookie', [...known.cookies, cookie(codeCookie, '', now())]);
+        return finish(200, { ...sessionBody(updated, sessionToken, guestToken, null, interfaceLocale, { known: known.token, check: browser.check }), hasStripeCustomer: billing?.hasCustomer?.(result.account.id) === true });
+      }
       if (method === 'POST' && path === '/account/deletion-code') {
-        const { personCheck: checkToken, ...rest } = body;
-        if (Object.keys(rest).length) throw problem('invalid_input');
-        return requestCode({ purpose: 'delete_account', email: viewer.account.email, accountId: viewer.account.id, signedIn: true, checkToken });
+        const { personCheck: checkToken, target: askedTarget, ...rest } = body;
+        if (Object.keys(rest).length || (askedTarget !== undefined && !['previous', 'current'].includes(askedTarget))) throw problem('invalid_input');
+        const activeChange = auth.addressChangeFor?.(viewer.account.id) ?? null;
+        if (!activeChange && askedTarget === 'previous') throw problem('address_change_expired', 409);
+        const target = activeChange ? (askedTarget ?? 'previous') : 'current';
+        const email = target === 'previous' ? activeChange.oldEmail : viewer.account.email;
+        return requestCode({ purpose: 'delete_account', email, accountId: viewer.account.id, signedIn: true, checkToken, extraBody: { target } });
       }
       if (method === 'DELETE' && path === '/account') {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
         const proof = confirmCode({ purpose: 'delete_account', accountId: viewer.account.id });
         let result;
-        try { result = await auth.deleteAccount(token, proof); } catch (error) {
+        try { result = await auth.deleteAccount(token, { ...proof, locale: interfaceLocale }); } catch (error) {
           // The deletion is confirmed and finishes without this browser, so its cookie goes now.
           if (error.code === 'billing_termination_pending') res.setHeader('Set-Cookie', cookie(knownCookie, '', now()));
           throw error;
@@ -487,7 +535,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if (!res.headersSent) {
         // retryAfter: seconds to wait, null when no wait helps, absent for an outage of unknown length.
         if ((status === 429 || status === 503) && error.retryAfter !== null) res.setHeader('Retry-After', String(Number.isInteger(error.retryAfter) ? Math.min(31 * 86_400, Math.max(1, error.retryAfter)) : 60));
-        finish(status, { error: { code: known ? error.code : 'internal_error', message: known ? SAFE_ERRORS.get(error.code) : 'The request could not be completed.', requestId } });
+        finish(status, { error: { code: known ? error.code : 'internal_error', message: known ? SAFE_ERRORS.get(error.code) : 'The request could not be completed.', requestId, ...(known && error.details ? error.details : {}) } });
       } else res.destroy();
     } finally {
       // Only approved metadata reaches diagnostics; error messages, URLs, bodies,

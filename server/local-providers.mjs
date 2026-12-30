@@ -70,7 +70,8 @@ export function localDescription(job) {
 export function createConsoleMailClient({ write = line => console.log(line) } = {}) {
   return {
     async sendCode({ email, code, purpose, locale }) {
-      write(`[local mail] To ${email} (${locale}): your Justup ${purpose === 'sign_in' ? 'sign-in' : 'account deletion'} code is ${code}`);
+      const label = purpose === 'sign_in' ? 'sign-in' : purpose === 'change_address' ? 'address change' : 'account deletion';
+      write(`[local mail] To ${email} (${locale}): your Justup ${label} code is ${code}`);
       return { sent: true };
     },
     async sendNotice({ email, subject, text }) {
