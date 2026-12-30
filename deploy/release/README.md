@@ -5,13 +5,15 @@ read_when: Building or verifying a release, changing what it contains, or updati
 
 # Release
 
-`build.mjs` makes everything a deployment installs from one exact commit, away from the host. The `Release build`
-workflow runs it on each push to `main` and keeps the archive for 30 days as the artifact `justup-release`, which is
-the one to [deploy](../host/README.md#get-the-release).
+`build.mjs` makes everything a deployment installs from one exact commit, away from the host. The `Release`
+workflow (`.github/workflows/release.yml`) calls `release-build.yml` on each push to `main` (and on manual
+dispatch for an older commit on `main`), keeps the archive for 30 days as the artifact `justup-release`, and
+attests `justup-release.tar.gz` in a separate job that runs no repository or npm code. That archive is the one to
+[deploy](../host/README.md#get-the-release).
 
 ```sh
 node scripts/frontend-prepare.mjs <40-character-commit> <new-web-directory>
-node deploy/release/build.mjs [--unmerged] <40-character-commit> <web-directory> <new-output-directory>
+node deploy/release/build.mjs [--unmerged] [--downloads-dir <directory>] <40-character-commit> <web-directory> <new-output-directory>
 ```
 
 The build rules come from the checkout, and everything else from the commit. The build therefore refuses unless
@@ -25,7 +27,8 @@ from reading the files of the user who starts it. `build.mjs` runs none of that 
 web build's manifest names, and refuses changed bytes and a web build of another commit.
 
 `build.mjs` needs Node 24, `git` and `tar`, reads no credential, and contacts only the download addresses in
-`runtimes.json`. It writes `justup-release.tar.gz` and prints the build ID, the
+`runtimes.json` — or reads them from a local directory when `--downloads-dir <directory>` is given. It writes
+`justup-release.tar.gz` and prints the build ID, the
 archive's SHA-256 and `noticesSha256`, which names the text of the privacy and usage notices. A failed build
 leaves no output directory. When npm or a compiler fails, `frontend-prepare.mjs` prints its output on standard error.
 
@@ -55,7 +58,7 @@ shipped module outside the checkout.
 
 The build ID is the SHA-256 of the content of `release.json`. It is the `JUSTUP_BUILD_ID` of the API and the
 runner, beside `JUSTUP_SOURCE_COMMIT`. The run summary of the
-`Release build` workflow shows both, and the SHA-256 of the archive. Another machine can produce different web
+`Release` workflow shows both, the SHA-256 of the archive, and the attestation link. Another machine can produce different web
 bytes, and so another build ID, from the same commit. Archive digests also depend on the compression library.
 
 `release.mjs` checks an extracted archive and refuses a changed, added, linked or missing file, and any
@@ -70,7 +73,12 @@ node deploy/release/release.mjs <empty-directory>
 ## Pinned runtimes
 
 `runtimes.json` names the version, address and SHA-256 of each download. The build refuses other bytes and
-executables that are not linux-arm64. To update one, take the checksum from the publisher:
+executables that are not linux-arm64. For an offline or emergency local build (for example, while GitHub is
+unavailable), pass `--downloads-dir <directory>` so `build.mjs` reads every pinned runtime file from that
+directory without touching the network. Store each file under its 64-character SHA-256 digest (preferred, so
+multiple versions or identical filenames such as `LICENSE` never collide) or its URL filename; missing files,
+symlinks, non-regular files and SHA-256 mismatches are refused. To update a runtime, take the checksum from the
+publisher:
 `https://nodejs.org/dist/v<version>/SHASUMS256.txt` for Node, the GitHub release
 notes for `cloudflared`, the asset digests of the GitHub release for `age`.
 The bundled Node is the version CI tests with; `build.test.mjs` fails when they differ.
