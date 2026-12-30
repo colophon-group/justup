@@ -240,7 +240,7 @@ evidence. A posting whose description was not asked for, because the host's rate
 the time for reads was used up, stays undecided, and the search pauses until the
 host can be asked again. No provider call starts in the last 15 seconds of a task.
 Evidence is never cut down silently to fit.
-An answer needs at least 0.9 selected-option probability and 0.85 confidence for
+An answer needs at least 0.8 selected-option probability and 0.7 confidence for
 accept/reject; otherwise it becomes insufficient evidence. The
 thresholds are part of the classifier version.
 

@@ -159,7 +159,8 @@ test('an edited, incomplete or short record qualifies nothing, at startup and in
     assert.deepEqual(qualificationProblems(edited), [problem], change.toString());
     assert.throws(() => assertJevQualified(edited), { code: 'jev_not_qualified', message: /invalid or for another version/u });
   }
-  for (const empty of [undefined, null, {}, []]) assert.throws(() => assertJevQualified(empty), { code: 'jev_not_qualified' });
+  for (const empty of [null, {}, []]) assert.throws(() => assertJevQualified(empty), { code: 'jev_not_qualified' });
+  assert.deepEqual(qualificationProblems(undefined), ['malformed schemaVersion']);
   assert.throws(() => assertJevQualified({ schemaVersion: 1, pass: null }), { code: 'jev_not_qualified', message: /no recorded evaluation pass/u });
 });
 
