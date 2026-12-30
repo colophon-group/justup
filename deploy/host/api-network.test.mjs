@@ -21,10 +21,10 @@ test('the API decides about a sign-in code without calling out', { skip: isRunne
   const sudo = (...args) => execFileSync('sudo', ['-n', ...args], { encoding: 'utf8', timeout: 60_000 });
   t.after(async () => { spawnSync('sudo', ['-n', 'systemctl', 'stop', unit]); sudo('rm', '-f', installed); sudo('systemctl', 'daemon-reload'); await rm(directory, { recursive: true, force: true }); });
 
-  const { noticesSha256, locales } = await describeNotices(path => `<title>${path}</title><meta name="justup-policy-version" content="v1"><meta name="justup-policy-reviewed" content="true">`);
-  const settings = exampleSettings(ORIGIN, { noticesSha256, locales });
+  const { noticesSha256, plus, locales } = await describeNotices(path => `<title>${path}</title><meta name="justup-policy-version" content="v1"><meta name="justup-policy-plus" content="false"><meta name="justup-policy-reviewed" content="true">`);
+  const settings = exampleSettings(ORIGIN, { noticesSha256, plus, locales });
   const own = { JUSTUP_DB_PATH: databaseFile(join(directory, 'preview.sqlite')), JUSTUP_SERVICES_ENABLED: 'true', JUSTUP_PORT: String(PORT), JUSTUP_SOURCE_COMMIT: COMMIT, JUSTUP_BUILD_ID: 'b'.repeat(64),
-    JUSTUP_POLICY_ASSET_PROOF: JSON.stringify({ origin: ORIGIN, sourceCommit: COMMIT, assetsSha256: 'c'.repeat(64), locales }) };
+    JUSTUP_POLICY_ASSET_PROOF: JSON.stringify({ origin: ORIGIN, sourceCommit: COMMIT, assetsSha256: 'c'.repeat(64), plus, locales }) };
   await writeFile(join(directory, 'api.env'), render(settings).get('api.env') + Object.entries(own).map(([name, value]) => `${name}=${value}\n`).join(''));
   const shipped = await readFile(new URL('./justup-preview-api.service', import.meta.url), 'utf8');
   const limits = shipped.split('\n').filter(line => /^(?:RestrictAddressFamilies|IPAddress(?:Allow|Deny)|SystemCall(?:Filter|ErrorNumber|Architectures))=/u.test(line));

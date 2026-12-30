@@ -44,10 +44,9 @@ test('unfinished wording on a page fails the check', async ({ page }) => {
     await route.fulfill({ response, body: (await response.text()).replace('</body>', '<p>This is a Beta.</p></body>') });
   });
   await expect(checkWording(page, '/privacy.html')).rejects.toThrow(/Unfinished wording on \/privacy\.html/);
-  // A known word that is gone fails too, so that its exception is deleted.
   await page.route('**/usage.de.html', async route => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace('Testzeitraum', 'kostenlosen Zeitraum') });
+    await route.fulfill({ response, body: (await response.text()).replace('</body>', '<p>Testzeitraum.</p></body>') });
   });
   await expect(checkWording(page, '/usage.de.html')).rejects.toThrow(/Unfinished wording on \/usage\.de\.html/);
 });

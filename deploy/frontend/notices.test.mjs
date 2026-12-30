@@ -11,7 +11,7 @@ import { describeRelease } from '../release/release.mjs';
 import { SITE, checkNotices } from './site.mjs';
 
 process.umask(0o022);
-const page = (path, text = 'text') => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
+const page = (path, text = 'text') => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-plus" content="false"><meta name="justup-policy-reviewed" content="true">`;
 
 // Serves the notices of the release unless a test changes one, and records what was asked.
 async function setup(t) {

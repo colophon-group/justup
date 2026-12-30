@@ -27,7 +27,7 @@ function dns(changes = {}) {
 }
 const cloudflare = (...domains) => async () => Response.json({ success: true, result: domains });
 
-const notice = (path, text = 'text') => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
+const notice = (path, text = 'text') => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-plus" content="false"><meta name="justup-policy-reviewed" content="true">`;
 
 async function release(t) {
   const root = await mkdtemp(join(tmpdir(), 'justup-site-test-')); t.after(() => rm(root, { recursive: true, force: true }));
