@@ -218,7 +218,7 @@ A candidate's domain must match the inspected domain. Its website and evidence U
 ### The harness
 
 `createHarness({ledger,adapter})` (`server/harness.mjs`) returns `{available(),run(task),modelFor(workload),toolVersion}`.
-A task names the workload (`company_resolution`), the stage, a system prompt, JSON input of at most 24,576 bytes,
+A task names the workload (`company_resolution`), the stage, a system prompt and JSON input of together at most 24,576 bytes,
 the output schema, `webSearch:{maxUses}` (0 to 2), `maxOutputTokens` (at most 4,096), the spend subject, a signal
 and a deadline of at most 60 seconds. `run` reserves the adapter's upper bound in the spend ledger, runs the
 adapter, prices the per-model usage it reports with the adapter's price table, settles, and then checks the tools

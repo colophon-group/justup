@@ -111,7 +111,7 @@ stages; `scripts/ci.py` holds all but the release build:
 | `web/`, `tests/browser/` | typecheck, build, web, deployment, browser |
 | `server/` | build, web, deployment, server, assembled |
 | `shared/` | all |
-| `deploy/`, host scripts, frontend scripts | build, web, deployment, server, browser |
+| `deploy/`, `scripts/frontend-*.mjs` | build, web, deployment, server, browser |
 | CI tooling, workflows, `package.json`, lockfile, shared config, unknown paths | all |
 
 A draft runs only the quick checks: the plan and, if it is among the selected suites, the type check. Its
