@@ -47,6 +47,11 @@ export function accessState(session: Session | null): AccessState {
   return { kind: 'other', description: access.description ?? null };
 }
 
+/** True while a confirmed account deletion waits for billing to finish stopping. */
+export function isDeletionUnderWay(session: Session | null): boolean {
+  return session?.access.kind === 'pending' && session.access.description === 'Your account is being deleted.';
+}
+
 /** A day as Settings and the results panel write it: "17 December 2026", "17. Dezember 2026". */
 export function accessDate(value: string, locale: InterfaceLocale): string {
   return new Date(value).toLocaleDateString(formattingLocale(locale), { day: 'numeric', month: 'long', year: 'numeric' });

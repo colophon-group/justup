@@ -31,10 +31,42 @@ export interface TermsAcceptance {
   locale: InterfaceLocale;
   adultAndCapable: true;
 }
+export interface AddressChange {
+  changedAt: string;
+  undoUntil: string;
+}
+export interface AddressChangedDetails {
+  changedAt: string;
+  undoUntil: string;
+  closedAt: string | null;
+}
+export interface AccountClosedDetails {
+  closedAt: string;
+  deleteAt: string;
+}
+export type ApiErrorDetails = AddressChangedDetails | AccountClosedDetails;
+export interface AddressChangeResult {
+  session: Session;
+  hasStripeCustomer: boolean;
+}
+export interface AddressUndoResult {
+  session: Session;
+  undone: true;
+  wasClosed: boolean;
+}
+export type DeletionCodeTarget = 'previous' | 'current';
+export interface DeletionCodeResponse {
+  requested: true;
+  target: DeletionCodeTarget | null;
+}
+export type DeleteAccountResult =
+  | { closed: false }
+  | { closed: true; closedAt: string; deleteAt: string };
 export interface Session {
   user: User | null;
   serverTime?: string;
   expiresAt?: string | null;
+  addressChange: AddressChange | null;
   visitor: { id: string; expiresAt: string } | null;
   csrfToken: string;
   access: {
@@ -79,8 +111,8 @@ export interface Session {
      * the server still asks for the check when that was with another address.
      */
     personCheck: { siteKey: string; action: string; required: boolean } | null;
-    /** The code this browser has requested and not used; the address is shortened. */
-    pendingCode: { purpose: 'sign_in' | 'delete_account'; email: string; expiresAt: string } | null;
+    /** The code this browser has requested and not used; the address is shortened, or null for a previous-mailbox deletion code. */
+    pendingCode: { purpose: 'sign_in' | 'delete_account' | 'change_address'; email: string | null; target?: 'previous'; expiresAt: string } | null;
     reason: string | null;
   };
   policies: SessionPolicies;

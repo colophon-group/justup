@@ -516,3 +516,69 @@ test('a lookup whose task record is gone is over, like a failed one; other error
   assert.equal(taskOver(new ApiError(503, 'dependency_unavailable', 'Unavailable.')), false);
   assert.equal(taskOver(new ApiError(429, 'rate_limit', 'Too many requests.')), false);
 });
+
+test('address change, undo, 2-way deletion and conflict details pass through the client cleanly', async () => {
+  const calls: { method: string; url: string; body: unknown }[] = [];
+  let signals = 0;
+  const changedAt = '2026-12-10T12:00:00.000Z', undoUntil = '2026-12-24T12:00:00.000Z', closedAt = '2026-12-12T12:00:00.000Z';
+  const sessionBody = {
+    user: { id: 'reader', email: 'new@example.test' },
+    addressChange: { changedAt, undoUntil },
+    visitor: null,
+    csrfToken: 'csrf-1',
+    access: { kind: 'paid', fullAccess: true, legacy: false, billingEnabled: true, renewalStopped: true },
+    plusOnSale: true,
+    capabilities: { search: true },
+    authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null },
+    policies: { locale: 'en', reviewedLocale: 'en', fallback: false, reviewed: true, version: 'v1', privacyUrl: '/privacy.html', usageUrl: '/usage.html' },
+  };
+  let nextResponse: Response = json({});
+  const client = new ApiClient({
+    onAuthenticationChanged: () => signals++,
+    fetch: async (url, init) => {
+      calls.push({ method: init?.method ?? 'GET', url: String(url), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      return nextResponse;
+    },
+  });
+  client.setSession(session());
+
+  nextResponse = json({ requested: true }, 202);
+  await client.requestAddressCode({ email: 'new@example.test', personCheck: 'tok-1' });
+  assert.deepEqual(calls.at(-1), { method: 'POST', url: '/api/v1/account/address-code', body: { email: 'new@example.test', personCheck: 'tok-1' } });
+
+  nextResponse = json({ ...sessionBody, hasStripeCustomer: true }, 200);
+  const changed = await client.confirmAddressChange('12345678');
+  assert.deepEqual(calls.at(-1), { method: 'POST', url: '/api/v1/account/address', body: { code: '12345678' } });
+  assert.equal(changed.hasStripeCustomer, true);
+  assert.equal(changed.session.user?.email, 'new@example.test');
+  assert.equal(signals, 0);
+
+  nextResponse = json({ error: { code: 'address_changed', message: 'The address of this account was changed.', changedAt, undoUntil, closedAt } }, 409);
+  const conflict = await client.signIn('12345678').then(() => null, (error: unknown) => error);
+  assert.ok(conflict instanceof ApiError);
+  assert.equal(conflict.code, 'address_changed');
+  assert.deepEqual(conflict.details, { changedAt, undoUntil, closedAt });
+
+  nextResponse = json({ ...sessionBody, user: { id: 'reader', email: 'old@example.test' }, addressChange: null, undone: true, wasClosed: true }, 200);
+  const undone = await client.undoAddressChange('12345678');
+  assert.deepEqual(calls.at(-1), { method: 'POST', url: '/api/v1/auth/address-undo', body: { code: '12345678' } });
+  assert.equal(undone.wasClosed, true);
+  assert.equal(undone.session.access.renewalStopped, true);
+  assert.equal(signals, 1);
+
+  nextResponse = json({ error: { code: 'account_closed', message: 'This account is closed.', closedAt, deleteAt: undoUntil } }, 409);
+  const closedError = await client.signIn('87654321').then(() => null, (error: unknown) => error);
+  assert.ok(closedError instanceof ApiError);
+  assert.equal(closedError.code, 'account_closed');
+  assert.deepEqual(closedError.details, { closedAt, deleteAt: undoUntil });
+
+  nextResponse = json({ requested: true, target: 'current' }, 202);
+  const delCode = await client.requestDeletionCode({ target: 'current', personCheck: 'tok-2' });
+  assert.deepEqual(calls.at(-1), { method: 'POST', url: '/api/v1/account/deletion-code', body: { target: 'current', personCheck: 'tok-2' } });
+  assert.deepEqual(delCode, { requested: true, target: 'current' });
+
+  nextResponse = json({ deleted: false, closed: true, closedAt, deleteAt: undoUntil }, 200);
+  const closedResult = await client.deleteAccount('12345678');
+  assert.deepEqual(closedResult, { closed: true, closedAt, deleteAt: undoUntil });
+  assert.equal(signals, 2);
+});

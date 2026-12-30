@@ -1,7 +1,7 @@
 // Compiler hints are optional; source verification remains authoritative on every page.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decodeBillingOperation, decodeCompanyPositions, decodeTask, decodeResults, decodeSearch, decodeSession } from "./decode.ts";
+import { decodeAddressChangeResult, decodeAddressUndoResult, decodeBillingOperation, decodeCompanyPositions, decodeDeleteAccountResult, decodeDeletionCodeResponse, decodeErrorDetails, decodeTask, decodeResults, decodeSearch, decodeSession } from "./decode.ts";
 const warning = (prefill: unknown, code = "company_not_found") => ({
   code,
   message: "Company is outside our catalogue.",
@@ -269,4 +269,55 @@ test('structured posting locations and ambiguous-place warnings decode cleanly a
   const broken = decodeSearch(search([{ code: 'ambiguous_place', message: 'Fallback.', input: 'Quebec', places: [{ name: 'Bad', countryCode: 'ZZ' }], total: 2 }]));
   assert.equal(broken.warnings[0]?.message, 'Fallback.');
   assert.equal(broken.warnings[0]?.places, undefined);
+});
+
+test('session addressChange, pendingCode variants, error details and address-change payloads decode strictly', () => {
+  const baseSession = (overrides: Record<string, unknown> = {}) => ({
+    user: { id: 'a', email: 'new@example.test' },
+    csrfToken: 'test-only',
+    access: { kind: 'free', fullAccess: true, billingEnabled: false },
+    plusOnSale: false,
+    capabilities: {},
+    authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null },
+    policies: { locale: 'en', reviewedLocale: null, fallback: false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
+    ...overrides,
+  });
+
+  const change = { changedAt: '2026-12-10T12:00:00.000Z', undoUntil: '2026-12-24T12:00:00.000Z' };
+  assert.equal(decodeSession(baseSession()).addressChange, null);
+  assert.deepEqual(decodeSession(baseSession({ addressChange: change })).addressChange, change);
+  assert.throws(() => decodeSession(baseSession({ addressChange: { changedAt: change.undoUntil, undoUntil: change.changedAt } })), /address change/);
+  assert.throws(() => decodeSession(baseSession({ addressChange: 'bad' })), /address change/);
+
+  const changeCode = { purpose: 'change_address', email: 'n…@example.test', expiresAt: '2026-12-10T12:10:00.000Z' };
+  assert.deepEqual(decodeSession(baseSession({ authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: changeCode, codesResumeAt: null } })).authentication.pendingCode, changeCode);
+  const prevDeleteCode = { purpose: 'delete_account', email: null, target: 'previous', expiresAt: '2026-12-10T12:10:00.000Z' };
+  assert.deepEqual(decodeSession(baseSession({ authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: prevDeleteCode, codesResumeAt: null } })).authentication.pendingCode, prevDeleteCode);
+  assert.throws(() => decodeSession(baseSession({ authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: { purpose: 'delete_account', email: null, expiresAt: '2026-12-10T12:10:00.000Z' }, codesResumeAt: null } })), /code address/);
+  assert.throws(() => decodeSession(baseSession({ authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: { purpose: 'sign_in', email: null, target: 'previous', expiresAt: '2026-12-10T12:10:00.000Z' }, codesResumeAt: null } })), /code target/);
+
+  assert.deepEqual(decodeErrorDetails('address_changed', { changedAt: change.changedAt, undoUntil: change.undoUntil, closedAt: null }), { ...change, closedAt: null });
+  assert.deepEqual(decodeErrorDetails('address_changed', { changedAt: change.changedAt, undoUntil: change.undoUntil, closedAt: '2026-12-12T12:00:00.000Z' }), { ...change, closedAt: '2026-12-12T12:00:00.000Z' });
+  assert.equal(decodeErrorDetails('address_changed', { changedAt: 'bad' }), undefined);
+  assert.deepEqual(decodeErrorDetails('account_closed', { closedAt: '2026-12-12T12:00:00.000Z', deleteAt: change.undoUntil }), { closedAt: '2026-12-12T12:00:00.000Z', deleteAt: change.undoUntil });
+  assert.equal(decodeErrorDetails('other', { closedAt: '2026-12-12T12:00:00.000Z', deleteAt: change.undoUntil }), undefined);
+
+  const changed = decodeAddressChangeResult({ ...baseSession({ addressChange: change }), hasStripeCustomer: true });
+  assert.equal(changed.hasStripeCustomer, true);
+  assert.deepEqual(changed.session.addressChange, change);
+  assert.throws(() => decodeAddressChangeResult({ ...baseSession(), hasStripeCustomer: 'yes' }), /billing customer/);
+
+  const undone = decodeAddressUndoResult({ ...baseSession(), undone: true, wasClosed: true });
+  assert.equal(undone.undone, true);
+  assert.equal(undone.wasClosed, true);
+  assert.throws(() => decodeAddressUndoResult({ ...baseSession(), undone: false, wasClosed: false }), /address undo/);
+
+  assert.deepEqual(decodeDeletionCodeResponse({ requested: true, target: 'previous' }), { requested: true, target: 'previous' });
+  assert.deepEqual(decodeDeletionCodeResponse({ requested: true, target: 'current' }), { requested: true, target: 'current' });
+  assert.deepEqual(decodeDeletionCodeResponse({ requested: true }), { requested: true, target: null });
+  assert.throws(() => decodeDeletionCodeResponse({ requested: true, target: 'other' }), /deletion code target/);
+
+  assert.deepEqual(decodeDeleteAccountResult({ deleted: true }), { closed: false });
+  assert.deepEqual(decodeDeleteAccountResult({ deleted: false, closed: true, closedAt: '2026-12-12T12:00:00.000Z', deleteAt: change.undoUntil }), { closed: true, closedAt: '2026-12-12T12:00:00.000Z', deleteAt: change.undoUntil });
+  assert.throws(() => decodeDeleteAccountResult({ closed: true }), /timestamp/);
 });

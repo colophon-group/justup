@@ -4,9 +4,15 @@ import { isKnownCountryCode } from '../../../shared/geonames-country-codes.mjs';
 import { isWireHeadlines } from '../../../shared/hiring-wire-phrase.mjs';
 // Validate public response shapes at the network boundary; ignore unrequested private fields.
 import type {
+  AddressChange,
+  AddressChangeResult,
+  AddressUndoResult,
+  ApiErrorDetails,
   BillingOperation,
   AccountCatalogueView,
   AccountCompanyPage,
+  DeleteAccountResult,
+  DeletionCodeResponse,
   FollowSnapshot,
   Company,
   CompanyCataloguePage,
@@ -760,9 +766,61 @@ export function decodeBillingOperation(value: unknown): BillingOperation {
 function decodePersonCheck(value: Record<string, unknown>) {
   return { siteKey: text(value.siteKey, "person check key"), action: text(value.action, "person check action"), required: flag(value.required, "person check need") };
 }
+function decodeAddressChange(value: Record<string, unknown>): AddressChange {
+  const changedAt = date(value.changedAt), undoUntil = date(value.undoUntil);
+  if (Date.parse(undoUntil) <= Date.parse(changedAt)) fail("address change");
+  return { changedAt, undoUntil };
+}
 function decodePendingCode(value: Record<string, unknown>) {
-  const purpose = value.purpose === 'sign_in' ? 'sign_in' as const : value.purpose === 'delete_account' ? 'delete_account' as const : fail("code purpose");
+  const purpose = value.purpose === 'sign_in' ? 'sign_in' as const
+    : value.purpose === 'delete_account' ? 'delete_account' as const
+    : value.purpose === 'change_address' ? 'change_address' as const
+    : fail("code purpose");
+  if (purpose === 'delete_account' && value.email === null) {
+    if (value.target !== 'previous') fail("code address");
+    return { purpose, email: null, target: 'previous' as const, expiresAt: date(value.expiresAt) };
+  }
+  if (value.target !== undefined) fail("code target");
   return { purpose, email: text(value.email, "code address"), expiresAt: date(value.expiresAt) };
+}
+/** Structured error metadata attached to known conflict responses; malformed optional fields are ignored. */
+export function decodeErrorDetails(code: string, failure: Record<string, unknown>): ApiErrorDetails | undefined {
+  try {
+    if (code === "address_changed") {
+      const changedAt = date(failure.changedAt), undoUntil = date(failure.undoUntil);
+      const closedAt = failure.closedAt == null ? null : date(failure.closedAt);
+      if (Date.parse(undoUntil) <= Date.parse(changedAt)) return undefined;
+      return { changedAt, undoUntil, closedAt };
+    }
+    if (code === "account_closed") {
+      const closedAt = date(failure.closedAt), deleteAt = date(failure.deleteAt ?? failure.undoUntil);
+      return { closedAt, deleteAt };
+    }
+  } catch { /* Fall back to the plain error message when details are absent or malformed. */ }
+  return undefined;
+}
+export function decodeAddressChangeResult(value: unknown): AddressChangeResult {
+  const o = record(value, "address change");
+  return { session: decodeSession(o), hasStripeCustomer: flag(o.hasStripeCustomer, "billing customer") };
+}
+export function decodeAddressUndoResult(value: unknown): AddressUndoResult {
+  const o = record(value, "address undo");
+  if (o.undone !== true) fail("address undo");
+  return { session: decodeSession(o), undone: true, wasClosed: flag(o.wasClosed, "account closing state") };
+}
+export function decodeDeletionCodeResponse(value: unknown): DeletionCodeResponse {
+  const o = record(value, "deletion code");
+  if (o.requested !== undefined && o.requested !== true) fail("deletion code");
+  const target = o.target === undefined ? null
+    : o.target === 'previous' || o.target === 'current' ? o.target
+    : fail("deletion code target");
+  return { requested: true, target };
+}
+export function decodeDeleteAccountResult(value: unknown): DeleteAccountResult {
+  const o = record(value, "account deletion");
+  if (o.closed === true) return { closed: true, closedAt: date(o.closedAt), deleteAt: date(o.deleteAt) };
+  if (o.closed === undefined || o.closed === false) return { closed: false };
+  return fail("account deletion");
 }
 export const decodeOthersLoggedOut = (value: unknown): boolean => flag(record(value, "sign-out").othersLoggedOut, "sign-out");
 export function decodeSession(value: unknown): Session {
@@ -775,6 +833,7 @@ export function decodeSession(value: unknown): Session {
   return {
     ...(o.serverTime === undefined ? {} : { serverTime: date(o.serverTime) }),
     ...(o.expiresAt === undefined ? {} : { expiresAt: o.expiresAt === null ? null : date(o.expiresAt) }),
+    addressChange: o.addressChange == null ? null : decodeAddressChange(record(o.addressChange, "address change")),
     user:
       user === null
         ? null
