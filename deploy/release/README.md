@@ -82,3 +82,30 @@ publisher:
 `https://nodejs.org/dist/v<version>/SHASUMS256.txt` for Node, the GitHub release
 notes for `cloudflared`, the asset digests of the GitHub release for `age`.
 The bundled Node is the version CI tests with; `build.test.mjs` fails when they differ.
+
+## Signing a release
+
+Every deployment and `justup-deploy install` requires a signed deployment statement (`statement.json` and
+`statement.json.sig`, each at most 4 KiB) produced by `sign.mjs` on the owner's machine (away from coding agents and host
+credentials):
+
+```sh
+node deploy/release/sign.mjs --key <ssh-private-key> \
+  [--emergency <reason>] [--no-return | --oldest-allowed <utc>] \
+  [--last-commit <sha> | --previous-statement <path>] \
+  <archive> <config-digests-or-dir> <output-directory>
+```
+
+`sign.mjs` unpacks and verifies the archive with `release.mjs`, hashes the archive, reads the configuration SHA-256 digests
+from either the JSON report printed by [`config.mjs`](../host/README.md#configuration) (which contains `configDigests` and
+no secret values) or a `config/` directory, and signs `statement.json` with `ssh-keygen -Y sign -n justup-release`.
+
+- **Default (`origin: "main"`):** refuses any `unmerged` release, runs `gh attestation verify` with
+  `--repo colophon-group/justup`, `--signer-workflow colophon-group/justup/.github/workflows/release.yml`,
+  `--source-ref refs/heads/main` and `--deny-self-hosted-runners`, and prints commits merged since `--last-commit` (or the
+  commit in `--previous-statement`) when local git history has them.
+- **Emergency (`--emergency "<reason>"`):** skips GitHub attestation, records `origin: "emergency"` and `reason`, and allows
+  `unmerged` archives (for example, an offline repair built with `--downloads-dir` while GitHub is down).
+- **Floor (`--no-return` / `--oldest-allowed`):** `--no-return` sets `oldestAllowed` to `signedAt` so that once the release
+  proves healthy on the host, manual `rollback` to any earlier-signed release is refused while automatic rollback on a
+  failed activation still works. `--previous-statement` carries an existing `oldestAllowed` forward unless overridden.

@@ -124,15 +124,16 @@ the public site. It mails the operator through Resend, from the same address as 
 - A mail names the unit, the time and the codes and counts of its last structured log line, never other log text.
 
 `justup-deploy` sends mails of its own about every `deploy`, `rollback`, `open` and `close`, also a refused or failed one, because whoever
-holds the deployment key can install any release. They repeat the audit log: the time, the request, the old and the new
-build ID and commit, whether the new release says that it was built from main, and the outcome. One mail goes out before the
+holds the deployment key can trigger changes. They repeat the audit log: the time, the request, the old and the new
+build ID and commit, the verified signer and origin (`main`, or `emergency` with its reason), and the outcome. One mail goes out before the
 switch or opening and one after it; `close` acts first. Both run `alert.mjs` and use `alert.env` of the release that proved healthy last, not of the new one.
 The first release on a host reports itself. At most six of these mails go out in a UTC day, and refusals get none of the last
 two. What a mail could not tell, the next one repeats. A mail that fails does not stop the change; `justup-deploy` prints a
 note.
 
 These mails have limits. A release that is running can use the mail key, stop later alert mails and disturb the second mail,
-but not take back the first. It becomes the sender for the change after it. The mark for main is only what the release says.
+but not take back the first. It becomes the sender for the change after it. The signer and origin come from the statement
+that `justup-deploy` verified against `/etc/justup/release-signers`.
 
 What the five-minute look found and told is kept in `/srv/justup_preview/alert/state.json`, so a restart of the host repeats nothing. While
 no mail can be sent, every look tries again and `justup-alert.service` is `failed` in `status`; then one mail tells what is
@@ -550,7 +551,7 @@ After losing the host:
 1. First download the last two sets and the latest journal from the bucket: they are deleted five days after they were
    sent. [Open](#open-a-backup) and check them. [Install](#install-as-root) Justup on the new host with a release that has the
    [schema epoch](../../docs/schema.md) of the set, which is the release that wrote it if the epoch has changed since. Do
-   steps 1, 2 and 4: do not run `create-database`, and keep `/root/justup-release` for now. Do not deploy yet.
+   steps 1, 2, 3 and 5: do not run `create-database`, and keep `/root/justup-release` for now. Do not deploy yet.
 2. Copy the opened files to the host and restore them with the `backupPublicKey` of the lost host, as root. The extracted
    release does the work, because none is active, and no service starts. It is refused when a deletion journal is
    on the new host already. It deletes the two directories once the database is in place:
@@ -866,8 +867,8 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can l
 
 | Request | Does |
 | --- | --- |
-| `deploy <build-id>` | Reads `config/` and `justup-release.tar.gz` from standard input, checks every file, switches `current` and restarts Justup's services. |
-| `rollback <release>` | Activates the previous release with the configuration it was deployed with. The name is the `slot` that `status` prints for `previous`, because two releases can have one build ID and different configurations. Sent again, it changes nothing. |
+| `deploy <build-id>` | Reads `statement.json`, `statement.json.sig`, `config/` and `justup-release.tar.gz` from standard input, verifies the owner's signature against `/etc/justup/release-signers` before unpacking or freeing space, checks every file, switches `current` and restarts Justup's services. |
+| `rollback <release>` | Activates the previous release with the configuration it was deployed with after re-verifying its stored statement signature against `/etc/justup/release-signers` and `oldestAllowed` (without the 24-hour age limit). The name is the `slot` that `status` prints for `previous`, because two releases can have one build ID and different configurations. Sent again, it changes nothing. |
 | `open <build-id>` | Opens sign-in and search of the running release ([steps](#new-notices)). |
 | `close` | [Closes](#close-the-site) them. |
 | `logs <service> [<lines>]` | Prints the last 200, or up to 999, log lines of `api`, `runner`, `tunnel`, `ingest`, `alert` or `backup`, or of `audit`. |
@@ -877,19 +878,23 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can l
 | `accept-drop <stored> <received>` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete` and these numbers, and when more of the listings were `redated` than `missing`. |
 | `clear-halt <provider> <reason>` | Lets `gemini` or `typesafe` work again after a [halt](../../docs/models.md#spend-limits). With another reason than the recorded one it clears nothing and prints the reason and the ledger's totals. |
 | `company <command>` | Works on the [queue of requested companies](../../scripts/company-requests/README.md): `pending [<limit>]`, `published [<limit>]`, `monitoring-requests <company> [<after-request>]`, `record-monitoring <company> <source-company>`, `make-private <company> <source-company> <revision>` and `update <company> <revision> <state> <reason>`. `record-monitoring` reads the approval from standard input. |
-| `status` | Prints the releases, whether sign-in and search are `open`, unit states, backups, the state of the database, the last restore that has ended and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. `restoreUnfinished` is true from the start of a restore until everything runs again and its copies are deleted. `differsFromInstalled` names the units and host files that a release has in another version than the host; such a release may not run. |
+| `status` | Prints the releases (including each slot's verified `signer`, `origin` and `signedAt`), `oldestAllowed`, whether sign-in and search are `open`, unit states, backups, the state of the database, the last restore that has ended and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. `restoreUnfinished` is true from the start of a restore until everything runs again and its copies are deleted. `differsFromInstalled` names the units and host files that a release has in another version than the host; such a release may not run. |
 
 Every request adds a line with the time, its first 200 characters and its outcome to `/srv/justup_preview/audit.log`, also
 one that is refused or not understood. Only `logs tunnel` is filtered: it leaves out what follows a `?`, because the addresses
 of visitors' requests can be private. The other programs write no addresses, texts or mail addresses in the first place. What works on the database runs as a service user in a
 sandbox, without a network except for the comparison with Stripe.
 
-A deployment is refused when the root disk has less than 5 GB free, the volume is not mounted or lacks room, or
-the units or host files differ from the installed ones, or the database is not a live one with the schema of the release. An upload that stalls for a minute or takes over
+A deployment is refused when the root disk has less than 5 GB free, the volume is not mounted or lacks room, the signed
+statement or signature is missing, over 4 KiB, invalid, over 24 hours old, older than the newest accepted statement or
+`oldestAllowed`, or does not match the build ID, commit, archive or configuration digests, an unmerged release lacks an
+`emergency` statement, the units or host files differ from the installed ones, or the database is not a live one with the schema of the release. An upload that stalls for a minute or takes over
 15 minutes ends. A release is healthy when `/api/v1/version` reports its commit and
 build ID, the runner is ready and the services are active, within 90 seconds. Otherwise the release before it
 runs again; without one, Justup is stopped. If an activation is cut
-off, `rollback` returns to the last release that proved healthy.
+off, `rollback` returns to the last release that proved healthy. A release signed with `--no-return` raises `oldestAllowed`
+to its `signedAt` only after it has proved healthy, so an automatic rollback on a failed activation still works while manual
+`rollback` to an older release is refused once it is healthy.
 
 Installed units belong to the newest release. When a unit needs a new file, a release first brings the file, and the
 next one the unit that needs it; otherwise the release before cannot run any more. A deployment prints a note when the
@@ -908,8 +913,8 @@ Two releases stay on the volume. When there is no room for the new one beside bo
 
 ## Install as root
 
-Installing puts the units, users, login rule and `justup-deploy` in place and starts only the volume. Repeat steps 1,
-2 and 5 when units or host files change. The services stay as they are, running or stopped.
+Installing puts the units, users, login rule and `justup-deploy` in place and starts only the volume. Repeat steps 2,
+3 and 6 when units or host files change. The services stay as they are, running or stopped.
 
 The first installation creates the volume, the file `/var/lib/justup-preview.disk` of 8 GiB on the host's root disk. A
 file that is there is never formatted or made smaller; [with a size](#make-the-volume-larger) it is made larger. The installation is refused,
@@ -935,26 +940,40 @@ sshd -T -C user=justup-deploy,host=localhost,addr=127.0.0.1 |
 systemd must be 254 or newer, which the growing restart delays need, and 13.6 GB must be free for the image. A list of
 allowed users or groups must let `justup-deploy` in, and key login must be on.
 
-1. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the job
-   `Build and verify release` that built it, not of another job of the run. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
-   archive as root.
+1. On the first installation, install `/etc/justup/release-signers` as root with the allowed release signing public keys
+   (one `<principal> <ssh-public-key>` line per key, owned by `root:root`, mode `0644`). It is never part of a release.
 
    ```sh
-   scp justup-release.tar.gz root@<host>:/root/justup-release.tar.gz
+   install -d -o root -g root -m 755 /etc/justup
+   cat <<'EOF' > /etc/justup/release-signers
+   owner@justup ssh-ed25519 <primary public key>
+   spare@justup ssh-ed25519 <spare public key>
+   EOF
+   chmod 644 /etc/justup/release-signers
+   ```
+
+2. Copy the [archive](#get-the-release) and the [signed statement](#sign-it) (`statement.json` and `statement.json.sig`) to
+   the host. On the first installation, verify the statement signature with `ssh-keygen` and compare the archive with
+   `archiveSha256` from `statement.json` by hand before running anything from the archive as root:
+
+   ```sh
+   scp justup-release.tar.gz statement.json statement.json.sig root@<host>:/root/
    ssh root@<host>
+   ssh-keygen -Y verify -f /etc/justup/release-signers -I <signer> -n justup-release -s /root/statement.json.sig < /root/statement.json
    echo '<archive-sha256>  /root/justup-release.tar.gz' | sha256sum -c
    ```
 
-2. In the same root session, extract it into a new directory and run its installer with the build ID:
+3. In the same root session, extract the archive into a new directory and run its installer with the build ID and statement
+   (`install` verifies the signature against `/etc/justup/release-signers` before writing anything):
 
    ```sh
    umask 022
    mkdir /root/justup-release
    tar -xzf /root/justup-release.tar.gz -C /root/justup-release
-   python3 -I /root/justup-release/host/justup-deploy install /root/justup-release <build-id>
+   python3 -I /root/justup-release/host/justup-deploy install /root/justup-release <build-id> /root/statement.json
    ```
 
-3. For a new installation only, create its database and deletion journal. On a host that replaces a lost one,
+4. For a new installation only, create its database and deletion journal. On a host that replaces a lost one,
    [restore](#restore) a backup instead:
 
    ```sh
@@ -965,7 +984,7 @@ allowed users or groups must let `justup-deploy` in, and key login must be on.
    database stays for the next one. When that release has another schema, and no ingest has run and nobody has signed in,
    delete the files in `state/` and `journal/` and create the database again with the new release.
 
-4. Give the deployment key one forced command. Root owns the file and its directories; `justup-deploy` can read them. An
+5. Give the deployment key one forced command. Root owns the file and its directories; `justup-deploy` can read them. An
    earlier installation can have left them with another owner, or a link in their place. The commands stop at a link, and take over the home directory
    before they look into it:
 
@@ -981,8 +1000,8 @@ allowed users or groups must let `justup-deploy` in, and key login must be on.
    The last command has to print `root 755 directory` twice and then `root 644 regular file`. If it does not, stop and find out
    what is there.
 
-5. When a deployed release is healthy, or after a repeated installation, delete what step 2 used:
-   `rm -r /root/justup-release /root/justup-release.tar.gz`.
+6. When a deployed release is healthy, or after a repeated installation, delete what steps 2 and 3 used:
+   `rm -r /root/justup-release /root/justup-release.tar.gz /root/statement.json /root/statement.json.sig`.
 
 After the first deployment, check on the host as root:
 
@@ -1113,7 +1132,7 @@ env -i PATH="$PATH" HOME="$HOME" <secret manager's run command> node deploy/host
    that are not approved in every language. It writes nothing when anything is wrong. Delete the directory if `write`
    is killed: it may be incomplete.
 
-The report includes `payments` (`off`, `test` or `live`) and names the settings that were given, left at their default, or not used because their switch is off, never a
+The report includes `payments` (`off`, `test` or `live`), `configDigests` (the SHA-256 of every configuration file, which ops passes to the owner for [signing](#sign-it)), and names the settings that were given, left at their default, or not used because their switch is off, never a
 value. Both `write` and `check` refuse `JUSTUP_STRIPE_MODE=test` unless `--allow-test-payments` is passed (for staging), so sandbox payments cannot reach production. The directory has mode 0700 and the files 0600; `justup-deploy` stores them as root, and only `runner.json` can
 be read by its service. `check` in place of `write` repeats all of this for existing files, also after a new release:
 
@@ -1172,19 +1191,42 @@ gh workflow run release.yml --ref main -f commit=<commit>
 gh run list --workflow release.yml --event workflow_dispatch --branch main
 ```
 
+### Sign it
+
+Every deployment and `install` requires a statement (`statement.json` and `statement.json.sig`) signed by an SSH key listed
+in `/etc/justup/release-signers`. Keep the private signing key in an account where coding agents do not run.
+
+Ops hands the owner the downloaded `justup-release.tar.gz` and the JSON report from `config.mjs` (which carries
+`configDigests` and no secret values). The owner runs [`sign.mjs`](../release/README.md#signing-a-release):
+
+```sh
+node deploy/release/sign.mjs --key <owner-ssh-key> [--last-commit <previous-sha>] \
+  justup-release.tar.gz config-report.json <statement-dir>
+```
+
+For a normal `main` release, `sign.mjs` verifies GitHub's build-provenance attestation (`gh attestation verify` with
+`--repo`, `--signer-workflow`, `--source-ref refs/heads/main`, and `--deny-self-hosted-runners`), refuses any `unmerged`
+archive, prints commits merged since the last signed commit, and signs `statement.json` with
+`ssh-keygen -Y sign -n justup-release`. Pass `--no-return` for a security fix so `oldestAllowed` advances to `signedAt`
+once the release proves healthy. When GitHub is unavailable or an unmerged emergency fix must ship, pass
+`--emergency "<reason>"`; `justup-deploy` accepts an `unmerged` archive only with an `emergency` statement, and reports
+the verified signer, origin and reason in the operator mail.
+
 ### Send it
 
-Put the [configuration](#configuration) in `config/` beside `justup-release.tar.gz`.
+Put `statement.json`, `statement.json.sig` and the [configuration](#configuration) in `config/` beside `justup-release.tar.gz`.
 
 The build identity and the proof of the notices are not settings; `justup-deploy` takes them from the release and
 refuses them in `config/`. It also refuses a release without a proof, with the proof of another release, or with
-notices other than the approved ones. Each release keeps its proof beside its configuration, so a rollback returns
-both. Without a proof the API keeps sign-in and search closed ([admission](../../docs/processing-admission.md)).
+notices other than the approved ones. Each release keeps its proof and signed statement beside its configuration, so a
+rollback verifies the stored statement against `/etc/justup/release-signers` and returns both. Without a proof the API
+keeps sign-in and search closed ([admission](../../docs/processing-admission.md)).
 
-Configuration goes first in the stream, which is a plain `ustar` archive; extended headers are refused:
+The signed statement and signature must come first in the stream, followed by `config/` and `justup-release.tar.gz`, in a
+plain `ustar` archive; extended headers are refused:
 
 ```sh
-COPYFILE_DISABLE=1 tar --format=ustar -cf - config justup-release.tar.gz | ssh justup-deploy@<host> deploy <build-id>
+COPYFILE_DISABLE=1 tar --format=ustar -cf - statement.json statement.json.sig config justup-release.tar.gz | ssh justup-deploy@<host> deploy <build-id>
 ssh justup-deploy@<host> status
 ssh justup-deploy@<host> rollback <release>
 ```
@@ -1323,12 +1365,12 @@ before stays readable with the old key, and the bucket lock lets nobody delete i
 **Signing key.** The host signs its backups with it, and `restore` accepts only what the present key signed. Work as root
 while no restore is open, and start none before the last command has succeeded:
 
-1. Move the old key away, and repeat steps 1 and 2 of the [installation](#install-as-root) with the release that runs. That makes
+1. Move the old key away, and repeat steps 2 and 3 of the [installation](#install-as-root) with the release that runs. That makes
    a new key and prints its `backupPublicKey`. A volume above 8 GiB needs its size here too:
 
    ```sh
    mv /etc/justup/backup-signing.pem /etc/justup/backup-signing.old.pem
-   python3 -I /root/justup-release/host/justup-deploy install /root/justup-release <build-id>
+   python3 -I /root/justup-release/host/justup-deploy install /root/justup-release <build-id> /root/statement.json
    ```
 
 2. The owner keeps the new `backupPublicKey` beside the old one, with the time of the change. The old one still proves the
@@ -1363,6 +1405,17 @@ search and no sign-in until the first deployment has ended.
 **Free-week key.** It finds the addresses that have had a free week. Put the old value into
 `JUSTUP_FREE_WEEK_PREVIOUS_KEY` and a new random one into `JUSTUP_FREE_WEEK_KEY`, then send both twice as above. Without the old value
 those addresses can have another week. Keep it for 372 days, and do not change the key again before that: only one previous key is known.
+
+### Release signing keys
+
+`/etc/justup/release-signers` is written by root alone and is never part of a release.
+
+- **Planned rotation:** add the new `<principal> <public-key>` line to `/etc/justup/release-signers`, sign and deploy two
+  releases with the new key (so both `current` and `previous` verify under it), then remove the old line.
+- **Stolen key:** remove its line from `/etc/justup/release-signers` immediately. Releases signed by that key can no longer
+  be deployed or rolled back to; deploy a release signed with the replacement or spare key at once.
+- **Lost key:** sign with the spare key listed in `/etc/justup/release-signers` from the start, then rotate out the lost
+  key's line.
 
 ### The login key
 
@@ -1422,8 +1475,8 @@ du -xh --max-depth=3 / | sort -h | tail -30
 journalctl --namespace=justup --disk-usage
 ```
 
-- **May go:** `/root/justup-release` and `/root/justup-release.tar.gz`, once a deployed release is healthy.
-- **Never:** `/var/lib/justup-preview.disk`, which holds every account, and `/etc/justup`, which holds the key that signs backups.
+- **May go:** `/root/justup-release`, `/root/justup-release.tar.gz`, `/root/statement.json` and `/root/statement.json.sig`, once a deployed release is healthy.
+- **Never:** `/var/lib/justup-preview.disk`, which holds every account, and `/etc/justup`, which holds the backup signing key and `/etc/justup/release-signers`.
 - **Not Justup's:** everything else. Whoever runs the other service decides about it, also about Docker's images and volumes.
 
 ### The volume
@@ -1461,11 +1514,11 @@ df -h /
 Only the owner may order a size above 8 GiB, which is the size of the whole volume and not of what is added. `install`
 refuses it, before it writes anything, unless 8 GB of the root disk stay free. Below 5 GB every deployment is refused.
 
-Justup keeps running. The size is in whole GiB, at least 8, and follows the build ID. Repeat steps 1 and 2 of the
+Justup keeps running. The size is in whole GiB, at least 8, and follows the statement path. Repeat steps 2 and 3 of the
 [installation](#install-as-root) with the release that runs, here for 10 GiB:
 
 ```sh
-python3 -I /root/justup-release/host/justup-deploy install /root/justup-release <build-id> 10
+python3 -I /root/justup-release/host/justup-deploy install /root/justup-release <build-id> /root/statement.json 10
 df -h /srv/justup_preview
 ```
 

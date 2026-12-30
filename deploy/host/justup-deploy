@@ -2,7 +2,7 @@
 """Install, activate and roll back Justup releases on the host. Runs as root.
 
 Over SSH it is a forced command without arguments and reads its request from SSH_ORIGINAL_COMMAND:
-  deploy <build-id>   read config/ and justup-release.tar.gz as a tar stream on standard input, then activate
+  deploy <build-id>   read statement.json, statement.json.sig, config/ and justup-release.tar.gz as a tar stream on standard input, then activate
   rollback <release>  activate the previous release, by the name that status prints for it
   open <build-id>     open sign-in and search of the running release
   close               close them
@@ -14,7 +14,7 @@ Over SSH it is a forced command without arguments and reads its request from SSH
   skip-billing        start it without a comparison, where nothing shows whether anybody paid and the operator knows nobody did
   clear-halt <provider> <reason>    let a halted model provider work again
 Only an operator who is root on the host can run:
-  justup-deploy install <extracted-release> <build-id> [<volume-GiB>]
+  justup-deploy install <extracted-release> <build-id> <statement-json> [<volume-GiB>]
   justup-deploy create-database <extracted-release> <build-id>
   justup-deploy check-network
   justup-deploy start-ingest
@@ -45,6 +45,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -207,6 +208,23 @@ TARGETS = frozenset(("network-online.target", "multi-user.target", "timers.targe
 MEMBERS = {"justup-preview-state": {"justup-preview-api", "justup-preview-runner", "justup-ingest", "justup-backup"}, "justup-backup": {"justup-backup"}}
 # Signs every backup, so that a restore can tell a copy of this host from another one.
 SIGNING_KEY = "/etc/justup/backup-signing.pem"
+# Allowed SSH public keys that may sign deployments, installed by root alone and never part of a release.
+RELEASE_SIGNERS = "/etc/justup/release-signers"
+RELEASE_NAMESPACE = "justup-release"
+STATEMENT_FILE = "statement.json"
+SIGNATURE_FILE = "statement.json.sig"
+SIGNER_FILE = "signer"
+STATEMENT_LIMIT = 4 * 1024
+SIGNATURE_LIMIT = 4 * 1024
+STATEMENT_MAX_AGE = datetime.timedelta(hours=24)
+STATEMENT_MAX_FUTURE = datetime.timedelta(minutes=5)
+# Persisted on the volume: newest accepted signedAt/statement hash and oldestAllowed floor.
+RELEASE_POLICY = ".release-policy.json"
+ISO_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?!24)[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+SHA256_HEX = re.compile(r"[a-f0-9]{64}")
+COMMIT_HEX = re.compile(r"[a-f0-9]{40}")
+REASON_TEXT = re.compile(r"[\x20-\x7e]{1,200}")
+SIGNER_TEXT = re.compile(r"[\x21-\x7e]{1,200}")
 INSTALLED = {
     "host/justup-deploy": ("/usr/local/sbin/justup-deploy", 0o755),
     "host/justup.sysusers.conf": ("/etc/sysusers.d/justup.conf", 0o644),
@@ -270,6 +288,113 @@ class Entry:
         while self.left:
             parts.append(self.read())
         return b"".join(parts)
+
+
+class HashingReader:
+    """Read through a stream while computing its SHA-256 without buffering it in memory."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self.stream.read(size)
+        if chunk:
+            self.digest.update(chunk)
+        return chunk
+
+    def drain(self) -> None:
+        while self.read(1024 * 1024):
+            pass
+
+    def hexdigest(self) -> str:
+        return self.digest.hexdigest()
+
+
+def parse_utc(value) -> datetime.datetime:
+    if not isinstance(value, str) or not ISO_UTC.fullmatch(value):
+        raise ValueError("not an ISO-8601 UTC timestamp")
+    at = datetime.datetime.fromisoformat(value[:-1]).replace(tzinfo=datetime.timezone.utc)
+    if at.timestamp() <= 0:
+        raise ValueError("timestamp before epoch")
+    return at
+
+
+def parse_statement(raw: bytes) -> dict:
+    if len(raw) > STATEMENT_LIMIT:
+        raise Refused(f"The deployment statement is larger than {STATEMENT_LIMIT // 1024} KiB")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Refused("The deployment statement is not valid JSON") from None
+    if not isinstance(data, dict):
+        raise Refused("The deployment statement must be a JSON object")
+    origin = data.get("origin")
+    if origin not in ("main", "emergency"):
+        raise Refused("The deployment statement has an invalid origin")
+    required = {"buildId", "commit", "archiveSha256", "configSha256", "origin", "signedAt", "oldestAllowed"}
+    if origin == "emergency":
+        if "reason" not in data:
+            raise Refused("An emergency deployment statement requires a reason")
+        expected_keys = required | {"reason"}
+    else:
+        if "reason" in data:
+            raise Refused("A main deployment statement must not carry a reason")
+        expected_keys = required
+    if set(data) != expected_keys:
+        raise Refused("The deployment statement has missing or unknown fields")
+    if not (isinstance(data["buildId"], str) and SHA256_HEX.fullmatch(data["buildId"])
+            and isinstance(data["commit"], str) and COMMIT_HEX.fullmatch(data["commit"])
+            and isinstance(data["archiveSha256"], str) and SHA256_HEX.fullmatch(data["archiveSha256"])):
+        raise Refused("The deployment statement has invalid build, commit or archive digests")
+    config_digests = data["configSha256"]
+    if (not isinstance(config_digests, dict) or not (1 <= len(config_digests) <= CONFIG_FILES)
+            or not all(isinstance(name, str) and SAFE_NAME.fullmatch(name) and isinstance(digest, str) and SHA256_HEX.fullmatch(digest)
+                       for name, digest in config_digests.items())):
+        raise Refused("The deployment statement has invalid configuration digests")
+    if origin == "emergency":
+        reason = data["reason"]
+        if not isinstance(reason, str) or reason != reason.strip() or not REASON_TEXT.fullmatch(reason):
+            raise Refused("The emergency reason in the deployment statement is invalid")
+    try:
+        signed_at = parse_utc(data["signedAt"])
+        oldest = data["oldestAllowed"]
+        if oldest is not None and parse_utc(oldest) > signed_at:
+            raise Refused("oldestAllowed in the deployment statement is later than signedAt")
+    except ValueError:
+        raise Refused("The deployment statement has an invalid timestamp") from None
+    return data
+
+
+def check_config_digests(config: dict, expected: dict) -> None:
+    actual = {name: hashlib.sha256(content).hexdigest() for name, content in config.items()}
+    if actual == expected:
+        return
+    missing = sorted(set(expected) - set(actual))
+    extra = sorted(set(actual) - set(expected))
+    changed = sorted(name for name in set(actual) & set(expected) if actual[name] != expected[name])
+    parts = ([f"missing {', '.join(missing)}"] if missing else []) + \
+            ([f"unexpected {', '.join(extra)}"] if extra else []) + \
+            ([f"changed {', '.join(changed)}"] if changed else [])
+    raise Refused(f"The configuration does not match the signed statement: {'; '.join(parts)}")
+
+
+def read_bounded(path: Path, limit: int, label: str) -> bytes:
+    try:
+        with open_guarded(path) as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise Refused(f"{label} is not a regular file")
+            if info.st_size > limit:
+                raise Refused(f"Too large: {label}")
+            data = file.read(limit + 1)
+    except FileNotFoundError:
+        raise Refused(f"Missing {label}") from None
+    except OSError:
+        raise Refused(f"{label} cannot be read") from None
+    if len(data) > limit:
+        raise Refused(f"Too large: {label}")
+    return data
 
 
 def read_exactly(stream, size: int) -> bytes:
@@ -525,7 +650,7 @@ class Host:
     """The host's file system and service manager. Tests give it a temporary root and a recording runner."""
 
     def __init__(self, root="/", run=None, version=None, health=None, free=None, chown=os.fchown, mounted=os.path.ismount, clock=None, health_seconds=90,
-                 api="http://127.0.87.1:8787", request_seconds=5):
+                 api="http://127.0.87.1:8787", request_seconds=5, signers=None):
         self.root = Path(root)
         self._run = run or (lambda *command, stdin="", seconds=180: subprocess.run(command, check=True, capture_output=True, text=True, timeout=seconds, input=stdin).stdout)
         self.version = version or (lambda slot: self.request(slot, "version"))
@@ -542,6 +667,7 @@ class Host:
         self.reporter, self.announced = None, False
         self.volume = self.path(VOLUME)
         self.releases = self.volume / "releases"
+        self.signers = Path(signers) if signers is not None else self.root / RELEASE_SIGNERS.lstrip("/")
 
     def path(self, absolute: str) -> Path:
         """Map a path this program may write; every other path belongs to someone else."""
@@ -688,6 +814,135 @@ class Host:
         if not self.mounted(self.volume):
             raise Refused(f"{VOLUME} is not mounted")
 
+    # Signed releases
+
+    def release_policy(self) -> dict:
+        path = self.volume / RELEASE_POLICY
+        if not path.exists():
+            return {"newestAcceptedSignedAt": None, "newestAcceptedStatementSha256": None, "oldestAllowed": None}
+        try:
+            data = json.loads(read_bounded(path, STATEMENT_LIMIT, RELEASE_POLICY).decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+            newest = data.get("newestAcceptedSignedAt")
+            newest_hash = data.get("newestAcceptedStatementSha256")
+            oldest = data.get("oldestAllowed")
+            if newest is not None:
+                parse_utc(newest)
+            if newest_hash is not None and not (isinstance(newest_hash, str) and SHA256_HEX.fullmatch(newest_hash)):
+                raise ValueError("invalid statement hash")
+            if oldest is not None:
+                parse_utc(oldest)
+            return {"newestAcceptedSignedAt": newest, "newestAcceptedStatementSha256": newest_hash, "oldestAllowed": oldest}
+        except (ValueError, UnicodeDecodeError):
+            raise Refused("The release policy state on the volume cannot be read") from None
+
+    def save_release_policy(self, policy: dict) -> None:
+        self.write(self.volume / RELEASE_POLICY, (json.dumps(policy, indent=2) + "\n").encode("utf-8"), 0o600)
+        self.sync(self.volume)
+
+    def record_accepted_statement(self, verified: dict) -> None:
+        policy = self.release_policy()
+        signed_at = verified["statement"]["signedAt"]
+        current = policy["newestAcceptedSignedAt"]
+        if current is None or parse_utc(signed_at) > parse_utc(current):
+            policy["newestAcceptedSignedAt"] = signed_at
+            policy["newestAcceptedStatementSha256"] = verified["statement_sha256"]
+            self.save_release_policy(policy)
+
+    def commit_oldest_allowed(self, slot: Path) -> None:
+        """Raise oldestAllowed only after a release signed with --no-return (or a newer floor) has proved healthy."""
+        statement = parse_statement(read_bounded(slot / STATEMENT_FILE, STATEMENT_LIMIT, STATEMENT_FILE))
+        floor = statement["oldestAllowed"]
+        if not floor:
+            return
+        policy = self.release_policy()
+        current = policy["oldestAllowed"]
+        if current is None or parse_utc(floor) > parse_utc(current):
+            policy["oldestAllowed"] = floor
+            self.save_release_policy(policy)
+
+    def verify_signature(self, statement_raw: bytes, signature_raw: bytes) -> str:
+        if len(statement_raw) > STATEMENT_LIMIT:
+            raise Refused(f"The deployment statement is larger than {STATEMENT_LIMIT // 1024} KiB")
+        if not signature_raw or len(signature_raw) > SIGNATURE_LIMIT:
+            raise Refused("The deployment signature is missing or too large")
+        try:
+            statement_text = statement_raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Refused("The deployment statement is not valid UTF-8") from None
+        if not self.signers.is_file():
+            raise Refused(f"No release signers file at {RELEASE_SIGNERS}; root must install it first")
+        with tempfile.TemporaryDirectory(prefix="justup-verify-") as temp_dir:
+            os.chmod(temp_dir, 0o700)
+            sig_path = Path(temp_dir) / SIGNATURE_FILE
+            fd = os.open(sig_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(signature_raw)
+            try:
+                found = self._run("ssh-keygen", "-Y", "find-principals", "-f", str(self.signers), "-s", str(sig_path))
+            except FileNotFoundError:
+                raise Refused("ssh-keygen is not installed on this host") from None
+            except subprocess.CalledProcessError:
+                raise Refused("The deployment signature does not match any allowed signer") from None
+            principals = [line.strip() for line in found.splitlines() if line.strip()]
+            if not principals:
+                raise Refused("The deployment signature does not match any allowed signer")
+            for principal in principals:
+                try:
+                    self._run("ssh-keygen", "-Y", "verify", "-f", str(self.signers), "-I", principal, "-n", RELEASE_NAMESPACE, "-s", str(sig_path), stdin=statement_text)
+                except subprocess.CalledProcessError:
+                    continue
+                if not SIGNER_TEXT.fullmatch(principal):
+                    raise Refused("The allowed signer principal contains unsupported characters")
+                return principal
+        raise Refused("The deployment signature is not valid for this statement and namespace")
+
+    def verify_statement(self, statement_raw: bytes, signature_raw: bytes, expected: str, *, check_age: bool = True, check_newest: bool = True, check_oldest: bool = True) -> dict:
+        signer = self.verify_signature(statement_raw, signature_raw)
+        statement = parse_statement(statement_raw)
+        if statement["buildId"] != expected:
+            raise Refused("The deployment statement does not match the requested build ID")
+        signed_at = parse_utc(statement["signedAt"])
+        statement_sha256 = hashlib.sha256(statement_raw).hexdigest()
+        if check_age:
+            now = self.clock()
+            if signed_at > now + STATEMENT_MAX_FUTURE:
+                raise Refused("The deployment statement is signed in the future")
+            if now - signed_at > STATEMENT_MAX_AGE:
+                raise Refused("The deployment statement is more than 24 hours old")
+        if (check_newest or check_oldest) and self.mounted(self.volume):
+            policy = self.release_policy()
+            if check_oldest and policy["oldestAllowed"] and signed_at < parse_utc(policy["oldestAllowed"]):
+                raise Refused(f"The deployment statement is older than oldestAllowed ({policy['oldestAllowed']})")
+            if check_newest and policy["newestAcceptedSignedAt"]:
+                newest = parse_utc(policy["newestAcceptedSignedAt"])
+                if signed_at < newest:
+                    raise Refused(f"The deployment statement is older than the newest accepted statement ({policy['newestAcceptedSignedAt']})")
+                if signed_at == newest and policy["newestAcceptedStatementSha256"] and statement_sha256 != policy["newestAcceptedStatementSha256"]:
+                    raise Refused(f"The deployment statement is not newer than the newest accepted statement ({policy['newestAcceptedSignedAt']})")
+        return {"signer": signer, "statement": statement, "statement_raw": statement_raw, "signature_raw": signature_raw, "statement_sha256": statement_sha256}
+
+    def verify_stored_release(self, slot: Path) -> dict:
+        """Re-verify a stored release against current release-signers and oldestAllowed before rolling back to it."""
+        if not (slot / STATEMENT_FILE).is_file() or not (slot / SIGNATURE_FILE).is_file():
+            raise Refused("The target release has no signed deployment statement; deploy a newly signed release instead")
+        statement_raw = read_bounded(slot / STATEMENT_FILE, STATEMENT_LIMIT, STATEMENT_FILE)
+        signature_raw = read_bounded(slot / SIGNATURE_FILE, SIGNATURE_LIMIT, SIGNATURE_FILE)
+        release = json.loads((slot / "release.json").read_text())
+        verified = self.verify_statement(statement_raw, signature_raw, release["buildId"], check_age=False, check_newest=False, check_oldest=True)
+        statement = verified["statement"]
+        if release["sourceSha"] != statement["commit"]:
+            raise Refused("The target release commit does not match its signed statement")
+        if release.get("unmerged") and statement["origin"] != "emergency":
+            raise Refused("An unmerged release requires an emergency deployment statement")
+        config_dir = slot / "config"
+        if not config_dir.is_dir() or config_dir.is_symlink():
+            raise Refused("The target release configuration is missing")
+        stored_config = {path.name: read_bounded(path, CONFIG_LIMIT, f"config/{path.name}") for path in config_dir.iterdir()}
+        check_config_digests(stored_config, statement["configSha256"])
+        return verified
+
     # Releases
 
     def link(self, name: str):
@@ -723,11 +978,10 @@ class Host:
         if self.free(self.volume) - needed < VOLUME_RESERVE:
             raise Refused("The Justup volume has too little free space for this release")
 
-    def receive(self, stream, expected: str) -> Path:
-        slot = self.releases / f"{self.clock():%Y%m%dT%H%M%SZ}-{expected[:12]}"
-        slot.mkdir(mode=0o755)
-        slot.chmod(0o755)
+    def receive(self, stream, expected: str):
+        slot = None
         try:
+            statement_raw, signature_raw, verified = None, None, None
             config, release = {}, None
             for entry in entries(stream):
                 name = entry.name.removeprefix("./")
@@ -735,31 +989,60 @@ class Host:
                     continue
                 if entry.kind != "file" or release:
                     raise Refused(f"Unexpected entry in the request: {name}")
+                if verified is None:
+                    if name == STATEMENT_FILE and statement_raw is None:
+                        statement_raw = entry.content(STATEMENT_LIMIT)
+                    elif name == SIGNATURE_FILE and signature_raw is None:
+                        signature_raw = entry.content(SIGNATURE_LIMIT)
+                    else:
+                        raise Refused("The signed deployment statement and signature must come first in the request")
+                    if statement_raw is not None and signature_raw is not None:
+                        verified = self.verify_statement(statement_raw, signature_raw, expected)
+                    continue
                 if name == "justup-release.tar.gz":
-                    with gzip.GzipFile(fileobj=entry, mode="rb") as archive:
-                        release = self.extract(archive, expected, slot)
+                    check_config_digests(config, verified["statement"]["configSha256"])
+                    slot = self.releases / f"{self.clock():%Y%m%dT%H%M%SZ}-{expected[:12]}"
+                    slot.mkdir(mode=0o755)
+                    slot.chmod(0o755)
+                    reader = HashingReader(entry)
+                    with gzip.GzipFile(fileobj=reader, mode="rb") as archive:
+                        release = self.extract(archive, expected, slot, verified["statement"])
+                    reader.drain()
+                    if reader.hexdigest() != verified["statement"]["archiveSha256"]:
+                        raise Refused("The release archive does not match the signed statement")
                 elif name.startswith("config/") and SAFE_NAME.fullmatch(name[7:]) and name[7:] not in config and len(config) < CONFIG_FILES:
                     config[name[7:]] = entry.content(CONFIG_LIMIT)
                 else:
                     raise Refused(f"Unexpected entry in the request: {name}")
+            if verified is None:
+                raise Refused("The request has no signed deployment statement")
             if not release:
                 raise Refused("The request has no release archive")
             self.place_config(slot, config, release)
-            return slot
+            self.write(slot / STATEMENT_FILE, verified["statement_raw"], 0o600)
+            self.write(slot / SIGNATURE_FILE, verified["signature_raw"], 0o600)
+            self.write(slot / SIGNER_FILE, (verified["signer"] + "\n").encode("utf-8"), 0o600)
+            return slot, verified
         except (EOFError, OSError, MemoryError, zlib.error) as error:
-            shutil.rmtree(slot, ignore_errors=True)
+            if slot is not None:
+                shutil.rmtree(slot, ignore_errors=True)
             raise Refused(f"The request could not be stored: {type(error).__name__}") from error
         except BaseException:
-            shutil.rmtree(slot, ignore_errors=True)
+            if slot is not None:
+                shutil.rmtree(slot, ignore_errors=True)
             raise
 
-    def extract(self, stream, expected: str, slot: Path) -> dict:
+    def extract(self, stream, expected: str, slot: Path, statement: dict) -> dict:
         members = entries(stream)
         first = next(members, None)
         if not first or first.name != "release.json" or first.kind != "file":
             raise Refused("The release archive does not start with its manifest")
         raw = first.content(MANIFEST_LIMIT)
         release = read_manifest(raw, expected)
+        if release["sourceSha"] != statement["commit"]:
+            raise Refused("The release commit does not match the signed statement")
+        if release.get("unmerged") and statement["origin"] != "emergency":
+            raise Refused("An unmerged release requires an emergency deployment statement")
         self.make_room(sum(file["bytes"] for file in release["files"]), slot)
         self.write(slot / "release.json", raw, 0o644)
         files = {file["path"]: file for file in release["files"]}
@@ -1039,6 +1322,7 @@ class Host:
         if good == slot:
             self.set_link("previous", None)
         self.set_activating(False)
+        self.commit_oldest_allowed(slot)
 
     def restore(self, slot: Path, good, older) -> str:
         if good is None:
@@ -1068,7 +1352,7 @@ class Host:
         self.check_ready()
         self.end_early_restore()
         self.check_logs()
-        slot = self.receive(stream, expected)
+        slot, verified = self.receive(stream, expected)
         try:
             self.check_installed(slot)
             if any(not path.is_file() or path.read_bytes() != content for path, content in self.address_files().items()):
@@ -1078,7 +1362,8 @@ class Host:
                 print(f"Note: the running release has other versions of {', '.join(different)}, so a return to it may fail", file=sys.stderr, flush=True)
             if not self.restoring():
                 self.check_database(slot)
-            self.announce(f"deploy {expected}", self.switching(slot))
+            self.record_accepted_statement(verified)
+            self.announce(f"deploy {expected}", self.switching(slot, verified))
             if self.restoring():
                 self.switch(slot)
             else:
@@ -1098,9 +1383,10 @@ class Host:
         current, previous = self.link("current"), self.link("previous")
 
         def activate(slot):
+            verified = self.verify_stored_release(slot)
             if not self.restoring():
                 self.check_database(slot)
-            self.announce(f"rollback {name}", self.switching(slot))
+            self.announce(f"rollback {name}", self.switching(slot, verified))
             (self.switch if self.restoring() else self.activate)(slot)
 
         # An activation of this release that was cut off is repeated; one that has finished is left alone.
@@ -1187,9 +1473,15 @@ class Host:
             if not slot:
                 return None
             release = json.loads((slot / "release.json").read_text())
-            return {"slot": slot.name, "buildId": release["buildId"], "sourceSha": release["sourceSha"],
+            info = {"slot": slot.name, "buildId": release["buildId"], "sourceSha": release["sourceSha"],
                     # What root would have to install again before this release can be relied on.
                     "differsFromInstalled": self.differences(slot)}
+            if (slot / STATEMENT_FILE).is_file() and (slot / SIGNER_FILE).is_file():
+                statement = json.loads((slot / STATEMENT_FILE).read_text())
+                info.update({"signer": (slot / SIGNER_FILE).read_text().strip(), "origin": statement["origin"], "signedAt": statement["signedAt"]})
+                if statement.get("reason"):
+                    info["reason"] = statement["reason"]
+            return info
 
         def state(unit):
             try:
@@ -1197,10 +1489,12 @@ class Host:
             except subprocess.CalledProcessError as error:
                 return (error.stdout or "unknown").strip()
 
+        mounted = self.mounted(self.volume)
         return {"current": describe(self.link("current")), "previous": describe(self.link("previous")),
                 # Whether people can sign in and search, and whether they ever could. Null while the volume is away.
                 "open": self.is_open(),
-                "wasOpen": (self.volume / WAS_OPEN).exists() if self.mounted(self.volume) else None,
+                "wasOpen": (self.volume / WAS_OPEN).exists() if mounted else None,
+                "oldestAllowed": self.release_policy()["oldestAllowed"] if mounted else None,
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
                 # True from before a restore copies anything until everything runs again, also after one that was cut off.
@@ -1261,15 +1555,28 @@ class Host:
         self.announced = True
         self.tell()
 
-    def switching(self, slot: Path) -> str:
+    def switching(self, slot: Path, verified=None) -> str:
         running = self.link("current")
-        return f"switching from {self.describe(running) if running else 'nothing'} to {self.describe(slot)}"
+        return f"switching from {self.describe(running) if running else 'nothing'} to {self.describe(slot, verified)}"
 
     @staticmethod
-    def describe(slot: Path) -> str:
-        # The host cannot check the origin: it repeats what the release says of itself.
+    def describe(slot: Path, verified=None) -> str:
         release = json.loads((slot / "release.json").read_text())
-        return f"build {release['buildId']} of commit {release['sourceSha']}, {'NOT built from main' if release.get('unmerged') else 'which says it was built from main'}"
+        if verified is not None:
+            signer, statement = verified["signer"], verified["statement"]
+        elif (slot / STATEMENT_FILE).is_file() and (slot / SIGNER_FILE).is_file():
+            signer = (slot / SIGNER_FILE).read_text().strip()
+            statement = json.loads((slot / STATEMENT_FILE).read_text())
+        else:
+            signer, statement = None, None
+        if signer and statement:
+            if statement["origin"] == "emergency":
+                detail = f"signed by {signer} (origin: emergency, reason: {statement['reason']}{', unmerged' if release.get('unmerged') else ''})"
+            else:
+                detail = f"signed by {signer} (origin: main)"
+        else:
+            detail = "unsigned"
+        return f"build {release['buildId']} of commit {release['sourceSha']}, {detail}"
 
     def tell(self) -> None:
         """Mail what the audit log says of changes since the last such mail. A failure never stops the change."""
@@ -1959,11 +2266,20 @@ class Host:
         finally:
             os.close(descriptor)
 
-    def install(self, release_directory: str, expected: str, volume_gib: int = VOLUME_GIB) -> dict:
+    def install(self, release_directory: str, expected: str, statement_file: str, volume_gib: int = VOLUME_GIB) -> dict:
         """Put the units, users, login rule and this program in place. Starts nothing but the volume, which it enlarges to the size given.
         A deployment enables the services, so an installation leaves stopped ones stopped."""
+        statement_path = Path(statement_file)
+        signature_path = Path(f"{statement_file}.sig")
+        statement_raw = read_bounded(statement_path, STATEMENT_LIMIT, STATEMENT_FILE)
+        signature_raw = read_bounded(signature_path, SIGNATURE_LIMIT, SIGNATURE_FILE)
+        verified = self.verify_statement(statement_raw, signature_raw, expected, check_age=True, check_newest=True, check_oldest=True)
         source = Path(release_directory)
         release = read_manifest((source / "release.json").read_bytes(), expected)
+        if release["sourceSha"] != verified["statement"]["commit"]:
+            raise Refused("The release commit does not match the signed statement")
+        if release.get("unmerged") and verified["statement"]["origin"] != "emergency":
+            raise Refused("An unmerged release requires an emergency deployment statement")
         wanted = {**{f"units/{name}": (f"/etc/systemd/system/{name}", 0o644) for name in UNITS}, **INSTALLED}
         listed = {file["path"]: file["sha256"] for file in release["files"]}
         if {path for path in listed if path.startswith(("units/", "host/"))} != set(wanted):
@@ -2003,7 +2319,8 @@ class Host:
         # Not the services and the other timers: a restart of the host would start them without a release, or after an operator
         # stopped Justup.
         self.systemctl("enable", MOUNT, ALERT[0])
-        return {"installed": sorted(target for target, _ in wanted.values()), "backupPublicKey": self.signing_key()}
+        return {"installed": sorted(target for target, _ in wanted.values()), "backupPublicKey": self.signing_key(),
+                "signer": verified["signer"], "origin": verified["statement"]["origin"]}
 
     def check_image(self, wanted: int) -> None:
         """Runs before anything is written, because the other services of the host share this disk."""
@@ -2125,10 +2442,10 @@ def answer(host: Host, arguments: list, request: str, stream) -> dict:
 def root_work(host: Host, arguments: list):
     """The work of a command that only root can give."""
     command, *values = arguments
-    if command == "install" and len(values) == 2:
+    if command == "install" and len(values) == 3:
         return lambda: host.install(*values)
-    if command == "install" and len(values) == 3 and re.fullmatch(r"[1-9][0-9]{0,3}", values[2]) and int(values[2]) >= VOLUME_GIB:
-        return lambda: host.install(*values[:2], int(values[2]))
+    if command == "install" and len(values) == 4 and re.fullmatch(r"[1-9][0-9]{0,3}", values[3]) and int(values[3]) >= VOLUME_GIB:
+        return lambda: host.install(*values[:3], int(values[3]))
     if command == "create-database" and len(values) == 2:
         return lambda: host.create_database(*values)
     if arguments == ["check-network"]:
@@ -2145,7 +2462,7 @@ def root_work(host: Host, arguments: list):
         return lambda: (host.record_deletion if command == "record-deletion" else host.withdraw_deletion)(values[0])
     if arguments == ["take-over-deletions"]:
         return host.take_over_deletions
-    raise Refused("Usage: justup-deploy install <extracted-release> <build-id> [<volume-GiB>, at least 8] | create-database <extracted-release> <build-id> | check-network | start-ingest | "
+    raise Refused("Usage: justup-deploy install <extracted-release> <build-id> <statement-json> [<volume-GiB>, at least 8] | create-database <extracted-release> <build-id> | check-network | start-ingest | "
                   "start-backups new-installation|restored | restore-opened <backup-public-key> [<extracted-release> <build-id>] <plus-opened-at> | record-deletion <account-id> | withdraw-deletion <account-id> | take-over-deletions")
 
 
