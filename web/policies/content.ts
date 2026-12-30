@@ -7,7 +7,7 @@ export type PolicyKind = "privacy" | "usage";
 /** The day the notices take effect: null until their text is approved, then the day a site first shows them, also one whose search and
     sign-in are closed. A changed text gets a new date. The version, the status and the date in every language follow. Without a date the
     notices are drafts, which no release can contain. */
-export const POLICY_DATE: string | null = null;
+export const POLICY_DATE: string | null = "2026-12-30";
 /** Whether the notices of this build describe Plus and Stripe. It must equal the API's Stripe connection, or the API does not start. */
 export const PLUS = false;
 /** The two sets never share a version, so an acceptance shows which terms it was for. */
@@ -19,7 +19,10 @@ const COUNTRY: Record<PolicyLocale, string> = { en: "Switzerland", de: "Schweiz"
 export const postalAddress = (locale: PolicyLocale) => `Route d'Oron 5, 1010 Lausanne, ${COUNTRY[locale]}`;
 /** Who provides the mailbox of CONTACT: the company, and its country in every language. Null while the operator has not
     named them; web/src/policyDocuments.test.ts then fails. */
-export const MAILBOX = null as { company: string; country: Record<PolicyLocale, string> } | null;
+export const MAILBOX: { company: string; country: Record<PolicyLocale, string> } | null = {
+  company: "Google LLC (Gmail)",
+  country: { en: "United States", de: "USA", fr: "États-Unis", it: "Stati Uniti", es: "Estados Unidos" },
+};
 export const mailboxProvider = (locale: PolicyLocale) => MAILBOX ? `${MAILBOX.company}, ${MAILBOX.country[locale]}` : "[company, country]";
 export const LOCALE_NAMES: Record<PolicyLocale, string> = {
   en: "English", de: "Deutsch", fr: "Français", it: "Italiano", es: "Español",
