@@ -148,7 +148,8 @@ test('concurrent and repeated logout publish one guest authority after body cons
   const pending=[pendingLogout(),pendingLogout()];t.after(()=>pending.forEach(item=>item.req.destroy()));
   await bothRead;pending[0].req.end('}');const winner=await pending[0].result;
   pending[1].req.end('}');const loser=await pending[1].result;
-  assert.equal(winner.status,200);assert.equal(winner.cookies.length,3);
+  assert.equal(winner.status,200);assert.equal(winner.cookies.length,4);
+  assert.match(winner.cookies.find(value=>value.startsWith('__Host-justup_code=')),/Max-Age=0$/);
   assert.equal(loser.status,401);assert.equal(loser.cookies.length,0);
   const repeated=await c.request('/session/logout',{method:'POST',body:{}});assert.equal(repeated.status,401);assert.equal(repeated.res.headers.getSetCookie().length,0);
   for(const item of winner.cookies){const [name,value]=item.split(';')[0].split('=');c.jar.set(name,value);}

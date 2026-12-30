@@ -32,17 +32,17 @@ export function usePersonCheck(client: ApiClient, session: Session | null, setSt
     } finally { if (checking.current === signal) { checking.current = null; proceed.current = null; } }
   }
   /** Sends a request for a code, with the token of a finished check at once (`checkFirst`) or where the server wants one. */
-  async function sendChecked(send: (body: { personCheck?: string }) => Promise<unknown>, signal: AbortSignal, checkFirst = false) {
-    const checked = async () => {
+  async function sendChecked<T>(send: (body: { personCheck?: string }) => Promise<T>, signal: AbortSignal, checkFirst = false): Promise<T> {
+    const checked = async (): Promise<T> => {
       const token = await personToken(signal);
       setStatus(progress('Sending the code…'));
-      await send({ personCheck: token });
+      return send({ personCheck: token });
     };
-    if (checkFirst) { await checked(); return; }
-    try { await send({}); }
+    if (checkFirst) return checked();
+    try { return await send({}); }
     catch (error) {
-      if (personCheck && error instanceof ApiError && error.code === 'person_check_required') await checked();
-      else throw error;
+      if (personCheck && error instanceof ApiError && error.code === 'person_check_required') return checked();
+      throw error;
     }
   }
   /** The reader may be about to tick the box: a check goes on while the session is read again. */

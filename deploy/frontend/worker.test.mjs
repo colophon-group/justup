@@ -359,6 +359,7 @@ test('the Worker asks Cloudflare about the token of a code request and tells the
   // Workers refuse redirect: 'error'.
   assert.equal(asked[0].redirect, 'manual'); assert.ok(asked[0].signal instanceof AbortSignal);
   assert.equal((await personCheck({ path: '/api/v1/account/deletion-code', body: { personCheck: 'token' } })).header.result.success, true);
+  assert.equal((await personCheck({ path: '/api/v1/account/address-code', body: { email: 'new@example.test', personCheck: 'token' } })).header.result.success, true);
   assert.equal((await personCheck({ cloudflare: () => Response.json({ success: true, hostname: 'h\u00f6st', action: 7 }) })).header.result.hostname, null);
 });
 

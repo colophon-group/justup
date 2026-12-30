@@ -64,6 +64,8 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
     deleteAccountData: ownerId => deletion.deleteRecord('account', ownerId, { journal: false }),
     deleteAccountRecord: (ownerId, options) => deletion.deleteRecord('account', ownerId, options),
     beforeAccountDelete:billing.prepareDeletion,
+    onAccountClosed: ownerId => { tasks.cancelOwner(ownerId, { keepBilling: true }); billing.closeAccount(ownerId); },
+    startClosingDeletion: ownerId => billing.startAccountDeletion(ownerId),
     onAccessTransition:data=>{try{byName('product_records')?.observe(data);}catch{}} });
   return { feed, tasks, services, auth, deletion };
 }

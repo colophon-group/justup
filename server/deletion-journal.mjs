@@ -16,14 +16,21 @@ export const SET_ASIDE_MS = 86_400_000, UNREADABLE_ASIDE_MS = 3 * 86_400_000;
 // later than that note was not made against this copy of the database.
 const SEEN_WINDOW_MS = 3 * 60_000;
 // What an entry can name. Each table has a random `id` that stands for one record for good.
-// `account_closing` is an account whose confirmed deletion still waits for its billing to end.
+// `account_closing` is an account whose confirmed deletion still waits for its billing to end;
+// `address_change` is an undone address change (id of the auth_address_changes row);
+// `address_closing` is an account closed within the 14-day address-change window.
 export const JOURNAL_RECORD_TABLES = Object.freeze({
   account: 'auth_accounts',
   search: 'justup_searches',
   company_request: 'justup_company_requests',
   recovered_draft: 'justup_recovered_drafts',
 });
-const TABLES = { ...JOURNAL_RECORD_TABLES, account_closing: 'auth_accounts' };
+const TABLES = {
+  ...JOURNAL_RECORD_TABLES,
+  account_closing: 'auth_accounts',
+  address_change: 'auth_address_changes',
+  address_closing: 'auth_accounts',
+};
 const known = kind => Object.hasOwn(TABLES, kind) || REMOVAL_KINDS.includes(kind);
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const RESTORED = 'The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.';
@@ -34,10 +41,13 @@ const exact = (value, keys) => value !== null && typeof value === 'object' && Ob
 export const noDeletionJournal = () => { throw unavailable(); };
 
 const closing = (db, id) => Boolean(db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id=? AND closing_revision>0').get(id));
+const addressClosed = (db, id) => Boolean(db.prepare('SELECT 1 FROM auth_address_changes WHERE account_id=? AND closed_at IS NOT NULL').get(id));
 // Whether the deletion is still to be done. A removal is done when the database remembers it, whether or not it ever held the posting, and an account to close is open.
 const stored = (db, { kind, id }) => REMOVAL_KINDS.includes(kind)
   ? !hasRemoval(db, { kind, id })
-  : Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id)) && !(kind === 'account_closing' && closing(db, id));
+  : Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id))
+    && !(kind === 'account_closing' && closing(db, id))
+    && !(kind === 'address_closing' && (addressClosed(db, id) || closing(db, id)));
 
 // The first line is {journal,since}: the journal's identity and the time from
 // which it is complete. Then {at,kind,id} per deletion, with the IDs of its `postings` for a removed company or address, and {kept} for a
@@ -178,8 +188,9 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     if (problem) throw new Error(problem);
     return state;
   }
-  function append(line) {
-    const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK), text = `${JSON.stringify(line)}\n`;
+  function appendLines(lines) {
+    const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const text = lines.map(line => `${JSON.stringify(line)}\n`).join('');
     try {
       const { ino, size } = fstatSync(fd);
       if (end?.ino !== ino || end.size !== size) {
@@ -194,6 +205,20 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
       end = written;
     } finally { closeSync(fd); }
   }
+  const append = line => appendLines([line]);
+
+  // If an undone address-change entry was for a closed account whose undo rolled back,
+  // re-record its address_closing entry so a restore still replays the closing.
+  function keepLinesFor(kind, id, entries = null) {
+    const lines = [{ kept: id }];
+    if (kind === 'address_change') {
+      const row = db.prepare('SELECT account_id FROM auth_address_changes WHERE id=? AND closed_at IS NOT NULL').get(id);
+      if (row && (!entries || !entries.some(entry => !entry.kept && entry.kind === 'address_closing' && entry.id === row.account_id))) {
+        lines.push({ at: currentTime(), kind: 'address_closing', id: row.account_id });
+      }
+    }
+    return lines;
+  }
 
   // A process that dies between its entry and its SQL commit, or whose commit and `kept` line both fail, leaves the last
   // deletion undone. Whoever holds the write lock next marks it as kept before writing anything, so only the last entry can
@@ -203,8 +228,10 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     if (!last || last.kept || !stored(db, last)) return null;
     const note = readNote(db);
     if (!note || last.at > note.seen_at + SEEN_WINDOW_MS) throw new Error(RESTORED);
-    append({ kept: last.id });
+    const lines = keepLinesFor(last.kind, last.id, state.entries);
+    appendLines(lines);
     last.kept = true;
+    if (lines.length > 1) state.entries.push({ ...lines[1], kept: false });
     tell({ event: 'deletion_kept', kind: last.kind });
     return last.id;
   }
@@ -224,7 +251,11 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
       // Another process may have written since: its undone deletion goes first, and it may have deleted this record.
       const keep = () => {
         if (closeForeign() !== unsettled.id && stored(db, unsettled)) {
-          append({ kept: unsettled.id });
+          const lines = [{ kept: unsettled.id }];
+          if (unsettled.keepClosing && addressClosed(db, unsettled.keepClosing)) {
+            lines.push({ at: currentTime(), kind: 'address_closing', id: unsettled.keepClosing });
+          }
+          appendLines(lines);
           tell({ event: 'deletion_kept', kind: unsettled.kind });
         }
       };
@@ -234,15 +265,22 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
   }
 
   // Call once per SQL transaction, inside it and before deleting the record or closing the account.
-  function record(kind, id, postings) {
+  // `extra` is optional postings array (for company/address removals) or `{ keepClosing: accountId }`
+  // when undoing a closed account's address change.
+  function record(kind, id, extra) {
     if (!db.isTransaction) throw new TypeError('A deletion is recorded inside its SQL transaction.');
-    if (!known(kind) || !ID.test(id) || postings !== undefined && !validPostings(postings)) throw new TypeError('Unknown deletion.');
+    const postings = Array.isArray(extra) ? extra : undefined;
+    const keepClosing = !Array.isArray(extra) && extra !== undefined && exact(extra, 'keepClosing') ? extra.keepClosing : undefined;
+    if (!known(kind) || !ID.test(id)
+        || (extra !== undefined && postings === undefined && keepClosing === undefined)
+        || (postings !== undefined && !validPostings(postings))
+        || (keepClosing !== undefined && (kind !== 'address_change' || !ID.test(keepClosing)))) throw new TypeError('Unknown deletion.');
     try {
       settle();
       closeForeign();
-      unsettled = { kind, id };
+      unsettled = { kind, id, keepClosing };
       const entry = { at: currentTime(), kind, id, ...(postings !== undefined && { postings }) };
-      append(entry);
+      appendLines(keepClosing !== undefined ? [entry, { kept: keepClosing }] : [entry]);
       // Commits or rolls back with the deletion itself.
       writeNote(db, { journal: readNote(db).journal_id, at: entry.at, last: entry });
       setWorking(true);
@@ -410,5 +448,20 @@ export function deletionsToReplay({ db, path }) {
   const problem = mismatch(note, state);
   if (problem) throw new Error(problem);
   const deleted = new Set(state.entries.filter(({ kind, kept }) => kind === 'account' && !kept).map(({ id }) => id));
-  return { deletions: state.entries.filter(entry => !entry.kept && stored(db, entry) && !(entry.kind === 'account_closing' && deleted.has(entry.id))), lastEntryAt: newest(state.entries)?.at ?? null };
+  const finalClosing = new Set(state.entries.filter(({ kind, kept }) => kind === 'account_closing' && !kept).map(({ id }) => id));
+  const reopening = new Set(state.entries
+    .filter(({ kind, kept }) => kind === 'address_change' && !kept)
+    .map(({ id }) => db.prepare('SELECT account_id FROM auth_address_changes WHERE id=?').get(id)?.account_id)
+    .filter(Boolean));
+  const shouldReplay = entry => {
+    if (entry.kept) return false;
+    if (entry.kind === 'account_closing') return !deleted.has(entry.id) && stored(db, entry);
+    if (entry.kind === 'address_closing') {
+      if (deleted.has(entry.id) || finalClosing.has(entry.id) || closing(db, entry.id)) return false;
+      return Boolean(db.prepare('SELECT 1 FROM auth_accounts WHERE id=?').get(entry.id))
+        && (!addressClosed(db, entry.id) || reopening.has(entry.id));
+    }
+    return stored(db, entry);
+  };
+  return { deletions: state.entries.filter(shouldReplay), lastEntryAt: newest(state.entries)?.at ?? null };
 }

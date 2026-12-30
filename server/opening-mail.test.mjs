@@ -67,10 +67,11 @@ test('everybody from before the opening gets one mail from the opening on, and n
   assert.deepEqual(f.events.at(-1), { event: 'opening_mail', state: 'sending', settled: 2, open: 0, unanswered: 0, refused: 0 });
 });
 
-test('who has bought, owes a payment or is deleted gets none; one mail leaves at a time', async t => {
-  const f = await opened(t, ['paid', 'due', 'checked', 'ended', 'deleted', 'closing', 'free']), { people } = f;
+test('who has bought, owes a payment, is deleted or is closed gets none; one mail leaves at a time', async t => {
+  const f = await opened(t, ['paid', 'due', 'checked', 'ended', 'deleted', 'closing', 'closed', 'free']), { people } = f;
   f.subscribe(people.paid.account, 'active', OPENING + 30 * DAY); f.subscribe(people.due.account, 'past_due'); f.subscribe(people.checked.account, 'unknown'); f.subscribe(people.ended.account, 'ended');
   f.db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key,closing_revision) VALUES(?,'ref-closing','en','p',1)").run(people.closing.account.id);
+  f.db.prepare("INSERT INTO auth_address_changes(id,account_id,old_email,changed_at,undo_until,closed_at) VALUES('ac-1',?,'old-closed@example.test',?,?,?)").run(people.closed.account.id, OPENING - DAY, OPENING + 13 * DAY, OPENING - HOUR);
   await f.auth.deleteAccount(people.deleted.token);
   f.set(OPENING); await f.next(); assert.deepEqual(f.got(), ['ended']);
   await f.run(DAY); assert.deepEqual(f.got(), ['ended', 'free']);

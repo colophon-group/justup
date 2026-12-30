@@ -685,7 +685,8 @@ test('every event for the operator in the log is mailed', async () => {
   }
   for (const [, event] of (await readFile(new URL('maintenance.mjs', server), 'utf8')).matchAll(/\bevent:\s*'(database_log_[a-z_]+)/gu)) written.add(event);
   for (const [, event] of (await readFile(new URL('opening-mail.mjs', server), 'utf8')).matchAll(/\bevent:\s*'(opening_mail_[a-z_]+)/gu)) written.add(event);
-  assert.ok(['billing_check_unresolved', 'database_log_not_cut', 'opening_mail_held'].every(event => written.has(event)));
+  for (const [, event] of (await readFile(new URL('account-notices.mjs', server), 'utf8')).matchAll(/\bevent:\s*'(account_notice_[a-z_]+)/gu)) written.add(event);
+  assert.ok(['billing_check_unresolved', 'database_log_not_cut', 'opening_mail_held', 'account_notice_overdue'].every(event => written.has(event)));
   assert.deepEqual([...written].filter(event => !Object.hasOwn(OPERATOR_EVENTS, event)), [], 'Add it to OPERATOR_EVENTS, or nobody reads it');
   for (const [name, { title, id, form, where }] of Object.entries(OPERATOR_EVENTS)) {
     assert.match(title, /^[\x20-\x7e]{1,45}$/u, name);

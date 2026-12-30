@@ -2,13 +2,13 @@
 // The first sign-in with an address creates its account.
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { type ApiClient, ApiError, isAbortError } from '../../api/client.ts';
-import type { Session, TermsAcceptance } from '../../api/types.ts';
+import type { AccountClosedDetails, AddressChangedDetails, Session, TermsAcceptance } from '../../api/types.ts';
 import { localeName } from '../../i18n/locales.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { sameAddress } from '../../shared/account.ts';
-import { offersFreeWeek } from './accessState.ts';
+import { accessDate, offersFreeWeek } from './accessState.ts';
 import { CodeField } from './CodeField.tsx';
 import { codesPausedText, codeStatus, requestStatus, maybeDone, NO_STATUS, progress } from './codeStatus.ts';
 import { loadTurnstile } from './turnstile.ts';
@@ -22,6 +22,11 @@ const REASON_WITHOUT_WEEK = 'Keep your searches, follow companies and see the la
 /** Lines that need no second one about the free week: the first names it, the second speaks to someone with an account. */
 const COMPLETE_REASONS = [DEFAULT_SIGN_IN_REASON, 'Your session expired. Sign in again.'];
 
+export interface SignInOutcome {
+  undone?: boolean;
+  renewalStopped?: boolean;
+}
+
 export interface SignInDialogProps {
   client: ApiClient;
   session: Session | null;
@@ -33,7 +38,7 @@ export interface SignInDialogProps {
   /** Runs before the code is confirmed, while the visitor still owns their workspace. */
   onBeforeAuthenticate?: ((signal: AbortSignal) => Promise<void>) | undefined;
   /** The server accepted the code sent to this address: closes the dialog and reads the new session. */
-  onSignedIn: (email: string, created: boolean) => Promise<void>;
+  onSignedIn: (email: string, created: boolean, outcome?: SignInOutcome) => Promise<void>;
   onSessionRefresh: () => Promise<unknown>;
   onAuthenticationRecovery: (email: string) => Promise<void>;
 }
@@ -50,11 +55,15 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [emailStep, setEmailStep] = useState(false);
+  const [undoPrompt, setUndoPrompt] = useState<AddressChangedDetails | null>(null);
+  const [closedNotice, setClosedNotice] = useState<AccountClosedDetails | null>(null);
   const [status, setStatus] = useState(NO_STATUS);
   // What the reader accepted at the email step, beside the sentence and the links. The code step shows neither.
   const [accepted, setAccepted] = useState<TermsAcceptance | null>(null);
   const interrupted = useRef(stepMarked());
   const emailInput = useRef<HTMLInputElement>(null);
+  const leaveButton = useRef<HTMLButtonElement>(null);
+  const closedCloseButton = useRef<HTMLButtonElement>(null);
   const { busy, begin, cancel } = useLatestAction();
   const { area, sendChecked, checkUnderWay } = usePersonCheck(client, session, setStatus);
   const policyLinks = reviewedPolicyLinks(session?.policies, locale, window.location.origin);
@@ -62,22 +71,24 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   const canRequest = Boolean(usageVersion) && session?.authentication.method === 'email_code' && session.authentication.codesEnabled;
   const checkFirst = session?.authentication.personCheck?.required === true;
 
-  const step = useCodeStep(session, 'sign_in', () => { setCode(''); if (!emailStep && !busy) setStatus(progress('That code has expired. Send a new one to continue.')); });
+  const step = useCodeStep(session, 'sign_in', () => { setCode(''); setUndoPrompt(null); if (!emailStep && !busy) setStatus(progress('That code has expired. Send a new one to continue.')); });
   const codeFor = emailStep ? null : step.address, sentTo = step.fullAddress;
 
   // Returning from the mail app revalidates the session, and closing the dialog
   // may be a slip: neither loses the code step.
   // Nor does it end a person check: the reader may be about to tick the box.
   useLayoutEffect(() => { if (suspended && !checkUnderWay()) { cancel(); setStatus(NO_STATUS); } }, [suspended, cancel, checkUnderWay]);
-  useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); setEmailStep(false); }, [open, cancel]);
-  useLayoutEffect(() => { setEmail(''); step.reset(); setCode(''); setEmailStep(false); }, [session?.user?.id]);
+  useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); setEmailStep(false); setUndoPrompt(null); setClosedNotice(null); }, [open, cancel]);
+  useLayoutEffect(() => { setEmail(''); step.reset(); setCode(''); setEmailStep(false); setUndoPrompt(null); setClosedNotice(null); }, [session?.user?.id]);
   useEffect(() => {
     if (!session || !interrupted.current) return;
     interrupted.current = false;
     if (codeFor) onResume(); else markStep(false);
   }, [session, codeFor, onResume]);
-  useEffect(() => { if (!interrupted.current) markStep(open && codeFor !== null); }, [open, codeFor]);
-  useEffect(() => { if (open && !suspended && !busy && !codeFor && canRequest) emailInput.current?.focus(); }, [open, suspended, busy, codeFor, canRequest]);
+  useEffect(() => { if (!interrupted.current) markStep(open && codeFor !== null && !undoPrompt && !closedNotice); }, [open, codeFor, undoPrompt, closedNotice]);
+  useEffect(() => { if (open && !suspended && !busy && !codeFor && !undoPrompt && !closedNotice && canRequest) emailInput.current?.focus(); }, [open, suspended, busy, codeFor, undoPrompt, closedNotice, canRequest]);
+  useEffect(() => { if (open && !suspended && !busy && undoPrompt) leaveButton.current?.focus(); }, [open, suspended, busy, undoPrompt]);
+  useEffect(() => { if (open && !suspended && closedNotice) closedCloseButton.current?.focus(); }, [open, suspended, closedNotice]);
 
   // Loading early saves the wait after the button. A failure is told when a code is asked for.
   useEffect(() => { if (open && !suspended && canRequest && checkFirst) loadTurnstile().catch(() => {}); }, [open, suspended, canRequest, checkFirst]);
@@ -130,8 +141,58 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
         // After a sign-in the dialog closes, which clears this.
         setStatus(codeStatus(error));
       } else if (action.valid() && !isAbortError(error)) {
+        if (error instanceof ApiError && error.code === 'address_changed' && error.details && 'changedAt' in error.details) {
+          setUndoPrompt(error.details);
+          setStatus(NO_STATUS);
+          return;
+        }
+        if (error instanceof ApiError && error.code === 'account_closed' && error.details && 'deleteAt' in error.details) {
+          setClosedNotice(error.details);
+          setStatus(NO_STATUS);
+          return;
+        }
         // The code also expires when the notices change: read which ones are current.
         if (error instanceof ApiError && error.code === 'code_expired') await onSessionRefresh();
+        setStatus(codeStatus(error));
+      }
+    } finally { action.finish(); }
+  }
+  function leaveUndo() {
+    setUndoPrompt(null);
+    setCode('');
+    setStatus(NO_STATUS);
+    onClose();
+  }
+  async function confirmUndo() {
+    if (busy || !codeFor || !undoPrompt) return;
+    const action = begin(); setStatus(progress('Taking the account back…'));
+    let codeSent = false;
+    try {
+      await onBeforeAuthenticate?.(action.signal);
+      if (!action.valid()) return;
+      codeSent = true;
+      const result = await client.undoAddressChange(code, action.signal);
+      if (!action.valid()) return;
+      const renewalStopped = result.session.access.renewalStopped === true
+        || result.session.access.cancelling === true
+        || result.session.access.kind === 'cancelled';
+      await onSignedIn(codeFor, false, { undone: true, renewalStopped });
+    } catch (error) {
+      if (codeSent && action.valid() && maybeDone(error)) {
+        await onAuthenticationRecovery(codeFor);
+        setStatus(codeStatus(error));
+      } else if (action.valid() && !isAbortError(error)) {
+        if (error instanceof ApiError && error.code === 'account_closed' && error.details && 'deleteAt' in error.details) {
+          setUndoPrompt(null);
+          setClosedNotice(error.details);
+          setStatus(NO_STATUS);
+          return;
+        }
+        if (error instanceof ApiError && ['code_expired', 'address_change_expired'].includes(error.code)) {
+          setUndoPrompt(null);
+          setCode('');
+          if (error.code === 'code_expired') await onSessionRefresh();
+        }
         setStatus(codeStatus(error));
       }
     } finally { action.finish(); }
@@ -139,7 +200,22 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
 
   return <Dialog id="sign-in-dialog" open={open} onClose={onClose} labelledBy="sign-in-title">
     <div className="dialog-heading"><span className="eyebrow">{t("Your Justup edition")}</span><button className="icon-close" aria-label={t("Close sign in")} onClick={onClose}>×</button></div>
-    {codeFor ? <>
+    {undoPrompt ? <>
+      <h2 id="sign-in-title">{t("Address changed.")}</h2>
+      <p id="sign-in-undo-prompt">{t("The address of this account was changed on {date}. Take the account back?", { date: accessDate(undoPrompt.changedAt, locale) })}</p>
+      {undoPrompt.closedAt ? <p id="sign-in-undo-closed">{t("It was closed on {closedDate} and will be deleted on {deleteDate}.", { closedDate: accessDate(undoPrompt.closedAt, locale), deleteDate: accessDate(undoPrompt.undoUntil, locale) })}</p> : null}
+      <div className="dialog-actions">
+        <button ref={leaveButton} id="sign-in-undo-leave" type="button" className="button outline" disabled={busy} onClick={leaveUndo}>{t("Leave it")}</button>
+        <button id="sign-in-undo-confirm" type="button" className="button dark" disabled={busy} onClick={() => void confirmUndo()}>{t("Take it back")}</button>
+      </div>
+    </> : closedNotice ? <>
+      <h2 id="sign-in-title">{t("Account closed.")}</h2>
+      <p id="sign-in-closed">{t("This account is closed and will be deleted on {date}.", { date: accessDate(closedNotice.deleteAt, locale) })}</p>
+      <div className="dialog-actions">
+        <button id="sign-in-closed-other" type="button" className="button outline" onClick={() => { setClosedNotice(null); setEmailStep(true); setCode(''); setStatus(NO_STATUS); }}>{t("Use a different email")}</button>
+        <button ref={closedCloseButton} id="sign-in-closed-close" type="button" className="button dark" onClick={onClose}>{t("Close")}</button>
+      </div>
+    </> : codeFor ? <>
       <h2 id="sign-in-title">{t("Check your email.")}</h2>
       <p id="sign-in-sent">{t("We sent a sign-in code to {email}.", { email: codeFor })}</p>
       <form id="sign-in-code-form" onSubmit={event => void confirm(event)}>
@@ -163,7 +239,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
     </>}
     {/* One place for both steps, so that a check goes on when the code expires meanwhile. */}
     <div ref={area} className="person-check" />
-    {codeFor ? null : <>
+    {codeFor || undoPrompt || closedNotice ? null : <>
       <p id="sign-in-unavailable" role="status" hidden={canRequest}>{notice(session?.authentication.codesResumeAt ? codesPausedText(session.authentication.codesResumeAt) : "Sign-in is unavailable right now. Try again later.")}</p>
       {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("Our privacy notice and terms are in {language}.", { language: localeName[policyLinks.fallbackLocale] })}</p> : null}
       <p className="small-print">{t("Before signing in, read our")}{" "}<a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")} target="_blank" rel="noopener">{t("Privacy notice")}</a>{" "}{t("and")}{" "}<a href={policyLinks?.usage ?? policyDocument(locale, "usage")} target="_blank" rel="noopener">{t("Terms")}</a>.</p>

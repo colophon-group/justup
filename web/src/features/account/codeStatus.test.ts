@@ -24,3 +24,20 @@ test('a person check that fails names the contact address of the notices in ever
     for (const line of shown) assert.ok(line.endsWith(` ${CONTACT}.`), line);
   }
 });
+
+test('address-change conflicts carry no request reference and translate in every language', () => {
+  const cases: [string, string, boolean][] = [
+    ['address_in_use', 'There is already an account with this address. Choose another, or delete that account first.', true],
+    ['address_unchanged', 'This is already your address.', true],
+    ['address_change_pending', 'Your address was changed recently. Wait until the 14-day undo period ends before changing it again.', false],
+    ['address_change_expired', 'This address change can no longer be undone.', false],
+    ['account_closed', 'This account is closed and will be deleted when the 14-day period ends.', false],
+  ];
+  for (const [code, message, expectedRefused] of cases) {
+    const status = codeStatus(new ApiError(409, code, message, 'req-123'));
+    assert.equal(status.refused, expectedRefused, code);
+    assert.equal(status.text, message, code);
+    const localized = INTERFACE_LOCALES.map(locale => translateNotice(locale, status.text));
+    assert.equal(new Set(localized).size, INTERFACE_LOCALES.length, code);
+  }
+});

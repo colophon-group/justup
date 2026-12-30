@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ApiClient, errorText, isAbortError } from "../api/client.ts";
 import type { CompanyRequestPrefill, SavedWorkspaceState, Session } from "../api/types.ts";
 import { AccountButton, AccountControls } from "../features/account/AccountControls.tsx";
-import { DEFAULT_SIGN_IN_REASON } from "../features/account/SignInDialog.tsx";
+import { DEFAULT_SIGN_IN_REASON, type SignInOutcome } from "../features/account/SignInDialog.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
@@ -44,7 +44,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const guestTokenRenewed = useRef<(renewed: Pick<Session, 'csrfToken' | 'visitor'>) => void>(() => {});
   const readerChanged = useRef<(next: Session) => void>(() => {});
   const ownAuthentication = useRef(false);
-  const provedAddress = useRef<{ email: string; created: boolean } | null>(null);
+  const provedAddress = useRef<{ email: string; created: boolean; renewalStopped?: boolean } | null>(null);
   const signalBus = useRef<ReturnType<typeof openSessionSignals> | null>(null);
   const [client] = useState(
     () => new ApiClient({ onSessionExpired: () => expiryHandler.current(), onVisitorExpired: () => visitorExpiryHandler.current(), onAuthenticationChanged: () => authenticationChanged.current(),
@@ -461,11 +461,20 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   // The server follows a company when it accepts a priority request for it.
   const requests = useRequestedCompanies(client, session, requestsView, follows.retry);
   useSignedIn({ client, session, asked: askedAction, proved: provedAddress, place, follows, requests });
-  const signedIn = useCallback(async (email: string, created: boolean) => {
-    provedAddress.current = { email, created };
+  const signedIn = useCallback(async (email: string, created: boolean, outcome?: SignInOutcome) => {
+    provedAddress.current = { email, created, ...(outcome?.renewalStopped ? { renewalStopped: true } : {}) };
     setDialog(null);
     await refreshSession();
   }, [refreshSession]);
+  const addressChanged = useCallback((next: Session) => {
+    const started = { wall: Date.now(), monotonic: performance.now() };
+    sessionRef.current = next;
+    client.setSession(next, true);
+    setSession(next);
+    setSessionRequestStart(started);
+    sessionStartedRef.current = started.wall;
+    signalBus.current?.notify();
+  }, [client]);
   const recoverAuthentication = useCallback(async (email: string) => {
     provedAddress.current = { email, created: false };
     await refreshSession(false, email);
@@ -656,6 +665,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         onDialogChange={setDialog}
         onSignIn={openSignIn}
         onSessionRefresh={refreshSession}
+        onAddressChanged={addressChanged}
         onDeletionCheck={deletionCheck}
         onSignedIn={signedIn}
         onAuthenticationRecovery={recoverAuthentication}

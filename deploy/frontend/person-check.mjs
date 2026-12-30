@@ -2,8 +2,8 @@
 // of it. The Worker asks because the API opens no connections; the API decides (server/person-check.mjs).
 const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 export const PERSON_CHECK_HEADER = 'X-Justup-Person-Check';
-// The requests that can carry a token: a code for signing in, and one for deleting an account.
-const CODE_REQUESTS = ['/api/v1/auth/code', '/api/v1/account/deletion-code'];
+// The requests that can carry a token: a code for signing in, deleting an account, or changing its address.
+const CODE_REQUESTS = ['/api/v1/auth/code', '/api/v1/account/deletion-code', '/api/v1/account/address-code'];
 const TIMEOUT_MS = 5000, MAX_BODY_BYTES = 16_384;
 const KEY = /^[\x21-\x7e]{20,512}$/, TOKEN = /^[\x21-\x7e]{1,2048}$/, TEXT = /^[\x21-\x7e]{1,255}$/;
 // Answers that say something about our keys or Cloudflare, not about the visitor.

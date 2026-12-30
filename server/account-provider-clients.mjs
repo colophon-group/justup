@@ -34,6 +34,13 @@ const MAIL_COPY={
     it:{subject:'Conferma l’eliminazione del tuo account Justup',text:code=>`Il tuo codice per eliminare l’account Justup è ${code}. Scade tra 10 minuti. Se non lo hai richiesto, non condividerlo: il tuo account resta com’è.`},
     es:{subject:'Confirma la eliminación de tu cuenta de Justup',text:code=>`Tu código para eliminar tu cuenta de Justup es ${code}. Caduca en 10 minutos. Si no lo has solicitado, no lo compartas: tu cuenta sigue igual.`},
   },
+  change_address:{
+    en:{subject:'Confirm your new Justup email address',text:code=>`Your code to move a Justup account to this address is ${code}. It expires in 10 minutes. If you did not ask for this, do not give the code to anybody.`},
+    de:{subject:'Bestätige deine neue E-Mail-Adresse für Justup',text:code=>`Dein Code, um ein Justup-Konto auf diese Adresse umzustellen, ist ${code}. Er ist 10 Minuten gültig. Wenn du das nicht angefordert hast, gib den Code an niemanden weiter.`},
+    fr:{subject:'Confirmez votre nouvelle adresse e-mail Justup',text:code=>`Votre code pour transférer un compte Justup vers cette adresse est ${code}. Il expire dans 10 minutes. Si vous ne l’avez pas demandé, ne donnez ce code à personne.`},
+    it:{subject:'Conferma il tuo nuovo indirizzo email per Justup',text:code=>`Il tuo codice per spostare un account Justup su questo indirizzo è ${code}. Scade tra 10 minuti. Se non lo hai richiesto, non dare il codice a nessuno.`},
+    es:{subject:'Confirma tu nueva dirección de correo para Justup',text:code=>`Tu código para mover una cuenta de Justup a esta dirección es ${code}. Caduca en 10 minutos. Si no lo has solicitado, no le des el código a nadie.`},
+  },
 };
 
 // The one spelling of an address used for accounts, codes and limits.
