@@ -2,6 +2,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -128,7 +129,24 @@ test('a complete set opens the site in every language, in private files that pas
   assert.equal(runner.stripeBilling.origin, ORIGIN);
   assert.equal(runner.stripeBilling.accountId, config.stripeBilling.accountId);
   assert.equal(runner.stripeBilling.portalConfigurationId, config.stripeBilling.portalConfigurationId);
+  assert.deepEqual(Object.keys(report.configDigests), [...FILES].sort());
+  for (const file of FILES) {
+    const expectedDigest = createHash('sha256').update(await readFile(join(directory, file))).digest('hex');
+    assert.equal(report.configDigests[file], expectedDigest, file);
+  }
   assert.deepEqual(await checkConfig(release, directory, options), report);
+});
+
+test('configDigests in checkConfig hashes the exact file bytes on disk', async () => {
+  const { directory, report } = await write(FULL);
+  const annotated = `# operator note\n${await readFile(join(directory, 'api.env'), 'utf8')}`;
+  await writeFile(join(directory, 'api.env'), annotated, { mode: 0o600 });
+  const checked = await checkConfig(release, directory, options);
+  assert.equal(checked.configDigests['api.env'], createHash('sha256').update(annotated).digest('hex'));
+  assert.notEqual(checked.configDigests['api.env'], report.configDigests['api.env']);
+  for (const file of FILES.filter(name => name !== 'api.env')) {
+    assert.equal(checked.configDigests[file], report.configDigests[file], file);
+  }
 });
 
 test('the switch and the opening date of Plus go to the API, which stores the date for the runner', async () => {
