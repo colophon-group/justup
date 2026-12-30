@@ -22,7 +22,7 @@ interface Options {
    * session clears it, a failed read does not. Only a session of that address counts as this sign-in; another tab
    * may have signed in someone else. `created`: the sign-in made the account, which the message says.
    */
-  proved: RefObject<{ email: string; created: boolean } | null>;
+  proved: RefObject<{ email: string; created: boolean; renewalStopped?: boolean } | null>;
   /** The page the reader is on. Leaving it gives the action up, as opening the dialog anew does. */
   place: string;
   follows: FollowControl;
@@ -31,7 +31,7 @@ interface Options {
 
 export function useSignedIn({ client, session, asked, proved, place, follows, requests }: Options): void {
   const confirm = useConfirmation();
-  const [arrival, setArrival] = useState<{ owner: string; created: boolean; action: SignInAction | null } | null>(null);
+  const [arrival, setArrival] = useState<{ owner: string; created: boolean; renewalStopped: boolean; action: SignInAction | null } | null>(null);
   const owner = session?.user?.id ?? null, currentOwner = useRef(owner);
   currentOwner.current = owner;
   // Whether the action in hand was started. A render from before its answer must not act on it again.
@@ -46,7 +46,7 @@ export function useSignedIn({ client, session, asked, proved, place, follows, re
     proved.current = null;
     if (proof === null || !session?.user || !sameAddress(session.user.email, proof.email)) return;
     asked.current = null; started.current = false;
-    setArrival({ owner: session.user.id, created: proof.created, action });
+    setArrival({ owner: session.user.id, created: proof.created, renewalStopped: proof.renewalStopped === true, action });
   }, [asked, proved, session]);
 
   useEffect(() => {
@@ -54,8 +54,10 @@ export function useSignedIn({ client, session, asked, proved, place, follows, re
     if (owner !== arrival.owner) { setArrival(null); return; }
     if (started.current || client.isSessionSuspended()) return;
     const { action } = arrival;
-    const say = (message: MessageKey, params: Record<string, string> = {}) =>
-      confirm(message, params, arrival.created ? 'This address had no account, so we created a new one.' : null);
+    const say = (message: MessageKey, params: Record<string, string> = {}) => {
+      if (arrival.renewalStopped) confirm('Plus is not renewed. You can resume it under Manage plan.', {}, message);
+      else confirm(message, params, arrival.created ? 'This address had no account, so we created a new one.' : null);
+    };
     const signedIn = () => say('You’re signed in. Your edition is ready.');
     // A failure is told by the page's own notice, which stays until the reader acts on it.
     const settle = (change: Promise<boolean>, done: () => void) => {

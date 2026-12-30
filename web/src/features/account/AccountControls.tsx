@@ -9,11 +9,12 @@ import type { Session } from '../../api/types';
 import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog';
 import { accountInitials, accountName, accountPlan, type AccountPlan, hasSubscription } from '../../shared/account.ts';
+import { ChangeAddressDialog } from './ChangeAddressDialog.tsx';
 import { DeleteAccountDialog } from './DeleteAccountDialog.tsx';
-import { SignInDialog } from './SignInDialog.tsx';
+import { SignInDialog, type SignInOutcome } from './SignInDialog.tsx';
 import { useLatestAction } from './useLatestAction.ts';
 import type { MessageKey } from '../../i18n/messages.ts';
-import { accessState, accessText } from './accessState.ts';
+import { accessDate, accessState, accessText, isDeletionUnderWay } from './accessState.ts';
 import { pageHref } from '../../app/useRoute.ts';
 
 const planBadge = { plus: 'PLUS', 'free-week': 'FREE WEEK', 'welcome-month': 'WELCOME MONTH', 'open-ended': null, free: 'FREE' } as const satisfies Record<AccountPlan, MessageKey | null>;
@@ -35,7 +36,7 @@ export function AccountButton({ session, onOpen, buttonRef }: { session: Session
   </button>;
 }
 
-export type AccountDialog = 'settings' | 'sign-in' | 'delete-account' | null;
+export type AccountDialog = 'settings' | 'sign-in' | 'delete-account' | 'change-address' | null;
 export interface AccountControlsProps {
   client: ApiClient;
   interfaceLanguage: AccountLocaleControl;
@@ -44,9 +45,10 @@ export interface AccountControlsProps {
   onDialogChange: (dialog: AccountDialog) => void;
   /** Opens the sign-in dialog with its default reason. */
   onSignIn: () => void;
-  onSessionRefresh: () => Promise<unknown>;
+  onSessionRefresh: () => Promise<Session | null>;
+  onAddressChanged: (next: Session) => void;
   onDeletionCheck: () => Promise<Session | null>;
-  onSignedIn: (email: string, created: boolean) => Promise<void>;
+  onSignedIn: (email: string, created: boolean, outcome?: SignInOutcome) => Promise<void>;
   onAuthenticationRecovery: (email: string) => Promise<void>;
   onSignedOut: () => Promise<void>;
   /** The user's own Reduce motion flag; the system preference applies regardless. */
@@ -55,9 +57,10 @@ export interface AccountControlsProps {
   signInReason: string;
   onBeforeAuthenticate?: (signal: AbortSignal) => Promise<void>;
 }
-export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onDeletionCheck, onSignedIn, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
+export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onAddressChanged, onDeletionCheck, onSignedIn, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
   const { t, notice, override, explicitRequestLocale, locale, browserLanguages } = useInterfaceLocale();
   const state = accessState(session), plusOnSale = session?.plusOnSale === true, subscriber = hasSubscription(session), access = accessText(state, plusOnSale, locale);
+  const addressChange = session?.addressChange ?? null, deletingAccount = isDeletionUnderWay(session);
   const browserLocale = resolveInterfaceLocale({ browserLanguages });
   const suspended = useDialogSuspended();
   const confirm = useConfirmation();
@@ -106,6 +109,11 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
               {session?.user ? <>
                 <h2 id="account-name">{accountName(session.user.email)}</h2>
                 <p id="account-email">{session.user.email}</p>
+                {addressChange ? (
+                  <p id="account-address-changed" className="settings-hint">{t("Changed on {changedDate}. Can be undone from the previous address until {undoDate}.", { changedDate: accessDate(addressChange.changedAt, locale), undoDate: accessDate(addressChange.undoUntil, locale) })}</p>
+                ) : deletingAccount ? null : (
+                  <p className="account-change-address"><button id="change-address" type="button" className="text-link" disabled={busy} onClick={() => onDialogChange('change-address')}>{t("Change address")}</button></p>
+                )}
                 <div className="account-actions"><button id="logout" className="button outline" disabled={busy} onClick={() => void logout()}>{t("Log out ↗")}</button><button id="logout-others" className="text-link" aria-disabled={busy} onClick={() => void logoutOthers()}>{t("Sign out other devices")}</button><button id="delete-account" className="text-link" disabled={busy} onClick={() => onDialogChange('delete-account')}>{t("Delete account")}</button></div>
                 <p className="settings-hint">{t("If you think this browser’s own sign-in was copied, log out here too.")}</p>
               </> : <>
@@ -145,6 +153,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
     </Dialog>
     <SignInDialog client={client} session={session} open={dialog === 'sign-in'} reason={signInReason} onClose={() => onDialogChange(null)} onResume={onSignIn}
       onBeforeAuthenticate={onBeforeAuthenticate} onSignedIn={onSignedIn} onSessionRefresh={onSessionRefresh} onAuthenticationRecovery={onAuthenticationRecovery} />
-    <DeleteAccountDialog client={client} session={session} open={dialog === 'delete-account'} onClose={() => onDialogChange(null)} onDeleted={onSignedOut} onDeletionCheck={onDeletionCheck} />
+    <ChangeAddressDialog client={client} session={session} open={dialog === 'change-address'} onClose={() => onDialogChange(null)} onAddressChanged={onAddressChanged} onSessionRefresh={onSessionRefresh} />
+    <DeleteAccountDialog client={client} session={session} open={dialog === 'delete-account'} onClose={() => onDialogChange(null)} onDeleted={onSignedOut} onDeletionCheck={onDeletionCheck} onSessionRefresh={onSessionRefresh} />
   </>;
 }

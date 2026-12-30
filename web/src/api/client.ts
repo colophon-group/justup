@@ -3,7 +3,12 @@ import { DAILY_RESET } from "../i18n/messages.ts";
 // Same-origin transport owns credentials, timeouts and response validation, not UI state.
 import {
   decodeAccountCompanyPage,
+  decodeAddressChangeResult,
+  decodeAddressUndoResult,
   decodeBillingOperation,
+  decodeDeleteAccountResult,
+  decodeDeletionCodeResponse,
+  decodeErrorDetails,
   decodeFollows,
   decodeCompany,
   decodeCompanyReport,
@@ -24,7 +29,7 @@ import {
   decodeWorkspace,
   record,
 } from "./decode.ts";
-import type { AccountCatalogueView, BillingPlan, RenewalChange, TermsAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
+import type { AccountCatalogueView, AddressChangeResult, AddressUndoResult, ApiErrorDetails, BillingPlan, DeleteAccountResult, DeletionCodeTarget, RenewalChange, TermsAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
 import { decodeShownRows, liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sameReader } from './sessionOwner.ts';
 import { release, type ReleaseWatch } from '../shared/release.ts';
@@ -33,12 +38,14 @@ export class ApiError extends Error {
   readonly code: string;
   readonly requestId: string | undefined;
   readonly retryAfter: number | undefined;
+  readonly details: ApiErrorDetails | undefined;
   constructor(
     status: number,
     code: string,
     message: string,
     requestId?: string,
     retryAfter?: number,
+    details?: ApiErrorDetails,
   ) {
     super(message);
     this.name = "ApiError";
@@ -46,6 +53,7 @@ export class ApiError extends Error {
     this.code = code;
     this.requestId = requestId;
     this.retryAfter = retryAfter;
+    this.details = details;
   }
 }
 export function isAbortError(error: unknown): boolean {
@@ -322,6 +330,7 @@ export class ApiClient {
           message,
           typeof failure.requestId === "string" ? failure.requestId : undefined,
           retry,
+          decodeErrorDetails(code, failure),
         );
         if (
           response.status === 401 &&
@@ -579,6 +588,20 @@ export class ApiClient {
     this.onAuthenticationChanged?.();
     return created;
   }
+  /** Takes back an account whose address was changed within the last 14 days, using the verified sign-in code sent to the old address. */
+  async undoAddressChange(code: string, signal?: AbortSignal): Promise<AddressUndoResult> {
+    const result = await this.request("/auth/address-undo", decodeAddressUndoResult, { method: "POST", body: { code }, signal });
+    this.onAuthenticationChanged?.();
+    return result;
+  }
+  /** Mails a verification code to the requested new address; `personCheck` is sent when the browser is not known for that address. */
+  requestAddressCode(body: { email: string; personCheck?: string }, signal?: AbortSignal) {
+    return this.request("/account/address-code", ignored, { method: "POST", body, signal });
+  }
+  /** Confirms an address change with the code sent to the new address. */
+  confirmAddressChange(code: string, signal?: AbortSignal): Promise<AddressChangeResult> {
+    return this.request("/account/address", decodeAddressChangeResult, { method: "POST", body: { code }, signal });
+  }
   /**
    * Asks for a hosted Stripe Checkout for one plan; the operation becomes ready with its URL. Without `acceptance`
    * the server refuses with `terms_acceptance_required` when the account has not accepted the current Terms.
@@ -614,17 +637,18 @@ export class ApiClient {
   logoutOthers(signal?: AbortSignal) {
     return this.request("/session/logout-others", decodeOthersLoggedOut, { method: "POST", signal });
   }
-  /** Mails a deletion code to the reader's address. `personCheck` is needed once the codes without a check are used up. */
-  requestDeletionCode(body: { personCheck?: string } = {}, signal?: AbortSignal) {
-    return this.request("/account/deletion-code", ignored, { method: "POST", body, signal });
+  /** Mails a deletion code to the reader's address (or previous address during a 14-day undo window). `personCheck` is needed once the codes without a check are used up. */
+  requestDeletionCode(body: { personCheck?: string; target?: DeletionCodeTarget } = {}, signal?: AbortSignal) {
+    return this.request("/account/deletion-code", decodeDeletionCodeResponse, { method: "POST", body, signal });
   }
-  async deleteAccount(code: string, key?: string, signal?: AbortSignal) {
-    await this.request("/account", ignored, {
+  async deleteAccount(code: string, key?: string, signal?: AbortSignal): Promise<DeleteAccountResult> {
+    const result = await this.request("/account", decodeDeleteAccountResult, {
       method: "DELETE",
       body: { code },
       key,
       signal,
     });
     this.onAuthenticationChanged?.();
+    return result;
   }
 }

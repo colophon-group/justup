@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Session } from '../../api/types.ts';
-import { accessDate, accessState, accessText, deletionEndsSubscription, offersFreeWeek } from './accessState.ts';
+import { accessDate, accessState, accessText, deletionEndsSubscription, isDeletionUnderWay, offersFreeWeek } from './accessState.ts';
 import { INTERFACE_LOCALES } from '../../i18n/locales.ts';
 import { translate } from '../../i18n/messages.ts';
 
@@ -85,4 +85,11 @@ test('access dates are whole days in the interface locale', () => {
   assert.equal(accessDate('2027-01-05T12:00:00.000Z', 'en'), '5 January 2027');
   assert.equal(accessDate('2027-01-05T12:00:00.000Z', 'it'), '5 gennaio 2027');
   assert.equal(accessDate('2027-01-05T12:00:00.000Z', 'es'), '5 de enero de 2027');
+});
+
+test('isDeletionUnderWay matches only an account whose confirmed deletion is waiting for billing', () => {
+  assert.equal(isDeletionUnderWay(session({ kind: 'pending', description: 'Your account is being deleted.' })), true);
+  assert.equal(isDeletionUnderWay(session({ kind: 'pending', description: 'Payment status is being checked.' })), false);
+  assert.equal(isDeletionUnderWay(session({ kind: 'paid', fullAccess: true })), false);
+  assert.equal(isDeletionUnderWay(null), false);
 });
