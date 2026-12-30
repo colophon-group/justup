@@ -34,7 +34,7 @@ const NETWORK_FLOOR = 10, NETWORK_CEILING = 4;
 const networkPart = codes => Math.max(1, Math.min(Math.floor(codes / NETWORK_CEILING), Math.max(NETWORK_FLOOR, smallPart(codes))));
 // Code mails to one mailbox a day: sign-in codes after a person check, the part of them that one site can request, and the
 // owner's, by purpose: for known browsers without a check, and for deleting an account with or without one. The hourly limits are in rate-limit.mjs.
-const MAILBOX_DAY = 20, SITE_DAY = 10, OWNER_DAY = { sign_in: 10, delete_account: 5 };
+const MAILBOX_DAY = 20, SITE_DAY = 10, OWNER_DAY = { sign_in: 10, delete_account: 5 }, CHANGE_ADDRESS_ACCOUNT_DAY = 5;
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const codeHash = (key, mailId, code) => createHmac('sha256', key).update(`sign-in-code:${mailId}:${code}`).digest();
 const validKey = value => typeof value === 'string' && /^[\x21-\x7e]{32,512}$/.test(value);
@@ -44,6 +44,22 @@ const exact = (value, keys) => value !== null && typeof value === 'object' && !A
 // Ends outstanding codes for one address: all, or those requested before a time, except the one of the browser holding `keep`.
 export function clearSignInChallenges(db, email, { before = Number.MAX_SAFE_INTEGER, keep = '' } = {}) {
   db.prepare('DELETE FROM justup_sign_in_challenges WHERE email=? AND created_at<? AND token_hash<>?').run(email, before, sha256(keep));
+}
+
+// Ends all outstanding codes bound to an account or to any of the given addresses.
+export function clearAccountChallenges(db, accountId, emails = []) {
+  if (accountId) db.prepare('DELETE FROM justup_sign_in_challenges WHERE account_id=?').run(accountId);
+  for (const email of new Set(emails.filter(Boolean))) db.prepare('DELETE FROM justup_sign_in_challenges WHERE email=?').run(email);
+}
+
+// Ends one browser's account-bound challenge (e.g. change_address or delete_account) on sign-out.
+export function clearBrowserAccountChallenge(db, token, accountId) {
+  if (token && accountId) db.prepare('DELETE FROM justup_sign_in_challenges WHERE token_hash=? AND account_id=?').run(sha256(token), accountId);
+}
+
+// Ends earlier account-bound challenges (change_address, delete_account) while leaving guest sign-in challenges intact.
+export function clearEarlierAccountChallenges(db, accountId, { before = Number.MAX_SAFE_INTEGER, keep = '' } = {}) {
+  if (accountId) db.prepare('DELETE FROM justup_sign_in_challenges WHERE account_id=? AND created_at<? AND token_hash<>?').run(accountId, before, sha256(keep));
 }
 
 const periods = at => { const day = new Date(at).toISOString().slice(0, 10); return { day, month: day.slice(0, 7) }; };
@@ -89,9 +105,9 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   if (key !== undefined && !validKey(key)) throw new TypeError('Invalid sign-in code key.');
   const live = db.prepare('SELECT * FROM justup_sign_in_challenges WHERE token_hash=? AND expires_at>? AND attempts<?');
   const remove = db.prepare('DELETE FROM justup_sign_in_challenges WHERE token_hash=?');
-  // Counts a sign-in code that was mailed and ended without being used, on the day it was asked for.
+  // Counts a sign-in or address-change code that was mailed and ended without being used, on the day it was asked for.
   const countUnused = ({ state, purpose, created_at: at }) => {
-    if (state === 'sent' && purpose === 'sign_in') db.prepare('INSERT INTO justup_sign_in_unused VALUES(?,1) ON CONFLICT(day) DO UPDATE SET codes=codes+1').run(periods(at).day);
+    if (state === 'sent' && (purpose === 'sign_in' || purpose === 'change_address')) db.prepare('INSERT INTO justup_sign_in_unused VALUES(?,1) ON CONFLICT(day) DO UPDATE SET codes=codes+1').run(periods(at).day);
   };
 
   function configured() {
@@ -106,9 +122,17 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   // What a request counts against, each a day and, with a category, an hour. A request without a person check comes from
   // the owner of the address and has counts of its own, so that nobody else can use them up. A deletion needs a session,
   // so it never counts with what strangers ask for the mailbox. `final` marks a count that a check does not get around.
-  function allowances({ purpose, email, network, unchecked }) {
+  function allowances({ purpose, email, accountId = null, network, unchecked }) {
     const mailbox = mailboxOf(email), dayLimit = audience => mailLimits(db, now(), audience)[0].limit;
     const site = clientSite(network), siteDay = networkPart(dayLimit('known')), deletion = purpose === 'delete_account';
+    if (purpose === 'change_address') {
+      const checked = { category: 'code', subject: network, daySubject: site, perDay: siteDay };
+      const list = [checked, { category: 'codeSite', subject: `${mailbox} ${site}`, perDay: SITE_DAY },
+        { category: 'codeMailbox', subject: mailbox, perDay: MAILBOX_DAY },
+        { subject: `change_address ${accountId}`, perDay: CHANGE_ADDRESS_ACCOUNT_DAY, final: true }];
+      if (unchecked) list.push({ subject: `unchecked ${site}`, perDay: siteDay }, { subject: 'unchecked', perDay: Math.floor(dayLimit('deletion') / UNCHECKED_PART) });
+      return list;
+    }
     const owner = { category: 'codeOwner', subject: `${purpose} ${mailbox}`, perDay: OWNER_DAY[purpose], final: deletion };
     if (unchecked) return [owner, { subject: `unchecked ${site}`, perDay: siteDay }, { subject: 'unchecked', perDay: Math.floor(dayLimit('deletion') / UNCHECKED_PART) }];
     const checked = { category: 'code', subject: network, daySubject: site, perDay: siteDay };
@@ -132,9 +156,9 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   }
   // Whether a request of the owner of this address goes on without a person check: also when a check would not help, because
   // no code can be sent or a final count is used up. `request` then says so.
-  function uncheckedCodesLeft({ purpose, email, network }, limit) {
+  function uncheckedCodesLeft({ purpose, email, accountId = null, network }, limit) {
     if (!configured()) return true;
-    const { refusals } = counted({ purpose, email: normalizedEmail(email), network, unchecked: true }, limit);
+    const { refusals } = counted({ purpose, email: normalizedEmail(email), accountId, network, unchecked: true }, limit);
     return !refusals.length || refusals.some(({ final }) => final);
   }
   // Refuses with the longest wait of all used-up counts, so that the wait it names is the true one. A refusal counts nowhere.
@@ -150,11 +174,11 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   function request({ purpose, email, accountId = null, locale, acceptance = null, previousToken, network, known = false, unchecked = false, limit }) {
     try { email = normalizedEmail(email); } catch { throw problem('email_invalid', 400); }
     if (!configured()) throw problem('dependency_unavailable', 503);
-    const pause = paused(purpose === 'delete_account' ? 'deletion' : audienceOf(known));
+    const pause = paused(purpose === 'delete_account' ? 'deletion' : purpose === 'change_address' ? 'new' : audienceOf(known));
     if (pause) throw Object.assign(problem('codes_paused', 503), { retryAfter: pause.at === null ? null : Math.ceil((pause.at - now()) / 1000) });
     const token = randomBytes(32).toString('base64url'), at = now();
     transaction(db, () => {
-      countRequest({ purpose, email, network, unchecked }, limit);
+      countRequest({ purpose, email, accountId, network, unchecked }, limit);
       const previous = previousToken && db.prepare('DELETE FROM justup_sign_in_challenges WHERE token_hash=? RETURNING *').get(sha256(previousToken));
       // Another code for the same address is not a sign: the reader may still use that one.
       if (previous && previous.email !== email) countUnused(previous);
@@ -184,10 +208,14 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
       } };
   }
   // The outstanding request of the browser holding `token`, for the person looking
-  // at that browser: the address is shortened to its first character and domain.
-  function pending({ token, accountId = null }) {
+  // at that browser: the address is shortened to its first character and domain,
+  // except a deletion code sent to a former address, whose address is not shown.
+  function pending({ token, accountId = null, currentEmail = null }) {
     const row = token ? live.get(sha256(token), now(), MAX_ATTEMPTS) : undefined;
     if (!row || row.account_id !== accountId) return null;
+    if (row.purpose === 'delete_account' && currentEmail !== null && row.email !== currentEmail) {
+      return { purpose: row.purpose, email: null, target: 'previous', expiresAt: new Date(row.expires_at).toISOString() };
+    }
     return { purpose: row.purpose, email: `${row.email[0]}…${row.email.slice(row.email.indexOf('@'))}`, expiresAt: new Date(row.expires_at).toISOString() };
   }
   return { name: 'sign_in_codes', signInCodes: true, available, resumesAt: ({ known }) => configured() ? paused(audienceOf(known))?.at ?? null : null, uncheckedCodesLeft, request, confirm, pending,
@@ -379,9 +407,29 @@ export function createSignInMailer({ db, config, now = Date.now, client, accepts
     const days = today.left + today.all * Math.ceil((until - nextDay(at)) / 86_400_000);
     return nextMonth(at) < until ? days : Math.min(days, month.left);
   }
+  // Sends one account notice from the deletion-code reserve, while no code waits.
+  async function sendReservedNotice({ claim: claimNotice, compose }) {
+    if (!config || finishing || active.size || candidate() || pausedMail(db, now(), 'deletion')) return null;
+    let counted;
+    const mail = transaction(db, () => { const claimed = claimNotice(); if (claimed?.first) counted = countMail(); return claimed; });
+    if (!mail) return null;
+    const work = (async () => {
+      await pace();
+      try { await client.sendNotice(compose(mail)); return { mail, sent: true, unsent: false, refused: false }; }
+      catch (error) {
+        if (error?.code === 'provider_quota') closeQuota(error.period);
+        if (error?.code === 'provider_rate_limit') nextStart = Math.max(nextStart, clock() + (error.retryAfterMs ?? 1000));
+        const unsent = error?.refused === true || ['provider_quota', 'provider_rate_limit'].includes(error?.code);
+        if (unsent && counted) db.prepare('UPDATE justup_sign_in_mail_usage SET sends=sends-1 WHERE period IN (?,?) AND sends>0').run(...counted);
+        return { mail, sent: false, unsent, refused: error?.refused === true };
+      }
+    })();
+    otherActive.add(work);
+    try { return await work; } finally { otherActive.delete(work); }
+  }
   return {
     available: () => config !== undefined,
-    sendOther, roomForOther,
+    sendOther, sendReservedNotice, roomForOther,
     // Claims nothing more and waits for the mails on their way. A row left `sending` gets a new code at the
     // next start, and its reader a second mail that ends the first code.
     async finish(waitMs = 5_000) {

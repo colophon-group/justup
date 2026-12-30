@@ -2,10 +2,13 @@
 // account deletion, visitor expiry, standalone record deletion or restore replay.
 // SQLite foreign keys cascade children from the deleted parent row; this module
 // runs only the rules no foreign key can express and writes the journal entry.
+import { randomUUID } from 'node:crypto';
+import { clearPendingAccountNotices } from './account-notices.mjs';
 import { REMOVAL_KINDS, removeForGood, storedPostings } from './removals.mjs';
 import { clearSignInChallenges } from './sign-in-codes.mjs';
 
 const DAY_MS = 86_400_000;
+const UNDO_MS = 14 * DAY_MS;
 
 /** Named deletion rules referenced by RESTRICT / address tables in schema.mjs. */
 export const DELETION_RULES = Object.freeze(['billing', 'company_request', 'address']);
@@ -184,8 +187,10 @@ export function createDeletion({
     for (const receipt of db.prepare('SELECT id FROM justup_visitors WHERE handed_to=?').all(id)) {
       deleteVisitor(receipt.id);
     }
-    // Open sign-in challenges keyed by email address (without necessarily naming account_id).
+    // Open sign-in challenges keyed by email address (covering both present and reserved former address).
+    const change = db.prepare('SELECT old_email FROM auth_address_changes WHERE account_id=?').get(id);
     if (account) clearSignInChallenges(db, account.email);
+    if (change) clearSignInChallenges(db, change.old_email);
     const conditions = db.prepare('SELECT condition_id FROM justup_match_links WHERE owner_id=?').all(id).map((r) => r.condition_id);
     records?.dropPending?.(id);
     // Deleting the single owner row cascades all person-owned rows and sets reservation owner_id to NULL.
@@ -194,10 +199,38 @@ export function createDeletion({
     return true;
   }
 
+  function replayAddressUndo(id) {
+    const change = db.prepare('SELECT * FROM auth_address_changes WHERE id=?').get(id);
+    if (!change) return false;
+    db.prepare('UPDATE auth_accounts SET email=? WHERE id=?').run(change.old_email, change.account_id);
+    db.prepare('DELETE FROM auth_address_changes WHERE id=?').run(id);
+    clearPendingAccountNotices(db, change.account_id);
+    return true;
+  }
+
+  function replayAddressClosing(id, at) {
+    const account = db.prepare('SELECT id, email FROM auth_accounts WHERE id=?').get(id);
+    if (!account) return false;
+    const change = db.prepare('SELECT id FROM auth_address_changes WHERE account_id=?').get(id);
+    if (change) {
+      db.prepare('UPDATE auth_address_changes SET closed_at=coalesce(closed_at,?) WHERE id=?').run(at, change.id);
+    } else {
+      db.prepare('INSERT INTO auth_address_changes(id,account_id,old_email,changed_at,undo_until,closed_at) VALUES(?,?,?,?,?,?)')
+        .run(randomUUID(), id, account.email, at, at + UNDO_MS, at);
+    }
+    if (tasks) tasks.cancelOwner(id, { keepBilling: true });
+    else {
+      db.prepare("DELETE FROM justup_tasks WHERE owner_id=? AND status='pending' AND attempts=0 AND NOT (kind LIKE 'billing\\_%' ESCAPE '\\')").run(id);
+      db.prepare("UPDATE justup_tasks SET status='cancelled',payload_json='null',output_json=NULL,network_key=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=? WHERE owner_id=? AND status IN ('pending','running') AND NOT (kind LIKE 'billing\\_%' ESCAPE '\\')").run(now(), id);
+    }
+    billing?.closeAccount?.(id);
+    return true;
+  }
+
   /**
    * Deletes one record (or replays a journal entry on a restored database) inside the caller's transaction.
    * Supported kinds: 'account', 'visitor', 'search', 'company_request', 'recovered_draft',
-   * 'account_closing' (replay), and public removal kinds ('posting', 'company', 'address').
+   * 'account_closing', 'address_change', 'address_closing' (replay), and public removal kinds ('posting', 'company', 'address').
    */
   function deleteRecord(kind, id, options = {}) {
     if (!db.isTransaction) throw new TypeError('Deletion must run inside a SQL transaction.');
@@ -211,6 +244,8 @@ export function createDeletion({
       billing.replayClosing(id);
       return true;
     }
+    if (kind === 'address_change') return replayAddressUndo(id);
+    if (kind === 'address_closing') return replayAddressClosing(id, options.at ?? now());
     if (REMOVAL_KINDS.includes(kind)) {
       removeForGood(db, kind, id, options.at ?? now(), [...new Set([...(options.postings ?? []), ...storedPostings(db, kind, id)])]);
       return true;

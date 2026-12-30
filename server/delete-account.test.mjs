@@ -120,3 +120,56 @@ test('the commands refuse a database without its journal, and a journal of anoth
   const foreign = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', JUSTUP_DB_PATH: f.dbPath }, input: 'person@example.test', encoding: 'utf8' });
   assert.equal(foreign.status, 1); assert.match(foreign.stderr, /Run this as the user of the API/u);
 });
+
+test('--find searches reserved previous addresses and reports closing state; --delete requires the previous mailbox within 14 days', async t => {
+  let at = AT;
+  const f = await start(t, { now: () => at }), id = f.person.account.id;
+  f.app.auth.changeAddress(f.person.token, { email: 'moved@example.test' });
+
+  const byCurrent = findAccount({ db: f.db, address: 'moved@example.test', now: () => at });
+  assert.equal(byCurrent.accountId, id);
+  assert.equal(byCurrent.matched, 'current');
+  assert.equal(byCurrent.closed, false);
+  assert.equal(byCurrent.addressChange.requiresPreviousMailbox, true);
+  assert.equal(byCurrent.addressChange.closedAt, null);
+  assert.doesNotMatch(JSON.stringify(byCurrent), /example\.test/u);
+
+  const byPrevious = findAccount({ db: f.db, address: 'person@example.test', now: () => at });
+  assert.equal(byPrevious.accountId, id);
+  assert.equal(byPrevious.matched, 'previous');
+  assert.equal(byPrevious.addressChange.requiresPreviousMailbox, true);
+  assert.doesNotMatch(JSON.stringify(byPrevious), /example\.test/u);
+
+  // Within 14 days, --delete refuses the current address and requires the previous mailbox!
+  await assert.rejects(
+    deleteAccount({ db: f.db, auth: f.app.auth, input: `moved@example.test\n${id}`, now: () => at }),
+    /Confirm the deletion from the previous address/u,
+  );
+  assert.equal(f.db.prepare('SELECT count(*) n FROM auth_accounts WHERE id=?').get(id).n, 1);
+
+  // Mark closed and verify closed=true and closedAt are reported on both addresses without leaking emails.
+  f.db.prepare('UPDATE auth_address_changes SET closed_at=? WHERE account_id=?').run(at + 1000, id);
+  const closedFound = findAccount({ db: f.db, address: 'person@example.test', now: () => at + 1000 });
+  assert.equal(closedFound.closed, true);
+  assert.equal(closedFound.addressChange.closedAt, new Date(at + 1000).toISOString());
+
+  // Confirming with the previous address succeeds!
+  assert.deepEqual(
+    await deleteAccount({ db: f.db, auth: f.app.auth, input: `person@example.test\n${id}`, now: () => at + 1000 }),
+    { accountId: id, deletion: 'done' },
+  );
+  assert.equal(findAccount({ db: f.db, address: 'person@example.test', now: () => at + 1000 }), null);
+  assert.equal(findAccount({ db: f.db, address: 'moved@example.test', now: () => at + 1000 }), null);
+
+  // Restore-from-before-change synthetic closing row (old_email === account.email): matched is 'previous' and --delete succeeds!
+  const otherId = f.other.account.id;
+  f.db.prepare('INSERT INTO auth_address_changes(id,account_id,old_email,changed_at,undo_until,closed_at) VALUES(?,?,?,?,?,?)')
+    .run('synthetic-close', otherId, 'other@example.test', at, at + 14 * 86_400_000, at);
+  const restoredFound = findAccount({ db: f.db, address: 'other@example.test', now: () => at + 1000 });
+  assert.equal(restoredFound.matched, 'previous');
+  assert.equal(restoredFound.closed, true);
+  assert.deepEqual(
+    await deleteAccount({ db: f.db, auth: f.app.auth, input: `other@example.test\n${otherId}`, now: () => at + 1000 }),
+    { accountId: otherId, deletion: 'done' },
+  );
+});

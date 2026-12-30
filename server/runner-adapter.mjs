@@ -17,6 +17,7 @@ import { validWireConfiguration } from './hiring-wire-integration.mjs';
 import { createProductRecords } from './product-records.mjs';
 import { SOURCE_COVERAGE_VERSIONS } from './source-coverage.mjs';
 import { createSignInMailer,validateSignInMailConfig } from './sign-in-codes.mjs';
+import { createAccountNoticeMailer } from './account-notices.mjs';
 import { createOpeningMailer } from './opening-mail.mjs';
 import { createStripeBillingRunner,validateStripeBillingConfig } from './stripe-billing.mjs';
 import { createDescriptionReader,descriptionConfigFromEnv } from './descriptions.mjs';
@@ -153,6 +154,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,client,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model:companyModel,readingPreferences,...ownership,records});
     const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,client});
     const signInMail=createSignInMailer({db:store.db,config:config.signInMail,client:mailClient,logger:event=>console.warn(JSON.stringify(event))});
+    const accountNotices=createAccountNoticeMailer({db:store.db,mailer:signInMail,logger:event=>console.warn(JSON.stringify(event))});
     const openingMail=createOpeningMailer({db:store.db,mailer:signInMail,logger:event=>console.warn(JSON.stringify(event))});
     const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now,report:event=>console.error(JSON.stringify(event))});
     const workerId=`runner-${config.sourceCommit.slice(0,12)}-${createHash('sha256').update(config.buildIdentity).digest('hex').slice(0,12)}`;
@@ -164,8 +166,8 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     cleanup();heartbeat();
     heartbeatTimer=setInterval(()=>{try{heartbeat();}catch{ /* stale status fails closed in the API */ }},10_000);
     cleanupTimer=setInterval(cleanup,60_000);
-    // Codes leave on their own timer: a long model task or a full queue never delays them.
-    mailTimer=setInterval(()=>{signInMail.sendPending().catch(()=>{ /* the next tick continues with what is still queued */ });},500);
+    // Codes and security notices leave on their own timer: a long model task or a full queue never delays them.
+    mailTimer=setInterval(()=>{signInMail.sendPending().then(()=>accountNotices.sendPending()).catch(()=>{ /* the next tick continues with what is still queued */ });},500);
     // One mail every five seconds, far slower than codes.
     openingTimer=setInterval(()=>{openingMail.sendNext().catch(()=>{ /* the next tick tries again */ });},5_000);
     return {tasks,handlers:{search_intent:(task,options)=>records.runTask(task,intent.runTask,options),company_resolution:(task,options)=>records.runTask(task,companies.runTask,options),ai_match:(task,options)=>records.runTask(task,matching.runTask,options),hiring_wire:wire.runTask,

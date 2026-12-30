@@ -165,7 +165,14 @@ test('no route of the API tries to reach another machine', async t => {
     await browser()('POST', '/billing/stripe/webhook', { body: event, origin: null, headers: { 'Stripe-Signature': `t=${signedAt},v1=${signature}` } });
 
     const leaving = browser(); await signIn(leaving, FREE_WEEK);
-    await leaving('POST', '/account/deletion-code', { status: 202 }); await leaving('DELETE', '/account', { body: { code: await code(FREE_WEEK) } });
+    const changeToken = randomUUID(), movedEmail = 'moved-free@example.test';
+    await leaving('POST', '/account/address-code', { headers: personCheckHeader(ORIGIN, changeToken), body: { email: movedEmail, personCheck: changeToken }, status: 202 });
+    await leaving('POST', '/account/address', { body: { code: await code(movedEmail) } });
+    const undo = browser(); await undo('GET', '/session');
+    const undoToken = randomUUID();
+    await undo('POST', '/auth/code', { headers: personCheckHeader(ORIGIN, undoToken), body: { email: FREE_WEEK, acceptance: { usageVersion: VERSION, locale: 'en', adultAndCapable: true }, personCheck: undoToken }, status: 202 });
+    await undo('POST', '/auth/address-undo', { body: { code: await code(FREE_WEEK) } });
+    await undo('POST', '/account/deletion-code', { status: 202 }); await undo('DELETE', '/account', { body: { code: await code(FREE_WEEK) } });
     // The cleanup that runs by itself, on what the calls left.
     maintenance.run(); assert.equal(maintenance.state().ok, true);
   }, { asUnit: true });
