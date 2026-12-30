@@ -302,7 +302,9 @@ class DeployTest(unittest.TestCase):
         if command[0] == "openssl":
             return subprocess.run(command, check=True, capture_output=True, text=True).stdout
         if command[0] == "ssh-keygen":
-            return subprocess.run(command, check=True, capture_output=True, text=True, input=stdin).stdout
+            if isinstance(stdin, bytes):
+                return subprocess.run(command, check=True, capture_output=True, input=stdin).stdout.decode("utf-8", "replace")
+            return subprocess.run(command, check=True, capture_output=True, text=True, encoding="utf-8", input=stdin).stdout
         if command[0] == "journalctl":
             return self.old_logs if "--until=-7days" in command else self.ingest_log
         if command[1] in ("start", "restart", "enable") and tool.SERVICES[1] in command and self.uncompared():
@@ -3253,6 +3255,57 @@ class DeployTest(unittest.TestCase):
         sig_path.write_bytes(sig)
         result = tool.handle(self.host, ["install", str(unmerged_dir), unmerged_build, str(stmt_path)], "", None)
         self.assertEqual((result["signer"], result["origin"]), ("owner@justup", "emergency"))
+
+    def test_same_second_redeploy_collision_does_not_delete_live_slot(self):
+        self.install()
+        archive0, build0 = RELEASES[0]
+        raw0 = archive0.read_bytes()
+        frozen = datetime.datetime(2026, 1, 2, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        self.host.clock = lambda: frozen
+        stmt0, sig0 = self.signed(raw0, build0, signed_at="2026-01-02T12:00:00Z")
+        first = tool.handle(self.host, [], f"deploy {build0}", request(raw0, statement=stmt0, signature=sig0))
+        live_slot = self.host.link("current")
+        self.assertTrue((live_slot / "release.json").is_file())
+        with self.assertRaisesRegex(tool.Refused, "FileExistsError"):
+            tool.handle(self.host, [], f"deploy {build0}", request(raw0, statement=stmt0, signature=sig0))
+        # The existing live release directory must remain completely intact.
+        self.assertEqual(self.host.link("current"), live_slot)
+        self.assertTrue((live_slot / "release.json").is_file())
+        self.assertTrue((live_slot / tool.STATEMENT_FILE).is_file())
+        self.assertEqual(first["current"]["slot"], live_slot.name)
+
+    def test_hardening_policy_principal_and_stored_manifest_checks(self):
+        self.install()
+        first = self.deploy(0)["current"]["slot"]
+        second = self.deploy(1)["current"]["slot"]
+        # Principal starting with '-' is rejected before calling ssh-keygen -Y verify.
+        self.write_signers(("owner", "-bad-principal"))
+        self.commands.clear()
+        with self.assertRaisesRegex(tool.Refused, "unsupported characters"):
+            self.deploy(0)
+        self.assertFalse([c for c in self.commands if c[:3] == ("ssh-keygen", "-Y", "verify")])
+        self.write_signers(("owner", "owner@justup"))
+        # Policy file with newestAcceptedSignedAt set but newestAcceptedStatementSha256 missing fails closed.
+        policy_path = self.volume / tool.RELEASE_POLICY
+        saved_policy = policy_path.read_bytes()
+        policy_path.write_text(json.dumps({"newestAcceptedSignedAt": "2026-01-01T00:00:01Z", "newestAcceptedStatementSha256": None, "oldestAllowed": None}))
+        with self.assertRaisesRegex(tool.Refused, "release policy state on the volume cannot be read"):
+            self.deploy(0)
+        # Dangling symlink in place of policy file fails closed (lexists).
+        policy_path.unlink()
+        policy_path.symlink_to(self.root / "nonexistent-policy")
+        with self.assertRaisesRegex(tool.Refused, "not a regular file|cannot be read"):
+            self.deploy(0)
+        policy_path.unlink()
+        policy_path.write_bytes(saved_policy)
+        # Tampered stored release.json is caught by read_manifest during rollback.
+        prev_manifest = self.volume / "releases" / first / "release.json"
+        data = json.loads(prev_manifest.read_text())
+        data["schemaVersion"] = 999
+        prev_manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(tool.Refused, "manifest does not match"):
+            self.ask(f"rollback {first}")
+        self.assertEqual(self.host.link("current").name, second)
 
 
 if __name__ == "__main__":

@@ -108,13 +108,13 @@ function defaultRun(command, args, { cwd, interactive = false } = {}) {
   return execFileSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
 }
 
-async function extractAndVerifyArchive(archivePath, scratch) {
+async function extractAndVerifyArchive(archivePath, scratch, run, cwd) {
   const extracted = join(scratch, 'release');
   await mkdir(extracted, { mode: 0o755 });
   // Ensure extracted permissions match release.mjs's umask 022 contract.
   const previousUmask = process.umask(0o022);
   try {
-    execFileSync('tar', ['-xzf', archivePath, '-C', extracted], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
+    run('tar', ['-xzf', archivePath, '-C', extracted], { cwd });
   } finally {
     process.umask(previousUmask);
   }
@@ -195,7 +195,19 @@ export async function signRelease({
 
   const scratch = await mkdtemp(join(tmpdir(), 'justup-sign-'));
   try {
-    const { release, expectedConfigFiles } = await extractAndVerifyArchive(archivePath, scratch);
+    if (!isEmergency) {
+      // Verify GitHub build-provenance attestation BEFORE unpacking the tarball on the owner's machine.
+      run('gh', [
+        'attestation', 'verify', archivePath,
+        '--repo', repo,
+        '--signer-workflow', signerWorkflow,
+        '--source-ref', sourceRef,
+        '--deny-self-hosted-runners',
+      ], { cwd });
+    }
+
+    const { release, expectedConfigFiles } = await extractAndVerifyArchive(archivePath, scratch, run, cwd);
+    if (!isEmergency && release.unmerged) throw new Error('Refusing to sign an unmerged release without --emergency');
     if (expectedConfigFiles) {
       const provided = Object.keys(configSha256);
       const missing = expectedConfigFiles.filter(name => !provided.includes(name));
@@ -207,31 +219,20 @@ export async function signRelease({
     }
 
     let commits = [];
-    if (!isEmergency) {
-      if (release.unmerged) throw new Error('Refusing to sign an unmerged release without --emergency');
-      run('gh', [
-        'attestation', 'verify', archivePath,
-        '--repo', repo,
-        '--signer-workflow', signerWorkflow,
-        '--source-ref', sourceRef,
-        '--deny-self-hosted-runners',
-      ], { cwd });
-
-      if (sinceCommit) {
-        if (sinceCommit === release.sourceSha) {
-          log(`No new commits since last signed commit ${sinceCommit}.`);
-        } else {
-          try {
-            const output = String(run('git', ['log', '--oneline', '--no-decorate', `${sinceCommit}..${release.sourceSha}`], { cwd }) ?? '').trim();
-            commits = output ? output.split('\n') : [];
-            if (commits.length) {
-              log(`Commits since ${sinceCommit.slice(0, 12)}:\n${commits.map(line => `  ${line}`).join('\n')}`);
-            } else {
-              log(`No commits found in ${sinceCommit.slice(0, 12)}..${release.sourceSha.slice(0, 12)}.`);
-            }
-          } catch {
-            log(`Note: could not list commits between ${sinceCommit.slice(0, 12)} and ${release.sourceSha.slice(0, 12)} from local git history.`);
+    if (!isEmergency && sinceCommit) {
+      if (sinceCommit === release.sourceSha) {
+        log(`No new commits since last signed commit ${sinceCommit}.`);
+      } else {
+        try {
+          const output = String(run('git', ['log', '--oneline', '--no-decorate', `${sinceCommit}..${release.sourceSha}`], { cwd }) ?? '').trim();
+          commits = output ? output.split('\n') : [];
+          if (commits.length) {
+            log(`Commits since ${sinceCommit.slice(0, 12)}:\n${commits.map(line => `  ${line}`).join('\n')}`);
+          } else {
+            log(`No commits found in ${sinceCommit.slice(0, 12)}..${release.sourceSha.slice(0, 12)}.`);
           }
+        } catch {
+          log(`Note: could not list commits between ${sinceCommit.slice(0, 12)} and ${release.sourceSha.slice(0, 12)} from local git history.`);
         }
       }
     }

@@ -155,30 +155,34 @@ test('signs a main release after verifying GitHub attestation, prints merged com
   assert.notEqual(verifySshSignature(result.statementPath, result.signaturePath, 'other-namespace').status, 0);
 });
 
-test('refuses main release when gh attestation fails or release is unmerged', async () => {
+test('refuses main release when gh attestation fails (without running tar) or release is unmerged', async () => {
+  const failCalls = [];
+  const fakeTarball = join(scratch, 'not-even-a-tarball.tar.gz');
+  await writeFile(fakeTarball, 'corrupt-unattested-bytes');
   await assert.rejects(
     signRelease({
-      archive: mainArchive,
+      archive: fakeTarball,
       configDigests: configDir,
       key: keyPath,
       outputDir: join(scratch, 'out-gh-fail'),
-      run: makeRunner({ ghFails: true }),
+      run: makeRunner({ ghFails: true, calls: failCalls }),
     }),
     /attestation verify failed/u,
   );
+  assert.deepEqual(failCalls.map(entry => entry.command), ['gh'], 'must not unpack archive with tar before gh attestation verify succeeds');
 
-  const calls = [];
+  const unmergedCalls = [];
   await assert.rejects(
     signRelease({
       archive: unmergedArchive,
       configDigests: configDir,
       key: keyPath,
       outputDir: join(scratch, 'out-unmerged-main'),
-      run: makeRunner({ calls }),
+      run: makeRunner({ calls: unmergedCalls }),
     }),
     /unmerged release without --emergency/u,
   );
-  assert.equal(calls.length, 0, 'must refuse unmerged release before calling gh or ssh-keygen');
+  assert.deepEqual(unmergedCalls.map(entry => entry.command), ['gh', 'tar'], 'must refuse unmerged release even if gh succeeds, before calling ssh-keygen');
 });
 
 test('signs an emergency release (including unmerged), skips gh attestation, and includes reason', async () => {

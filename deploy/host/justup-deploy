@@ -224,7 +224,7 @@ ISO_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?!24)[0-9]{2}:[0-9]{2}:[0-9]{
 SHA256_HEX = re.compile(r"[a-f0-9]{64}")
 COMMIT_HEX = re.compile(r"[a-f0-9]{40}")
 REASON_TEXT = re.compile(r"[\x20-\x7e]{1,200}")
-SIGNER_TEXT = re.compile(r"[\x21-\x7e]{1,200}")
+SIGNER_TEXT = re.compile(r"(?!-)[\x21-\x7e]{1,200}")
 INSTALLED = {
     "host/justup-deploy": ("/usr/local/sbin/justup-deploy", 0o755),
     "host/justup.sysusers.conf": ("/etc/sysusers.d/justup.conf", 0o644),
@@ -649,10 +649,16 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Host:
     """The host's file system and service manager. Tests give it a temporary root and a recording runner."""
 
+    @staticmethod
+    def _default_run(*command, stdin="", seconds=180) -> str:
+        if isinstance(stdin, bytes):
+            return subprocess.run(command, check=True, capture_output=True, timeout=seconds, input=stdin).stdout.decode("utf-8", "replace")
+        return subprocess.run(command, check=True, capture_output=True, text=True, encoding="utf-8", timeout=seconds, input=stdin).stdout
+
     def __init__(self, root="/", run=None, version=None, health=None, free=None, chown=os.fchown, mounted=os.path.ismount, clock=None, health_seconds=90,
                  api="http://127.0.87.1:8787", request_seconds=5, signers=None):
         self.root = Path(root)
-        self._run = run or (lambda *command, stdin="", seconds=180: subprocess.run(command, check=True, capture_output=True, text=True, timeout=seconds, input=stdin).stdout)
+        self._run = run or self._default_run
         self.version = version or (lambda slot: self.request(slot, "version"))
         self.health = health or (lambda slot: self.request(slot, "health"))
         self.free = free or (lambda path: (lambda s: s.f_bavail * s.f_frsize)(os.statvfs(path)))
@@ -818,7 +824,7 @@ class Host:
 
     def release_policy(self) -> dict:
         path = self.volume / RELEASE_POLICY
-        if not path.exists():
+        if not os.path.lexists(path):
             return {"newestAcceptedSignedAt": None, "newestAcceptedStatementSha256": None, "oldestAllowed": None}
         try:
             data = json.loads(read_bounded(path, STATEMENT_LIMIT, RELEASE_POLICY).decode("utf-8"))
@@ -831,6 +837,8 @@ class Host:
                 parse_utc(newest)
             if newest_hash is not None and not (isinstance(newest_hash, str) and SHA256_HEX.fullmatch(newest_hash)):
                 raise ValueError("invalid statement hash")
+            if (newest is None) != (newest_hash is None):
+                raise ValueError("inconsistent newest statement state")
             if oldest is not None:
                 parse_utc(oldest)
             return {"newestAcceptedSignedAt": newest, "newestAcceptedStatementSha256": newest_hash, "oldestAllowed": oldest}
@@ -868,7 +876,7 @@ class Host:
         if not signature_raw or len(signature_raw) > SIGNATURE_LIMIT:
             raise Refused("The deployment signature is missing or too large")
         try:
-            statement_text = statement_raw.decode("utf-8")
+            statement_raw.decode("utf-8")
         except UnicodeDecodeError:
             raise Refused("The deployment statement is not valid UTF-8") from None
         if not self.signers.is_file():
@@ -889,12 +897,12 @@ class Host:
             if not principals:
                 raise Refused("The deployment signature does not match any allowed signer")
             for principal in principals:
-                try:
-                    self._run("ssh-keygen", "-Y", "verify", "-f", str(self.signers), "-I", principal, "-n", RELEASE_NAMESPACE, "-s", str(sig_path), stdin=statement_text)
-                except subprocess.CalledProcessError:
-                    continue
                 if not SIGNER_TEXT.fullmatch(principal):
                     raise Refused("The allowed signer principal contains unsupported characters")
+                try:
+                    self._run("ssh-keygen", "-Y", "verify", "-f", str(self.signers), "-I", principal, "-n", RELEASE_NAMESPACE, "-s", str(sig_path), stdin=statement_raw)
+                except subprocess.CalledProcessError:
+                    continue
                 return principal
         raise Refused("The deployment signature is not valid for this statement and namespace")
 
@@ -919,17 +927,24 @@ class Host:
                 newest = parse_utc(policy["newestAcceptedSignedAt"])
                 if signed_at < newest:
                     raise Refused(f"The deployment statement is older than the newest accepted statement ({policy['newestAcceptedSignedAt']})")
-                if signed_at == newest and policy["newestAcceptedStatementSha256"] and statement_sha256 != policy["newestAcceptedStatementSha256"]:
+                if signed_at == newest and statement_sha256 != policy["newestAcceptedStatementSha256"]:
                     raise Refused(f"The deployment statement is not newer than the newest accepted statement ({policy['newestAcceptedSignedAt']})")
         return {"signer": signer, "statement": statement, "statement_raw": statement_raw, "signature_raw": signature_raw, "statement_sha256": statement_sha256}
 
     def verify_stored_release(self, slot: Path) -> dict:
         """Re-verify a stored release against current release-signers and oldestAllowed before rolling back to it."""
-        if not (slot / STATEMENT_FILE).is_file() or not (slot / SIGNATURE_FILE).is_file():
+        if not os.path.lexists(slot / STATEMENT_FILE) or not os.path.lexists(slot / SIGNATURE_FILE):
             raise Refused("The target release has no signed deployment statement; deploy a newly signed release instead")
         statement_raw = read_bounded(slot / STATEMENT_FILE, STATEMENT_LIMIT, STATEMENT_FILE)
         signature_raw = read_bounded(slot / SIGNATURE_FILE, SIGNATURE_LIMIT, SIGNATURE_FILE)
-        release = json.loads((slot / "release.json").read_text())
+        manifest_raw = read_bounded(slot / "release.json", MANIFEST_LIMIT, "release.json")
+        try:
+            claimed_build = json.loads(manifest_raw.decode("utf-8"))["buildId"]
+        except (UnicodeDecodeError, ValueError, KeyError, TypeError):
+            raise Refused("The target release manifest is malformed") from None
+        if not (isinstance(claimed_build, str) and SHA256_HEX.fullmatch(claimed_build)):
+            raise Refused("The target release manifest is malformed")
+        release = read_manifest(manifest_raw, claimed_build)
         verified = self.verify_statement(statement_raw, signature_raw, release["buildId"], check_age=False, check_newest=False, check_oldest=True)
         statement = verified["statement"]
         if release["sourceSha"] != statement["commit"]:
@@ -1001,8 +1016,9 @@ class Host:
                     continue
                 if name == "justup-release.tar.gz":
                     check_config_digests(config, verified["statement"]["configSha256"])
-                    slot = self.releases / f"{self.clock():%Y%m%dT%H%M%SZ}-{expected[:12]}"
-                    slot.mkdir(mode=0o755)
+                    candidate = self.releases / f"{self.clock():%Y%m%dT%H%M%SZ}-{expected[:12]}"
+                    candidate.mkdir(mode=0o755)
+                    slot = candidate
                     slot.chmod(0o755)
                     reader = HashingReader(entry)
                     with gzip.GzipFile(fileobj=reader, mode="rb") as archive:
