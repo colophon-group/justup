@@ -1,4 +1,230 @@
 {
   "schemaVersion": 1,
-  "pass": null
+  "pass": {
+    "classifierVersion": "jev-1.14.0/justup-residual-90c55b0307609c0b/evidence-v1",
+    "casesSha256": "d2550943cc3004de7f3a57317c4d1c6278a93671c41030060473af2a5eaf8fc2",
+    "commit": "957b7727c25a2376816e19cb537ba851c1b0d87c",
+    "finishedAt": "2026-12-30T00:06:11.597Z",
+    "rounds": [
+      {
+        "de": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 11
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "en": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 10
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "es": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 11
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "fr": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 12
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "it": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 10
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        }
+      },
+      {
+        "de": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 11
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "en": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 10
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "es": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 11
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "fr": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 12
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "it": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 9
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        }
+      },
+      {
+        "de": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 11
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "en": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 11
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "es": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 11
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "fr": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 12
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        },
+        "it": {
+          "accepted": {
+            "cases": 12,
+            "accepted": 10
+          },
+          "rejected": {
+            "cases": 12,
+            "accepted": 0
+          },
+          "insufficient_evidence": {
+            "cases": 16,
+            "accepted": 0
+          }
+        }
+      }
+    ],
+    "stable": 197,
+    "calls": 120,
+    "costNanodollars": 22105188
+  }
 }
