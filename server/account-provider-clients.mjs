@@ -57,7 +57,7 @@ const MAILBOX_RULES=[
 // Anything at <name>.fastmail.com reaches <name>@fastmail.com
 // (https://www.fastmail.help/hc/en-us/articles/360060591053). Its other domains and customers' own are not known here.
 const SUBDOMAIN_MAILBOX=/^([^.]+)\.(fastmail\.(?:com|fm))$/;
-// The mailbox that receives mail for an address. For counting code mails and free weeks only: it never finds an account,
+// The mailbox that receives mail for an address. For counting code mails, free weeks and daily AI spend only: it never finds an account,
 // and two addresses with one mailbox stay two accounts.
 export function mailboxOf(email) {
   let [local,domain]=normalizedEmail(email).split('@');

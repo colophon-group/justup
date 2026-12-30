@@ -1,6 +1,6 @@
 ---
 summary: Integrate and verify bounded residual matching for Justup.
-read_when: Wiring the search runner, reviewing matching privacy or approving a real-provider benchmark.
+read_when: Changing the matching runner or reviewing matching privacy.
 ---
 
 # Residual matching
@@ -227,7 +227,7 @@ probability distributions, valid confidence and bounded integer usage. Replies
 are limited to 64 KiB and timeouts cover body reads. No heuristic classifier is
 used when JEV is unavailable.
 
-The transport pins `jev-1.14.0` and leaves long context disabled. Recheck the current TypeSafe [model limits](https://docs.typesafe.ai/models), [Choice behavior](https://docs.typesafe.ai/primitives/choice), [API envelope](https://docs.typesafe.ai/api/system-one) and [request rules](https://docs.typesafe.ai/api/errors) before benchmarking. Confirm organization limits and actual account pricing privately; public documentation does not approve spending.
+The transport pins `jev-1.14.0` and leaves long context disabled. See the TypeSafe [model limits](https://docs.typesafe.ai/models), [Choice behavior](https://docs.typesafe.ai/primitives/choice), [API envelope](https://docs.typesafe.ai/api/system-one) and [request rules](https://docs.typesafe.ai/api/errors).
 
 The local planner is stricter: at most 9 candidates (`JEV_MAX_CANDIDATES`), 28,000 UTF-8 request bytes,
 14,000 bytes for one question with shared state and a reservation of twice the
@@ -321,11 +321,9 @@ Verdicts, links and work rows last at most 14 days, links and work rows from
 their last use. A verdict for a posting whose description was unavailable or missing
 lasts one hour. At most 131,072 verdicts are kept; those closest to their expiry go
 first. Verdicts of a condition no search links are deleted. Requests, links, work and
-spend rows are private. The provider's actual retention terms and account settings
-remain a release inventory requirement: this implementation does not claim zero
-retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/legal).
+spend rows are private. This implementation does not claim zero retention at the provider. See TypeSafe's [legal reference](https://docs.typesafe.ai/legal).
 
-## Verification and remaining release work
+## Verification
 
 Run Node.js 24.24.0:
 
@@ -368,7 +366,3 @@ QUALIFIED" while no pass is recorded.
 `node server/evals/live-eval-cli.mjs matching --record` measures the filter and writes the file after a pass. The
 [evaluation guide](../server/evals/README.md#the-ai-filter) has the cases, the pass mark and the limits. It is not a
 measurement of real postings: the cases are synthetic.
-
-Also measure actual-slice acceptance, throughput,
-p50/p95 latency, priced usage, ready-buffer starvation and failure recovery.
-Agree numeric responsiveness and spending ceilings from that evidence.

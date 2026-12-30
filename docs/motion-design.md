@@ -28,7 +28,7 @@ The entrance ends; the marker remains. Do not remove New merely because the anim
 | A visible new position | Content settles downward by 4 px over 220 ms, with opacity resolving to 1. Use `cubic-bezier(.2,.7,.3,1)`. The leading edge reveals over 180 ms. | New label and edge stay visible. |
 | An older match during infinite scroll | Use the 450 ms ink reveal cycle per job. Complete the cycle before beginning the next job, including when the next match is already buffered. | Continuous job-by-job disclosure without visible server page boundaries. |
 | Arrival above the reader | Insert automatically above the viewport and compensate scroll position in the same rendering transaction. Animate no existing row. Update the small “N new ↑” navigation cue without rolling digits or pulsing. | The same position, text selection, and keyboard target remain in place. |
-| Opening a company posting | Change text to the muted brand color over 160 ms; reveal the eye indicator over 120 ms. | Viewed remains muted at the same font weight, size, line wrapping, and row height. |
+| Opening a company posting | Text takes the muted color and the eye indicator appears, without animation. | Viewed remains muted at the same font weight, size, line wrapping, and row height. |
 | Live connection | Only the small live dot breathes between 0.6 and 1 opacity on a 2.8 s cycle. An optional faint halo expands from the dot. | “Live edition” text stays steady. |
 | Buttons, focus, and tabs | Fill, border, or underline feedback within 120 ms. | No card scaling or result-list displacement. |
 
