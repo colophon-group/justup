@@ -109,9 +109,9 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
               {session?.user ? <>
                 <h2 id="account-name">{accountName(session.user.email)}</h2>
                 <p id="account-email">{session.user.email}</p>
-                {addressChange ? (
+                {deletingAccount ? null : addressChange ? (
                   <p id="account-address-changed" className="settings-hint">{t("Changed on {changedDate}. Can be undone from the previous address until {undoDate}.", { changedDate: accessDate(addressChange.changedAt, locale), undoDate: accessDate(addressChange.undoUntil, locale) })}</p>
-                ) : deletingAccount ? null : (
+                ) : (
                   <p className="account-change-address"><button id="change-address" type="button" className="text-link" disabled={busy} onClick={() => onDialogChange('change-address')}>{t("Change address")}</button></p>
                 )}
                 <div className="account-actions"><button id="logout" className="button outline" disabled={busy} onClick={() => void logout()}>{t("Log out ↗")}</button><button id="logout-others" className="text-link" aria-disabled={busy} onClick={() => void logoutOthers()}>{t("Sign out other devices")}</button><button id="delete-account" className="text-link" disabled={busy} onClick={() => onDialogChange('delete-account')}>{t("Delete account")}</button></div>

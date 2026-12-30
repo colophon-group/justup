@@ -55,7 +55,7 @@ export function useSignedIn({ client, session, asked, proved, place, follows, re
     if (started.current || client.isSessionSuspended()) return;
     const { action } = arrival;
     const say = (message: MessageKey, params: Record<string, string> = {}) => {
-      if (arrival.renewalStopped) confirm('Plus is not renewed. You can resume it under Manage plan.', {}, message);
+      if (arrival.renewalStopped) confirm('Plus is not renewed. You can resume it under Manage plan.', params, message);
       else confirm(message, params, arrival.created ? 'This address had no account, so we created a new one.' : null);
     };
     const signedIn = () => say('You’re signed in. Your edition is ready.');

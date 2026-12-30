@@ -24,6 +24,6 @@ export function ConfirmationProvider({ children }: { children: ReactNode }) {
   return <ConfirmationContext.Provider value={confirm}>
     {children}
     {/* The live region stays in the page while empty; screen readers announce what is added to it. */}
-    <div id="confirmation" role="status">{shown ? <p key={shown.sequence} className="confirmation">{shown.first ? `${t(shown.first)} ` : null}{t(shown.message, shown.params)}</p> : null}</div>
+    <div id="confirmation" role="status">{shown ? <p key={shown.sequence} className="confirmation">{shown.first ? `${t(shown.first, shown.params)} ` : null}{t(shown.message, shown.params)}</p> : null}</div>
   </ConfirmationContext.Provider>;
 }

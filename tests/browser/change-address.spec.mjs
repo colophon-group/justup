@@ -122,9 +122,10 @@ test('changing address without a Stripe customer omits the Stripe receipt note, 
   await page.keyboard.press('Escape');
   await expect(changeDialog).toBeHidden();
 
-  // While a deletion is under way, Change address is hidden.
+  // While a deletion is under way, both Change address and the undo line are hidden.
   currentSession = session({
     user: { id: 'reader', email: OLD_EMAIL },
+    addressChange: { changedAt, undoUntil },
     access: { kind: 'pending', fullAccess: false, legacy: false, billingEnabled: false, description: 'Your account is being deleted.' },
   });
   await page.goto('/');
@@ -251,6 +252,45 @@ test('signing in with the old address prompts to undo: Leave it does nothing, Ta
   expect((await confirmations()).at(-1)).toContain('Plus is not renewed. You can resume it under Manage plan.');
 });
 
+test('undoing a closed Plus account via Follow sign-in interpolates the company name alongside the ended-renewal notice', async ({ page }) => {
+  await page.clock.setFixedTime(now);
+  let signedIn = false, followRevision = 0;
+  const followed = [];
+  const visitor = session({ user: null, access: access.visitor, capabilities: { search: true, visitorSearch: true, follows: true } });
+  const restored = session({
+    user: { id: 'reader', email: OLD_EMAIL },
+    access: { ...access.plus, kind: 'cancelled', renewalStopped: true },
+    capabilities: { search: true, follows: true, viewed: true },
+  });
+  await mockApi(page, {
+    'GET /session': () => signedIn ? restored : visitor,
+    'GET /follows': () => ({ accountId: 'reader', revision: followRevision, items: followed, invalidatedSearchIds: [] }),
+    'PATCH /follows/library': () => {
+      followRevision++;
+      followed.push({ companyId: 'library', followedAt: now.toISOString() });
+      return { accountId: 'reader', revision: followRevision, items: followed, invalidatedSearchIds: [] };
+    },
+    'POST /auth/code': { status: 202, body: { requested: true } },
+    'POST /auth/session': () => conflict('address_changed', 'The address of this account was changed.', { changedAt, undoUntil, closedAt }),
+    'POST /auth/address-undo': () => {
+      signedIn = true;
+      return { ...restored, visitorHandoff: { status: 'none' }, undone: true, wasClosed: true };
+    },
+  });
+
+  await page.goto('/companies');
+  const confirmations = await watchConfirmations(page);
+  await page.getByRole('button', { name: 'Follow Test Library' }).click();
+  await requestSignInCode(page, OLD_EMAIL);
+  await enterSignInCode(page, CODE);
+  await page.locator('#sign-in-undo-confirm').click();
+
+  await expect(page.locator('#sign-in-dialog')).toBeHidden();
+  await expect.poll(async () => (await confirmations()).at(-1)).toBe(
+    'You’re signed in. You’re following Test Library. Plus is not renewed. You can resume it under Manage plan.',
+  );
+});
+
 test('signing in with the present address of a closed account shows the deletion date with no dead end', async ({ page }) => {
   await page.clock.setFixedTime(now);
   const visitor = session({ user: null, access: access.visitor, capabilities: { search: true, visitorSearch: true } });
@@ -349,6 +389,16 @@ test('deleting within 14 days without the old mailbox closes the account, explai
   await expect(deleteDialog.locator('#delete-account-code-sent')).toHaveText(
     `We sent a code to ${NEW_EMAIL}. Enter it to close your account.`,
   );
+  await expect(deleteDialog.locator('#confirm-delete-account')).toHaveText('Close account');
+
+  // Closing and reopening the dialog preserves the present-address closing code step.
+  await page.keyboard.press('Escape');
+  await expect(deleteDialog).toBeHidden();
+  await page.locator('#account-open').click();
+  await dialog.locator('#delete-account').click();
+  await expect(deleteDialog).toBeVisible();
+  await expect(deleteDialog.locator('#delete-code')).toBeFocused();
+  await expect(deleteDialog.locator('#delete-account-closing-notice')).toBeVisible();
   await expect(deleteDialog.locator('#confirm-delete-account')).toHaveText('Close account');
 
   await enterDeletionCode(page, CODE);

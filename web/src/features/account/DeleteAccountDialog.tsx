@@ -50,8 +50,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
     cancel();
     setStatus(NO_STATUS);
     if (open && addressChange) {
-      const pending = session?.authentication.pendingCode;
-      setTargetMode(pending?.purpose === 'delete_account' ? (pending.target ?? 'current') : 'previous');
+      setTargetMode(step.target ?? 'previous');
     } else if (!addressChange) {
       setTargetMode('previous');
     }
