@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Session } from '../../api/types.ts';
 import { POLICY_LOCALES } from '../../../policies/content.ts';
-import { POLICY_COPY } from '../../../policies/render.ts';
+import { policyCopy } from '../../../policies/render.ts';
 // @ts-expect-error The server's untyped catalogue is what the browser and notices have to match.
 import { currentPrice } from '../../../../server/plus-catalogue.mjs';
 import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice } from './membership.ts';
@@ -162,7 +162,7 @@ test('the web plan prices and all five locale notices match the server catalogue
   assert.equal(monthly.currency.toUpperCase(), currency);
   const pricePattern = (units: number) => new RegExp(`(?:\\b${currency} ${units}\\b|\\b${units} ${currency}\\b)`, 'u');
   for (const locale of POLICY_LOCALES) {
-    const text = POLICY_COPY[locale]['usage.billing.prices'];
+    const text = policyCopy(locale, true)['usage.billing.prices'];
     const weeklyMatch = pricePattern(weeklyUnits).exec(text), monthlyMatch = pricePattern(monthlyUnits).exec(text);
     assert.ok(weeklyMatch, `${locale} missing weekly price`);
     assert.ok(monthlyMatch, `${locale} missing monthly price`);

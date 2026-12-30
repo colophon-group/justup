@@ -6,6 +6,8 @@ import { policyCopy } from '../web/policies/render.ts';
 import { DELETION_RETENTION_MS } from './deletion-journal.mjs';
 import { CASE_RETENTION_MS } from './evaluation-records.mjs';
 import { INTENT_CACHE_TTL_MS } from './intent.mjs';
+import { KNOWN_BROWSER_TTL_MS } from './known-browser.mjs';
+import { RETENTION_MS as VERDICT_RETENTION_MS } from './match-verdicts.mjs';
 import { RECORD_RETENTION_MS } from './product-records.mjs';
 import { CODE_TTL_MS } from './sign-in-codes.mjs';
 import { DAY_MS, POSTING_RETENTION_DAYS, SOURCE_WINDOW_MS } from './store.mjs';
@@ -15,6 +17,8 @@ test('the periods in the notices are the ones the server applies', () => {
   assert.equal(FACTS.verificationMinutes * 60_000, CODE_TTL_MS);
   assert.equal(FACTS.freshDays * DAY_MS, SOURCE_WINDOW_MS);
   assert.equal(FACTS.postingRetentionDays, POSTING_RETENTION_DAYS);
+  assert.equal(FACTS.verdictRetentionDays * DAY_MS, VERDICT_RETENTION_MS);
+  assert.equal(FACTS.knownBrowserDays * DAY_MS, KNOWN_BROWSER_TTL_MS);
   assert.equal(FACTS.recordRetentionDays * DAY_MS, RECORD_RETENTION_MS);
   assert.equal(FACTS.caseRetentionDays * DAY_MS, CASE_RETENTION_MS);
   assert.equal(FACTS.backupAgeDays * DAY_MS, DELETION_RETENTION_MS);
