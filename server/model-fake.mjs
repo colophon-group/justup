@@ -69,7 +69,7 @@ export function fakeGeminiFetch({ answers = {}, onRequest = () => {} } = {}) {
 
 // ledger: the spend ledger, or a db to keep one with the default limits.
 export function createFakeModelClient({ ledger, db, answers, onRequest, now } = {}) {
-  ledger ??= createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) } });
+  ledger ??= createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, openedAt: () => null });
   return createModelClient({ ledger, apiKey: 'fake-model-development-key', fetch: fakeGeminiFetch({ answers, onRequest }), now,
     sleep: async () => {}, models: FAKE_MODELS, catalogue: FAKE_CATALOGUE });
 }

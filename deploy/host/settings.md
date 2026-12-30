@@ -34,12 +34,11 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_BACKUP_ENDPOINT` | backup.env | Yes |  | The R2 address of the account. |
 | `JUSTUP_BACKUP_ACCESS_KEY_ID` | backup.env | Yes | Secret | The ID of the R2 key, which is limited to the bucket. |
 | `JUSTUP_BACKUP_SECRET_ACCESS_KEY` | backup.env | Yes | Secret | The secret of the R2 key. |
-| `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | api.env, runner.json | Yes |  | Whether Stripe test billing is on. |
-| `JUSTUP_STRIPE_TEST_ACCOUNT_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The Stripe account (`acct_…`). |
-| `JUSTUP_STRIPE_TEST_OFFERS` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The two prices, each with `priceId`, `currency` in lower case and `amount` ([form](../../docs/account-billing.md)). |
-| `JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The customer portal configuration (`bpc_…`). |
-| `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET` | api.env | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The signing secret of the webhook endpoint (`whsec_…`). |
-| `JUSTUP_STRIPE_TEST_API_KEY` | runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The restricted Stripe key (`rk_test_…`). |
+| `JUSTUP_STRIPE_MODE` | api.env, runner.json | Yes |  | Stripe billing mode: `off`, `test` or `live`. |
+| `JUSTUP_STRIPE_ACCOUNT_ID` | api.env, runner.json | With `JUSTUP_STRIPE_MODE` other than `off` |  | The Stripe account (`acct_…`). |
+| `JUSTUP_STRIPE_PORTAL_CONFIGURATION_ID` | api.env, runner.json | With `JUSTUP_STRIPE_MODE` other than `off` |  | The customer portal configuration (`bpc_…`). |
+| `JUSTUP_STRIPE_WEBHOOK_SECRET` | api.env | With `JUSTUP_STRIPE_MODE` other than `off` | Secret | The signing secret of the webhook endpoint (`whsec_…`). |
+| `JUSTUP_STRIPE_API_KEY` | runner.json | With `JUSTUP_STRIPE_MODE` other than `off` | Secret | The restricted Stripe key (`rk_test_…` or `rk_live_…`). |
 | `JUSTUP_PLUS_ON_SALE` | api.env | No: false |  | Whether Plus can be bought. Needs billing and `JUSTUP_PLUS_OPENED_AT`. Subscribers keep everything when it is `false` ([states](../../docs/account-billing.md#open-and-close-the-sale)). |
 | `JUSTUP_PLUS_OPENED_AT` | api.env | No: none |  | When Plus first went or goes on sale, as `2027-01-15T08:00:00Z`. It can be moved or removed until it has passed with Plus on sale; then the date stored in the database decides. |
 | `JUSTUP_GEMINI_ENABLED` | runner.json | Yes |  | Whether Gemini reads searches. Without it search is closed. |
@@ -52,9 +51,9 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_GEMINI_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 1300000000 |  | Gemini, a day. |
 | `JUSTUP_GEMINI_VISITOR_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 50000000 |  | Gemini, a day for one visitor. |
 | `JUSTUP_GEMINI_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 250000000 |  | Gemini, a day for one account. |
-| `JUSTUP_GEMINI_VISITOR_POOL_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 500000000 |  | Gemini, a day for all visitors together. |
 | `JUSTUP_GEMINI_SEARCH_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 1000000000 |  | Gemini, a day for searches. |
 | `JUSTUP_GEMINI_WIRE_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 500000000 |  | Gemini, a day for the Hiring Wire. |
+| `JUSTUP_GEMINI_WIRE_HELD_BACK_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 150000000 |  | Gemini, the part of a day that only the Hiring Wire may use. |
 | `JUSTUP_GEMINI_COMPANY_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 600000000 |  | Gemini, a day for company research. |
 | `JUSTUP_GEMINI_SEARCH_MODEL` | api.env, runner.env | No: gemini-2.5-flash-lite |  | The model that reads searches. |
 | `JUSTUP_GEMINI_WIRE_MODEL` | api.env, runner.env | No: gemini-2.5-flash-lite |  | The model that writes the Hiring Wire. |
@@ -63,6 +62,8 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 500000000 |  | JEV, a day. |
 | `JUSTUP_JEV_VISITOR_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 50000000 |  | JEV, a day for one visitor. |
 | `JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 250000000 |  | JEV, a day for one account. |
+| `JUSTUP_RESULTS_PER_MINUTE` | api.env | No: 30 |  | The pages of search results one account or visitor gets a minute, openings of a live stream included ([limits](../../docs/api.md)). |
+| `JUSTUP_RESULTS_SITE_PER_MINUTE` | api.env | No: 120 |  | The same for all accounts of one IPv4 address or IPv6 /48 together, and as much again for its visitors. |
 | `JUSTUP_SWEEP_TTL_MS` | api.env, runner.json | No: 86400000 |  | The age of the source's last change at which listings pause, in milliseconds, up to a day. |
 | `JUSTUP_CURRENT_TTL_MS` | api.env | No: 10800000 |  | The age of the source's last change from which the site shows that age and calls nothing new, in milliseconds, up to a day. |
 | `JUSTUP_DESCRIPTION_ORIGIN` | runner.env | No: https://jobseek-assets.colophon-group.org |  | The origin of the job descriptions, which the AI filter reads. |

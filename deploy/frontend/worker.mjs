@@ -1,16 +1,35 @@
 // Frontend edge boundary. Read when changing public routing, privacy headers or API streaming.
+import { checkPerson, PERSON_CHECK_HEADER } from './person-check.mjs';
+
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   'Strict-Transport-Security': 'max-age=86400',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
 };
 const HOP_HEADERS = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 const PRIVATE_ROBOTS = 'noindex, nofollow, noarchive';
+// Cloudflare serves these files itself, which costs no Worker request. This Worker sees such a path only when the file does
+// not exist. Vite names every file under /assets/ by its content, so a browser may keep it for good; a font has a stable
+// name and is revalidated on each load.
+const FIXED_FILES = { '/assets/*': 'public, max-age=31536000, immutable', '/fonts/*': 'no-cache' };
+const CDN_HEADERS = { 'CDN-Cache-Control': 'no-store', 'Cloudflare-CDN-Cache-Control': 'no-store' };
+// The paths for which Cloudflare asks this Worker although a file is there: every file that is not a fixed one. A path without
+// a file comes to the Worker anyway. The opposite, `/*` without the fixed ones, would answer a missing file with their headers,
+// and a browser would keep that 404 for a year.
+export const workerFirst = paths => ['/', ...paths.map(path => `/${path}`).filter(path => !fixedFileHeaders(path))];
+// What a browser gets with a fixed file, or null for a path that this Worker answers.
+export function fixedFileHeaders(path) {
+  const pattern = Object.keys(FIXED_FILES).find(name => path.startsWith(name.slice(0, -1)));
+  return pattern ? { ...SECURITY_HEADERS, 'X-Robots-Tag': PRIVATE_ROBOTS, 'Cache-Control': FIXED_FILES[pattern] } : null;
+}
+// The same as the `_headers` file that Cloudflare reads.
+export const headersFile = () => Object.keys(FIXED_FILES).map(pattern =>
+  `${pattern}\n${Object.entries({ ...fixedFileHeaders(pattern), ...CDN_HEADERS }).map(([name, value]) => `  ${name}: ${value}\n`).join('')}`).join('\n');
 const NOTICE = /^\/(?:privacy|usage)(?:\.(?:de|fr|it|es))?\.html$/;
 // What a page tells search engines. INDEXING=allowed is the site's own switch (site.json); without it nothing is
 // indexed. `own` is the page's own rule. An outage has none: it is no reason to leave a search index.
@@ -47,8 +66,7 @@ function response(body, status, headers = {}, privateResponse = false, robots = 
   if (robots === null) result.delete('X-Robots-Tag');
   else result.set('X-Robots-Tag', robots);
   result.set('Cache-Control', privateResponse ? 'private, no-store, max-age=0' : 'no-cache');
-  result.set('CDN-Cache-Control', 'no-store');
-  result.set('Cloudflare-CDN-Cache-Control', 'no-store');
+  for (const [key, value] of Object.entries(CDN_HEADERS)) result.set(key, value);
   if (privateResponse) {
     result.delete('etag');
     result.delete('last-modified');
@@ -123,12 +141,17 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
       try {
         if (apiOrigin === publicOrigin) throw new Error('Invalid upstream origin');
         for (const [key, value] of trustedIngressHeaders(request, env)) headers.set(key, value);
+        const person = await checkPerson(request, url.pathname, env, fetchUpstream);
+        if (person.body === null) return response(JSON.stringify({ error: { code: 'invalid_json', message: 'Send a bounded JSON object.', requestId: crypto.randomUUID() } }), 400, { 'Content-Type': 'application/json' }, true);
+        // The length of what was read, whatever the sender claimed.
+        if (person.body) headers.set('Content-Length', String(person.body.byteLength));
+        if (person.header) headers.set(PERSON_CHECK_HEADER, person.header);
         const target = new URL(apiOrigin);
         target.pathname = url.pathname;
         target.search = url.search;
         const upstream = await fetchUpstream(target.href, {
           method: request.method, headers,
-          body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
+          body: ['GET', 'HEAD'].includes(request.method) ? undefined : person.body ?? request.body,
           duplex: 'half', redirect: 'manual', signal: request.signal,
           cache: 'no-store',
         });
@@ -165,11 +188,7 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
       const served = asset.ok || asset.status === 304;
       // While nothing is indexed, a notice has no validator: a 304 would keep the noindex a crawler stored.
       if (notice) return response(asset.body, asset.status, asset.headers, !served || env.INDEXING !== 'allowed', pageRobots(env, asset.status));
-      const result = response(asset.body, asset.status, asset.headers, !served);
-      // Vite names every file under /assets/ by its content, so a browser may keep it for good. Files with a
-      // stable name (the template, fonts) are revalidated on each load.
-      if (served && assetUrl.pathname.startsWith('/assets/')) result.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-      return result;
+      return response(asset.body, asset.status, asset.headers, !served);
     } catch { return unavailable('dependency_unavailable', 503, notice ? pageRobots(env, 503) : PRIVATE_ROBOTS); }
   };
 }

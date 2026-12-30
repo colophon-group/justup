@@ -5,13 +5,14 @@ import { createHash } from 'node:crypto';
 import { JEV_MODEL, CLASSIFIER_VERSION, PROMPT_VERSION } from './jev.mjs';
 import { createEvaluationRecords } from './evaluation-records.mjs';
 import { DAY_MS, transaction } from './store.mjs';
+import { TASK_ERROR_CODES } from './tasks.mjs';
 
 export const RECORD_RETENTION_MS = 7 * DAY_MS;
 export const JOURNEY_EVENTS = Object.freeze(['search_submitted','search_completed','results_served','source_open_reported','account_registered','free_activated','subscription_transition','company_accepted','company_progress','report_served','coverage_served','search_use']);
 const EVENTS = new Set(JOURNEY_EVENTS);
 const OUTCOMES = new Set(['accepted','succeeded','warning','failed','usable','no_results','paused','pending','candidate','clarification','unresolved','active','cancelled','past_due','ended','unknown']);
 const TASKS = new Set(['search_intent','ai_match','company_resolution']);
-const CODES = new Set(['succeeded','warning','failed','invalid_output','processing_unavailable','dependency_unavailable','provider_unavailable','task_timeout','task_interrupted','revision_conflict','preview_conflict','budget_exhausted','budget_unavailable','budget_halted','usage_overrun']);
+const CODES = new Set(['succeeded','warning','failed','budget_exhausted','budget_unavailable','budget_halted','usage_overrun',...TASK_ERROR_CODES]);
 const LOCALES = new Set(['en','de','fr','it','es']);
 const token = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
 const number = value => Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000_000;
@@ -29,17 +30,6 @@ export function accessSegment(viewer) {
 
 export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEvents=10_000,maxExecutions=5_000,deferred=false,maxWaiting=5_000}={}) {
   if(!db||typeof ownerAuthority!=='function'||![maxEvents,maxExecutions].every(n=>Number.isInteger(n)&&n>0)||maxEvents>10_000||maxExecutions>5_000)throw new TypeError('Invalid product record configuration.');
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_journey_events(
-    owner_id TEXT NOT NULL,event_key TEXT NOT NULL,event TEXT NOT NULL,at INTEGER NOT NULL,
-    segment TEXT NOT NULL,locale TEXT NOT NULL,outcome TEXT NOT NULL,value INTEGER,
-    reference_id TEXT,PRIMARY KEY(owner_id,event_key)) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_journey_events_time ON justup_journey_events(at);
-    CREATE TABLE IF NOT EXISTS justup_model_executions(
-    owner_id TEXT NOT NULL,task_id TEXT NOT NULL,attempt INTEGER NOT NULL,kind TEXT NOT NULL,at INTEGER NOT NULL,
-    model TEXT NOT NULL,prompt_version TEXT NOT NULL,tool_version TEXT NOT NULL,outcome TEXT NOT NULL,
-    duration_ms INTEGER NOT NULL,input_tokens INTEGER,output_tokens INTEGER,cost_nanodollars INTEGER,
-    compilation_failures INTEGER NOT NULL,repairs INTEGER NOT NULL,evaluated INTEGER,cache_hits INTEGER,insufficient INTEGER,
-    PRIMARY KEY(owner_id,task_id,attempt)) STRICT;`);
   const context=new AsyncLocalStorage();
   const authority=(owner,locale)=>token(owner)?ownerAuthority(owner,{locale}):null;
   const retainedAuthority=owner=>token(owner)?ownerAuthority(owner,{allowUnavailable:true}):null;
@@ -115,7 +105,7 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEv
   function taskFinished(task) {
     try{const current=tasks?.get(task.ownerId,task.id);if(taskAuthority(task)&&task.kind==='search_intent'&&current?.attempts===task.attempts&&['succeeded','warning','failed'].includes(current.status))observe({ownerId:task.ownerId,event:'search_completed',key:task.id,referenceId:task.payload.searchId,outcome:current.status,locale:task.payload.presentationLocale});}catch{}
   }
-  function deleteAccountData(owner) {take(row=>row[0]===owner);evaluations.deleteAccountData(owner);for(const table of ['justup_journey_events','justup_model_executions'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(owner);}
+  function dropPending(owner) {take(row=>row[0]===owner);}
   function deleteReference(owner,reference) {take(row=>row[0]===owner&&row[8]===reference);evaluations.deleteReference(owner,reference);for(const row of db.prepare('SELECT task_id FROM justup_model_executions WHERE owner_id=?').all(owner)){const task=tasks?.get(owner,row.task_id);if(!task||task.payload?.searchId===reference||task.payload?.requestId===reference)db.prepare('DELETE FROM justup_model_executions WHERE owner_id=? AND task_id=?').run(owner,row.task_id);}
     db.prepare('DELETE FROM justup_journey_events WHERE owner_id=? AND reference_id=?').run(owner,reference);}
   function transferOwner(from,to) {
@@ -128,7 +118,7 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEv
     const ownerId=ctx.viewer?.account?.id??ctx.viewer?.visitor?.id;if(!ownerId)return false;
     return observe({ownerId,event,key:`day:${Math.floor(now()/DAY_MS)}`,outcome:'accepted',locale:ctx.interfaceLocale});
   }
-  return {name:'product_records',observe,onModelMetric,compilation,runTask,taskFinished,cleanup,flush,close(){try{flush();}catch{ /* Events of the last minute are lost. */ }},evaluations,deleteAccountData,deleteReference,transferOwner,inspect,report:()=>productReport({db,now})};
+  return {name:'product_records',observe,onModelMetric,compilation,runTask,taskFinished,cleanup,flush,close(){try{flush();}catch{ /* Events of the last minute are lost. */ }},evaluations,dropPending,deleteReference,transferOwner,inspect,report:()=>productReport({db,now})};
 }
 
 export function productReport({db,now=Date.now}={}) {

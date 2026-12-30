@@ -8,8 +8,8 @@ import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { DATABASE, JOURNAL, PACKED, journalIdentity, readManifest, reading, unpackDatabase } from './backup-set.mjs';
 
 const refuse = code => { throw Object.assign(new Error('The backup cannot be restored.'), { code }); };
-// A set of another release is not damaged.
-const unpack = set => unpackDatabase(set).catch(({ code }) => refuse(code === 'database_other_release' ? code : 'set_damaged'));
+// A set of another release or schema is not damaged.
+const unpack = set => unpackDatabase(set).catch(({ code }) => refuse(['database_other_release', 'database_wrong_schema'].includes(code) ? code : 'set_damaged'));
 // Why the journal does not cover the database, or null when it does.
 function gap(path, journal) { try { reading(path, db => deletionsToReplay({ db, path: journal })); return null; } catch (error) { return error; } }
 const covers = (path, journal) => gap(path, journal) === null;
@@ -28,11 +28,10 @@ function identityOf(journal) {
 
 // Whether the database knows a customer, a subscription or a checkout of Stripe.
 export const soldIn = path => reading(path, db => ['justup_billing_accounts WHERE customer_id IS NOT NULL OR subscription_id IS NOT NULL', 'justup_billing_operations', 'justup_billing_unknown_customers']
-  .some(rows => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(rows.split(' ')[0]) && db.prepare(`SELECT 1 FROM ${rows} LIMIT 1`).get()));
+  .some(rows => db.prepare(`SELECT 1 FROM ${rows} LIMIT 1`).get()));
 
 // Somebody has begun to buy, so Plus has opened.
-const openedIn = path => reading(path, db => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get()
-  && db.prepare('SELECT 1 FROM justup_billing_accounts LIMIT 1').get()));
+const openedIn = path => reading(path, db => Boolean(db.prepare('SELECT 1 FROM justup_billing_accounts LIMIT 1').get()));
 const openedNow = path => { try { return openedIn(path); } catch { return false; } };
 
 // Asked before anything stops, on a host without a Stripe key: 'found', 'none', or 'unknown' when the present database is

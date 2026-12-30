@@ -6,6 +6,7 @@
 // coverage validators accept.
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { TEST_TOKEN } from './local-providers.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS } from './store.mjs';
 import { normalizeDocument } from './ingest.mjs';
 import { createDatabase } from './create-database.mjs';
@@ -101,7 +102,7 @@ export function syntheticSnapshot(at) {
       source_url: `https://jobs.${company.slug}.example.test/postings/${id}`, is_active: true, has_content: true, tdm_reserved: false,
       first_seen_at: Math.floor(firstObserved / 1000), last_seen_at: Math.floor(snapshotAt / 1000), locales: [rng.next() < 0.7 ? place.locale : 'en'],
       location_direct_ids: [countryLevel ? place.countryId : place.cityId], location_names: [countryLevel ? place.country : place.city],
-      location_types: [workplace], location_geo_types: [countryLevel ? 'country' : 'city'], employment_type: employment,
+      location_types: [workplace], employment_type: employment,
       ...(seniorityId && { seniority_id: seniorityId, seniority_name: seniorityName }),
       ...(rng.next() < 0.85 && role.occupation && { occupation_id: role.occupation[0], occupation_name: role.occupation[1] }),
       ...salary, experience_min_years: Math.round(2 * level), experience_max_years: level >= 1.3 ? 99 : Math.round(2 * level) + 3,
@@ -170,7 +171,7 @@ async function drain(runner) { while (await runner.runOnce()); }
 // returns it. The first sign-in with an address creates the account.
 export async function signInLocally(request, { email, policyVersion, deliver, mail }) {
   await request('/session');
-  await request('/auth/code', { method: 'POST', body: { email, acceptance: { usageVersion: policyVersion, locale: 'en', adultAndCapable: true } } });
+  await request('/auth/code', { method: 'POST', body: { email, acceptance: { usageVersion: policyVersion, locale: 'en', adultAndCapable: true }, personCheck: TEST_TOKEN } });
   await deliver();
   const code = /code is (\d{8})$/u.exec(mail.findLast(line => line.includes(` ${email} `)) ?? '')?.[1];
   if (!code) throw new Error('The local sign-in code was not delivered.');
@@ -250,7 +251,7 @@ export async function seedLocalStore({ root = LOCAL_ROOT, now = Date.now } = {})
       accounts: LOCAL_ACCOUNTS,
     };
   } finally {
-    queue?.deps.close();
+    await queue?.deps.close();
     application.server.closeAllConnections();
     await application.close();
   }

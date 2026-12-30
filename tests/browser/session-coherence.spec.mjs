@@ -48,7 +48,7 @@ async function sharedAccounts(context, baseURL, options = {}) {
     csrfToken: `csrf-${owner || 'guest'}`,
     access: accessOf(owner),
     capabilities: { search: true, visitorSearch: owner === 'visitor', companyRequests: false, follows: false, viewed: false, preferences: false, sse: false },
-    authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
+    authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null },
   });
   const setOwner = async owner => {
     if (owner) await context.addCookies([{ url: baseURL, name: 'fixture_owner', value: owner }]);
@@ -128,7 +128,7 @@ async function sharedAccounts(context, baseURL, options = {}) {
         await respond(route, completed(items, revision, `${owner}-search`)); return;
       }
     }
-    if (path === '/companies') { await respond(route, { items: [], nextCursor: null }); return; }
+    if (path === '/companies') { await respond(route, { items: [], nextCursor: null, total: 0, monitoring: 0 }); return; }
     await respond(route, { error: { code: 'unavailable', message: 'Unavailable in this test.' } }, 503);
   });
   return { state, calls, workspace,

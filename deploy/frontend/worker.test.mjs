@@ -1,7 +1,7 @@
 // Edge contract suite, owned by frontend hosting. Read for privacy, proxy and streaming regressions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHandler, httpsOrigin } from './worker.mjs';
+import { createHandler, fixedFileHeaders, headersFile, httpsOrigin, workerFirst } from './worker.mjs';
 import { messages } from '../../web/src/i18n/messages.ts';
 const ingressSecret = 'A'.repeat(43);
 const clientAddress = '203.0.113.25';
@@ -31,30 +31,36 @@ test('public policies remain fetchable without a session or API configuration', 
   assert.match(await (await handle(request('/robots.txt'), env)).text(), /Disallow: \//);
 });
 
-test('the display face is a public asset revalidated through its platform validator', async () => {
-  const env = environment();
-  env.ASSETS.fetch = async value => new URL(value.url).pathname === '/fonts/anton-latin.woff2' ? new Response('wOF2', { headers: { 'Content-Type': 'font/woff2', ETag: '"face"' } }) : new Response('missing', { status: 404 });
-  const result = await createHandler(() => { throw new Error('Must not contact API'); })(request('/fonts/anton-latin.woff2'), env);
-  assert.equal(result.status, 200);
-  assert.equal(result.headers.get('X-Content-Type-Options'), 'nosniff');
-  assert.equal(result.headers.get('Cache-Control'), 'no-cache');
-  assert.equal(result.headers.get('ETag'), '"face"');
-  assert.match(result.headers.get('Content-Security-Policy'), /font-src 'self'/);
+test('fixed files are served without the Worker, with every header it would set and noindex in any case', () => {
+  assert.deepEqual(workerFirst(['assets/a.js', 'fonts/a.woff2', 'icon.svg', 'index.html', 'privacy.de.html']), ['/', '/icon.svg', '/index.html', '/privacy.de.html']);
+  const rules = Object.fromEntries(headersFile().trimEnd().split('\n\n').map(block => {
+    const [pattern, ...lines] = block.split('\n');
+    return [pattern, new Headers(lines.map(line => /^ {2}([\w-]+): (.+)$/u.exec(line).slice(1)))];
+  }));
+  assert.deepEqual(Object.keys(rules), ['/assets/*', '/fonts/*']);
+  for (const [pattern, headers] of Object.entries(rules)) {
+    assert.match(headers.get('Content-Security-Policy'), /default-src 'self'.*font-src 'self'.*frame-ancestors 'none'/);
+    // Cloudflare's check in the sign-in dialog is the only foreign script and frame.
+    const sources = Object.fromEntries(headers.get('Content-Security-Policy').split('; ').map(rule => [rule.split(' ')[0], rule.split(' ').slice(1)]));
+    assert.deepEqual([sources['script-src'], sources['frame-src'], sources['connect-src']], [["'self'", 'https://challenges.cloudflare.com'], ['https://challenges.cloudflare.com'], ["'self'"]]);
+    assert.equal(headers.get('X-Content-Type-Options'), 'nosniff'); assert.equal(headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(headers.get('Referrer-Policy'), 'no-referrer'); assert.equal(headers.get('Strict-Transport-Security'), 'max-age=86400');
+    assert.match(headers.get('Permissions-Policy'), /camera=\(\)/); assert.match(headers.get('X-Robots-Tag'), /noindex/);
+    assert.equal(headers.get('CDN-Cache-Control'), 'no-store'); assert.equal(headers.get('Cloudflare-CDN-Cache-Control'), 'no-store');
+    assert.equal(headers.get('Cache-Control'), pattern === '/assets/*' ? 'public, max-age=31536000, immutable' : 'no-cache');
+    for (const [name, value] of Object.entries(fixedFileHeaders(pattern.replace('*', 'x')))) assert.equal(headers.get(name), value);
+  }
+  for (const line of headersFile().split('\n')) assert.ok(line.length <= 2000, 'Cloudflare reads 2,000 characters of a line');
+  for (const path of ['/', '/index.html', '/privacy.html', '/assets', '/api/v1/health']) assert.equal(fixedFileHeaders(path), null);
 });
 
-test('content-hashed assets are kept by the browser, stable names are revalidated and a missing asset is never stored', async () => {
-  const handle = createHandler(() => { throw new Error('Must not contact API'); });
-  const answer = (status, path) => { const env = environment(); env.ASSETS.fetch = async () => new Response(status === 200 ? 'bytes' : null, { status, headers: { ETag: '"v1"' } }); return handle(request(path), env); };
-  for (const status of [200, 304]) {
-    const hashed = await answer(status, '/assets/index-AbC123.js');
-    assert.equal(hashed.status, status); assert.equal(hashed.headers.get('ETag'), '"v1"');
-    assert.equal(hashed.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
-    assert.equal(hashed.headers.get('Cloudflare-CDN-Cache-Control'), 'no-store');
-    const stable = await answer(status, '/fonts/anton-latin.woff2');
-    assert.equal(stable.headers.get('Cache-Control'), 'no-cache'); assert.equal(stable.headers.get('ETag'), '"v1"');
+test('a missing fixed file reaches the Worker and is never stored', async () => {
+  const handle = createHandler(() => { throw new Error('Must not contact API'); }), env = environment();
+  env.ASSETS.fetch = async () => new Response(null, { status: 404, headers: { ETag: '"v1"' } });
+  for (const path of ['/assets/index-gone.js', '/fonts/gone.woff2']) {
+    const missing = await handle(request(path), env);
+    assert.equal(missing.status, 404); privateHeaders(missing); assert.equal(missing.headers.get('ETag'), null);
   }
-  const missing = await answer(404, '/assets/index-gone.js');
-  assert.equal(missing.status, 404); assert.match(missing.headers.get('Cache-Control'), /no-store/); assert.equal(missing.headers.get('ETag'), null);
 });
 
 test('a revalidated notice of an indexed site stays indexable like its first response', async () => {
@@ -329,4 +335,68 @@ test('no other header of ours goes on from outside, whatever its spelling', asyn
   await handle(request('/api/v1/session', { headers: forged }), environment()); assert.deepEqual(sent, ours);
   await handle(request('/api/v1/session', { headers: { ...forged, 'X-Justup-Locale': 'it', 'X-Justup-Check': 'host' } }), environment());
   assert.deepEqual(sent, { ...ours, 'x-justup-locale': 'it', 'x-justup-check': 'host' });
+});
+
+const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify', turnstile = { TURNSTILE_SITE_KEY: 'synthetic-site-key-value', TURNSTILE_SECRET_KEY: 'synthetic-secret-key-value' };
+// Sends one request through the Worker. Returns what the API got of the person check, and what Cloudflare was asked.
+async function personCheck({ env = turnstile, body = { email: 'reader@example.test', personCheck: 'token' }, path = '/api/v1/auth/code', headers = {}, cloudflare = () => Response.json({ success: true, hostname: 'preview.justup.test', action: 'sign_in_code', cdata: 'x' }) } = {}) {
+  const asked = [], text = JSON.stringify(body); let api;
+  const handle = createHandler(async (url, options) => {
+    if (url === SITEVERIFY) { asked.push(options); return cloudflare(options); }
+    api = { headers: options.headers, body: await new Response(options.body).text() }; return Response.json({});
+  });
+  // A header with the value null is left out.
+  const sent = Object.entries({ Origin: publicOrigin, 'Content-Type': 'application/json', 'Content-Length': String(text.length), ...headers }).filter(([, value]) => value !== null);
+  const result = await handle(request(path, { method: 'POST', body: text, headers: sent }), { ...environment(), ...env });
+  assert.equal(result.status, 200); assert.equal(api.body, text);
+  return { header: JSON.parse(api.headers.get('X-Justup-Person-Check')), asked };
+}
+
+test('the Worker asks Cloudflare about the token of a code request and tells the API the answer', async () => {
+  const { header, asked } = await personCheck();
+  assert.deepEqual(header, { siteKey: 'synthetic-site-key-value', result: { token: 'PEaenWxYddN6Q_NT1PiOYfz4EsZu7jRXRlpAsNpBU-A', success: true, hostname: 'preview.justup.test', action: 'sign_in_code' } });
+  assert.equal(asked.length, 1); assert.deepEqual(JSON.parse(asked[0].body), { secret: 'synthetic-secret-key-value', response: 'token' });
+  // Workers refuse redirect: 'error'.
+  assert.equal(asked[0].redirect, 'manual'); assert.ok(asked[0].signal instanceof AbortSignal);
+  assert.equal((await personCheck({ path: '/api/v1/account/deletion-code', body: { personCheck: 'token' } })).header.result.success, true);
+  assert.equal((await personCheck({ cloudflare: () => Response.json({ success: true, hostname: 'h\u00f6st', action: 7 }) })).header.result.hostname, null);
+});
+
+test('a refusal, a wrong key and no answer reach the API as different things', async () => {
+  const result = async cloudflare => { const { success, fault } = (await personCheck({ cloudflare })).header.result; return [success, fault]; };
+  for (const codes of [['invalid-input-response'], ['timeout-or-duplicate'], undefined]) assert.deepEqual(await result(() => Response.json({ success: false, 'error-codes': codes })), [false, null]);
+  assert.deepEqual(await result(() => Response.json({ success: false, 'error-codes': ['invalid-input-secret'] })), [false, 'invalid-input-secret']);
+  for (const answer of [() => { throw new Error('offline'); }, () => new Response('<html>', { status: 502 }), () => Response.json(null), () => new Response(null, { status: 302 })]) assert.deepEqual(await result(answer), [false, 'no_answer']);
+});
+
+test('Cloudflare is asked only about a well-formed token of a code request', async () => {
+  const header = { siteKey: 'synthetic-site-key-value' };
+  for (const options of [{ body: { email: 'reader@example.test' } }, ...[7, '', 'to ken', 't\n', 't\u00f6k', 'x'.repeat(2049)].map(token => ({ body: { personCheck: token } })), { body: [] }, { body: null }, { path: '/api/v1/auth/session' }])
+    assert.deepEqual(await personCheck(options), { header, asked: [] }, JSON.stringify(options).slice(0, 80));
+});
+
+test('the Worker counts the bytes of a code request itself: a missing or wrong length changes nothing, and too many are refused', async () => {
+  for (const length of [null, '1', '99999999', 'many']) {
+    const { header, asked } = await personCheck({ headers: { 'Content-Length': length } });
+    assert.equal(header.result.success, true, String(length)); assert.equal(asked.length, 1);
+  }
+  const send = async (size, headers = {}) => {
+    let called = 0, cancelled = false, left = size;
+    const body = new ReadableStream({ pull(controller) { const part = Math.min(left, 4096); left -= part; if (part) controller.enqueue(new Uint8Array(part).fill(32)); else controller.close(); }, cancel() { cancelled = true; } }, { highWaterMark: 0 });
+    const result = await createHandler(async (url, options) => { called++; assert.equal(options.headers.get('Content-Length'), String(size)); assert.equal(options.body.byteLength, size); return Response.json({}); })(
+      request('/api/v1/auth/code', { method: 'POST', duplex: 'half', body, headers: { Origin: publicOrigin, 'Content-Type': 'application/json', ...headers } }), { ...environment(), ...turnstile });
+    return { status: result.status, code: (await result.json()).error?.code, called, cancelled, left };
+  };
+  assert.deepEqual(await send(16_384), { status: 200, code: undefined, called: 1, cancelled: false, left: 0 });
+  // Reading stops at the limit, also when the sender claims less.
+  for (const headers of [{}, { 'Content-Length': '10' }, { 'Content-Length': '1000000' }]) {
+    const { left, ...refusal } = await send(1_000_000, headers);
+    assert.deepEqual(refusal, { status: 400, code: 'invalid_json', called: 0, cancelled: true }); assert.ok(left > 900_000);
+  }
+});
+
+test('a browser cannot send the answer itself, and a site without both keys tells the API nothing', async () => {
+  const own = { 'X-Justup-Person-Check': '{"siteKey":"mine"}' };
+  assert.equal((await personCheck({ headers: own, body: {} })).header.siteKey, 'synthetic-site-key-value');
+  for (const env of [{}, { TURNSTILE_SITE_KEY: turnstile.TURNSTILE_SITE_KEY }, { TURNSTILE_SECRET_KEY: turnstile.TURNSTILE_SECRET_KEY }]) assert.deepEqual(await personCheck({ env, headers: own }), { header: null, asked: [] });
 });

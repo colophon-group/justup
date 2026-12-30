@@ -13,9 +13,9 @@ import { deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from 
 import { createDatabase } from '../../server/create-database.mjs';
 import { checkDatabase } from '../../server/database.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
-import { initializeRequestedCompanies } from '../../server/requested-companies.mjs';
 import { finish, openStore, transaction } from '../../server/store.mjs';
 import { createStripeBillingApi } from '../../server/stripe-billing.mjs';
+import { ensureAccount } from '../../server/fixtures/owners.mjs';
 import { generatedJobs, searchState, seededRandom, WINDOW_AT } from '../../server/fixtures/window-store.mjs';
 import { recordDeletion, takeOver, withdrawDeletion } from './operator.mjs';
 import { KEPT_SETS, backUp, backupSettings, bytesForNewSet, createList, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
@@ -100,12 +100,12 @@ test('a run that is killed while it copies the database has already sent the jou
 
 test('a backup while the ingest writes holds the database as it was before', async t => {
   const site = host(t), writer = new DatabaseSync(join(site.state, DATABASE));
-  writer.exec('BEGIN IMMEDIATE; CREATE TABLE half_written(value TEXT)');
+  writer.exec("BEGIN IMMEDIATE; INSERT INTO justup_companies(id,name,newest_posting_at) VALUES('half_written','half_written',1)");
   const { set } = await site.run();
   writer.exec('COMMIT'); writer.close();
   await opens(join(site.backups, set));
   const copy = new DatabaseSync(join(site.backups, set, DATABASE), { readOnly: true });
-  assert.equal(copy.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='half_written'").get().n, 0);
+  assert.equal(copy.prepare("SELECT count(*) AS n FROM justup_companies WHERE id='half_written'").get().n, 0);
   copy.close();
 });
 
@@ -205,7 +205,7 @@ test('a journal sent before the database was copied is refused, and the one in t
   const site = host(t), check = fileURLToPath(new URL('./backup-set.mjs', import.meta.url));
   site.now = Date.now() - HOUR;
   const { db } = site.store;
-  db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY); INSERT INTO auth_accounts VALUES('account-gone')");
+  ensureAccount(db, 'account-gone', 'gone@example.test', 1);
   // The account is deleted once the database is copied, so neither the first journal nor the copy knows of it.
   site.onClock = () => {
     site.now += 1000;
@@ -281,9 +281,9 @@ test('a copy is never live, and only the live database is copied', async t => {
 
 test('a set of less than half the size is made, and the operator hears of it', async t => {
   const site = host(t);
-  site.store.db.exec('CREATE TABLE filler(value BLOB); INSERT INTO filler VALUES(randomblob(1000000))');
+  site.store.db.exec("INSERT INTO justup_sign_in_day_usage(day,subject_hash,requests) VALUES('2026-01-10',randomblob(1000000),1)");
   await site.run();
-  site.store.db.exec('DELETE FROM filler'); site.now += DAY;
+  site.store.db.exec('DELETE FROM justup_sign_in_day_usage'); site.now += DAY;
   await assert.rejects(site.run(), { codes: ['set_much_smaller'] });
   assert.equal(site.sets().length, 2);
   site.now += HOUR; await site.run();
@@ -414,7 +414,7 @@ test('a set from the future counts as expired, and the set just taken is the one
 
 test('the drill of the guide starts the API on an opened backup that knows a buyer, and never on an unprepared copy', async t => {
   const site = host(t), { block } = guide(site), port = 20_000 + process.pid % 20_000, opened = join(site.volume, 'opened'), drill = join(opened, 'drill');
-  site.store.db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL) STRICT; INSERT INTO auth_accounts VALUES('buyer','buyer@example.test',1)");
+  ensureAccount(site.store.db, 'buyer', 'buyer@example.test', 1);
   createStripeBillingApi({ db: site.store.db });
   site.store.db.exec("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('buyer','reference','en','policy')");
   site.now = Date.now(); await site.run();
@@ -481,8 +481,7 @@ test('a database that cannot be opened is not kept as a set', async t => {
 
 test('a backup and a proven deletion work with the live database while its log holds the newest rows', async t => {
   const site = host(t), dbPath = join(site.state, DATABASE), id = randomUUID();
-  site.store.db.exec('CREATE TABLE auth_accounts(id TEXT PRIMARY KEY) STRICT');
-  site.store.db.prepare('INSERT INTO auth_accounts VALUES(?)').run(id);
+  ensureAccount(site.store.db, id, `${id}@example.test`, 1);
   assert.ok(statSync(`${dbPath}-wal`).size > 0);
   const { set } = await site.run(), directory = join(site.backups, set);
   await opens(directory);
@@ -636,16 +635,15 @@ test('the programs that the guide starts reach no more of the network than the u
   const of = name => options.filter(line => line.startsWith(`${name}=`)).map(line => line.slice(name.length + 1)), given = name => new RegExp(`^${name}=(.+)$`, 'mu').exec(unit)[1];
   for (const name of ['RestrictAddressFamilies', 'IPAddressAllow']) assert.deepEqual(of(name), [given(name)]);
   assert.deepEqual(of('IPAddressDeny'), [...given('IPAddressDeny').split(' '), '203.0.113.7', '2001:db8::7']);
-  // `as_api` has no network at all.
+  // `as_api` and the lost-mailbox account lookup have no network at all.
   const calls = [...text.matchAll(/^.*\brun_as justup-(?:[^\n]*\\\n)*[^\n]*/gmu)].map(([call]) => call);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   for (const call of calls) assert.match(call, /-p PrivateNetwork=yes|"\$\{public\[@\]\}"/u);
 });
 
 test('the guide finds and removes a posting as the API\'s user, with what to find from a pipe', t => {
   const site = host(t), { block, works } = guide(site), commands = block('Removing a posting on request', 'removal()');
   const removal = commands.slice(0, commands.indexOf('cat |')), before = readFileSync(site.journalPath, 'utf8');
-  initializeRequestedCompanies(site.store.db);
   // As on the host, where the API and the runner share the directory.
   chmodSync(site.state, 0o2770); for (const name of readdirSync(site.state)) chmodSync(join(site.state, name), 0o660);
   assert.match(commands, /^cat \| removal --find$/mu);
@@ -658,12 +656,7 @@ test('the guide finds and removes a posting as the API\'s user, with what to fin
 // A host with a set of a database with these accounts, whose journal is lost everywhere.
 async function restorable(t, ids) {
   const site = host(t), { block, run, works } = guide(site), heading = 'When the journal is lost everywhere';
-  site.store.db.exec('CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL) STRICT');
-  // The table of server/stripe-billing.mjs in which the guide looks a customer up.
-  site.store.db.exec(`CREATE TABLE justup_billing_accounts(account_id TEXT PRIMARY KEY,billing_reference TEXT NOT NULL UNIQUE,customer_id TEXT UNIQUE,subscription_id TEXT UNIQUE,
-    settled_invoice_id TEXT,locale TEXT NOT NULL,policy_key TEXT NOT NULL,closing_revision INTEGER NOT NULL DEFAULT 0,termination_revision INTEGER,termination_verified_at INTEGER,
-    current_checkout_operation_id TEXT,next_check_at INTEGER,check_failures INTEGER NOT NULL DEFAULT 0) STRICT`);
-  for (const id of ids) site.store.db.prepare('INSERT INTO auth_accounts VALUES(?,?,1)').run(id, `${id}@example.test`);
+  for (const id of ids) ensureAccount(site.store.db, id, `${id}@example.test`, 1);
   site.now = Date.now() - HOUR; await site.run();
   rmSync(site.journalPath);
   const [name] = site.sets();
@@ -712,7 +705,7 @@ test('the guide restores a set without any journal, keeps what only the log hold
   }
   // A process that is killed leaves its last writes in the -wal alone.
   spawnSync(process.execPath, ['--no-warnings', '-e', `const db = new (require('node:sqlite').DatabaseSync)(${JSON.stringify(join(site.state, DATABASE))});
-    db.exec("PRAGMA journal_mode=WAL; INSERT INTO auth_accounts VALUES('late','late@example.test',1)"); process.kill(process.pid, 'SIGKILL');`]);
+    db.exec("PRAGMA journal_mode=WAL; INSERT INTO justup_owners(id) VALUES('late'); INSERT INTO auth_accounts(id,email,created_at) VALUES('late','late@example.test',1)"); process.kill(process.pid, 'SIGKILL');`]);
   symlinkSync(secret, join(site.state, 'restored.sqlite'));
   assert.match(works(prepare), /"deletionsRepeated":2/u);
   assert.deepEqual(aside('old'), ['old']);

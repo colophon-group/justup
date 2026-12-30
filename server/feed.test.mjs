@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore, DAY_MS } from './store.mjs';
-import { createFeed, CURRENT_TTL_MS, SWEEP_TTL_MS } from './feed.mjs';
+import { createFeed, publicJob, CURRENT_TTL_MS, SWEEP_TTL_MS } from './feed.mjs';
 import { listRequestedCompany } from './company-test-fixtures.mjs';
 const AT = Date.parse('2026-10-31T12:00:00Z'), iso = (v) => new Date(v).toISOString();
 // The whole window in feed order: a search without filters.
@@ -28,6 +28,50 @@ test('guest 48h boundary and signed-in 14d boundary are enforced before projecti
   const text = JSON.stringify(list(feed));
   for (const forbidden of ['fresh', 'bodyText', 'evidenceHash', 'bodyUrl', 'evidence']) assert.ok(!text.includes(forbidden));
   assert.equal(list(feed).items[0].locations[0].workplace, null);
+});
+test('a public posting names at most three technologies, in source order and without their IDs', () => {
+  const posting = { id: 'a', title: 'Role', companyId: 'company', companyName: 'Example', locations: [] };
+  const technologies = ['Go', 'Terraform', 'Kafka', 'AWS'].map((name, index) => ({ id: `technology-${index}`, name }));
+  assert.deepEqual(publicJob({ ...posting, technologies }).skills, ['Go', 'Terraform', 'Kafka']);
+  assert.deepEqual(publicJob({ ...posting, technologies: [] }).skills, []);
+  for (const invalid of [undefined, null, 'Go', { name: 'Go' }]) assert.deepEqual(publicJob({ ...posting, technologies: invalid }).skills, []);
+  const messy = [
+    null, undefined, 'Go', { id: '1', name: null }, { id: '2', name: 42 }, { id: '3', name: '' }, { id: '4', name: '   ' },
+    { id: '5', name: ' Go ' }, { id: '6', name: 'Go' }, { id: '7', name: 'Terraform' }, { id: '8', name: 'Terraform ' },
+    { id: '9', name: 'Kafka' }, { id: '10', name: 'AWS' },
+  ];
+  assert.deepEqual(publicJob({ ...posting, technologies: messy }).skills, ['Go', 'Terraform', 'Kafka']);
+});
+test('a public posting projects structured places for cities, countries, city-states, Kosovo, groups, duplicate cities and unknown IDs', () => {
+  const posting = {
+    id: 'p', title: 'Engineer', companyId: 'company', companyName: 'Example',
+    sourceUrl: 'https://example.org/p', firstObserved: '2026-10-29T10:00:00Z',
+    employmentTypes: ['full_time'], locales: ['en'], seniority: null, salary: null, technologies: [],
+    locations: [
+      { id: '2657896', workplace: 'hybrid' },
+      { id: '2867714', workplace: 'onsite' },
+      { id: '2921044', workplace: 'remote' },
+      { id: '1880252', workplace: 'onsite' },
+      { id: '831053', workplace: 'onsite' },
+      { id: '786714', workplace: 'onsite' },
+      { id: '5', workplace: 'remote' },
+      { id: '5746545', workplace: 'hybrid' },
+      { id: '999', name: 'Neustadt', workplace: 'onsite' },
+      { id: '998', name: null, workplace: 'remote' },
+    ],
+  };
+  assert.deepEqual(publicJob(posting).locations, [
+    { id: '2657896', name: 'Zurich', names: { de: 'Zürich', it: 'Zurigo', es: 'Zúrich' }, region: null, country: null, countryCode: 'CH', workplace: 'hybrid' },
+    { id: '2867714', name: 'Munich', names: { de: 'München', it: 'Monaco di Baviera', es: 'Múnich' }, region: null, country: null, countryCode: 'DE', workplace: 'onsite' },
+    { id: '2921044', name: 'Germany', names: { de: 'Deutschland', fr: 'Allemagne', it: 'Germania', es: 'Alemania' }, region: null, country: null, countryCode: 'DE', workplace: 'remote' },
+    { id: '1880252', name: 'Singapore', names: { de: 'Singapur', fr: 'Singapour', es: 'Singapur' }, region: null, country: null, countryCode: 'SG', workplace: 'onsite' },
+    { id: '831053', name: 'Kosovo', names: {}, region: null, country: null, countryCode: null, workplace: 'onsite' },
+    { id: '786714', name: 'Pristina', names: { it: 'Priština', es: 'Priština' }, region: null, country: 'Kosovo', countryCode: null, workplace: 'onsite' },
+    { id: '5', name: 'DACH', names: {}, region: null, country: null, countryCode: null, workplace: 'remote' },
+    { id: '5746545', name: 'Portland', names: {}, region: 'Oregon', country: null, countryCode: 'US', workplace: 'hybrid' },
+    { id: '999', name: 'Neustadt', names: {}, region: null, country: null, countryCode: null, workplace: 'onsite' },
+    { id: '998', name: null, names: {}, region: null, country: null, countryCode: null, workplace: 'remote' },
+  ]);
 });
 test('independent age expiry and sweep age never invent closure', (t) => {
   const { s, feed, add, advance } = setup(t); add([['expiry', 14], ['valid', 3]]);
@@ -188,7 +232,7 @@ test('health reports the last run and the last success separately', (t) => {
   advance(60_000); s.recordFailedRun({ startedAt: AT + 1000, finishedAt: AT + 2000, error: 'source_rate_limited' });
   const status = feed.ingestStatus();
   assert.deepEqual(status.lastRun, { status: 'failed', startedAt: iso(AT + 1000), finishedAt: iso(AT + 2000), error: 'source_rate_limited',
-    found: null, seen: 0, new: 0, updated: 0, closed: 0, failed: 0, newestSourceAt: null });
+    found: null, seen: 0, new: 0, updated: 0, closed: 0, failed: 0, unknownPlaces: 0, newestSourceAt: null });
   assert.equal(status.lastSuccess.status, 'succeeded'); assert.equal(status.lastSuccess.found, 7); assert.equal(status.lastSuccess.new, 1);
   assert.equal(feed.coverage().stale, false);
 });
@@ -230,20 +274,20 @@ test('public catalogue pages cover all identities in stable name and canonical I
   for (const key of ['accountId', 'followed', 'requester', 'scope', 'bodyText']) assert.equal(serialized.includes(key), false);
 });
 
-test('catalogue cursors reject tampering, private feed scope, filter changes and every generation change', t => {
+test('catalogue cursors reject tampering, private feed scope and filter changes, and continue across sweeps and new companies', t => {
   const { s, feed, add, advance } = setup(t);
   add([['a', 3], ['b', 4]]);
-  listRequestedCompany({db:s.db,feed}, { name: 'Zed', domain: 'zed.example', websiteUrl: 'https://zed.example/', evidenceUrls: [] });
+  const zed = listRequestedCompany({db:s.db,feed}, { name: 'Zed', domain: 'zed.example', websiteUrl: 'https://zed.example/', evidenceUrls: [] });
   const cursor = feed.companies({ limit: 1 }).nextCursor;
   assert.throws(() => feed.companies({ cursor: cursor + 'x' }), { code: 'invalid_cursor', status: 400 });
   assert.throws(() => feed.companies({ cursor: list(feed, { viewer, limit: 1 }).continuation.cursor }), { code: 'invalid_cursor' });
   assert.throws(() => list(feed, { cursor }), { code: 'invalid_cursor' });
   assert.throws(() => feed.companies({ q: 'Zed', cursor }), { code: 'stale_cursor', status: 409 });
   listRequestedCompany({db:s.db,feed}, { name: 'Alpha', domain: 'alpha.example', websiteUrl: 'https://alpha.example/', evidenceUrls: [] });
-  assert.throws(() => feed.companies({ cursor }), { code: 'stale_cursor' });
+  assert.deepEqual(feed.companies({ cursor }).items.map(company => company.id), [zed]);
   const next = feed.companies({ limit: 1 }).nextCursor;
   add([['a', 3], ['b', 4]]);
-  assert.throws(() => feed.companies({ cursor: next }), { code: 'stale_cursor' });
+  assert.deepEqual(feed.companies({ cursor: next }).items.map(company => company.id), ['company', zed]);
   const later = feed.companies({ limit: 1 }).nextCursor;
   advance(2 * 3_600_000);
   assert.equal(feed.companies({ cursor: later }).items.length, 2);

@@ -4,7 +4,7 @@ import { formattingLocale } from "../../i18n/locales.ts";
 import { useEffect, useRef } from "react";
 import type { Job } from "../../api/types.ts";
 import { CompanyMark } from "../../shared/CompanyMark.tsx";
-import { ageText, salaryText, metadataText, workplaceKind } from "./format.ts";
+import { ageText, formatRowPlaces, salaryText, metadataText, workplaceKind } from "./format.ts";
 export function JobRow({
   job,
   animated,
@@ -46,7 +46,7 @@ export function JobRow({
   }, []);
   const posting = useRef<HTMLAnchorElement>(null),
     pay = salaryText(job.salary, locale, { compact: true });
-  const locations = job.locations.map((location) => location.name).filter(Boolean).join(", "),
+  const places = formatRowPlaces(job.locations, locale),
     workplaces = [...new Map(job.locations.flatMap((location) => location.workplace
       ? [[metadataText(location.workplace, locale), workplaceKind(location.workplace)] as const] : []))];
   const Title = onCompanyPage ? "h3" : "h2";
@@ -96,10 +96,14 @@ export function JobRow({
             </a>
           </Title>
           <div className="job-facts">
-            {locations ? (
-              <span className="job-fact">
+            {places.visible ? (
+              <span
+                className="job-fact"
+                title={places.overflow ? places.full : undefined}
+                aria-label={places.overflow ? places.full : undefined}
+              >
                 <ListingIcon kind="location" />
-                {locations}
+                <span>{places.visible}</span>
               </span>
             ) : null}
             {workplaces.map(([label, kind]) => (
@@ -116,12 +120,16 @@ export function JobRow({
               </span>
             ) : null}
           </div>
-          {pay ? (
+          {pay || job.skills.length ? (
             <div className="job-salary">
-              <span className="job-pay">
-                <ListingIcon kind="salary" />
-                {pay}
-              </span>
+              {pay ? (
+                <span className="job-pay">
+                  <ListingIcon kind="salary" />
+                  {pay}
+                </span>
+              ) : null}
+              {pay && job.skills.length ? " · " : null}
+              {job.skills.length ? <span className="job-skills">{job.skills.join(" · ")}</span> : null}
             </div>
           ) : null}
         </div>

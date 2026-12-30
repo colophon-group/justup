@@ -1,4 +1,4 @@
-// Pure Stripe test-mode billing projections. These functions grant no access,
+// Pure Stripe billing projections. These functions grant no access,
 // read no credentials and perform no network or persistence operations.
 const DAY = 86_400_000;
 const fail = (code = 'billing_evidence_invalid', status = 400) => {
@@ -12,42 +12,26 @@ const ref = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const objectId = value => typeof value === 'string' ? value : plain(value) ? value.id : null;
 const timestamp = value => Number.isSafeInteger(value) && value > 0 && Number.isSafeInteger(value * 1000);
+const livemodeOf = mode => mode === 'live' ? true : mode === 'test' ? false : fail();
+const CHECKOUT_PREFIX = { test: 'cs_test_', live: 'cs_live_' };
 // `identifier` has been checked by the caller.
-function testObject(value, object, identifier) {
-  if (!plain(value) || value.object !== object || value.livemode !== false || value.id !== identifier) fail();
+function ownObject(value, object, identifier, mode) {
+  const live = livemodeOf(mode);
+  if (!plain(value) || value.object !== object || value.livemode !== live || value.id !== identifier) fail();
 }
 function oneItem(value) {
   if (!plain(value) || value.object !== 'list' || value.has_more !== false
       || !Array.isArray(value.data) || value.data.length !== 1) fail();
   return value.data[0];
 }
-function priceIds(prices) {
-  if (!plain(prices) || Object.keys(prices).sort().join(',') !== 'monthly,weekly'
-      || !id(prices.weekly, 'price') || !id(prices.monthly, 'price')
-      || prices.weekly === prices.monthly) fail('billing_unavailable', 503);
-  return prices;
-}
-
-export function stripeOffer(price, {plan, prices} = {}) {
-  priceIds(prices);
-  if (!['weekly', 'monthly'].includes(plan)) fail();
-  testObject(price, 'price', prices[plan]);
-  if (price.active !== true || price.type !== 'recurring' || price.billing_scheme !== 'per_unit'
-      || !Number.isSafeInteger(price.unit_amount) || price.unit_amount < 1 || price.unit_amount > 1_000_000_000
-      || !/^[a-z]{3}$/.test(price.currency ?? '') || price.custom_unit_amount != null
-      || price.transform_quantity != null || !plain(price.recurring)
-      || price.recurring.interval !== (plan === 'weekly' ? 'week' : 'month')
-      || price.recurring.interval_count !== 1 || price.recurring.usage_type !== 'licensed'
-      || price.recurring.trial_period_days != null) fail();
-  return {plan, currency:price.currency, amount:price.unit_amount, interval:price.recurring.interval};
-}
 
 // Whom an already signature-verified event is about: a customer, or for a dispute the charge, since a dispute names no
 // customer. A dispute without a charge ID this file knows has neither: asking Stripe to send it again would not help.
 // Null when the event is not Justup's business. Only the ID that is returned is checked; the others are not read,
 // and an unexpected one must not lose the event. Event time, metadata claims and account ownership are ignored.
-export function stripeEventReference(event, {accountId} = {}) {
-  if (!plain(event) || event.object !== 'event' || event.livemode !== false
+export function stripeEventReference(event, {accountId, mode} = {}) {
+  const live = livemodeOf(mode);
+  if (!plain(event) || event.object !== 'event' || event.livemode !== live
       || !id(accountId, 'acct') || event.account != null && event.account !== accountId
       || event.context != null || typeof event.type !== 'string' || event.type.length > 128) fail();
   const objects = {
@@ -69,7 +53,7 @@ export function stripeEventReference(event, {accountId} = {}) {
   };
   if (!Object.hasOwn(objects,event.type)) return null;
   const value = event.data?.object;
-  if (!plain(value) || value.object !== objects[event.type] || value.livemode !== false) fail();
+  if (!plain(value) || value.object !== objects[event.type] || value.livemode !== live) fail();
   if (value.object === 'dispute') {
     const chargeId = objectId(value.charge);
     return {customerId:null, chargeId:stripeChargeId(chargeId) ? chargeId : null};
@@ -81,24 +65,30 @@ export function stripeEventReference(event, {accountId} = {}) {
   return {customerId, chargeId:null};
 }
 
-export function stripeHostedUrl(kind, value) {
+export function stripeHostedUrl(kind, value, mode) {
+  const live = livemodeOf(mode), otherMarker = live ? 'test_' : 'live_';
   if (typeof value !== 'string' || value.length > 4096 || /[^\x21-\x7e]|\\/.test(value)) fail();
   let url;
   try {url = new URL(value);} catch {fail();}
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.href !== value) fail();
   if (kind === 'checkout') {
-    if (url.hostname !== 'checkout.stripe.com' || !/^\/[cg]\/pay\/cs_test_[A-Za-z0-9]+$/.test(url.pathname)
+    if (url.hostname !== 'checkout.stripe.com'
+        || !new RegExp(`^\\/[cg]\\/pay\\/${CHECKOUT_PREFIX[mode]}[A-Za-z0-9]+$`).test(url.pathname)
         || url.search) fail();
   } else if (kind === 'portal') {
     if (url.hostname !== 'billing.stripe.com' || url.hash) fail();
-    if (/^\/p\/session\/test_[A-Za-z0-9]+$/.test(url.pathname)) {
+    let token;
+    if (url.pathname === '/p/session') {
+      if ([...url.searchParams.keys()].join(',') !== 'secret') fail();
+      token = url.searchParams.get('secret') ?? '';
+    } else if (url.pathname.startsWith('/p/session/')) {
       if (url.search) fail();
-    } else if (url.pathname === '/p/session') {
-      if ([...url.searchParams.keys()].join(',') !== 'secret'
-          || !/^test_[A-Za-z0-9_-]+$/.test(url.searchParams.get('secret') ?? '')) fail();
+      token = url.pathname.slice('/p/session/'.length);
     } else fail();
+    if (!/^[A-Za-z0-9_-]+$/.test(token) || token.startsWith(otherMarker)) fail();
   } else if (kind === 'invoice') {
-    if (url.hostname !== 'invoice.stripe.com' || !/^\/i\/acct_[A-Za-z0-9]+\/test_[A-Za-z0-9_-]+$/.test(url.pathname) || url.hash) fail();
+    const match = /^\/i\/acct_[A-Za-z0-9]+\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
+    if (url.hostname !== 'invoice.stripe.com' || !match || url.hash || match[1].startsWith(otherMarker)) fail();
   } else fail();
   return value;
 }
@@ -120,16 +110,15 @@ function returnUrl(value) {
   return url.href;
 }
 
-export function stripeCheckoutFields({plan, prices, customerId, billingReference, returnTo, locale, expiresAt, now = Date.now()} = {}) {
-  priceIds(prices);
-  if (!['weekly','monthly'].includes(plan) || !id(customerId,'cus') || !ref(billingReference) || !LOCALES.includes(locale)
+export function stripeCheckoutFields({priceId, customerId, billingReference, returnTo, locale, expiresAt, now = Date.now()} = {}) {
+  if (!id(priceId,'price') || !id(customerId,'cus') || !ref(billingReference) || !LOCALES.includes(locale)
       || !Number.isSafeInteger(now) || !timestamp(expiresAt)
       || expiresAt * 1000 < now + 30 * 60_000 || expiresAt * 1000 > now + 31 * 60_000) fail();
   return {
     mode:'subscription', locale, customer:customerId, client_reference_id:billingReference,
     'metadata[justup_reference]':billingReference,
     'subscription_data[metadata][justup_reference]':billingReference,
-    'line_items[0][price]':prices[plan], 'line_items[0][quantity]':'1',
+    'line_items[0][price]':priceId, 'line_items[0][quantity]':'1',
     'allowed_payment_method_types[0]':'card', allow_promotion_codes:'false',
     'managed_payments[enabled]':'false',
     // The price is charged in its own currency, never converted to the reader's.
@@ -144,11 +133,14 @@ export function stripePortalFields({customerId, configurationId, returnTo, local
   return {customer:customerId, locale, configuration:configurationId, return_url:returnUrl(returnTo)};
 }
 
-function subscriptionEvidence(subscription, binding, prices) {
-  priceIds(prices);
+function subscriptionEvidence(subscription, binding, offer, mode) {
+  const live = livemodeOf(mode);
+  if (!plain(offer) || !['weekly','monthly'].includes(offer.plan) || !/^[a-z]{3}$/.test(offer.currency ?? '')
+      || !Number.isSafeInteger(offer.amount) || offer.amount < 1 || offer.amount > 1_000_000_000
+      || offer.interval !== (offer.plan === 'weekly' ? 'week' : 'month')) fail();
   if (!plain(binding) || !id(binding.customerId,'cus') || !id(binding.subscriptionId,'sub')
       || !ref(binding.billingReference) || typeof binding.accountId !== 'string' || !binding.accountId) fail();
-  testObject(subscription,'subscription',binding.subscriptionId);
+  ownObject(subscription,'subscription',binding.subscriptionId,mode);
   if (objectId(subscription.customer) !== binding.customerId
       || subscription.metadata?.justup_reference !== binding.billingReference
       || subscription.collection_method !== 'charge_automatically' || subscription.on_behalf_of != null
@@ -158,12 +150,16 @@ function subscriptionEvidence(subscription, binding, prices) {
   const item = oneItem(subscription.items);
   if (!plain(item) || item.object !== 'subscription_item' || !id(item.id,'si')
       || item.subscription !== binding.subscriptionId || item.quantity !== 1) fail();
-  const plan = Object.keys(prices).find(key => prices[key] === item.price?.id);
-  if (!plan) fail();
-  const offer = stripeOffer(item.price,{plan,prices});
+  const price = item.price;
+  if (!plain(price) || !id(price.id,'price') || price.object !== 'price' || price.livemode !== live
+      || price.type !== 'recurring' || price.billing_scheme !== 'per_unit'
+      || price.currency !== offer.currency || price.unit_amount !== offer.amount
+      || price.custom_unit_amount != null || price.transform_quantity != null || !plain(price.recurring)
+      || price.recurring.interval !== offer.interval || price.recurring.interval_count !== 1
+      || price.recurring.usage_type !== 'licensed' || price.recurring.trial_period_days != null) fail();
   if (!timestamp(item.current_period_start) || !timestamp(item.current_period_end)
       || item.current_period_start >= item.current_period_end) fail();
-  return {item,plan,offer};
+  return {item,plan:offer.plan,offer};
 }
 
 // Invoice aggregate dates do not define service. Exactly one non-prorated line,
@@ -171,11 +167,12 @@ function subscriptionEvidence(subscription, binding, prices) {
 // given back; a partial refund leaves the period paid. `disputed` stays true after the bank has decided.
 // Every amount here is in the currency of our price. When Stripe has let the reader pay in another one, only
 // `presentment_details` says so (`localCurrency`), and nothing is ever compared with it.
-export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,binding,prices,now=Date.now()} = {}) {
-  const {item,offer} = subscriptionEvidence(subscription,binding,prices);
+export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,binding,offer,mode,now=Date.now()} = {}) {
+  const live = livemodeOf(mode);
+  const {item} = subscriptionEvidence(subscription,binding,offer,mode);
   if (!Number.isSafeInteger(now) || now <= 0) fail();
   if (!id(invoice?.id,'in')) fail();
-  testObject(invoice,'invoice',invoice.id);
+  ownObject(invoice,'invoice',invoice.id,mode);
   if (objectId(invoice.customer) !== binding.customerId || invoice.status !== 'paid'
       || invoice.collection_method !== 'charge_automatically' || invoice.currency !== offer.currency
       || invoice.parent?.type !== 'subscription_details'
@@ -185,7 +182,7 @@ export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,b
       || invoice.amount_remaining !== 0 || !integer(invoice.post_payment_credit_notes_amount)
       || invoice.pre_payment_credit_notes_amount !== 0) fail();
   const line = oneItem(invoice.lines), parent = line?.parent?.subscription_item_details;
-  if (!plain(line) || line.object !== 'line_item' || line.livemode !== false
+  if (!plain(line) || line.object !== 'line_item' || line.livemode !== live
       || line.parent?.type !== 'subscription_item_details' || parent?.proration !== false
       || parent.subscription_item !== item.id || objectId(parent.subscription) !== binding.subscriptionId
       || line.pricing?.type !== 'price_details' || line.pricing.price_details?.price !== item.price.id
@@ -195,15 +192,15 @@ export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,b
       || line.period.end > item.current_period_end
       || line.period.end * 1000 > now + 62 * DAY) fail();
   const payment = oneItem(invoice.payments);
-  if (!plain(payment) || payment.object !== 'invoice_payment' || payment.livemode !== false
+  if (!plain(payment) || payment.object !== 'invoice_payment' || payment.livemode !== live
       || payment.status !== 'paid' || objectId(payment.invoice) !== invoice.id
       || payment.amount_paid !== offer.amount || payment.currency !== offer.currency
       || payment.payment?.type !== 'payment_intent' || !id(payment.payment.payment_intent,'pi')) fail();
-  testObject(paymentIntent,'payment_intent',payment.payment.payment_intent);
+  ownObject(paymentIntent,'payment_intent',payment.payment.payment_intent,mode);
   if (objectId(paymentIntent.customer) !== binding.customerId || paymentIntent.status !== 'succeeded'
       || paymentIntent.currency !== offer.currency || paymentIntent.amount_received !== offer.amount
       || paymentIntent.amount !== offer.amount || !stripeChargeId(objectId(paymentIntent.latest_charge))) fail();
-  testObject(charge,'charge',objectId(paymentIntent.latest_charge));
+  ownObject(charge,'charge',objectId(paymentIntent.latest_charge),mode);
   if (objectId(charge.customer) !== binding.customerId || objectId(charge.payment_intent) !== paymentIntent.id
       || charge.currency !== offer.currency || charge.amount !== offer.amount || charge.amount_captured !== offer.amount
       || charge.paid !== true || charge.captured !== true || typeof charge.refunded !== 'boolean'
@@ -251,8 +248,8 @@ export function stripeRequiredStop({subscription,settledPeriods=[],earlierDisput
   return stripeRenewalStopped(subscription) ? null : 'at_period_end';
 }
 
-export function stripeEntitlementSnapshot({subscription,settledPeriods=[],newestInvoice=null,binding,prices,observedAt} = {}) {
-  const {plan} = subscriptionEvidence(subscription,binding,prices);
+export function stripeEntitlementSnapshot({subscription,settledPeriods=[],newestInvoice=null,binding,offer,mode,observedAt} = {}) {
+  const {plan} = subscriptionEvidence(subscription,binding,offer,mode);
   if (!Number.isSafeInteger(observedAt) || observedAt <= 0 || !Array.isArray(settledPeriods)
       || settledPeriods.length > 2) fail();
   const allowed = new Set([objectId(subscription.latest_invoice),binding.settledInvoiceId].filter(Boolean));
@@ -276,14 +273,15 @@ export function stripeEntitlementSnapshot({subscription,settledPeriods=[],newest
 // Nothing can charge the customer any more: no checkout can be paid and no subscription is live.
 // A caller must compare closure revision and session again in its final SQL
 // transaction. This pure predicate is not an authorization or deletion receipt.
-export function stripeTerminationReady({closingRevision,proof,binding,now=Date.now()} = {}) {
+export function stripeTerminationReady({closingRevision,proof,binding,mode,now=Date.now()} = {}) {
+  const live = mode === 'live' ? true : mode === 'test' ? false : null;
   const empty = value => plain(value) && value.object === 'list' && value.has_more === false
     && Array.isArray(value.data) && value.data.length === 0;
-  return integer(closingRevision) && closingRevision >= 1 && plain(proof) && plain(binding)
+  return live !== null && integer(closingRevision) && closingRevision >= 1 && plain(proof) && plain(binding)
     && proof.closureRevision === closingRevision && proof.unresolvedOperations === 0
     && integer(now) && integer(proof.verifiedAt) && proof.verifiedAt <= now && now-proof.verifiedAt <= 30_000
     && id(binding.customerId,'cus') && ref(binding.billingReference)
-    && plain(proof.customer) && proof.customer.object === 'customer' && proof.customer.livemode === false
+    && plain(proof.customer) && proof.customer.object === 'customer' && proof.customer.livemode === live
     && proof.customer.id === binding.customerId && proof.customer.metadata?.justup_reference === binding.billingReference
     && empty(proof.openCheckouts) && empty(proof.liveSubscriptions);
 }

@@ -1,6 +1,6 @@
 ---
 summary: Compose published Hiring Wire reads and bounded weekly work in the existing API and queue.
-read_when: Reviewing Wire configuration, weekly scheduling, claim order or release evidence.
+read_when: Reviewing Wire configuration, weekly scheduling or claim order.
 ---
 
 # Hiring Wire integration
@@ -70,18 +70,18 @@ editorial signal and awaits the handler's cancellation cleanup before performing
 a lease-token compare-and-set pause; a started company lookup finishes without
 preemption. The same Wire task and frozen period resume after a ten-minute pause
 so repeated interruptions do not each start a paid call, and a pause is not an
-attempt. Publication checks the abort signal and live lease before committing,
+attempt. A stopping runner lets a running Wire task finish for 30 seconds before
+aborting it. Publication checks the abort signal and live lease before committing,
 so an aborted or preempted attempt publishes nothing, and only claims that end
 in a failure count toward its bound. An edition is limited to
 [five editorial calls](hiring-wire.md#the-editorial-call) in all.
 
 An aborted editorial request settles its spend reservation before the handler
 returns, and the background place starts nothing else before it has. A runner that dies mid-edition
-leaves an expired lease; recovery returns the task to the queue like any other
-task, within the same attempt bound. A code change does not activate the
-scheduler; reviewed configuration and release evidence are required.
+leaves an expired lease, and one that is stopped releases the task; either way it
+returns to the queue like any other task, within the same attempt bound. Only the configuration switches the scheduler on.
 
-## Verification and release boundary
+## Verification
 
 The integration suite uses real SQLite with a deterministic synthetic source and
 the real editorial and model client over the fake Gemini API. It verifies
@@ -92,7 +92,4 @@ expiry/archive behavior and recovery of a dead runner's task.
 Tasks and runner suites independently verify owner isolation, claim order,
 one lease per place and cancellation.
 
-These tests do not establish a live historical producer, complete source history,
-model selection quality or a deployed candidate. Those remain separate release
-evidence. The default configuration performs no model call or scheduler work.
-Activation requires the separately reviewed source, host and policy evidence.
+The default configuration performs no model call or scheduler work.

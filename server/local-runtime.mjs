@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createConfiguredApplication } from './main.mjs';
 import { composeRunnerDependencies } from './runner-adapter.mjs';
 import { createRunner } from './runner.mjs';
-import { createConsoleMailClient, localDescription } from './local-providers.mjs';
+import { createConsoleMailClient, localDescription, localPersonCheck } from './local-providers.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
 import { createFakeCompanyResearch } from './harness-fake.mjs';
 import { readModelLimits } from './gemini.mjs';
@@ -74,9 +74,9 @@ export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, ke
   const identity = { dbPath: paths.dbPath, runnerStatusPath: paths.runnerStatusPath, sourceCommit: commit, buildIdentity: BUILD_IDENTITY };
   const api = { ...identity, plusOpenedAt, acceptPastOpening: true, ...freshness, currentTtlMs: DAY_MS, ...await localPolicies(origin, commit), servicesEnabled: true,
     allowedOrigin: origin, allowInsecureLocalhost: true,
-    csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, signInCodeKey: keys.signInCodeKey, freeWeekKey: keys.freeWeekKey,
-    // Every local browser shares one loopback address; the deployed per-client limits would block a reviewer switching accounts.
-    rateLimits: { auth: 60, signup: 60, code: 60, codeAddress: 60, codeAttempt: 60, visitor: 300, mutation: 300, read: 1200 } };
+    csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, signInCodeKey: keys.signInCodeKey, freeWeekKey: keys.freeWeekKey, personCheck: localPersonCheck(),
+    // Every local browser shares one loopback address; the deployed limits would block a reviewer switching accounts.
+    rateLimits: { signup: 60, unchecked: 60, code: 60, codeSite: 60, codeMailbox: 60, codeOwner: 60, visitorSite: 300, mutation: 300, mutationSite: 3000, read: 1200, readSite: 12_000, results: 300, resultsSite: 1200 } };
   // The runner gets its model, company research, AI filter and mail clients from openLocalRunner, so its
   // configuration names no provider and carries no provider key.
   const runner = { ...identity, ...freshness, sharedState: false,
@@ -110,7 +110,7 @@ export async function startLocalRuntime({ root = LOCAL_ROOT, port = LOCAL_API_PO
     if (!latest || Date.now() - latest.newest_source_at >= config.api.sweepTtlMs) log('The seeded postings are more than a day old and are paused. Run `npm run seed:local` to refresh them.');
     queue = await openLocalRunner(config, { log });
     await new Promise((resolveListen, reject) => { application.server.once('error', reject); application.server.listen(port, '127.0.0.1', resolveListen); });
-  } catch (error) { queue?.deps.close(); await application.close(); throw error; }
+  } catch (error) { await queue?.deps.close(); await application.close(); throw error; }
   const stop = new AbortController(), running = queue.runner.run({ signal: stop.signal });
   let closing;
   return {
@@ -118,7 +118,7 @@ export async function startLocalRuntime({ root = LOCAL_ROOT, port = LOCAL_API_PO
     close: () => closing ??= (async () => {
       stop.abort(); queue.runner.stop();
       await running.catch(() => {});
-      queue.deps.close();
+      await queue.deps.close();
       application.server.closeAllConnections();
       await application.close();
     })(),

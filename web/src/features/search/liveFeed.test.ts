@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { isArrival, jobOrder, newerUnchecked, NO_MEMORY, recheckAfterMs, reconcileLive, withoutNew } from './liveFeed.ts';
 import { decodeLiveSnapshot } from '../../api/liveResults.ts';
 // `row(5)` was first observed five hours before `row(0)`, so feed order is numeric.
-const row = (hours: number, id = `r${String(hours).padStart(3, '0')}`) => ({ id, firstObserved: new Date(Date.UTC(2026, 10, 1) - hours * 3_600_000).toISOString(), title: id, company: { id: 'c', name: 'Company' }, sourceUrl: 'https://example.test/jobs/' + id, locations: [], employmentTypes: [], salary: null });
+const row = (hours: number, id = `r${String(hours).padStart(3, '0')}`) => ({ id, firstObserved: new Date(Date.UTC(2026, 10, 1) - hours * 3_600_000).toISOString(), title: id, company: { id: 'c', name: 'Company' }, sourceUrl: 'https://example.test/jobs/' + id, locations: [], employmentTypes: [], salary: null, skills: [] });
 const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, index) => row(from + index));
 const event = (items: ReturnType<typeof row>[], { state = 'exhausted', basis = 'one', reason = 'changed', access = 'guest', status = state === 'pending' ? 'matching' : 'not_required', newestVisible = items[0]?.firstObserved ?? null, unchecked = false }: { state?: string; basis?: string; reason?: string; access?: string; status?: string; newestVisible?: string | null; unchecked?: boolean } = {}) => decodeLiveSnapshot({ schemaVersion: 1, scope: 'active_search', searchId: 's', revision: 1, asOf: '2026-11-02T12:00:00Z', reason, basis, access, newestVisible,
   searches: [{ searchId: 's', revision: 1, items, continuation: { state, cursor: null }, ai: { status, newerUnchecked: unchecked } }] }, 's', 1);

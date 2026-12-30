@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createAuth } from './auth.mjs';
+import { applySchema } from './schema.mjs';
 import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
 
 const EMAIL = 'reader@example.test';
@@ -13,6 +14,7 @@ const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
 
 function fixture(t, options = {}) {
   const db = new DatabaseSync(':memory:');
+  applySchema(db);
   let timestamp = START;
   const auth = createAuth({ db, now: () => timestamp, config: { ...FREE_WEEK_CONFIG, ...options.config }, beforeAccountDelete: options.beforeAccountDelete,
     deleteAccountData: options.deleteAccountData?.(db) });
@@ -35,7 +37,7 @@ test('the first sign-in creates one account per normalised address and later one
   assert.notEqual(second.token, first.token);
   assert.equal(signIn('reader+jobs@example.test').created, true, 'plus addresses are separate accounts');
   assert.equal(count('auth_accounts'), 2);
-  assert.throws(() => db.prepare('INSERT INTO auth_accounts VALUES (?,?,?)').run('other', EMAIL, START), /UNIQUE/);
+  assert.throws(() => db.prepare('INSERT INTO auth_accounts (id,email,created_at) VALUES (?,?,?)').run('other', EMAIL, START), /UNIQUE/);
   assert.deepEqual(auth.session(second.token).account, first.account);
   for (const value of ['', 'reader', 'reader@example', ' reader@example.test', 'a@b@example.test', null, 1]) assert.throws(() => signIn(value), { code: 'invalid_input' });
   const hashes = db.prepare('SELECT token_hash FROM auth_sessions').all().map(row => Buffer.from(row.token_hash));
@@ -72,6 +74,33 @@ test('logout revokes only its own session and repeated or invalid logout is harm
   assert.equal(auth.logout(undefined), false);
   assert.ok(auth.session(second.token));
   for (const token of [first.token, undefined, null, '', 'invalid', 'x'.repeat(43), {}, 1]) assert.equal(auth.session(token), null);
+});
+
+test('a session ends only what began before it, and says whether another one is left', t => {
+  const { auth, count, signIn, setTime } = fixture(t);
+  const stranger = signIn('stranger@example.test'), stolen = signIn(), twin = signIn();
+  setTime(START + 1000); const here = signIn();
+  for (let attempt = 0; attempt < 2; attempt++) assert.equal(auth.logoutOthers(stolen.token), false);
+  assert.ok(auth.session(here.token)); assert.ok(auth.session(twin.token));
+  assert.equal(auth.logoutOthers(here.token), true);
+  for (const { token } of [stolen, twin]) assert.equal(auth.session(token), null);
+  for (const token of [stolen.token, undefined, 'invalid']) assert.throws(() => auth.logoutOthers(token), { code: 'unauthenticated', status: 401 });
+  assert.equal(auth.logoutOthers(here.token), true, 'nothing left to end');
+  assert.ok(auth.session(here.token)); assert.ok(auth.session(stranger.token)); assert.equal(count('auth_sessions'), 2);
+  setTime(here.expiresAt);
+  assert.throws(() => auth.logoutOthers(here.token), { code: 'unauthenticated' });
+});
+
+test('the latest sign-in is the latest session, in the same millisecond and after the clock was set back', t => {
+  const { auth, signIn, setTime } = fixture(t), sessions = [signIn(), signIn()];
+  setTime(START - 60_000); const back = signIn(); sessions.push(back, signIn());
+  assert.equal(back.expiresAt, START - 60_000 + THIRTY_DAYS, 'the lifetime counts from the clock');
+  const last = sessions.pop();
+  for (const { token } of sessions) { assert.equal(auth.logoutOthers(token), false); assert.ok(auth.session(last.token)); }
+  assert.equal(auth.logoutOthers(last.token), true);
+  for (const { token } of sessions) assert.equal(auth.session(token), null);
+  // Without any session left, the time from which browsers are known still counts.
+  auth.logout(last.token); setTime(START - 120_000); assert.equal(signIn().createdAt, auth.browsersOf(EMAIL).knownFrom);
 });
 
 test('any failing step of a sign-in leaves no account, session, revocation or transfer behind', t => {

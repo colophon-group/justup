@@ -15,49 +15,57 @@ import { createHandler } from './http.mjs';
 import { validateNoticeSet,validatePolicyConfig,policyJson,policyScopes } from './policies.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { validateTrustedIngressConfig } from './ingress.mjs';
+import { readRateLimits } from './rate-limit.mjs';
 import { createMaintenance } from './maintenance.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
 import { GEMINI_PROVIDER, readModelChoice, readModelLimits } from './gemini.mjs';
 import { assertRestoredBillingSettled } from './restored-billing.mjs';
 import { deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
+import { createDeletion } from './deletion.mjs';
+import { createPersonCheck } from './person-check.mjs';
 import { createSignInCodes } from './sign-in-codes.mjs';
 import { createFreeWeekRecords, validateFreeWeekConfig } from './free-week.mjs';
 import { checkPlusOpening, settlePlusSale, statePlusOpening, validatePlusConfig } from './plus-sales.mjs';
 import { expireRestoredVisitors } from './visitor.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
+import { createTermsAcceptance } from './terms-acceptance.mjs';
 
 // Providers billed per call, whose spend the shared ledger limits.
 const PAID_PROVIDERS = [JEV_PROVIDER, GEMINI_PROVIDER];
 
 // Accounts and feature services over one open store. The API and restore
-// preparation share them, so both delete through the same hooks.
-async function composeServices({ store, config, now, serviceFactories, authFactory, recordDeletion, available, report, assertAccountDeletable = true }) {
+// preparation share them, so both delete through server/deletion.mjs.
+async function composeServices({ store, config, now, serviceFactories, authFactory, recordDeletion, available, report, assertAccountDeletable = true, bindScope = true }) {
   const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, currentTtlMs: config.currentTtlMs, sweepTtlMs: config.sweepTtlMs });
   const tasks = createTasks({ db: store.db, now });
-  let auth;
+  let auth, deletion;
   const accessForAccount=id=>auth?.accessForAccount?.(id)??null;
   const visitorAvailability=()=>available()&&Object.values(policyScopes(config)).some(p=>p.reviewed);
-  const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
+  const deleteRecord=(kind,id,options)=>deletion.deleteRecord(kind,id,options);
+  const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion,deleteRecord }));
   services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
   const freeWeeks=createFreeWeekRecords({db:store.db,config,now,report});services.push(freeWeeks);
-  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,
+  services.push(createPersonCheck({config,now,report,browsersOf:email=>auth.browsersOf(email)}));
+  const terms=createTermsAcceptance({db:store.db,config,now});
+  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,terms,recordDeletion,bindScope,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
   services.push(billing);
   if (services.some((s) => !s || typeof s.then === 'function')) throw new TypeError('Service factories must synchronously return services.');
-  const deleteAccountData = (ownerId) => {
-    if (assertAccountDeletable) billing.assertDeletionReady(ownerId);
-    for (const service of services) {
-      const result = service.deleteAccountData?.(ownerId);
-      if (result && typeof result.then === 'function') throw new TypeError('Deletion hooks must be synchronous.');
-    }
-    tasks.deleteOwner(ownerId);
-  };
+  const byName = name => services.find(service => service.name === name);
+  deletion = createDeletion({
+    db: store.db, now, recordDeletion, tasks, billing, feed,
+    companies: byName('companies'), visitor: byName('visitors'),
+    records: byName('product_records'), readingPreferences: byName('reading_preferences'),
+    visitorRetireMs: config.visitor?.ttlMs, assertBillingReady: assertAccountDeletable,
+  });
   const createAuth = authFactory ?? (await import('./auth.mjs')).createAuth;
-  auth = createAuth({ db: store.db, config, now, freeWeeks, deleteAccountData,recordDeletion,
+  auth = createAuth({ db: store.db, config, now, terms, freeWeeks, recordDeletion,
+    deleteAccountData: ownerId => deletion.deleteRecord('account', ownerId, { journal: false }),
+    deleteAccountRecord: (ownerId, options) => deletion.deleteRecord('account', ownerId, options),
     beforeAccountDelete:billing.prepareDeletion,
-    onAccessTransition:data=>{try{services.find(s=>typeof s.observe==='function'&&typeof s.onModelMetric==='function')?.observe(data);}catch{}} });
-  return { feed, tasks, services, auth };
+    onAccessTransition:data=>{try{byName('product_records')?.observe(data);}catch{}} });
+  return { feed, tasks, services, auth, deletion };
 }
 export async function createApplication({ config = {}, now = Date.now, serviceFactories = [], authFactory, logger, report } = {}) {
   validateTrustedIngressConfig(config);
@@ -68,11 +76,11 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     assertRestoredBillingSettled(store.db);
     const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path, { path: config.deletionJournalPath, sharedState: config.sharedState === true }), now, report });
     let maintenance = null;
-    const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
+    const { feed, tasks, services, auth, deletion } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenance?.accountsClean() === true, report });
     settlePlusSale({ db: store.db, config, now, report });
     const ledger = createSpendLedger({ db: store.db, now });
-    maintenance = createMaintenance({ auth, services, journal, db: store.db, halts: ledger.halts, truncateLog: store.truncateLog, now, report });
+    maintenance = createMaintenance({ auth, tasks, services, journal, db: store.db, halts: ledger.halts, truncateLog: store.truncateLog, now, report });
     maintenance.start();
     // A halt of a provider that the runner does not use stops nothing.
     const spendOk = () => { const used = config.paidProviders?.() ?? null; return !ledger.halts().some((halt) => used === null || used.includes(halt.provider)); };
@@ -84,7 +92,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, connectionsCheckingInterval: 5000, maxHeaderSize: 16_384 }, handler);
     server.keepAliveTimeout = 5000;
     server.maxRequestsPerSocket = 100;
-    return { server, store, feed, tasks, auth, services, maintenance, close: async () => {
+    return { server, store, feed, tasks, auth, services, deletion, maintenance, close: async () => {
       maintenance.stop();
       for (const service of services) await service.close?.();
       if (server.listening) await new Promise((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
@@ -124,19 +132,19 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, plusOpenedA
     const plusOpening = statePlusOpening({ db: store.db, plusOpenedAt, now });
     const { createApiServices } = await import('./composition.mjs');
     // The live account's subscription was ended before its deletion was recorded.
-    const { services, auth } = await composeServices({ store, config: { dbPath }, now, serviceFactories: [createApiServices],
-      recordDeletion: () => {}, available: () => false, assertAccountDeletable: false });
-    const replay = Object.assign({}, store.replayDeletion, auth.replayDeletion, ...services.map(service => service.replayDeletion));
+    const { tasks, services, auth, deletion } = await composeServices({ store, config: { dbPath }, now, serviceFactories: [createApiServices],
+      recordDeletion: () => {}, available: () => false, assertAccountDeletable: false, bindScope: false });
     // First, so that an interrupted preparation leaves no usable session or paid access.
     const { sessionsDeleted } = auth.invalidateAllSessions();
     expireRestoredVisitors(store.db);
     const subscriptionsPaused = services.reduce((sum, service) => sum + (service.pauseRestoredSubscriptions?.() ?? 0), 0);
-    store.transaction(() => { for (const { kind, id, at, postings } of deletions) replay[kind](id, at, postings); });
+    store.transaction(() => { for (const { kind, id, at, postings } of deletions) deletion.deleteRecord(kind, id, { journal: false, replay: true, at, postings }); });
     // The spend ledger is now as old as the backup. Paid providers stay off until an
     // operator has compared each provider's console with the ledger and cleared the halt.
     // A halt inside the backup must not hide that.
     const ledger = createSpendLedger({ db: store.db });
     for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database', { replace: true });
+    tasks.cleanup();
     for (const service of services) service.cleanup?.();
     setMark(store.db, LIVE_MARK);
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
@@ -159,7 +167,7 @@ export function configFromEnv(env = process.env) {
     currentTtlMs: integerEnv(env, 'CURRENT_TTL_MS'), sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
     trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
-    stripeBilling:stripeBillingFromEnv(env), plusOnSale: booleanEnv(env, 'PLUS_ON_SALE'), plusOpenedAt: runtimeEnv(env, 'PLUS_OPENED_AT'),
+    stripeBilling:stripeBillingFromEnv(env), plusOnSale: booleanEnv(env, 'PLUS_ON_SALE'), plusOpenedAt: runtimeEnv(env, 'PLUS_OPENED_AT'), rateLimits: readRateLimits(env),
     // The same limits the runner enforces, so a search it would refuse fails at submission.
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),
   }, { secretRequired: true }))));

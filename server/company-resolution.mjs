@@ -222,6 +222,12 @@ const STAGES={
   web_discovery:{instructions:DISCOVERY_INSTRUCTIONS,schema:schemas.discovery,webSearchCalls:1,maxOutputTokens:1024},
   grounded_decision:{instructions:GROUNDED_INSTRUCTIONS,schema:schemas.company,webSearchCalls:0,maxOutputTokens:2048},
 };
+// The most one stage of a lookup can reserve: each stage with the longest text the
+// harness accepts, priced by the adapter's own reservation. Startup checks the limits with it.
+export function largestCompanyReservation({reservation,model}){
+  return Math.max(...Object.values(STAGES).map(({schema,webSearchCalls,maxOutputTokens})=>
+    reservation({workload:WORKLOAD,model,system:'x'.repeat(HARNESS_INPUT_MAX_BYTES),input:'',schema,maxWebSearchCalls:webSearchCalls,maxOutputTokens})));
+}
 // Versions execution records: the instructions and both schemas.
 export const COMPANY_PROMPT_VERSION=createHash('sha256').update(JSON.stringify([DISCOVERY_INSTRUCTIONS,GROUNDED_INSTRUCTIONS,schemas])).digest('hex');
 
@@ -245,7 +251,8 @@ export async function resolveCompanyIdentity(task,{harness,fetchPage=fetchCompan
     if(combined.aborted||remaining<1)throw problem('task_timeout');
     if(++calls>2||Buffer.byteLength(system)+Buffer.byteLength(JSON.stringify(payload))>HARNESS_INPUT_MAX_BYTES)throw problem('invalid_input');
     let result;
-    try{result=await abortable(harness.run({workload:WORKLOAD,stage,system,input:payload,schema,webSearch:{maxUses:webSearchCalls},maxOutputTokens,subject,signal:combined,timeoutMs:remaining}),combined);}
+    // After an abort the harness still ends the model call and settles its spend; the lookup ends with it.
+    try{result=await harness.run({workload:WORKLOAD,stage,system,input:payload,schema,webSearch:{maxUses:webSearchCalls},maxOutputTokens,subject,signal:combined,timeoutMs:remaining});}
     catch(error){record(error?.spent);throw problem(combined.aborted?'task_timeout':code(error),error?.scope);}
     record({model:result.model,usage:result.usage,webSearches:result.webSearches,costNanodollars:result.costNanodollars});
     if(!Number.isSafeInteger(result.toolCalls)||result.toolCalls<0||result.toolCalls>webSearchCalls)throw problem('tool_limit');

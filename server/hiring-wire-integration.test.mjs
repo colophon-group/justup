@@ -14,12 +14,15 @@ import { AT,END,wireFixture } from './hiring-wire-fixtures.mjs';
 import { createFakeModelClient,fakeWireItem,providerError } from './model-fake.mjs';
 import { GEMINI_PROVIDER,readModelLimits } from './gemini.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
+import { applySchema } from './schema.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 
 const model={enabled:true};
 const sourceCoverage={directory:'/protected/history',sourceVersion:SOURCE_COVERAGE_VERSION};
 const published=api=>api.publicRoute({method:'GET',path:'/hiring-wire'}).body;
 function state(t,{path=':memory:',at=AT}={}) {
   const db=new DatabaseSync(path);t.after(()=>{try{db.close();}catch{}});
+  if(!db.prepare('PRAGMA user_version').get().user_version)applySchema(db);
   let instant=at;const now=()=>instant,tasks=createTasks({db,now});
   return {db,tasks,now,setNow:value=>instant=value};
 }
@@ -29,7 +32,7 @@ function fakes({snapshot=()=>{const value=wireFixture();value.sourceVersion=SOUR
   let reads=0,calls=0;
   const answer=(input,options)=>{calls++;return decide?decide(input,options):{items:[fakeWireItem(input.candidates[0])]};};
   return {reads:()=>reads,calls:()=>calls,
-    client:db=>client?createFakeModelClient({ledger:createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}}),answers:{hiring_wire:answer}}):null,
+    client:db=>client?createFakeModelClient({ledger:createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null}),answers:{hiring_wire:answer}}):null,
     factories:{source:()=>({authoritative:true,version:SOURCE_COVERAGE_VERSION,hasSnapshot,readSnapshot:async()=>{reads++;return snapshot();}})}};
 }
 async function composition(s,fake,extra={}) {
@@ -103,6 +106,7 @@ test('a source delivered late on Monday publishes after durable bounded polling'
   });
   const initial=await composition(s,fake);
   assert.equal(await initial.runner.runOnce(),false);
+  ensureOwner(s.db,'fixture-foreground');
   const foreground=s.tasks.enqueue({ownerId:'fixture-foreground',kind:'search_intent',requestKey:'ready-query',payload:{}});
   const shared=createRunner({tasks:s.tasks,handlers:{search_intent:async()=>({status:'succeeded',output:{ready:true}})},beforeClaim:initial.wire.beforeClaim});
   assert.equal(await shared.runOnce(),true);
@@ -137,11 +141,11 @@ test('dependency retries use the frozen snapshot and stop after bounded backoff'
   assert.equal(fake.calls(),6);assert.equal(fake.reads(),1);assert.equal(probes,1);
 });
 test('a spent daily budget is no attempt, and the next day publishes',async t=>{
-  // The app's day or the Wire's own is spent, or has too little left for one call.
-  const cases={day:[['search_intent',700_000_000],['company_resolution',600_000_000]],workload:[['hiring_wire',500_000_000]]};
+  // The app's day, with the part held back for the Wire, or the Wire's own limit is spent, or has too little left for one call.
+  const cases={day:[['hiring_wire',150_000_000],['search_intent',700_000_000],['company_resolution',450_000_000]],workload:[['hiring_wire',500_000_000]]};
   for(const [name,spends] of Object.entries(cases))for(const left of [0,1000])await t.test(`${name} ${left}`,async t=>{
     const s=state(t);let calls=0;
-    const ledger=createSpendLedger({db:s.db,now:s.now,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
+    const ledger=createSpendLedger({db:s.db,now:s.now,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null});
     spends.forEach(([workload,amount],i)=>{const spent=amount-(i?0:left);ledger.settle(ledger.reserve({provider:GEMINI_PROVIDER,workload,amountNanodollars:spent}).id,spent);});
     const client=createFakeModelClient({ledger,onRequest:()=>calls++});
     const first=await composition(s,fakes(),{client});
@@ -239,6 +243,7 @@ test('a weekly editorial runs beside a paid search and is not interrupted by it'
     hiring_wire:wire.runTask,search_intent:()=>({status:'succeeded'})
   }});
   const pending=runner.runPlace('background');await active;
+  ensureOwner(s.db,'account');
   const foreground=s.tasks.enqueue({ownerId:'account',kind:'search_intent',requestKey:'interactive',admission:{networkKey:'k',access:'paid'},payload:{}});
   assert.equal(await runner.runPlace('reader'),true);assert.equal(s.tasks.get('account',foreground.id).status,'succeeded');
   finish();assert.equal(await pending,true);
@@ -259,6 +264,7 @@ test('preempted weekly editorial settles, publishes nothing, then resumes the sa
   }});
   const pending=runner.runPlace('background');await active;
   const wireId=s.db.prepare("SELECT id FROM justup_tasks WHERE kind='hiring_wire'").get().id;
+  ensureOwner(s.db,'account');
   const company=s.tasks.enqueue({ownerId:'account',kind:'company_resolution',requestKey:'lookup',admission:{networkKey:'k',access:'paid'},payload:{}});
   await pending;
   assert.equal(s.tasks.get('__hiring_wire__',wireId).status,'pending');assert.equal(published(api).state,'unavailable');

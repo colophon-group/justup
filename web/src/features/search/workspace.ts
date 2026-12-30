@@ -5,14 +5,18 @@ export interface Workspace {
   selectedId: string | null;
   drafts: Record<string, string>;
   status: string;
+  /** When what the status says happened, if that was before it is shown. */
+  statusSince: number | null;
   busy: boolean;
   deletedIds: ReadonlySet<string>;
 }
-export const emptyWorkspace = (): Workspace => ({
+/** `unsaved` holds edits this page could not store before the sign-in that opened this workspace. */
+export const emptyWorkspace = (unsaved: SavedWorkspaceState | null = null): Workspace => ({
   searches: [],
-  selectedId: null,
-  drafts: {},
+  selectedId: unsaved?.activeSearchId ?? null,
+  drafts: { ...unsaved?.drafts },
   status: "",
+  statusSince: null,
   busy: false,
   deletedIds: new Set(),
 });
@@ -35,7 +39,7 @@ export function currentProposal(state: Workspace): SearchProposal | null {
   return searchId === search.id && expectedRevision === search.revision && query.trim() === queryText(state).trim() ? search.proposal : null;
 }
 // Opening a tab shows nothing of the tab before.
-const opened = (state: Workspace, selectedId: string | null): Workspace => ({ ...state, selectedId, status: "", busy: false });
+const opened = (state: Workspace, selectedId: string | null): Workspace => ({ ...state, selectedId, status: "", statusSince: null, busy: false });
 // A search keeps its place among the tabs; a new one comes last.
 const withSearch = (searches: Search[], search: Search): Search[] =>
   searches.some(item => item.id === search.id) ? searches.map(item => item.id === search.id ? search : item) : [...searches, search];
@@ -49,6 +53,15 @@ export function savedWorkspace(state: Workspace, omitEmptyNew = false): SavedWor
 /** The texts on this page that are missing from the stored copy. */
 export const unsavedTexts = (drafts: Record<string, string>, stored: SavedWorkspaceState) =>
   Object.entries(drafts).filter(([id, text]) => text.trim() !== '' && text !== stored.drafts[id]).map(([, text]) => text);
+/** The drafts that differ from the stored copy, with the selection, or null when there are none. */
+export function unsavedEdits(stored: SavedWorkspaceState, local: SavedWorkspaceState): SavedWorkspaceState | null {
+  const drafts = Object.fromEntries(Object.entries(local.drafts).filter(([id, text]) => text !== (stored.drafts[id] ?? "")));
+  return Object.keys(drafts).length ? { activeSearchId: local.activeSearchId, drafts } : null;
+}
+/** The stored copy without the drafts whose text differs here. */
+export function withoutClashes(stored: SavedWorkspaceState, local: SavedWorkspaceState): SavedWorkspaceState {
+  return { ...stored, drafts: Object.fromEntries(Object.entries(stored.drafts).filter(([id, text]) => local.drafts[id] === undefined || local.drafts[id] === text)) };
+}
 // Only this browser's changes replace a newer stored copy after explicit review.
 export function mergeWorkspaceEdits(base: SavedWorkspaceState, local: SavedWorkspaceState, remote: SavedWorkspaceState): SavedWorkspaceState {
   const drafts = { ...remote.drafts };
@@ -92,7 +105,7 @@ export type Action =
   | { type: "select"; id: string | null }
   | { type: "new" }
   | { type: "discardNew" }
-  | { type: "status"; text: string; busy?: boolean }
+  | { type: "status"; text: string; since?: number | undefined; busy?: boolean }
   | { type: "proposal"; proposal: SearchProposal }
   | {
       type: "accepted";
@@ -136,7 +149,7 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
       if (state.selectedId !== action.search.id) return next;
       // A changed follow has ended the check of this search on the server.
       if (action.type === "followsChanged") return opened(next, action.search.id);
-      return { ...next, status: "Search options saved." };
+      return { ...next, status: "Search options saved.", statusSince: null };
     }
     case "taskFailed":
       return { ...state, searches: state.searches.map(search => search.id === action.id && search.draft
@@ -193,10 +206,11 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
       return {
         ...state,
         status: action.text,
+        statusSince: action.since ?? null,
         ...(action.busy === undefined ? {} : { busy: action.busy }),
       };
     case "proposal":
-      return { ...state, ...(state.selectedId === action.proposal.searchId ? { status: "", busy: false } : {}),
+      return { ...state, ...(state.selectedId === action.proposal.searchId ? { status: "", statusSince: null, busy: false } : {}),
         searches: state.searches.map(search => search.id === action.proposal.searchId ? { ...search, proposal: action.proposal } : search) };
     case "accepted": {
       const drafts = { ...state.drafts },
@@ -220,6 +234,7 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
         selectedId: action.search.id,
         drafts,
         status: `${action.confirmed ? "Search saved with your confirmed limitations." : "Search saved."}${currentDraft !== undefined && currentDraft !== action.submitted ? " Your newer edits have not been applied." : ""}`,
+        statusSince: null,
         busy: false,
       };
     }

@@ -8,7 +8,38 @@ export const PRICES = Object.freeze([
   { plan: 'weekly', currency: 'usd', amount: 300, interval: 'week', lookupKey: 'justup_plus_weekly_usd_300', current: true },
   { plan: 'monthly', currency: 'usd', amount: 1000, interval: 'month', lookupKey: 'justup_plus_monthly_usd_1000', current: true },
 ].map(Object.freeze));
-export const currentPrices = () => PRICES.filter(line => line.current);
+export const currentPrices = (catalogue = PRICES) => catalogue.filter(line => line.current);
+export const currentPrice = (plan, catalogue = PRICES) => catalogue.find(line => line.current && line.plan === plan) ?? null;
+
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const priceId = value => typeof value === 'string' && /^price_[A-Za-z0-9]{1,128}$/.test(value);
+const livemodeOf = mode => mode === 'live' ? true : mode === 'test' ? false : null;
+
+function recurringPrice(price, mode) {
+  const live = livemodeOf(mode);
+  return live !== null && plain(price) && price.object === 'price' && priceId(price.id) && price.livemode === live
+    && price.type === 'recurring' && price.billing_scheme === 'per_unit'
+    && Number.isSafeInteger(price.unit_amount) && price.unit_amount >= 1 && price.unit_amount <= 1_000_000_000
+    && /^[a-z]{3}$/.test(price.currency ?? '') && price.custom_unit_amount == null
+    && price.transform_quantity == null && plain(price.recurring)
+    && price.recurring.interval_count === 1 && price.recurring.usage_type === 'licensed'
+    && price.recurring.trial_period_days == null;
+}
+
+// A price that a new checkout may sell for `plan` in `mode`: active, with the current line's lookup key and terms.
+export function sellable(price, plan, mode, catalogue = PRICES) {
+  const line = currentPrice(plan, catalogue);
+  return Boolean(line && recurringPrice(price, mode) && price.active === true && price.lookup_key === line.lookupKey
+    && price.currency === line.currency && price.unit_amount === line.amount && price.recurring.interval === line.interval
+    && (price.currency_options == null || plain(price.currency_options) && Object.keys(price.currency_options).every(currency => currency === line.currency)));
+}
+
+// Any price Justup has ever sold, for checking an existing subscription. Ignores id, `active` and lookup key.
+export function recognised(price, mode, catalogue = PRICES) {
+  if (!recurringPrice(price, mode)) return null;
+  return catalogue.find(line => line.currency === price.currency && line.amount === price.unit_amount
+    && line.interval === price.recurring.interval) ?? null;
+}
 
 // Stripe metadata that marks an object as one of this catalogue.
 export const MARK = 'justup_catalogue';

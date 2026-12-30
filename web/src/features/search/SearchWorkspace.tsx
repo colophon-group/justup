@@ -1,11 +1,13 @@
 import type { FollowControl } from "../companies/useFollows.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { DAILY_RESET } from "../../i18n/messages.ts";
+import { useDailyResetPassed } from "../../i18n/useDailyResetPassed.ts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
-import type { CompanyRequestPrefill, Session } from "../../api/types.ts";
+import type { CompanyRequestPrefill, SavedWorkspaceState, Session } from "../../api/types.ts";
 import { Dialog } from "../../shared/Dialog.tsx";
 import { useFocusAfterRemoval } from "../../shared/useFocusAfterRemoval.ts";
 import { LandingOverview } from "./LandingOverview.tsx";
@@ -18,6 +20,8 @@ import { draftKey, hasUnsavedTab } from "./workspace.ts";
 /** What the page around the workspace may ask of it, about saving, opened positions and about a visitor this workspace may have retired. */
 export interface WorkspaceBridge {
   flush: (signal?: AbortSignal) => Promise<void>;
+  /** Before a sign-in replaces the workspace: saves, and returns the edits that could not be stored. */
+  flushBeforeSignIn: (signal: AbortSignal) => Promise<SavedWorkspaceState | null>;
   /** Texts on this page that are missing from the stored copy. */
   unsavedTexts: () => string[];
   marksUnsent: () => boolean;
@@ -46,6 +50,8 @@ interface Props {
   onPersistenceReady: (bridge: WorkspaceBridge | null) => void;
   /** Read once, when the workspace starts. */
   ended?: EndedSearches | null;
+  /** Edits that could not be stored before the sign-in that opened this workspace. Read once, when it opens. */
+  unsaved: SavedWorkspaceState | null;
   onVisitorRebootstrap: () => Promise<void>;
   onLiveInvalidated: (reason: LiveUnavailable) => void;
 }
@@ -64,12 +70,15 @@ export function SearchWorkspace({
   unsentViewed,
   onPersistenceReady,
   ended = null,
+  unsaved,
   onVisitorRebootstrap,
   onLiveInvalidated,
 }: Props) {
   const { t, notice, locale } = useInterfaceLocale();
-  const workspace = useWorkspace(client, session, active, onVisitorRebootstrap, viewed, onViewedChange, unsentViewed, ended);
+  const workspace = useWorkspace(client, session, active, onVisitorRebootstrap, viewed, onViewedChange, unsentViewed, ended, unsaved);
   const { state, search, query } = workspace;
+  const limitedSince = useMemo(() => state.status.includes(DAILY_RESET) ? state.statusSince ?? Date.now() : null, [state.status, state.statusSince]);
+  const limitOver = useDailyResetPassed(limitedSince);
   const keepFocus = useFocusAfterRemoval();
   const followedOnlyBox = useRef<HTMLInputElement>(null);
   const [followRefresh, setFollowRefresh] = useState(0), [followError, setFollowError] = useState(false);
@@ -80,9 +89,9 @@ export function SearchWorkspace({
     return () => controller.abort();
   }, [followInvalidation, followRefresh, workspace.refreshFollowedSearches]);
   useLayoutEffect(() => {
-    onPersistenceReady({ flush: workspace.flush, unsavedTexts: workspace.unsavedTexts, marksUnsent: workspace.marksUnsent, markViewed: workspace.markViewed, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired, typedText: workspace.typedText });
+    onPersistenceReady({ flush: workspace.flush, flushBeforeSignIn: workspace.flushBeforeSignIn, unsavedTexts: workspace.unsavedTexts, marksUnsent: workspace.marksUnsent, markViewed: workspace.markViewed, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired, typedText: workspace.typedText });
     return () => onPersistenceReady(null);
-  }, [onPersistenceReady, workspace.flush, workspace.unsavedTexts, workspace.marksUnsent, workspace.markViewed, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired, workspace.typedText]);
+  }, [onPersistenceReady, workspace.flush, workspace.flushBeforeSignIn, workspace.unsavedTexts, workspace.marksUnsent, workspace.markViewed, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired, workspace.typedText]);
   const [focused, setFocused] = useState(false),
     [pendingDelete, setPendingDelete] = useState<string | null>(null),
     [pendingDiscard, setPendingDiscard] = useState<string | null>(null),
@@ -307,12 +316,12 @@ export function SearchWorkspace({
           </div>
           <div id="search-status" className="helper" role="status">
             {workspace.waiting ? <span className="sr-only">{t("Waiting for the connection. Your text is kept.")}</span> : null}
-            {notice(state.status) ||
+            {(limitOver ? "" : notice(state.status)) ||
               (search?.draft?.status === "interrupted" ? t("Your earlier check was interrupted. Submit this text when you want to try again.")
                 : session && (!session.capabilities.search || (!session.user && !session.capabilities.visitorSearch))
                 ? t(session.authentication.loginEnabled && state.searches.length ? "Search interpretation is unavailable right now. Your accepted searches remain available." : "Search is unavailable right now. Try again later.")
                 : "")}
-            {workspace.accountSuggested ? <button id="visitor-sign-in" className="text-link" onClick={() => onSignIn("Sign in to keep your searches and continue.")}>{t('Sign in to continue')}</button> : null}
+            {workspace.accountSuggested && !limitOver ? <button id="visitor-sign-in" className="text-link" onClick={() => onSignIn("Sign in to keep your searches and continue.")}>{t('Sign in to continue')}</button> : null}
             {workspace.proposal ? (
               <>
                 <strong>{t("This search needs your decision.")}</strong>
@@ -351,7 +360,7 @@ export function SearchWorkspace({
             {workspace.syncError ? <>{notice(workspace.syncError)}{" "}<button className="text-link" id="retry-workspace" disabled={workspace.loading || !!workspace.conflict} onClick={workspace.retry}>{t('Retry saving')}</button></> : null}
           </div>
           {workspace.conflict ? <section className="helper" id="workspace-conflict" aria-label={t('Review draft conflict')}>
-            <p>{t('This workspace changed in another tab. Your unsaved text is still in the search field.')}</p>
+            <p>{t(workspace.conflict.atSignIn ? 'Your account already has an unsent draft. The text you just typed is still in the search field.' : 'This workspace changed in another tab. Your unsaved text is still in the search field.')}</p>
             {workspace.deletedSearchDrafts.length ? <div id="deleted-search-drafts">
               <p>{t('A search was deleted in another tab. Its edits cannot be saved to that search. Copy any text you want to keep before using the saved copy.')}</p>
               {workspace.deletedSearchDrafts.map(draft => <div key={draft.id}>

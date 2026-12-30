@@ -3,11 +3,6 @@
 import { createHash } from 'node:crypto';
 import { policyScopes } from './policies.mjs';
 export function createProcessingAdmission({db,now=Date.now,config={},availability}={}) {
-  // The API rewrites the proof at startup, so a table with other columns is replaced.
-  const columns=['id','enabled','source_commit','build_identity','policy_version','checked_at','policy_scope'];
-  const present=db.prepare("SELECT name FROM pragma_table_info('justup_processing_admission')").all().map(c=>c.name);
-  if(present.length&&present.join()!==columns.join())db.exec('DROP TABLE justup_processing_admission');
-  db.exec('CREATE TABLE IF NOT EXISTS justup_processing_admission(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),source_commit TEXT,build_identity TEXT,policy_version TEXT,checked_at INTEGER NOT NULL,policy_scope TEXT) STRICT');
   const bindingValid=()=>/^[a-f0-9]{40}$/.test(config.sourceCommit??'')&&typeof config.buildIdentity==='string'&&config.buildIdentity.length>0&&config.buildIdentity.length<=200;
   const write=(enabled,scope)=>db.prepare('INSERT INTO justup_processing_admission VALUES(1,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,source_commit=excluded.source_commit,build_identity=excluded.build_identity,policy_version=excluded.policy_version,checked_at=excluded.checked_at,policy_scope=excluded.policy_scope').run(Number(enabled),config.sourceCommit??null,config.buildIdentity??null,config.policyVersion??null,now(),scope);
   function refreshAvailability(){

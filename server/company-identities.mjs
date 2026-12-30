@@ -5,9 +5,6 @@ import { validateCompanyUrl } from './companies.mjs';
 export const MAX_COMPANY_IDENTITIES=100_000;
 const invalid=()=>Object.assign(new Error('Invalid company identity evidence.'),{code:'invalid_import',status:400});
 const conflict=()=>Object.assign(new Error('Source company identity changed.'),{code:'source_identity_conflict',status:409});
-export function initializeCompanyIdentities(db) {
-  db.exec('CREATE TABLE IF NOT EXISTS justup_company_aliases(source_company_id TEXT PRIMARY KEY,company_id TEXT NOT NULL,official_domain TEXT NOT NULL,verified_at INTEGER NOT NULL) STRICT; CREATE INDEX IF NOT EXISTS justup_company_aliases_domain ON justup_company_aliases(official_domain); CREATE INDEX IF NOT EXISTS justup_company_aliases_public ON justup_company_aliases(company_id);');
-}
 export function validateCompanyIdentities(values=[]) {
   if(!Array.isArray(values)||values.length>MAX_COMPANY_IDENTITIES)throw invalid();
   const seen=new Set();

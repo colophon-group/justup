@@ -70,6 +70,77 @@ test('a visitor interpretation limit preserves the accepted search and unsent ed
   expect(calls.filter(call => call.key === 'PATCH /visitor/searches/search-1')).toHaveLength(1);
 });
 
+test.describe('when today’s free searches are used up', () => {
+  // 00:00 UTC is 17:00 in Phoenix all year.
+  test.use({ timezoneId: 'America/Phoenix' });
+  test('a visitor sees when they are back, in local time, and no sign-in', async ({ page }) => {
+    let refusal = { code: 'search_limit', message: 'You have reached today’s limit for new searches. New searches are back at 00:00 UTC. Your saved searches and their results still work.' };
+    await mockApi(page, {
+      'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+      'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
+      'PATCH /visitor/searches/search-1': () => ({ status: 429, body: { error: refusal } }),
+    });
+    await page.goto('/'); await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
+    await submit(page, 'Library jobs without night shifts');
+    await expect(page.locator('#visitor-sign-in')).toBeVisible();
+    refusal = { code: 'free_searches_used', message: 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.' };
+    await submit(page, 'Library jobs without weekend shifts');
+    await expect(page.locator('#search-status')).toContainText('Today’s free searches are used up. They are back at 17:00.');
+    await expect(page.locator('#search-status')).not.toContainText('Try again after');
+    await expect(page.locator('#visitor-sign-in')).toHaveCount(0);
+  });
+  test('a search refused on an earlier day does not call today’s searches used up', async ({ page }) => {
+    let updatedAt = new Date().toISOString();
+    await mockApi(page, {
+      'GET /session': visitor(), 'GET /visitor/searches': { items: [{ ...search(0), status: 'pending', draft: { query: 'Remote library jobs', taskId: 'refused-task' } }] },
+      'GET /visitor/workspace': { revision: 1, state: { activeSearchId: 'search-1', drafts: {} }, viewed: [], recoveredDrafts: [] },
+      'GET /visitor/tasks/refused-task': () => ({ ...task('refused-task', 'failed'), updatedAt, error: { code: 'free_searches_used', message: 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.', retryable: false } }),
+    });
+    const status = page.locator('#search-status');
+    await page.goto('/'); await expect(status).toContainText('Today’s free searches are used up. They are back at 17:00.');
+    updatedAt = new Date(Date.now() - 86_400_000).toISOString();
+    const read = page.waitForResponse(response => response.url().includes('/visitor/tasks/refused-task'));
+    await page.reload(); await read;
+    await expect(page.locator('#query')).toHaveValue('Remote library jobs'); await expect(status).toHaveText('');
+  });
+  for (const [status, text] of [['own_checks_used', 'You have reached today’s limit for AI filter checks. Checks are back at 17:00.'],
+    ['free_checks_used', 'Today’s free AI filter checks are used up. They are back at 17:00.'],
+    ['visitor_checks_used', 'The AI filter has reached today’s limit for searches without an account. It is back at 17:00.'],
+    ['visitor_checks_used_month', 'The AI filter has reached its 32-day limit for searches without an account. Try again later.'],
+    ['free_checks_used_month', 'Free AI filter checks have reached their limit for the last 32 days. Try again later.'],
+    ['budget_exhausted', 'The AI filter has reached today’s limit. It is back at 17:00.'], ['budget_exhausted_month', 'The AI filter has reached its limit for the last 32 days. Try again in a few days.']]) {
+    test(`the AI filter paused by ${status} says so under the results`, async ({ page }) => {
+      await mockApi(page, {
+        'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+        'GET /visitor/searches/search-1/results': { ...completed([]), continuation: { state: 'paused', cursor: 'next', retryAfterMs: 60_000 }, ai: { status } },
+      });
+      await page.goto('/');
+      await expect(page.locator('#feed-status')).toContainText(text);
+      await expect(page.locator('#resume-results')).toHaveCount(status.endsWith('_month') ? 0 : 1);
+    });
+  }
+});
+
+test('a limit that names a time stays on the page while the search retries, and goes when that time comes', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-11-02T23:50:00Z') });
+  let state = 'paused';
+  await mockApi(page, {
+    'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': () => ({ ...completed([]), continuation: { state, cursor: 'next', retryAfterMs: 60_000 },
+      ai: { status: 'free_checks_used' } }),
+    'PATCH /visitor/searches/search-1': { status: 429, body: { error: { code: 'free_searches_used', message: 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.' } } },
+  });
+  const checks = page.locator('#feed-status'), searches = page.locator('#search-status');
+  await page.goto('/'); await expect(checks).toContainText('Today’s free AI filter checks are used up.');
+  await submit(page, 'Library jobs without weekend shifts'); await expect(searches).toContainText('Today’s free searches are used up.');
+  state = 'pending';
+  const retried = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
+  await page.locator('#resume-results').click(); await (await retried).finished(); await page.clock.runFor(1000);
+  await expect(checks).toContainText('Today’s free AI filter checks are used up.'); await expect(checks).not.toContainText('Looking for more matches');
+  await page.clock.fastForward(11 * 60_000);
+  await expect(checks).not.toContainText('used up'); await expect(searches).not.toContainText('used up');
+});
+
 test('a shared request-rate pause never suggests that signing in bypasses it', async ({ page }) => {
   await mockApi(page, {
     'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
@@ -172,11 +243,11 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
     await page.clock.runFor(10_000); expect(reads).toBe(1); await page.keyboard.press('Escape');
     for (let count = 2; count <= 5; count++) {
       const response = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
-      await page.clock.runFor(2000); await expect.poll(() => reads).toBe(count);
+      await page.clock.runFor(3000); await expect.poll(() => reads).toBe(count);
       if (count === 3) {
         // Route entry does not acknowledge consumption. Another timer tick must
         // skip this deliberately held response without consuming another read.
-        await page.clock.runFor(2000); expect(reads).toBe(3);
+        await page.clock.runFor(3000); expect(reads).toBe(3);
         await expect(page.locator('#hidden-matches-title')).toHaveText(title(1));
         release();
       }
@@ -186,7 +257,7 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
       await expect(page.locator('#hidden-matches-title')).toHaveText(title(count - 1));
     }
     // The fifth read brought the last change; 30 more follow. A tick during a read in flight is skipped.
-    await expect.poll(async () => { await page.clock.runFor(2000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(35);
+    await expect.poll(async () => { await page.clock.runFor(3000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(35);
     await page.waitForTimeout(200); await page.clock.runFor(10_000); expect(reads).toBe(35);
     await expect(page.locator('[data-job="job-2"]')).toHaveCount(0);
     expect(await page.locator('[data-job="job-1"]').evaluate(row => window.originalHiddenRow === row)).toBe(true);
@@ -197,7 +268,7 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
     await page.clock.runFor(120); await expect(page.locator('#hidden-matches-title')).toHaveText(title(4));
     await expect(page.locator('#refresh-results')).toBeEnabled(); expect(reads).toBe(36);
     const resumed = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
-    await page.clock.runFor(2000); await (await resumed).finished();
+    await page.clock.runFor(3000); await (await resumed).finished();
     await expect(page.locator('#hidden-matches-title')).toHaveText(title(4)); expect(reads).toBe(37);
   } finally { release(); }
 });
@@ -213,8 +284,8 @@ test('the page says that hidden matches are being checked only while it keeps as
   // Hidden postings wait until the visible ones are checked.
   await page.goto('/'); await expect(notice).toHaveText(resting); await page.clock.runFor(10_000); expect(reads).toBe(1);
   state = 'exhausted'; await page.reload(); await expect(notice).toHaveText(checking);
-  await expect.poll(async () => { await page.clock.runFor(2000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(32);
-  await expect.poll(async () => { await page.clock.runFor(2000); return notice.textContent(); }, { timeout: 10_000, intervals: [100] }).toBe(resting);
+  await expect.poll(async () => { await page.clock.runFor(3000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(32);
+  await expect.poll(async () => { await page.clock.runFor(3000); return notice.textContent(); }, { timeout: 10_000, intervals: [100] }).toBe(resting);
   await page.clock.runFor(10_000); expect(reads).toBe(32);
   await page.locator('#refresh-results').click(); await page.clock.runFor(120); await expect(notice).toHaveText(checking);
 });
@@ -226,7 +297,7 @@ test('a failed hidden metadata read keeps rows, reports unavailable and waits fo
     'GET /visitor/searches/search-1/results': () => ++reads === 2 ? { abort: true } : { ...completed([visibleJob(1)]), hiddenMatches: reads === 1 ? { status: 'pending', count: null } : { status: 'exact', count: 0 } },
   });
   await page.goto('/'); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
-  await page.clock.runFor(2000); await expect(page.locator('#hidden-matches-status')).toHaveText('The recent hidden-match count is unavailable.');
+  await page.clock.runFor(3000); await expect(page.locator('#hidden-matches-status')).toHaveText('The recent hidden-match count is unavailable.');
   await expect(page.locator('[data-job="job-1"]')).toBeVisible();
   await page.clock.runFor(10_000); expect(reads).toBe(2);
   const recovered = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
@@ -247,7 +318,7 @@ test('a held hidden metadata reply waits for pointer release and settling withou
   });
   try {
     await page.goto('/'); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
-    await page.clock.runFor(2200); await arrived;
+    await page.clock.runFor(3200); await arrived;
     await page.locator('[data-job="job-1"]').evaluate(row => {
       row.scrollIntoView({ block: 'start' }); row.querySelector('.posting-link').focus({ preventScroll: true });
       window.hiddenAnchor = { row, top: row.getBoundingClientRect().top, link: document.activeElement };
@@ -255,7 +326,7 @@ test('a held hidden metadata reply waits for pointer release and settling withou
     });
     release(); await page.waitForLoadState('networkidle');
     await expect(page.locator('#hidden-matches-status')).toHaveText('Checking recent hidden matches…');
-    await page.clock.runFor(2000); await expect(page.locator('#hidden-matches-status')).toBeVisible();
+    await page.clock.runFor(3000); await expect(page.locator('#hidden-matches-status')).toBeVisible();
     await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })));
     await expect(page.locator('#hidden-matches-status')).toBeVisible();
     await page.clock.runFor(120); await expect(page.locator('#hidden-matches-status')).toHaveCount(0);
@@ -279,10 +350,10 @@ test('keyboard opening the language picker stages an in-flight hidden reply unti
   });
   try {
     await page.goto('/'); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
-    await page.clock.runFor(2000); await arrived;
+    await page.clock.runFor(3000); await arrived;
     await page.locator('#posting-languages').focus(); await page.locator('#posting-languages').press('Enter');
     await expect(page.locator('#posting-language-dialog')).toBeVisible();
-    release(); await page.waitForLoadState('networkidle'); await page.clock.runFor(2000);
+    release(); await page.waitForLoadState('networkidle'); await page.clock.runFor(3000);
     await expect(page.locator('#hidden-matches-status')).toHaveText('Checking recent hidden matches…');
     await page.keyboard.press('Escape'); await page.clock.runFor(120);
     await expect(page.locator('#hidden-matches-status')).toHaveCount(0);
@@ -323,9 +394,12 @@ test('known matches stay on the page while newer positions are unchecked, and th
   ai = { status: 'waiting', newerUnchecked: true }; await page.reload();
   await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are not all checked yet.');
   ai = { status: 'budget_exhausted', newerUnchecked: true }; state = 'paused'; await page.reload();
-  await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow.');
-  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('#feed-status')).toContainText('Not every position is checked yet. Checking continues tomorrow.');
+  await expect(page.locator('#newer-unchecked')).toContainText('These are the matches so far. Newer positions are not all checked yet. The AI filter has reached today’s limit. It is back at ');
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('#feed-status')).toContainText('The AI filter has reached today’s limit. It is back at ');
   await expect(page.locator('#feed-status')).not.toContainText('No older matches');
+  ai = { status: 'budget_exhausted_month', newerUnchecked: true }; state = 'paused'; await page.reload();
+  await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are not all checked yet. The AI filter has reached its limit for the last 32 days. Try again in a few days.');
+  await expect(page.locator('#newer-unchecked')).not.toContainText(/tomorrow|00:00/i);
   ai = { status: 'complete', newerUnchecked: false }; state = 'exhausted'; await page.reload();
   await expect(page.locator('[data-job]')).toHaveCount(2); await expect(page.locator('#newer-unchecked')).toHaveCount(0);
 });
@@ -345,7 +419,7 @@ test('the footer keeps saying that the limit is used up while the page asks agai
     new MutationObserver(() => { const text = document.querySelector('#feed-status')?.textContent; if (text && window.footerTexts.at(-1) !== text) window.footerTexts.push(text); })
       .observe(document, { childList: true, subtree: true, characterData: true });
   });
-  const footer = page.locator('#feed-status'), said = 'Not every position is checked yet. Checking continues tomorrow.';
+  const footer = page.locator('#feed-status'), said = 'The AI filter has reached today’s limit. It is back at ';
   await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
   await expect.poll(() => reads).toBe(2); await expect(footer).toContainText(said);
   await page.locator('#resume-results').click(); await expect.poll(() => reads).toBe(3); await expect(footer).toContainText(said);
@@ -382,7 +456,7 @@ test('same-owner resume keeps interrupted hidden reads metadata-only and within 
     expect(reads).toBe(3);
     for (let count = 4; count <= 32; count++) {
       const response = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
-      await page.clock.runFor(2000); await (await response).finished(); await page.evaluate(() => {});
+      await page.clock.runFor(3000); await (await response).finished(); await page.evaluate(() => {});
       expect(reads).toBe(count);
     }
     await page.clock.runFor(10_000); expect(reads).toBe(32);

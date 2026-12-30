@@ -6,7 +6,7 @@ import { dirname,isAbsolute,join,resolve } from 'node:path';
 import { createHash,randomUUID } from 'node:crypto';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
-import { createCompanyResolver } from './company-resolution.mjs';
+import { createCompanyResolver,largestCompanyReservation } from './company-resolution.mjs';
 import { createHarness } from './harness.mjs';
 import { runtimeEnv } from './config.mjs';
 import { createVisitorIdentity } from './visitor.mjs';
@@ -17,13 +17,15 @@ import { validWireConfiguration } from './hiring-wire-integration.mjs';
 import { createProductRecords } from './product-records.mjs';
 import { SOURCE_COVERAGE_VERSIONS } from './source-coverage.mjs';
 import { createSignInMailer,validateSignInMailConfig } from './sign-in-codes.mjs';
+import { createOpeningMailer } from './opening-mail.mjs';
 import { createStripeBillingRunner,validateStripeBillingConfig } from './stripe-billing.mjs';
 import { createDescriptionReader,descriptionConfigFromEnv } from './descriptions.mjs';
 import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.mjs';
 import { assertJevQualified,JEV_QUALIFICATION } from './jev-qualification.mjs';
 import { tidy } from './maintenance.mjs';
+import { createOpeningReader } from './plus-sales.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { GEMINI_PROVIDER,createGeminiHarnessAdapter,createModelClient,readGeminiApiKey,readModelChoice,readModelLimits } from './gemini.mjs';
+import { GEMINI_PROVIDER,WORKLOADS as GEMINI_WORKLOADS,assertReaderRoom,createGeminiHarnessAdapter,createModelClient,geminiHarnessReservation,readGeminiApiKey,readModelChoice,readModelLimits } from './gemini.mjs';
 
 function validSourceCoverage(value) {
   return value===undefined||value!==null&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype
@@ -108,10 +110,16 @@ export function createHarnessProvider({config,ledger,env=process.env}){
   if(config.client!=='gemini')throw new Error('The harness configuration is unavailable.');
   return createHarness({ledger,adapter:createGeminiHarnessAdapter({apiKey:readGeminiApiKey(env),models:readModelChoice(env)})});
 }
+// The model limits, refused at startup when a reader's part does not cover one search or one company lookup.
+export function readRunnerModelLimits(env=process.env){
+  const limits=readModelLimits(env),models=readModelChoice(env);
+  assertReaderRoom(limits,'company_resolution',largestCompanyReservation({reservation:geminiHarnessReservation,model:models.company_resolution??GEMINI_WORKLOADS.company_resolution.model}));
+  return limits;
+}
 export async function createRunnerDependencies(){
   const config=readRunnerConfig();
   // Limits are checked before anything opens, so an unsafe limit stops startup.
-  const jevLimits=readJevLimits(process.env),modelLimits=readModelLimits(process.env);
+  const jevLimits=readJevLimits(process.env),modelLimits=readRunnerModelLimits(process.env);
   // Shared-state startup checks the service's operator-owned umask; never change
   // a caller's process mask silently or point this at another application's DB.
   if(config.sharedState===true&&(process.umask()&0o070)!==0)throw new Error('Shared runner state requires group access.');
@@ -125,7 +133,9 @@ export async function createRunnerDependencies(){
 // descriptions, and its console mail client.
 export async function composeRunnerDependencies({config,jevLimits,modelLimits,modelClient,companyResearch,jevClient,descriptions,mailClient}){
   const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader},{assertRestoredBillingSettled}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs'),import('./restored-billing.mjs')]);
-  const store=openStore(config.dbPath,{sharedState:config.sharedState===true});let heartbeatTimer,cleanupTimer,mailTimer;
+  // The runner waits twice as long as the API for a write lock, so that one long write elsewhere, such as an
+  // import step, does not lose a finished task's result; the API answers readers and waits only 5 s.
+  const store=openStore(config.dbPath,{sharedState:config.sharedState===true,busyTimeoutMs:10_000});let heartbeatTimer,cleanupTimer,mailTimer,openingTimer;
   try{
     // The runner acts at Stripe by itself.
     assertRestoredBillingSettled(store.db);
@@ -134,7 +144,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
     const records=createProductRecords({db:store.db,tasks,ownerAuthority:identity.principal});
     const readingPreferences=createReadingPreferencesService({db:store.db,feed,ownerAuthority:identity.principal});
-    const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits,[GEMINI_PROVIDER]:modelLimits}});
+    const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits,[GEMINI_PROVIDER]:modelLimits},openedAt:createOpeningReader(store.db),mailboxKey:config.signInMail?.codeKey});
     const jev=jevClient?jevClient({ledger}):createJevProvider({config:config.jev,ledger});
     const client=modelClient?modelClient({ledger}):createModelProvider({config:config.gemini,ledger});
     const research=companyResearch?companyResearch({ledger}):{harness:createHarnessProvider({config:config.harness,ledger})};
@@ -143,20 +153,24 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,client,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model:companyModel,readingPreferences,...ownership,records});
     const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,client});
     const signInMail=createSignInMailer({db:store.db,config:config.signInMail,client:mailClient,logger:event=>console.warn(JSON.stringify(event))});
+    const openingMail=createOpeningMailer({db:store.db,mailer:signInMail,logger:event=>console.warn(JSON.stringify(event))});
     const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now,report:event=>console.error(JSON.stringify(event))});
     const workerId=`runner-${config.sourceCommit.slice(0,12)}-${createHash('sha256').update(config.buildIdentity).digest('hex').slice(0,12)}`;
     const statusPath=runnerStatusPath(config),{heartbeat}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,classifierVersion:jev?.classifierVersion??null,
       paidProviders:[...(jev?[JEV_PROVIDER]:[]),...(client||research.harness?[GEMINI_PROVIDER]:[])],
       capabilities:{search:()=>client?.available('search_intent')===true,companyRequests:()=>companyModel.available('company_resolution'),aiMatching:()=>matching.available(),
         signInCodes:()=>signInMail.available(),...(config.stripeBilling!==undefined?{stripeBilling:()=>billing.available()}: {})}});
-    const cleanup=()=>{tidy(matching.cleanup);tidy(intent.cleanup);};
+    const cleanup=()=>{tidy(tasks.cleanup);tidy(matching.cleanup);tidy(intent.cleanup);};
     cleanup();heartbeat();
     heartbeatTimer=setInterval(()=>{try{heartbeat();}catch{ /* stale status fails closed in the API */ }},10_000);
     cleanupTimer=setInterval(cleanup,60_000);
     // Codes leave on their own timer: a long model task or a full queue never delays them.
     mailTimer=setInterval(()=>{signInMail.sendPending().catch(()=>{ /* the next tick continues with what is still queued */ });},500);
+    // One mail every five seconds, far slower than codes.
+    openingTimer=setInterval(()=>{openingMail.sendNext().catch(()=>{ /* the next tick tries again */ });},5_000);
     return {tasks,handlers:{search_intent:(task,options)=>records.runTask(task,intent.runTask,options),company_resolution:(task,options)=>records.runTask(task,companies.runTask,options),ai_match:(task,options)=>records.runTask(task,matching.runTask,options),hiring_wire:wire.runTask,
       ...Object.fromEntries(billing.kinds.map(kind=>[kind,billing.runTask]))},...createBillingRunnerHooks({billing,onTaskFinished:records.taskFinished,beforeClaim:wire.beforeClaim}),workerId,signInMail,
-      close(){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);clearInterval(mailTimer);try{writeRunnerStatus({path:statusPath,identity:workerId,config,capabilities:{search:false,companyRequests:false,aiMatching:false},ready:false});}finally{store.close();}}};
-  }catch(error){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);clearInterval(mailTimer);store.close();throw error;}
+      // The API hears first that nothing works here any more; mails on their way still need the store.
+      async close(){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);clearInterval(mailTimer);clearInterval(openingTimer);try{writeRunnerStatus({path:statusPath,identity:workerId,config,capabilities:{search:false,companyRequests:false,aiMatching:false},ready:false});}finally{await signInMail.finish();store.close();}}};
+  }catch(error){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);clearInterval(mailTimer);clearInterval(openingTimer);store.close();throw error;}
 }

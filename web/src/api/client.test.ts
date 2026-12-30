@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { ApiClient, ApiError, errorText } from "./client.ts";
 import { decodeSession, decodeTask, decodeJob } from "./decode.ts";
 import type { Session } from "./types.ts";
-import { pollTask, SEARCH_CHECK } from "./tasks.ts";
+import { pollTask, SEARCH_CHECK, taskOver } from "./tasks.ts";
 const session = () =>
   decodeSession({
     user: null,
@@ -16,7 +16,7 @@ const session = () =>
       loginEnabled: false,
       codesEnabled: false,
       reason: "policy_unavailable",
-      pendingCode: null, codesResumeAt: null,
+      personCheck: null, pendingCode: null, codesResumeAt: null,
     },
     policies: {
       locale: "en", reviewedLocale: null, fallback: false,
@@ -125,7 +125,7 @@ test('a hidden page makes no task request and uses up no patience; after a minut
   const client = new ApiClient({ fetch: async () => {
     times.push(Date.now());
     if (times.length === hideAt) page.hidden = true;
-    return json({ id: 'slow-task', kind: 'search_intent', status: times.length < 20 ? 'pending' : 'failed', result: null,
+    return json({ id: 'slow-task', kind: 'search_intent', updatedAt: '2026-12-06T08:00:00.000Z', status: times.length < 20 ? 'pending' : 'failed', result: null,
       error: times.length < 20 ? null : { code: 'task_failed', message: 'This task could not finish.', retryable: false } });
   } });
   client.setSession(session());
@@ -151,7 +151,7 @@ test('suspension cancels a recorded task poll while it is between GET requests',
   let reads = 0;
   const client = new ApiClient({ fetch: async () => {
     reads++;
-    return json({ id: 'existing-task', kind: 'search_intent', status: 'pending', result: null, error: null });
+    return json({ id: 'existing-task', kind: 'search_intent', updatedAt: '2026-12-06T08:00:00.000Z', status: 'pending', result: null, error: null });
   } });
   client.setSession(session());
   const controller = new AbortController();
@@ -217,6 +217,27 @@ test("logging out of a session that is already over succeeds and is not an expir
   await assert.rejects(client.logout());
   assert.deepEqual([expired, changes], [0, 1]);
 });
+test("signing out other devices keeps this session, and is an expiry when this one has ended", async () => {
+  let expired = 0, changes = 0, status = 200, othersLoggedOut: unknown = true;
+  const client = new ApiClient({
+    onSessionExpired: () => expired++,
+    onAuthenticationChanged: () => changes++,
+    fetch: async (url) => {
+      assert.equal(url, "/api/v1/session/logout-others");
+      return json(status === 200 ? { othersLoggedOut } : { error: { code: "unauthenticated", message: "Sign in to continue." } }, status);
+    },
+  });
+  client.setSession(session());
+  assert.equal(await client.logoutOthers(), true);
+  othersLoggedOut = false;
+  assert.equal(await client.logoutOthers(), false);
+  othersLoggedOut = undefined;
+  await assert.rejects(client.logoutOthers());
+  assert.deepEqual([expired, changes], [0, 0]);
+  status = 401;
+  await assert.rejects(client.logoutOthers());
+  assert.deepEqual([expired, changes], [1, 0]);
+});
 test("cancelling a response body preserves AbortError instead of becoming a contract failure", async () => {
   const controller = new AbortController();
   const client = new ApiClient({
@@ -245,7 +266,7 @@ test("the time limit passing while the answer is read is a timeout, not an unrea
 test("task states reject failures without a reason and mixed results/errors", () => {
   const task = {
     id: "t",
-    kind: "search_intent",
+    kind: "search_intent", updatedAt: "2026-12-06T08:00:00.000Z",
     status: "pending",
     result: null,
     error: null,
@@ -263,7 +284,7 @@ test("task polling rejects a different identity before applying a result", async
     fetch: async () =>
       json({
         id: "other",
-        kind: "search_intent",
+        kind: "search_intent", updatedAt: "2026-12-06T08:00:00.000Z",
         status: "pending",
         result: null,
         error: null,
@@ -283,6 +304,8 @@ test("position sources and first-observed timestamps are validated before use", 
     firstObserved: "2026-10-31T10:00:00Z",
   };
   assert.equal(decodeJob(job).sourceUrl, job.sourceUrl);
+  assert.deepEqual(decodeJob({ ...job, skills: ["Go", "Terraform"] }).skills, ["Go", "Terraform"]);
+  assert.throws(() => decodeJob({ ...job, skills: [{ id: "1", name: "Go" }] }), /skill/);
   for (const firstObserved of ["123", "1/2/2026", "2026-02-30T10:00:00Z"])
     assert.throws(() => decodeJob({ ...job, firstObserved }));
   for (const sourceUrl of [
@@ -405,6 +428,8 @@ test("an error states a wait under two minutes in seconds, up to an hour in minu
   assert.equal(wait(3600), "Limit reached. Try again after 60 minutes.");
   assert.equal(wait(3601), "Limit reached. Try again after 2 hours.");
   assert.equal(wait(86_400), "Limit reached. Try again after 24 hours.");
+  const used = "Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.";
+  assert.equal(errorText(new ApiError(429, "free_searches_used", used, undefined, 7200)), used, "a message that names the time needs no wait");
 });
 
 // A server whose guest cookie has run out: only the token of the latest session read is accepted.
@@ -476,4 +501,18 @@ test("a visitor found by a renewal is the reader a later renewal compares with",
   client.setSession(session()); await post(client, "/visitor/searches"); assert.equal(changed, 0);
   id = "visitor-2"; valid = "renewed-2";
   await assert.rejects(post(client, "/visitor/searches"), { name: "AbortError" }); assert.equal(changed, 1);
+});
+test('a lookup whose task record is gone is over, like a failed one; other errors are not', async () => {
+  let status = 404;
+  const client = new ApiClient({ fetch: async () => status === 404
+    ? new Response(JSON.stringify({ error: { code: 'not_found', message: 'Not found.' } }), { status: 404, headers: { 'content-type': 'application/json' } })
+    : json({ id: 'lookup', kind: 'company_resolution', updatedAt: '2026-12-06T08:00:00.000Z', status: 'failed', result: null, error: { code: 'task_failed', message: 'This task could not finish.', retryable: true } }) });
+  client.setSession(session());
+  const gone = await pollTask(client, 'lookup', new AbortController().signal).then(() => null, (error: unknown) => error);
+  assert.equal(taskOver(gone), true);
+  status = 200;
+  const failed = await pollTask(client, 'lookup', new AbortController().signal).then(() => null, (error: unknown) => error);
+  assert.equal(taskOver(failed), true);
+  assert.equal(taskOver(new ApiError(503, 'dependency_unavailable', 'Unavailable.')), false);
+  assert.equal(taskOver(new ApiError(429, 'rate_limit', 'Too many requests.')), false);
 });

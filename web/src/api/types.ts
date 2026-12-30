@@ -26,7 +26,7 @@ export interface SessionPolicies {
   reviewedLocale: InterfaceLocale | null;
   fallback: boolean;
 }
-export interface RegistrationAcceptance {
+export interface TermsAcceptance {
   usageVersion: string;
   locale: InterfaceLocale;
   adultAndCapable: true;
@@ -45,6 +45,14 @@ export interface Session {
     billingEnabled: boolean;
     /** Null on a free account means that its access has no end. */
     until?: string | null;
+    /** The plan of a running subscription. */
+    plan?: BillingPlan | null;
+    /** On a running subscription: no renewal follows the current period, or the one that is being billed. */
+    renewalStopped?: boolean;
+    /** True while a cancellation the reader asked for has not reached Stripe. The server keeps trying. */
+    cancelling?: boolean;
+    /** Present while the payment for the next period is being taken: the end of that period, null until it is known. */
+    billedUntil?: string | null;
     /** True in a free period when a subscription exists too and waits for a payment. */
     paymentDue?: boolean;
     /** On an `expired` account: the grant that ended last. */
@@ -66,6 +74,11 @@ export interface Session {
     codesEnabled: boolean;
     /** When codes are sent again after the mail limit is used up. */
     codesResumeAt: string | null;
+    /**
+     * How a browser shows that a person asks for a sign-in code. `required` is false where somebody has signed in before;
+     * the server still asks for the check when that was with another address.
+     */
+    personCheck: { siteKey: string; action: string; required: boolean } | null;
     /** The code this browser has requested and not used; the address is shortened. */
     pendingCode: { purpose: 'sign_in' | 'delete_account'; email: string; expiresAt: string } | null;
     reason: string | null;
@@ -89,6 +102,18 @@ export interface Requirement {
   handling: string;
   reason?: string;
 }
+export type LocalizedPlaceNames = Partial<Record<Exclude<InterfaceLocale, "en">, string>>;
+export interface Place {
+  id?: string | null;
+  name: string | null;
+  names?: LocalizedPlaceNames;
+  region?: string | null;
+  country?: string | null;
+  countryCode?: string | null;
+}
+export interface JobLocation extends Place {
+  workplace?: string;
+}
 export interface CompanyRequestPrefill {
   input: string;
   scope: string | null;
@@ -97,6 +122,10 @@ export interface Warning {
   code?: string;
   message: string;
   companyRequestPrefill?: CompanyRequestPrefill;
+  input?: string;
+  text?: string;
+  places?: Place[];
+  total?: number;
 }
 export interface FollowSnapshot {
   accountId: string;
@@ -121,6 +150,7 @@ export interface Search {
   title: string;
   status: string;
   description?: string;
+  places?: Place[];
   requirements: Requirement[];
   warnings: Warning[];
   options?: SearchOptions;
@@ -133,6 +163,7 @@ export interface SearchProposal {
   expectedRevision: number;
   query: string;
   title: string;
+  places?: Place[];
   requirements: Requirement[];
   warnings: Warning[];
   message?: string;
@@ -265,6 +296,10 @@ export interface CompanyReport {
 export interface CompanyCataloguePage {
   items: Company[];
   nextCursor: string | null;
+  /** Matching companies across all pages of this view and search. */
+  total: number;
+  /** Public companies currently monitored across the whole catalogue. */
+  monitoring: number;
 }
 /** The signed-in account's own catalogue rows: companies it follows or has requested. */
 export type AccountCatalogueView = "followed" | "requested";
@@ -279,9 +314,11 @@ export interface Job {
   sourceUrl: string;
   firstObserved: string;
   /** A place without a name still has its workplace. */
-  locations: { name: string | null; workplace?: string }[];
+  locations: JobLocation[];
   employmentTypes: string[];
   salary: Salary | null;
+  /** Technology names from the source, three at most; never translated. */
+  skills: string[];
   isNew?: boolean;
 }
 export type ContinuationState =
@@ -311,7 +348,7 @@ export interface ResultPage {
   hiddenMatches: HiddenMatches;
   coverage?: Coverage;
 }
-export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable" | "research_interrupted" | "official_website_needed" | "websites_conflict";
+export type CompanyRequestReason = "research_limit_own" | "research_limit_free" | "research_limit_free_month" | "research_limit_day" | "research_limit_month" | "research_unavailable" | "research_interrupted" | "official_website_needed" | "websites_conflict";
 export interface CompanyRequest {
   id: string;
   input: string;
@@ -324,6 +361,8 @@ export interface CompanyRequest {
   message?: string;
   /** Why research ended unresolved without a model answer, or what the server asks about the links in the lead. */
   reason?: CompanyRequestReason;
+  /** When that research ended. */
+  reasonAt?: string;
   companyId?: string;
   company?: Company;
   taskId?: string | null;
@@ -346,6 +385,8 @@ export interface Task {
   id: string;
   kind: string;
   status: "pending" | "running" | "succeeded" | "warning" | "failed";
+  /** When the status last changed; for a failed task, when it failed. */
+  updatedAt: string;
   result: TaskResult | null;
   error: { code: string; message: string; retryable: boolean } | null;
 }
@@ -387,10 +428,12 @@ export type HiringWire =
   | { state: "published"; edition: HiringWireEdition };
 
 export type BillingPlan = "weekly" | "monthly";
-/** A hosted billing operation (`docs/account-billing.md`). A ready checkout carries its hosted Checkout URL. */
+/** What a subscriber can do with the renewal. */
+export type RenewalChange = "cancel" | "resume";
+/** A billing operation (`docs/account-billing.md`). A ready checkout carries its hosted Checkout URL. */
 export interface BillingOperation {
   id: string;
-  kind: "checkout" | "portal" | "reconcile" | "terminate";
+  kind: "checkout" | "portal" | "reconcile" | "cancel_renewal" | "resume_renewal" | "terminate";
   status: "pending" | "ready" | "failed";
   url: string | null;
   retryAfterMs: number | null;

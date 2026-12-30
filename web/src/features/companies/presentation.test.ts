@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Company, CompanySetup } from '../../api/types.ts';
 import {
-  canPrioritize, catalogueCount, catalogueEmptyState, catalogueEndLine, catalogueStatus, companyCountText, monitoringCount, requestNotes,
+  canPrioritize, catalogueEmptyState, catalogueEndLine, catalogueStatus, companyCountText, requestNotes,
 } from './presentation.ts';
 
 const AT = Date.parse('2026-12-01T12:00:00.000Z');
@@ -57,12 +57,7 @@ test('priority is offered only for a company being set up', () => {
   assert.equal(canPrioritize(catalogueStatus(company('imported_snapshot'), 'en', AT)), false);
 });
 
-test('count and monitoring figures appear only for a whole list', () => {
-  const items = [company('imported_snapshot', monitoring), company('requested'), company('monitoring')];
-  assert.equal(catalogueCount(items, true), 3);
-  assert.equal(catalogueCount(items, false), null);
-  assert.equal(monitoringCount(items, true, AT), 2);
-  assert.equal(monitoringCount(items, false, AT), null);
+test('the company count is written in the interface language', () => {
   assert.equal(companyCountText(1, 'en'), '1 company');
   assert.equal(companyCountText(20, 'en'), '20 companies');
   assert.equal(companyCountText(1, 'fr'), '1 entreprise');

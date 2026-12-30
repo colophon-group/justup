@@ -1,5 +1,5 @@
 // Interface copy only. Source job text and user queries never pass through this catalogue.
-import type { InterfaceLocale } from './locales.ts';
+import { dailyResetTime, type InterfaceLocale } from './locales.ts';
 
 export const messages = {
   "UNKNOWN": ["UNBEKANNT", "INCONNU", "SCONOSCIUTO", "DESCONOCIDO"],
@@ -96,11 +96,11 @@ export const messages = {
   "This position is no longer available to sync.": ["Diese Stelle kann nicht mehr synchronisiert werden.", "Cette offre ne peut plus être synchronisée.", "Questa posizione non può più essere sincronizzata.", "Esta oferta ya no se puede sincronizar."],
   "Reconnect the saved workspace before continuing.": ["Verbinde den gespeicherten Arbeitsbereich erneut, bevor du fortfährst.", "Reconnectez l’espace enregistré avant de continuer.", "Riconnetti lo spazio salvato prima di continuare.", "Vuelve a conectar el espacio guardado antes de continuar."],
   "Review the draft conflict before continuing. Your unsaved text is still here.": ["Prüfe den Entwurfskonflikt, bevor du fortfährst. Dein ungespeicherter Text ist noch hier.", "Examinez le conflit de brouillons avant de continuer. Votre texte non enregistré est toujours ici.", "Esamina il conflitto tra bozze prima di continuare. Il testo non salvato è ancora qui.", "Revisa el conflicto de borradores antes de continuar. Tu texto sin guardar sigue aquí."],
+  "Your account already has an unsent draft. The text you just typed is still in the search field.": ["In deinem Konto liegt schon ein nicht abgeschickter Entwurf. Der Text, den du gerade eingegeben hast, steht noch im Suchfeld.", "Votre compte contient déjà un brouillon non envoyé. Le texte que vous venez de saisir est toujours dans le champ de recherche.", "Nel tuo account c’è già una bozza non inviata. Il testo che hai appena scritto è ancora nel campo di ricerca.", "Tu cuenta ya tiene un borrador sin enviar. El texto que acabas de escribir sigue en el campo de búsqueda."],
   "This workspace changed in another tab. Review both copies before saving.": ["Dieser Arbeitsbereich wurde in einem anderen Tab geändert. Prüfe beide Fassungen vor dem Speichern.", "Cet espace a changé dans un autre onglet. Examinez les deux versions avant d’enregistrer.", "Questo spazio è cambiato in un’altra scheda. Esamina entrambe le versioni prima di salvare.", "Este espacio cambió en otra pestaña. Revisa ambas copias antes de guardar."],
   "Your latest edits are still being saved. Please try again.": ["Deine neuesten Änderungen werden noch gespeichert. Bitte versuche es erneut.", "Vos dernières modifications sont encore en cours d’enregistrement. Réessayez.", "Le ultime modifiche sono ancora in fase di salvataggio. Riprova.", "Tus últimos cambios aún se están guardando. Inténtalo de nuevo."],
   "Checking the existing search…": ["Bestehende Suche wird geprüft…", "Vérification de la recherche existante…", "Verifica della ricerca esistente…", "Comprobando la búsqueda existente…"],
   "Reconnect before changing saved searches.": ["Verbinde dich erneut, bevor du gespeicherte Suchen änderst.", "Rétablissez la connexion au service avant de modifier les recherches enregistrées.", "Riconnettiti prima di modificare le ricerche salvate.", "Vuelve a conectarte antes de modificar las búsquedas guardadas."],
-  "Search storage is unavailable. Reconnect before signing in to keep this draft.": ["Der Suchspeicher ist nicht verfügbar. Verbinde dich vor der Anmeldung erneut, um diesen Entwurf zu behalten.", "Le stockage des recherches est indisponible. Rétablissez la connexion au service avant de vous connecter à votre compte pour conserver ce brouillon.", "L’archivio delle ricerche non è disponibile. Riconnettiti prima di accedere per conservare questa bozza.", "El almacenamiento de búsquedas no está disponible. Vuelve a conectarte antes de iniciar sesión para conservar este borrador."],
   "Company updates": ["Unternehmensmeldungen", "Actualités des entreprises", "Aggiornamenti sulle aziende", "Noticias de empresas"],
   "Newly observed listings, {period}: {current}; week before: {previous}": ["Neu erfasste Stellenanzeigen, {period}: {current}; Vorwoche: {previous}", "Nouvelles offres repérées, {period} : {current} ; semaine précédente : {previous}", "Nuovi annunci rilevati, {period}: {current}; settimana precedente: {previous}", "Nuevas ofertas detectadas, {period}: {current}; semana anterior: {previous}"],
   "Newly observed listings changed {change}, {period}: {current}; week before: {previous}": ["Änderung neu erfasster Stellenanzeigen: {change}, {period}: {current}; Vorwoche: {previous}", "Évolution des nouvelles offres repérées : {change}, {period} : {current} ; semaine précédente : {previous}", "Variazione dei nuovi annunci rilevati: {change}, {period}: {current}; settimana precedente: {previous}", "Cambio en las nuevas ofertas detectadas: {change}, {period}: {current}; semana anterior: {previous}"],
@@ -297,11 +297,47 @@ export const messages = {
     "La ricerca è in pausa: Justup ha raggiunto il limite per la lettura di nuove ricerche. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
     "La búsqueda está en pausa: Justup ha alcanzado su límite para leer nuevas búsquedas. Tus búsquedas guardadas y sus resultados siguen funcionando."
   ],
-  "You have reached today's limit for new searches. Your saved searches and their results still work.": [
-    "Du hast das heutige Limit für neue Suchen erreicht. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
-    "Vous avez atteint la limite de nouvelles recherches pour aujourd’hui. Vos recherches enregistrées et leurs résultats restent disponibles.",
-    "Hai raggiunto il limite di nuove ricerche per oggi. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
-    "Has alcanzado el límite de nuevas búsquedas de hoy. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  "Today’s free searches are used up. They are back at {time}. Your saved searches and their results still work.": [
+    "Die kostenlosen Suchen für heute sind aufgebraucht. Ab {time} Uhr gibt es wieder welche. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "Les recherches gratuites du jour sont épuisées. Elles seront de nouveau disponibles à {time}. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Le ricerche gratuite per oggi sono esaurite. Tornano disponibili alle ore {time}. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Las búsquedas gratuitas de hoy se han agotado. Disponibles de nuevo: {time}. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "Free searches have reached their limit for the last 32 days. Try again later. Your saved searches and their results still work.": [
+    "Die kostenlosen Suchen haben ihr Limit für die letzten 32 Tage erreicht. Versuche es später erneut. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "Les recherches gratuites ont atteint leur limite pour les 32 derniers jours. Réessayez plus tard. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Le ricerche gratuite hanno raggiunto il limite per gli ultimi 32 giorni. Riprova più tardi. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Las búsquedas gratuitas han alcanzado el límite de los últimos 32 días. Vuelve a intentarlo más tarde. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "Today’s limit for new searches without an account has been reached. New searches are back at {time}. Your saved searches and their results still work.": [
+    "Das heutige Limit für neue Suchen ohne Konto ist erreicht. Ab {time} Uhr gibt es wieder welche. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "La limite du jour pour les nouvelles recherches sans compte est atteinte. Elles seront de nouveau possibles à {time}. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Il limite di oggi per le nuove ricerche senza account è stato raggiunto. Tornano disponibili alle ore {time}. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Se ha alcanzado el límite de hoy para búsquedas nuevas sin cuenta. Disponibles de nuevo: {time}. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "New searches without an account have reached their limit for the last 32 days. Try again later. Your saved searches and their results still work.": [
+    "Das Limit der letzten 32 Tage für neue Suchen ohne Konto ist erreicht. Versuche es später erneut. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "La limite des 32 derniers jours pour les nouvelles recherches sans compte est atteinte. Réessayez plus tard. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Le nuove ricerche senza account hanno raggiunto il limite degli ultimi 32 giorni. Riprova più tardi. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Las búsquedas nuevas sin cuenta han alcanzado el límite de los últimos 32 días. Vuelve a intentarlo más tarde. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "You have reached today’s limit for new searches. New searches are back at {time}. Your saved searches and their results still work.": [
+    "Du hast das heutige Limit für neue Suchen erreicht. Ab {time} Uhr gibt es wieder welche. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "Vous avez atteint la limite de nouvelles recherches pour aujourd’hui. Elles seront de nouveau disponibles à {time}. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Hai raggiunto il limite di nuove ricerche per oggi. Tornano disponibili alle ore {time}. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Has alcanzado el límite de nuevas búsquedas de hoy. Disponibles de nuevo: {time}. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "Search is paused: Justup has reached today’s limit for reading new searches. New searches are back at {time}. Your saved searches and their results still work.": [
+    "Die Suche ist pausiert: Justup hat sein heutiges Limit für das Lesen neuer Suchen erreicht. Ab {time} Uhr geht es weiter. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "La recherche est en pause : Justup a atteint sa limite du jour pour la lecture de nouvelles recherches. Elle reprend à {time}. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "La ricerca è in pausa: Justup ha raggiunto il limite di oggi per la lettura di nuove ricerche. Riprende alle ore {time}. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "La búsqueda está en pausa: Justup ha alcanzado el límite de hoy para leer nuevas búsquedas. Disponible de nuevo: {time}. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "This request reached a daily limit that has since been renewed. Try again.": [
+    "Diese Anfrage ist an einem Tageslimit gescheitert, das inzwischen erneuert wurde. Versuche es noch einmal.",
+    "Cette demande s’est arrêtée à une limite quotidienne, renouvelée depuis. Réessayez.",
+    "Questa richiesta si è fermata a un limite giornaliero, nel frattempo rinnovato. Riprova.",
+    "Esta solicitud se detuvo por un límite diario que ya se ha renovado. Vuelve a intentarlo."
   ],
   "This request key was already used.": [
     "Dieser Anfrageschlüssel wurde bereits verwendet.",
@@ -350,12 +386,6 @@ export const messages = {
     "Cette correspondance a changé. Rechargez-la et réessayez.",
     "Questa corrispondenza è cambiata. Ricaricala e riprova.",
     "Esta coincidencia ha cambiado. Recárgala y vuelve a intentarlo."
-  ],
-  "Some requirements are unsupported.": [
-    "Einige Anforderungen werden nicht unterstützt.",
-    "Certains critères ne sont pas pris en charge.",
-    "Alcuni requisiti non sono supportati.",
-    "Algunos requisitos no son compatibles."
   ],
   "The request could not be completed.": [
     "Die Anfrage konnte nicht abgeschlossen werden.",
@@ -1360,17 +1390,44 @@ export const messages = {
     "Disconnessione…",
     "Cerrando sesión…"
   ],
+  "Sign out other devices": ["Andere Geräte abmelden", "Déconnecter les autres appareils", "Disconnetti gli altri dispositivi", "Cerrar sesión en otros dispositivos"],
+  "Signing out other devices…": ["Andere Geräte werden abgemeldet…", "Déconnexion des autres appareils…", "Disconnessione degli altri dispositivi…", "Cerrando sesión en otros dispositivos…"],
+  "Other devices are signed out.": ["Andere Geräte sind abgemeldet.", "Les autres appareils sont déconnectés.", "Gli altri dispositivi sono disconnessi.", "Se ha cerrado la sesión en los demás dispositivos."],
+  "A more recent sign-in is active on another device. Log out and sign in again here, then sign out other devices.": [
+    "Auf einem anderen Gerät ist eine neuere Anmeldung aktiv. Melde dich hier ab und wieder an und melde dann die anderen Geräte ab.",
+    "Une connexion plus récente est active sur un autre appareil. Déconnectez-vous et reconnectez-vous ici, puis déconnectez les autres appareils.",
+    "Su un altro dispositivo è attivo un accesso più recente. Esci e accedi di nuovo qui, poi disconnetti gli altri dispositivi.",
+    "Hay un inicio de sesión más reciente en otro dispositivo. Cierra la sesión y vuelve a entrar aquí; después, cierra la sesión en los demás dispositivos."
+  ],
+  "If you think this browser’s own sign-in was copied, log out here too.": [
+    "Wenn du glaubst, dass die Anmeldung dieses Browsers selbst kopiert wurde, melde dich auch hier ab.",
+    "Si vous pensez que la connexion de ce navigateur a elle-même été copiée, déconnectez-vous ici aussi.",
+    "Se pensi che l’accesso di questo stesso browser sia stato copiato, esci anche qui.",
+    "Si crees que se ha copiado el inicio de sesión de este mismo navegador, cierra la sesión también aquí."
+  ],
   "Deleting your account…": [
     "Dein Konto wird gelöscht…",
     "Suppression de votre compte…",
     "Eliminazione del tuo account…",
     "Eliminando tu cuenta…"
   ],
-  "By creating an account, you confirm you are at least 18 and legally able to agree to the Terms.": [
-    "Mit der Erstellung eines Kontos bestätigst du, dass du mindestens 18 Jahre alt bist und den Nutzungsbedingungen rechtswirksam zustimmen kannst.",
-    "En créant un compte, vous confirmez avoir au moins 18 ans et pouvoir légalement accepter les conditions d’utilisation.",
-    "Creando un account, confermi di avere almeno 18 anni e di poter accettare legalmente le condizioni d’uso.",
-    "Al crear una cuenta, confirmas que tienes al menos 18 años y que puedes aceptar legalmente las condiciones de uso."
+  "By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so.": [
+    "Wenn du fortfährst, stimmst du den Nutzungsbedingungen zu und bestätigst, dass du mindestens 18 Jahre alt bist und ihnen rechtswirksam zustimmen kannst.",
+    "En continuant, vous acceptez les conditions d’utilisation et confirmez avoir au moins 18 ans et pouvoir légalement les accepter.",
+    "Continuando, accetti le condizioni d’uso e confermi di avere almeno 18 anni e di poterle accettare legalmente.",
+    "Al continuar, aceptas las condiciones de uso y confirmas que tienes al menos 18 años y que puedes aceptarlas legalmente."
+  ],
+  "Accept the current Terms to continue.": [
+    "Stimme den aktuellen Nutzungsbedingungen zu, um fortzufahren.",
+    "Acceptez les conditions d’utilisation actuelles pour continuer.",
+    "Accetta le condizioni d’uso attuali per continuare.",
+    "Acepta las condiciones de uso actuales para continuar."
+  ],
+  "Read the Terms": [
+    "Nutzungsbedingungen lesen",
+    "Lire les conditions d’utilisation",
+    "Leggi le condizioni d’uso",
+    "Leer las condiciones de uso"
   ],
   "Saved search": [
     "Gespeicherte Suche",
@@ -1450,17 +1507,59 @@ export const messages = {
     "La verifica dei requisiti non è riuscita. Queste posizioni non sono incluse.",
     "La comprobación de requisitos ha fallado. Estas ofertas no se incluyen."
   ],
+  "You have reached today’s limit for AI filter checks. Checks are back at {time}.": [
+    "Du hast das heutige Limit für Prüfungen des KI-Filters erreicht. Ab {time} Uhr gibt es wieder welche.",
+    "Vous avez atteint la limite de vérifications du filtre IA pour aujourd’hui. Elles seront de nouveau disponibles à {time}.",
+    "Hai raggiunto il limite di verifiche del filtro IA per oggi. Tornano disponibili alle ore {time}.",
+    "Has alcanzado el límite de comprobaciones del filtro de IA de hoy. Disponibles de nuevo: {time}."
+  ],
+  "You have reached today’s limit for company requests. New requests are back at {time}.": [
+    "Du hast das heutige Limit für Unternehmensanfragen erreicht. Ab {time} Uhr sind wieder neue möglich.",
+    "Vous avez atteint la limite de demandes d’ajout d’entreprise pour aujourd’hui. De nouvelles demandes seront possibles à partir de {time}.",
+    "Hai raggiunto il limite di richieste di aziende per oggi. Tornano disponibili alle ore {time}.",
+    "Has alcanzado el límite de solicitudes de empresas de hoy. Disponibles de nuevo: {time}."
+  ],
+  "Today’s free AI filter checks are used up. They are back at {time}.": [
+    "Die kostenlosen Prüfungen des KI-Filters für heute sind aufgebraucht. Ab {time} Uhr gibt es wieder welche.",
+    "Les vérifications gratuites du filtre IA du jour sont épuisées. Elles seront de nouveau disponibles à {time}.",
+    "Le verifiche gratuite del filtro IA per oggi sono esaurite. Tornano disponibili alle ore {time}.",
+    "Las comprobaciones gratuitas del filtro de IA de hoy se han agotado. Disponibles de nuevo: {time}."
+  ],
+  "Free AI filter checks have reached their limit for the last 32 days. Try again later.": [
+    "Die kostenlosen Prüfungen des KI-Filters haben ihr Limit für die letzten 32 Tage erreicht. Versuche es später erneut.",
+    "Les vérifications gratuites du filtre IA ont atteint leur limite pour les 32 derniers jours. Réessayez plus tard.",
+    "Le verifiche gratuite del filtro IA hanno raggiunto il limite per gli ultimi 32 giorni. Riprova più tardi.",
+    "Las comprobaciones gratuitas del filtro de IA han alcanzado el límite de los últimos 32 días. Vuelve a intentarlo más tarde."
+  ],
+  "The AI filter has reached its limit for the last 32 days. Try again in a few days.": [
+    "Der KI-Filter hat sein Limit für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut.",
+    "Le filtre IA a atteint sa limite pour les 32 derniers jours. Réessayez dans quelques jours.",
+    "Il filtro IA ha raggiunto il limite per gli ultimi 32 giorni. Riprova tra qualche giorno.",
+    "El filtro de IA ha alcanzado el límite de los últimos 32 días. Vuelve a intentarlo en unos días."
+  ],
+  "The AI filter has reached today’s limit for searches without an account. It is back at {time}.": [
+    "Der KI-Filter hat das heutige Limit für Suchen ohne Konto erreicht. Ab {time} Uhr läuft er wieder.",
+    "Le filtre IA a atteint la limite du jour pour les recherches sans compte. Il reprend à {time}.",
+    "Il filtro IA ha raggiunto il limite di oggi per le ricerche senza account. Riprende alle ore {time}.",
+    "El filtro de IA ha alcanzado el límite de hoy para búsquedas sin cuenta. Disponible de nuevo: {time}."
+  ],
+  "The AI filter has reached its 32-day limit for searches without an account. Try again later.": [
+    "Der KI-Filter hat das Limit der letzten 32 Tage für Suchen ohne Konto erreicht. Versuche es später erneut.",
+    "Le filtre IA a atteint la limite des 32 derniers jours pour les recherches sans compte. Réessayez plus tard.",
+    "Il filtro IA ha raggiunto il limite degli ultimi 32 giorni per le ricerche senza account. Riprova più tardi.",
+    "El filtro de IA ha alcanzado el límite de los últimos 32 días para búsquedas sin cuenta. Vuelve a intentarlo más tarde."
+  ],
+  "The AI filter has reached today’s limit. It is back at {time}.": [
+    "Der KI-Filter hat sein Tageslimit erreicht. Ab {time} Uhr läuft er wieder.",
+    "Le filtre IA a atteint sa limite du jour. Il reprend à {time}.",
+    "Il filtro IA ha raggiunto il limite di oggi. Riprende alle ore {time}.",
+    "El filtro de IA ha alcanzado el límite de hoy. Disponible de nuevo: {time}."
+  ],
   "Search paused. There may be more matches.": [
     "Suche pausiert. Es könnte weitere Treffer geben.",
     "Recherche en pause. D’autres résultats sont possibles.",
     "Ricerca in pausa. Potrebbero esserci altre offerte.",
     "Búsqueda en pausa. Puede haber más resultados."
-  ],
-  "Not every position is checked yet. Checking continues tomorrow.": [
-    "Noch sind nicht alle Stellen geprüft. Die Prüfung geht morgen weiter.",
-    "Toutes les offres ne sont pas encore vérifiées. La vérification reprend demain.",
-    "Non tutte le offerte sono state verificate. La verifica riprende domani.",
-    "Aún no se han comprobado todas las ofertas. La comprobación continúa mañana."
   ],
   "These are the matches so far. Newer positions are still being checked.": [
     "Das sind die bisherigen Treffer. Neuere Stellen werden noch geprüft.",
@@ -1473,12 +1572,6 @@ export const messages = {
     "Voici les résultats trouvés jusqu’ici. Les offres plus récentes ne sont pas encore toutes vérifiées.",
     "Questi sono i risultati trovati finora. Non tutte le offerte più recenti sono state verificate.",
     "Estas son las coincidencias encontradas hasta ahora. Aún no se han comprobado todas las ofertas más recientes."
-  ],
-  "These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow.": [
-    "Das sind die bisherigen Treffer. Neuere Stellen sind noch nicht alle geprüft. Die Prüfung geht morgen weiter.",
-    "Voici les résultats trouvés jusqu’ici. Les offres plus récentes ne sont pas encore toutes vérifiées. La vérification reprend demain.",
-    "Questi sono i risultati trovati finora. Non tutte le offerte più recenti sono state verificate. La verifica riprende domani.",
-    "Estas son las coincidencias encontradas hasta ahora. Aún no se han comprobado todas las ofertas más recientes. La comprobación continúa mañana."
   ],
   "Some positions lacked enough evidence to confirm a match.": [
     "Bei einigen Stellen reichten die Angaben nicht aus, um einen Treffer zu bestätigen.",
@@ -1789,11 +1882,23 @@ export const messages = {
     "Quale azienda intendevi?",
     "¿A qué empresa te refieres?"
   ],
-  "Company research has reached today’s limit. Try again after 00:00 UTC.": [
-    "Die Unternehmensrecherche hat ihr Tageslimit erreicht. Versuche es nach 00:00 UTC erneut.",
-    "L’identification de nouvelles entreprises a atteint sa limite du jour. Réessayez après 00 h 00 UTC.",
-    "L’identificazione di nuove aziende ha raggiunto il limite di oggi. Riprova dopo le 00:00 UTC.",
-    "La identificación de empresas nuevas ha alcanzado el límite de hoy. Vuelve a intentarlo después de las 00:00 UTC."
+  "Company research has reached today’s limit. Try again after {time}.": [
+    "Die Unternehmensrecherche hat ihr Tageslimit erreicht. Versuche es nach {time} Uhr erneut.",
+    "L’identification de nouvelles entreprises a atteint sa limite du jour. Réessayez après {time}.",
+    "L’identificazione di nuove aziende ha raggiunto il limite di oggi. Riprova dopo le ore {time}.",
+    "La identificación de empresas nuevas ha alcanzado el límite de hoy. Disponible de nuevo: {time}."
+  ],
+  "Today’s free company requests are used up. They are back at {time}.": [
+    "Die kostenlosen Unternehmensanfragen für heute sind aufgebraucht. Ab {time} Uhr gibt es wieder welche.",
+    "Les demandes d’ajout d’entreprise gratuites du jour sont épuisées. De nouvelles demandes seront possibles à partir de {time}.",
+    "Le richieste gratuite di aziende per oggi sono esaurite. Tornano disponibili alle ore {time}.",
+    "Las solicitudes gratuitas de empresas de hoy se han agotado. Disponibles de nuevo: {time}."
+  ],
+  "Free company requests have reached their limit for the last 32 days. Try again later.": [
+    "Die kostenlosen Unternehmensanfragen haben ihr Limit für die letzten 32 Tage erreicht. Versuche es später erneut.",
+    "Les demandes d’ajout d’entreprise gratuites ont atteint leur limite pour les 32 derniers jours. Réessayez plus tard.",
+    "Le richieste gratuite di aziende hanno raggiunto il limite per gli ultimi 32 giorni. Riprova più tardi.",
+    "Las solicitudes gratuitas de empresas han alcanzado el límite de los últimos 32 días. Vuelve a intentarlo más tarde."
   ],
   "Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.": [
     "Die Unternehmensrecherche hat das Limit von Justup für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut; jeden Tag um 00:00 UTC wird wieder Spielraum frei.",
@@ -2129,7 +2234,6 @@ export const messages = {
   "Requested": ["Angefragt", "Demandées", "Richieste", "Solicitadas"],
   "{count} company": ["{count} Unternehmen", "{count} entreprise", "{count} azienda", "{count} empresa"],
   "{count} companies": ["{count} Unternehmen", "{count} entreprises", "{count} aziende", "{count} empresas"],
-  "More than {count} companies": ["Mehr als {count} Unternehmen", "Plus de {count} entreprises", "Più di {count} aziende", "Más de {count} empresas"],
   "Company career pages": ["Karriereseiten der Unternehmen", "Pages carrière des entreprises", "Pagine carriere delle aziende", "Páginas de empleo de empresas"],
   "Already in our catalogue": ["Bereits in unserem Katalog", "Déjà dans notre catalogue", "Già nel nostro catalogo", "Ya está en el catálogo"],
   "Company found": ["Unternehmen gefunden", "Entreprise trouvée", "Azienda trovata", "Empresa encontrada"],
@@ -2214,6 +2318,10 @@ export const messages = {
   "That code didn’t work. Check it and try again.": ["Dieser Code hat nicht funktioniert. Prüfe ihn und versuche es erneut.", "Ce code n’a pas fonctionné. Vérifiez-le et réessayez.", "Questo codice non ha funzionato. Controllalo e riprova.", "Ese código no ha funcionado. Revísalo y vuelve a intentarlo."],
   "That code has expired. Send a new one to continue.": ["Dieser Code ist abgelaufen. Lass dir einen neuen schicken, um weiterzumachen.", "Ce code a expiré. Demandez-en un nouveau pour continuer.", "Questo codice è scaduto. Richiedine uno nuovo per continuare.", "Ese código ha caducado. Pide uno nuevo para continuar."],
   "Sending the code…": ["Code wird gesendet…", "Envoi du code…", "Invio del codice…", "Enviando el código…"],
+  "Tick the box to get your code.": ["Setze das Häkchen, um deinen Code zu erhalten.", "Cochez la case pour recevoir votre code.", "Spunta la casella per ricevere il codice.", "Marca la casilla para recibir tu código."],
+  "We couldn’t confirm that you’re a person. Try again.": ["Wir konnten nicht feststellen, dass du ein Mensch bist. Versuche es erneut.", "Nous n’avons pas pu confirmer que vous êtes une personne. Réessayez.", "Non siamo riusciti a confermare che sei una persona. Riprova.", "No hemos podido confirmar que eres una persona. Vuelve a intentarlo."],
+  "If it still doesn’t work, write to {email}.": ["Wenn es weiterhin nicht klappt, schreibe an {email}.", "Si cela ne fonctionne toujours pas, écrivez à {email}.", "Se continua a non funzionare, scrivi a {email}.", "Si sigue sin funcionar, escribe a {email}."],
+  "The check that you’re a person isn’t working right now. Try again in a few minutes or use another browser.": ["Die Prüfung, ob du ein Mensch bist, funktioniert gerade nicht. Versuche es in ein paar Minuten erneut oder nutze einen anderen Browser.", "La vérification que vous êtes une personne ne fonctionne pas pour le moment. Réessayez dans quelques minutes ou utilisez un autre navigateur.", "Il controllo che sei una persona al momento non funziona. Riprova tra qualche minuto o usa un altro browser.", "La comprobación de que eres una persona no funciona en este momento. Vuelve a intentarlo dentro de unos minutos o usa otro navegador."],
   "To confirm, we’ll send a code to {email}.": ["Zur Bestätigung schicken wir einen Code an {email}.", "Pour confirmer, nous enverrons un code à {email}.", "Per confermare, invieremo un codice a {email}.", "Para confirmar, enviaremos un código a {email}."],
   "Send the code": ["Code senden", "Envoyer le code", "Invia il codice", "Enviar el código"],
   "We sent a code to {email}. Enter it to delete your account.": ["Wir haben einen Code an {email} geschickt. Gib ihn ein, um dein Konto zu löschen.", "Nous avons envoyé un code à {email}. Saisissez-le pour supprimer votre compte.", "Abbiamo inviato un codice a {email}. Inseriscilo per eliminare il tuo account.", "Hemos enviado un código a {email}. Introdúcelo para eliminar tu cuenta."],
@@ -2260,6 +2368,28 @@ export const messages = {
   "Continue with Plus ↗": ["Mit Plus weiter ↗", "Continuer avec Plus ↗", "Continua con Plus ↗", "Continuar con Plus ↗"],
   "Cancelling renewal keeps access open through your paid period.": ["Bei Kündigung bleibt der Zugang bis zum Ende des bezahlten Zeitraums offen.", "L’annulation du renouvellement conserve l’accès jusqu’à la fin de la période payée.", "Annullando il rinnovo, l’accesso resta aperto fino alla fine del periodo pagato.", "Cancelar la renovación mantiene el acceso hasta el final del periodo pagado."],
   "No automatic charge at the end of your free period.": ["Keine automatische Abbuchung nach dem kostenlosen Zeitraum.", "Aucun prélèvement automatique à la fin de la période gratuite.", "Nessun addebito automatico alla fine del periodo gratuito.", "Sin cobro automático al terminar el periodo gratuito."],
+  "Cancel renewal": ["Verlängerung kündigen", "Annuler le renouvellement", "Annulla il rinnovo", "Cancelar renovación"],
+  "Resume renewal": ["Verlängerung fortsetzen", "Reprendre le renouvellement", "Riprendi il rinnovo", "Reanudar renovación"],
+  "Your subscription": ["Dein Abo", "Votre abonnement", "Il tuo abbonamento", "Tu suscripción"],
+  "Cancel renewal?": ["Verlängerung kündigen?", "Annuler le renouvellement ?", "Annullare il rinnovo?", "¿Cancelar la renovación?"],
+  "Keep subscription": ["Abo behalten", "Conserver l’abonnement", "Mantieni l’abbonamento", "Mantener suscripción"],
+  "Your access stays open through the current paid period. Your searches and followed companies stay saved.": ["Dein Zugang bleibt bis zum Ende des bezahlten Zeitraums offen. Suchen und gefolgte Unternehmen bleiben gespeichert.", "Votre accès reste ouvert jusqu’à la fin de la période payée. Vos recherches et entreprises suivies restent enregistrées.", "Il tuo accesso resta aperto fino alla fine del periodo pagato. Le tue ricerche e le aziende seguite restano salvate.", "Tu acceso continúa hasta el final del periodo pagado. Tus búsquedas y empresas seguidas se conservan."],
+  "Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.": ["Deine letzte Zahlung ist fehlgeschlagen. Dein Abo endet deshalb sofort, und es wird nichts mehr abgebucht. Suchen und gefolgte Unternehmen bleiben gespeichert.", "Votre dernier paiement a échoué : votre abonnement prend donc fin immédiatement et aucun autre paiement n’est prélevé. Vos recherches et entreprises suivies restent enregistrées.", "Il tuo ultimo pagamento non è riuscito, quindi l’abbonamento termina subito e non viene addebitato altro. Le tue ricerche e le aziende seguite restano salvate.", "Tu último pago ha fallado, así que tu suscripción termina ahora y no se cobra nada más. Tus búsquedas y empresas seguidas se conservan."],
+  "Renewal resumed.": ["Verlängerung fortgesetzt.", "Renouvellement repris.", "Rinnovo ripreso.", "Renovación reanudada."],
+  "Renewal cancelled. Your current access stays open.": ["Verlängerung gekündigt. Der aktuelle Zugang bleibt offen.", "Renouvellement annulé. Votre accès actuel reste ouvert.", "Rinnovo annullato. Il tuo accesso attuale resta aperto.", "Renovación cancelada. Tu acceso actual sigue abierto."],
+  "Renewal cancelled.": ["Verlängerung gekündigt.", "Renouvellement annulé.", "Rinnovo annullato.", "Renovación cancelada."],
+  "Your last payment is still being checked. If you cancel now, your subscription no longer renews, but a payment that has already started can still be taken. Your searches and followed companies stay saved.": ["Deine letzte Zahlung wird noch geprüft. Wenn du jetzt kündigst, verlängert sich dein Abo nicht mehr, eine bereits begonnene Zahlung kann aber noch abgebucht werden. Suchen und gefolgte Unternehmen bleiben gespeichert.", "Votre dernier paiement est encore en cours de vérification. Si vous annulez maintenant, votre abonnement ne se renouvelle plus, mais un paiement déjà commencé peut encore être prélevé. Vos recherches et entreprises suivies restent enregistrées.", "Il tuo ultimo pagamento è ancora in verifica. Se annulli ora, il tuo abbonamento non si rinnova più, ma un pagamento già avviato può ancora essere addebitato. Le tue ricerche e le aziende seguite restano salvate.", "Tu último pago aún se está comprobando. Si cancelas ahora, tu suscripción ya no se renueva, pero un pago que ya ha empezado aún se puede cobrar. Tus búsquedas y empresas seguidas se conservan."],
+  "Subscription ended. You won’t be charged again.": ["Abo beendet. Es wird nichts mehr abgebucht.", "Abonnement terminé. Vous ne serez plus débité.", "Abbonamento terminato. Non ti verrà addebitato altro.", "Suscripción terminada. No se te cobrará nada más."],
+  "Your subscription has ended. Choose a plan to continue.": ["Dein Abo ist beendet. Wähle ein neues Abo, um fortzufahren.", "Votre abonnement a pris fin. Choisissez une offre pour continuer.", "Il tuo abbonamento è terminato. Scegli un piano per continuare.", "Tu suscripción ha terminado. Elige un plan para continuar."],
+  "This subscription cannot be renewed because a payment was refunded or disputed. You can choose a plan again when it ends.": ["Dieses Abo kann nicht verlängert werden, weil eine Zahlung erstattet oder bei der Bank beanstandet wurde. Nach seinem Ende kannst du ein neues Abo wählen.", "Cet abonnement ne peut pas être renouvelé, car un paiement a été remboursé ou contesté. Vous pourrez choisir une nouvelle offre lorsqu’il aura pris fin.", "Questo abbonamento non può essere rinnovato perché un pagamento è stato rimborsato o contestato. Potrai scegliere di nuovo un piano quando sarà terminato.", "Esta suscripción no se puede renovar porque un pago se reembolsó o se reclamó ante el banco. Podrás elegir un plan de nuevo cuando termine."],
+  "Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until {date}. Your searches and followed companies stay saved.": ["Dein nächster Zeitraum hat begonnen, und die Zahlung dafür läuft bereits. Wenn du jetzt kündigst, bezahlst du ihn noch, und dein Zugang bleibt bis {date} offen. Suchen und gefolgte Unternehmen bleiben gespeichert.", "Votre nouvelle période a commencé et son paiement est déjà en cours. Si vous annulez maintenant, elle reste due et votre accès est ouvert jusqu’au {date}. Vos recherches et entreprises suivies restent enregistrées.", "Il nuovo periodo è iniziato e il pagamento è già in corso. Se annulli ora, lo paghi comunque e il tuo accesso resta aperto fino al giorno {date}. Le tue ricerche e le aziende seguite restano salvate.", "Tu nuevo periodo ha empezado y su pago ya está en curso. Si cancelas ahora, lo pagas igualmente y tu acceso continúa hasta el {date}. Tus búsquedas y empresas seguidas se conservan."],
+  "Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until it ends. Your searches and followed companies stay saved.": ["Dein nächster Zeitraum hat begonnen, und die Zahlung dafür läuft bereits. Wenn du jetzt kündigst, bezahlst du ihn noch, und dein Zugang bleibt bis zu seinem Ende offen. Suchen und gefolgte Unternehmen bleiben gespeichert.", "Votre nouvelle période a commencé et son paiement est déjà en cours. Si vous annulez maintenant, elle reste due et votre accès est ouvert jusqu’à sa fin. Vos recherches et entreprises suivies restent enregistrées.", "Il nuovo periodo è iniziato e il pagamento è già in corso. Se annulli ora, lo paghi comunque e il tuo accesso resta aperto fino alla sua fine. Le tue ricerche e le aziende seguite restano salvate.", "Tu nuevo periodo ha empezado y su pago ya está en curso. Si cancelas ahora, lo pagas igualmente y tu acceso continúa hasta que termine. Tus búsquedas y empresas seguidas se conservan."],
+  "If you subscribe now, you pay today and your paid period starts today. Your free access until {date} is not added.": ["Wenn du jetzt ein Abo abschließt, bezahlst du heute, und der bezahlte Zeitraum beginnt heute. Dein kostenloser Zugang bis {date} wird nicht angerechnet.", "Si vous vous abonnez maintenant, vous payez aujourd’hui et votre période payée commence aujourd’hui. Votre accès gratuit jusqu’au {date} ne s’y ajoute pas.", "Se ti abboni ora, paghi oggi e il periodo pagato inizia oggi. Il tuo accesso gratuito fino al giorno {date} non si aggiunge.", "Si te suscribes ahora, pagas hoy y tu periodo pagado empieza hoy. Tu acceso gratuito hasta el {date} no se añade."],
+  "Your cancellation is not confirmed yet. We keep trying until it is.": ["Deine Kündigung ist noch nicht bestätigt. Wir versuchen es weiter, bis sie bestätigt ist.", "Votre annulation n’est pas encore confirmée. Nous continuons d’essayer jusqu’à ce qu’elle le soit.", "Il tuo annullamento non è ancora confermato. Continuiamo a provare finché non lo sarà.", "Tu cancelación aún no está confirmada. Seguiremos intentándolo hasta que lo esté."],
+  "We couldn’t check yet whether a payment was made. This page keeps trying.": ["Wir konnten noch nicht prüfen, ob eine Zahlung eingegangen ist. Diese Seite versucht es weiter.", "Nous n’avons pas encore pu vérifier si un paiement a été effectué. Cette page continue d’essayer.", "Non abbiamo ancora potuto verificare se è stato effettuato un pagamento. Questa pagina continua a provare.", "Todavía no hemos podido comprobar si se ha realizado un pago. Esta página lo sigue intentando."],
+  "“{name}” can mean several places, and all of these are searched: {places}. Add a country or a region to choose one.": ["„{name}“ kann mehrere Orte meinen, und alle werden durchsucht: {places}. Füge ein Land oder eine Region hinzu, um einen auszuwählen.", "« {name} » peut désigner plusieurs lieux, et tous sont inclus dans la recherche : {places}. Ajoutez un pays ou une région pour en choisir un.", "“{name}” può indicare più luoghi, e la ricerca li include tutti: {places}. Aggiungi un paese o una regione per sceglierne uno.", "«{name}» puede referirse a varios lugares, y se busca en todos ellos: {places}. Añade un país o una región para elegir uno."],
+  "“{name}” can mean {total} places, and the {shown} largest are searched: {places}. Add a country or a region to choose one.": ["„{name}“ kann {total} Orte meinen, und die {shown} größten werden durchsucht: {places}. Füge ein Land oder eine Region hinzu, um einen auszuwählen.", "« {name} » peut désigner {total} lieux, et les {shown} plus grands sont inclus dans la recherche : {places}. Ajoutez un pays ou une région pour en choisir un.", "“{name}” può indicare {total} luoghi, e la ricerca include i {shown} più grandi: {places}. Aggiungi un paese o una regione per sceglierne uno.", "«{name}» puede referirse a {total} lugares, y se busca en los {shown} más grandes: {places}. Añade un país o una región para elegir uno."],
+  "The search is limited to {places}, but “{text}” may mean something else. Name the place, as in “in {places}”, to be certain.": ["Die Suche ist auf {places} begrenzt, aber „{text}“ kann etwas anderes meinen. Nenne den Ort, etwa „in {places}“, um sicherzugehen.", "La recherche est limitée à {places}, mais « {text} » peut vouloir dire autre chose. Précisez le lieu, par exemple « à {places} », pour en être sûr.", "La ricerca è limitata a {places}, ma “{text}” può significare altro. Indica il luogo, ad esempio “in {places}”, per essere sicuro.", "La búsqueda se limita a {places}, pero «{text}» puede significar otra cosa. Indica el lugar, por ejemplo «en {places}», para asegurarte."],
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 export type MessageKey = keyof typeof messages;
 const languageIndex = { de: 0, fr: 1, it: 2, es: 3 } as const;
@@ -2267,9 +2397,13 @@ export function translate(locale: InterfaceLocale, key: MessageKey, params: Reco
   const template = locale === 'en' ? key : messages[key][languageIndex[locale]];
   return template.replace(/\{([A-Za-z][A-Za-z0-9]*)\}/gu, (match, name: string) => params[name] === undefined ? match : String(params[name]));
 }
+// How the server's messages name the end of a daily limit; readers see their local time.
+export const DAILY_RESET = '00:00 UTC';
 // This helper is only for application-owned status and transport text, never job/model content.
 export function translateNotice(locale: InterfaceLocale, text: string): string {
   if (Object.hasOwn(messages, text)) return translate(locale, text as MessageKey);
+  const timed = text.replace(DAILY_RESET, '{time}');
+  if (timed !== text && Object.hasOwn(messages, timed)) return translate(locale, timed as MessageKey, { time: dailyResetTime(locale) });
   const prefixes = ['Saved workspace unavailable.', 'Viewed status is not synced yet.'] as const;
   for (const prefix of prefixes) if (text.startsWith(prefix + ' '))
     return `${translate(locale, prefix)} ${translateNotice(locale, text.slice(prefix.length + 1))}`;
@@ -2278,6 +2412,8 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
     return `${translateNotice(locale, text.slice(0, -suffix.length - 1))} ${translate(locale, suffix)}`;
   const reference = text.match(/^(.*) Reference: ([^\n]+)\.$/u);
   if (reference) return `${translateNotice(locale, reference[1] ?? '')} ${translate(locale, 'Reference: {reference}.', { reference: reference[2] ?? '' })}`;
+  const contact = text.match(/^(.*) If it still doesn’t work, write to (\S+@\S+)\.$/u);
+  if (contact) return `${translateNotice(locale, contact[1] ?? '')} ${translate(locale, 'If it still doesn’t work, write to {email}.', { email: contact[2] ?? '' })}`;
   const paused = text.match(/^We can’t send more codes right now\. Codes are sent again from (\S+Z)\.$/u);
   if (paused) return translate(locale, 'We can’t send more codes right now. Codes are sent again from {time}.', { time: new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeStyle: 'short' }).format(new Date(paused[1] ?? '')) });
   const wait = text.match(/^Too many tries\. Try again in (\d+) min\.$/u);

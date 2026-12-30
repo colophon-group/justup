@@ -1,12 +1,13 @@
 // Bounded fixed-origin account provider protocols. Read before changing email
-// delivery, Stripe test isolation or raw-body webhook signature verification.
+// delivery, Stripe mode isolation or raw-body webhook signature verification.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import site from '../deploy/frontend/site.json' with { type: 'json' };
 import { stripeChargeId } from './stripe-billing-protocol.mjs';
 
 export const STRIPE_API_VERSION='2026-10-28.endive';
-// A full or restricted key of a sandbox. Live keys never match.
-export const STRIPE_TEST_KEY=/^[rs]k_test_[A-Za-z0-9_]{1,256}$/;
+// Sandbox keys may be full or restricted; live mode accepts only a restricted key.
+const STRIPE_KEYS={test:/^[rs]k_test_[A-Za-z0-9_]{1,256}$/,live:/^rk_live_[A-Za-z0-9_]{1,256}$/};
+export const stripeKeyFits=(mode,key)=>Object.hasOwn(STRIPE_KEYS,mode)&&typeof key==='string'&&STRIPE_KEYS[mode].test(key);
 // The notices name the same address (web/policies/content.ts).
 export const MAIL_FROM=`Justup <${site.mailSender}>`;
 const MAX_RESPONSE=32_768, TIMEOUT_MS=5_000;
@@ -17,6 +18,7 @@ const canCharge=subscription=>!['canceled','incomplete_expired'].includes(subscr
 const failure=(code='provider_unavailable',status=503)=>Object.assign(new Error('Account provider is unavailable.'),{code,status});
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const identifier=(value,prefix)=>typeof value==='string'&&new RegExp(`^${prefix}_[A-Za-z0-9]{1,128}$`).test(value);
+const MAIL_ID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const MAIL_COPY={
   sign_in:{
     en:{subject:'Your Justup sign-in code',text:code=>`Your Justup sign-in code is ${code}. It expires in 10 minutes. If you did not request it, you can ignore this email.`},
@@ -42,12 +44,27 @@ export function normalizedEmail(value) {
   // Do not collapse plus addressing, dots, aliases or provider-specific domains.
   return `${local.toLowerCase()}@${domain.toLowerCase()}`;
 }
-// The spelling under which a free week counts: one mailbox, however its address is written.
-// Never find an account with it. Elsewhere two such spellings can be two people.
-export function freeWeekAddress(email) {
+// Providers whose addresses have more than one spelling for one mailbox, besides what follows `+`.
+// Proton: canonicalizeEmailByGuess in https://github.com/ProtonMail/WebClients/blob/main/packages/shared/lib/helpers/email.ts
+// and its domains in https://proton.me/support/addresses-and-aliases. Gmail: https://support.google.com/mail/answer/7436150.
+const MAILBOX_RULES=[
+  {domains:['gmail.com','googlemail.com'],ignored:/\./g},
+  {domains:['proton.me','protonmail.com','protonmail.ch','pm.me'],ignored:/[._-]/g},
+  // One account has its name at each of the domains.
+  {domains:['icloud.com','me.com','mac.com']},
+  {domains:['yandex.ru','ya.ru','yandex.com','yandex.by','yandex.kz','yandex.ua','yandex.com.tr']},
+];
+// Anything at <name>.fastmail.com reaches <name>@fastmail.com
+// (https://www.fastmail.help/hc/en-us/articles/360060591053). Its other domains and customers' own are not known here.
+const SUBDOMAIN_MAILBOX=/^([^.]+)\.(fastmail\.(?:com|fm))$/;
+// The mailbox that receives mail for an address. For counting code mails, free weeks and daily AI spend only: it never finds an account,
+// and two addresses with one mailbox stay two accounts.
+export function mailboxOf(email) {
   let [local,domain]=normalizedEmail(email).split('@');
   local=local.replace(/^([^+]+)\+.*$/,'$1');
-  if(['gmail.com','googlemail.com'].includes(domain)){local=local.replaceAll('.','');domain='gmail.com';}
+  const subdomain=SUBDOMAIN_MAILBOX.exec(domain);if(subdomain)[,local,domain]=subdomain;
+  const rule=MAILBOX_RULES.find(({domains})=>domains.includes(domain));
+  if(rule){if(rule.ignored)local=local.replace(rule.ignored,'')||local;domain=rule.domains[0];}
   return `${local}@${domain}`;
 }
 async function boundedText(response,maxResponse) {
@@ -86,7 +103,7 @@ export function createResendClient({apiKey,fetchImpl=fetch}={}) {
   return {
     async sendCode({email,code,purpose,mailId,locale,signal}={}) {
       email=normalizedEmail(email);
-      if(typeof code!=='string'||!/^\d{8}$/.test(code)||typeof mailId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(mailId)||!Object.hasOwn(MAIL_COPY,purpose)||!Object.hasOwn(MAIL_COPY[purpose],locale))throw failure('invalid_input',400);
+      if(typeof code!=='string'||!/^\d{8}$/.test(code)||!MAIL_ID.test(mailId??'')||!Object.hasOwn(MAIL_COPY,purpose)||!Object.hasOwn(MAIL_COPY[purpose],locale))throw failure('invalid_input',400);
       const copy=MAIL_COPY[purpose][locale];
       const value=await requestJson(fetchImpl,'https://api.resend.com/emails',{
         method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`justup-code/${mailId}`},
@@ -94,6 +111,17 @@ export function createResendClient({apiKey,fetchImpl=fetch}={}) {
       },{signal});
       if(typeof value.id!=='string'||!value.id||value.id.length>128)throw failure();
       return {sent:true}; // Provider message IDs are unnecessary local identity data.
+    },
+    // A mail that is not a code. The caller owns the text and keeps it the same for a repeated ID.
+    async sendNotice({email,subject,text,mailId,signal}={}) {
+      email=normalizedEmail(email);
+      if(![subject,text].every(value=>typeof value==='string'&&value.length>0&&value.length<=4000)||/[\r\n]/.test(subject)||!MAIL_ID.test(mailId??''))throw failure('invalid_input',400);
+      const value=await requestJson(fetchImpl,'https://api.resend.com/emails',{
+        method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`justup-notice/${mailId}`},
+        body:JSON.stringify({from:MAIL_FROM,to:[email],subject,text}),
+      },{signal});
+      if(typeof value.id!=='string'||!value.id||value.id.length>128)throw failure();
+      return {sent:true};
     },
   };
 }
@@ -112,7 +140,8 @@ export function readStripeSignature(signature,now=Date.now) {
   if(timestamp===null||!signatures.length||!Number.isSafeInteger(at)||Math.abs(at-Number(timestamp)*1000)>300_000)throw failure('invalid_provider_signature',400);
   return {timestamp,signatures};
 }
-export function verifyStripeWebhook({body,signature,secret,now=Date.now}={}) {
+export function verifyStripeWebhook({body,signature,secret,mode,now=Date.now}={}) {
+  if(!['test','live'].includes(mode))throw failure('provider_mode_mismatch',400);
   if(!Buffer.isBuffer(body)||body.length===0||body.length>262_144
       ||typeof secret!=='string'||secret.length<16||secret.length>512||typeof now!=='function')throw failure('invalid_provider_signature',400);
   const {timestamp,signatures}=readStripeSignature(signature,now);
@@ -121,13 +150,14 @@ export function verifyStripeWebhook({body,signature,secret,now=Date.now}={}) {
   if(!valid)throw failure('invalid_provider_signature',400);
   let event;try{event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));}catch{throw failure('invalid_provider_signature',400);}
   if(!plain(event))throw failure('invalid_provider_signature',400);
-  if(event.livemode!==false)throw failure('provider_mode_mismatch',400);
+  if(event.livemode!==(mode==='live'))throw failure('provider_mode_mismatch',400);
   return event;
 }
 
-export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
-  if(typeof apiKey!=='string'||!STRIPE_TEST_KEY.test(apiKey))throw failure('provider_mode_mismatch',503);
+export function createStripeClient({mode,apiKey,accountId,fetchImpl=fetch}={}) {
+  if(!stripeKeyFits(mode,apiKey))throw failure('provider_mode_mismatch',503);
   if(!identifier(accountId,'acct')||typeof fetchImpl!=='function')throw failure();
+  const live=mode==='live',checkoutPrefix=live?'cs_live':'cs_test';
   const headers={Authorization:`Bearer ${apiKey}`,'Stripe-Version':STRIPE_API_VERSION};
   async function request(path,{method='GET',fields,idempotencyKey,signal,maxResponse,maxEntries=32}={}){
     const account=await requestJson(fetchImpl,'https://api.stripe.com/v1/account',{method:'GET',headers},{signal});
@@ -140,8 +170,8 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     }
     const result=await requestJson(fetchImpl,`https://api.stripe.com/v1/${path}`,{method,headers:supplied,...(body===undefined?{}:{body})},{signal,maxResponse});
     if(result.object==='list'){
-      if(!Array.isArray(result.data)||result.data.length>maxEntries||typeof result.has_more!=='boolean'||result.data.some(value=>value?.livemode!==false))throw failure('provider_mode_mismatch');
-    }else if(result.livemode!==false)throw failure('provider_mode_mismatch');
+      if(!Array.isArray(result.data)||result.data.length>maxEntries||typeof result.has_more!=='boolean'||result.data.some(value=>value?.livemode!==live))throw failure('provider_mode_mismatch');
+    }else if(result.livemode!==live)throw failure('provider_mode_mismatch');
     return result;
   }
   // `has_more` stays true when the bound was reached, so a caller never takes a partial list for a complete one.
@@ -160,20 +190,25 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
   return {
     async retrieveSubscription(id,options){requireId(id,'sub');return owned(await request(`subscriptions/${id}`,options),'subscription',id);},
     async retrieveInvoice(id,options){requireId(id,'in');return owned(await request(`invoices/${id}?expand%5B%5D=payments`,options),'invoice',id);},
-    async retrievePrice(id,options){requireId(id,'price');return owned(await request(`prices/${id}`,options),'price',id);},
+    async lookupActivePrice(lookupKey,options){
+      if(typeof lookupKey!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(lookupKey))throw failure('invalid_input',400);
+      const result=await request(`prices?lookup_keys%5B%5D=${encodeURIComponent(lookupKey)}&active=true&limit=2`,{...options,maxEntries:2});
+      if(result.object!=='list'||result.data.some(item=>!plain(item)||item.object!=='price'||!identifier(item.id,'price')))throw failure();
+      return result;
+    },
     async retrieveCustomer(id,options){requireId(id,'cus');return owned(await request(`customers/${id}`,options),'customer',id);},
     async retrievePaymentIntent(id,options){requireId(id,'pi');return owned(await request(`payment_intents/${id}`,options),'payment_intent',id);},
     async retrieveCharge(id,options){if(!stripeChargeId(id))throw failure('invalid_input',400);return owned(await request(`charges/${id}`,options),'charge',id);},
-    async retrieveCheckout(id,options){requireId(id,'cs_test');return owned(await request(`checkout/sessions/${id}`,options),'checkout.session',id);},
+    async retrieveCheckout(id,options){requireId(id,checkoutPrefix);return owned(await request(`checkout/sessions/${id}`,options),'checkout.session',id);},
     async retrievePortalConfiguration(id,options){requireId(id,'bpc');return owned(await request(`billing_portal/configurations/${id}`,options),'billing_portal.configuration',id);},
     async createCustomer(billingReference,options){
       if(typeof billingReference!=='string'||!/^[A-Za-z0-9_-]{32,128}$/.test(billingReference))throw failure('invalid_input',400);
       const result=await request('customers',{...optionsFor(options,{'metadata[justup_reference]':billingReference}),method:'POST'});
       if(result.object!=='customer'||!identifier(result.id,'cus')||result.metadata?.justup_reference!==billingReference)throw failure();return result;
     },
-    async createCheckout(fields,options){const result=await request('checkout/sessions',{...optionsFor(options,fields),method:'POST'});if(result.object!=='checkout.session'||!identifier(result.id,'cs_test'))throw failure();return result;},
+    async createCheckout(fields,options){const result=await request('checkout/sessions',{...optionsFor(options,fields),method:'POST'});if(result.object!=='checkout.session'||!identifier(result.id,checkoutPrefix))throw failure();return result;},
     async createPortal(fields,options){const result=await request('billing_portal/sessions',{...optionsFor(options,fields),method:'POST'});if(result.object!=='billing_portal.session'||!identifier(result.id,'bps'))throw failure();return result;},
-    async expireCheckout(id,options){requireId(id,'cs_test');return owned(await request(`checkout/sessions/${id}/expire`,{...options,method:'POST'}),'checkout.session',id);},
+    async expireCheckout(id,options){requireId(id,checkoutPrefix);return owned(await request(`checkout/sessions/${id}/expire`,{...options,method:'POST'}),'checkout.session',id);},
     async cancelSubscription(id,options){requireId(id,'sub');return owned(await request(`subscriptions/${id}`,{...options,method:'DELETE',fields:{invoice_now:'false',prorate:'false'}}),'subscription',id);},
     /** Makes sure that an unpaid invoice of an ended subscription is never collected. Stripe would still take a payment
         on the page of an open one, and leaves a draft in place, which it does not let anyone delete. */
@@ -184,7 +219,7 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     async listUnpaidInvoices(subscriptionId,options){requireId(subscriptionId,'sub');
       const lists=[];for(const status of ['open','draft'])lists.push(await listAll(`invoices?subscription=${subscriptionId}&status=${status}`,CUSTOMER_LIST,options));
       return {object:'list',has_more:lists.some(value=>value.has_more),data:lists.flatMap(value=>value.data).filter(invoice=>invoice.status==='open'||invoice.auto_advance!==false)};},
-    /** Lets the paid period run out without another charge, or (`renews`) takes that back. */
+    /** Lets the paid period run out without another charge, or (`renews`) takes that back, also an end that was set as a date. */
     async setRenewal(id,renews,options){requireId(id,'sub');const result=owned(await request(`subscriptions/${id}`,{...optionsFor(options,{cancel_at_period_end:String(!renews)}),method:'POST'}),'subscription',id);
       if(result.cancel_at_period_end!==!renews)throw failure();return result;},
     /** Lets only cards pay the invoices of a subscription from now on. */

@@ -39,7 +39,7 @@ export function validatePolicyConfig(config={}) {
 // The notices describe Plus and Stripe exactly when the API is connected to Stripe.
 export function validateNoticeSet(config) {
   const {policyAssetProof:proof,stripeBilling}=config;
-  if(proof!==undefined&&proof.plus!==(stripeBilling?.enabled===true))throw new TypeError(proof.plus?'The notices describe Plus, but the Stripe connection is off.':'The Stripe connection is on, but the notices do not describe Plus.');
+  if(proof!==undefined&&proof.plus!==['test','live'].includes(stripeBilling?.mode))throw new TypeError(proof.plus?'The notices describe Plus, but the Stripe connection is off.':'The Stripe connection is on, but the notices do not describe Plus.');
   return config;
 }
 export function policyState(config={},locale='en') {

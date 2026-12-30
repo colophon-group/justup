@@ -8,15 +8,16 @@ import { createHiringWireEditorial } from './hiring-wire-editorial.mjs';
 import { createFakeModelClient,FAKE_MODEL,fakeWireItem,fakeWireSelection,providerError } from './model-fake.mjs';
 import { GEMINI_PROVIDER,readModelLimits } from './gemini.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
+import { applySchema } from './schema.mjs';
 import { AT,END,wireFixture } from './hiring-wire-fixtures.mjs';
 
 function context(t) {
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);
   const {period,facts}=compileWireSnapshot(wireFixture(),{periodEnd:END,now:AT});
   return {db,input:{period,facts,previousEditions:[{id:'2026-10-26',items:[{company:{id:'fixture-company',name:'Earlier Works',url:'https://example.org/'}}]}]}};
 }
 function editorialFor(db,answer,{onRequest}={}) {
-  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
+  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null});
   return {ledger,editorial:createHiringWireEditorial({client:createFakeModelClient({ledger,answers:{hiring_wire:answer},onRequest})})};
 }
 test('one call reads aggregates only and returns a metric and five phrases per item',async t=>{

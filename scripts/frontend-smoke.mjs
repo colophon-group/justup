@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 import { digest } from './frontend-prepare.mjs';
-import { httpsOrigin } from '../deploy/frontend/worker.mjs';
+import { fixedFileHeaders, httpsOrigin } from '../deploy/frontend/worker.mjs';
 
 function headAssets(document) {
   // Vite and the public renderer emit a head with only these top-level elements.
@@ -56,15 +56,9 @@ export async function smoke(origin, artifact, fetchRemote = globalThis.fetch, ex
   assert.equal(config.vars.PUBLIC_ORIGIN, origin, 'Configured origin differs from smoke target');
   const deploymentMode = config.vars.DEPLOYMENT_MODE;
   assert.ok(['preview', 'production'].includes(deploymentMode), 'Invalid deployment mode');
-  assert.ok(config.vars.API_DISABLED === undefined || config.vars.API_DISABLED === 'true', 'Invalid API-disabled setting');
-  const apiDisabled = config.vars.API_DISABLED === 'true';
   assert.ok([undefined, 'allowed'].includes(config.vars.INDEXING), 'Invalid indexing setting');
   const indexing = config.vars.INDEXING === 'allowed', formerHosts = config.vars.FORMER_HOSTS?.split(' ') ?? [];
-  if (apiDisabled) {
-    assert.equal(deploymentMode, 'preview', 'Disabled API requires preview mode');
-    assert.equal(config.vars.API_ORIGIN, undefined, 'Disabled API cannot configure an upstream');
-  }
-  assert.equal(config.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: origin, apiOrigin: apiDisabled ? null : httpsOrigin(config.vars.API_ORIGIN), apiPrefix: '/api/v1', deploymentMode, indexing, formerHosts })), 'Runtime configuration identity differs from its settings');
+  assert.equal(config.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: origin, apiOrigin: httpsOrigin(config.vars.API_ORIGIN), apiPrefix: '/api/v1', deploymentMode, indexing, formerHosts })), 'Runtime configuration identity differs from its settings');
   const read = siteReader(origin, fetchRemote);
   const get = async (path, status = 200) => {
     const result = await read(path, { status });
@@ -102,23 +96,18 @@ export async function smoke(origin, artifact, fetchRemote = globalThis.fetch, ex
     assert.ok(!asset.path.startsWith('/') && !asset.path.split('/').some(part => part === '..'), 'Unsafe asset path');
     const result = await get(`/${asset.path.split('/').map(encodeURIComponent).join('/')}`);
     assert.equal(digest(new Uint8Array(await result.arrayBuffer())), asset.sha256, `Wrong asset bytes: ${asset.path}`);
+    // Cloudflare serves these without the Worker, by the rules of its own file.
+    for (const [name, value] of Object.entries(fixedFileHeaders(`/${asset.path}`) ?? {})) assert.equal(result.headers.get(name), value, `Wrong ${name}: ${asset.path}`);
   }
-  for (const page of ['/privacy.html', '/usage.html', ...(apiDisabled ? [] : ['/companies'])]) await get(page);
+  // The headers of a fixed file must not come with its absence, or a browser remembers that.
+  assert.match((await get('/assets/not-in-this-release.js', 404)).headers.get('Cache-Control') ?? '', /no-store/, 'A missing file may be kept by browsers');
+  for (const page of ['/privacy.html', '/usage.html', '/companies']) await get(page);
   assert.equal(await (await get('/robots.txt')).text(), 'User-agent: *\nDisallow: /api/\nDisallow: /__release/\n', 'Wrong robots policy');
   // An earlier address leads to the same page here and serves nothing itself.
   for (const host of formerHosts) {
     const old = siteReader(`https://${host}`, fetchRemote), page = '/?billing=return';
     assert.equal((await old(page, { status: 301 })).headers.get('Location'), `${origin}${page}`, `Wrong redirect from ${host}`);
     await old('/api/v1/version', { status: 403 });
-  }
-  if (apiDisabled) {
-    for (const path of ['/api/v1/health', '/api/v1/session', '/api/v1/version']) {
-      const result = await get(path, 503);
-      assert.match(result.headers.get('Cache-Control') || '', /no-store/, `Disabled API can be cached: ${path}`);
-      assert.match(result.headers.get('Content-Type') || '', /application\/json/, `Disabled API returned HTML: ${path}`);
-      assert.equal((await result.json()).error?.code, 'dependency_unavailable', `Unexpected disabled API response: ${path}`);
-    }
-    return { deploymentMode, indexing, apiState: 'disabled', sourceSha: release.sourceSha, artifactSha256: release.artifactSha256, runtimeConfigSha256: version.runtimeConfigSha256, checkedAssets: release.assets.length, result: 'passed', completeReleaseGate: false, scope: 'frontend-only test deployment; API intentionally unavailable; no service health, account, provider or complete release qualification' };
   }
   const health = await get('/api/v1/health');
   assert.match(health.headers.get('Cache-Control') || '', /no-store/, 'Health can be cached');

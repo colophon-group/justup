@@ -22,11 +22,14 @@ test("the session says whether a sign-in code can be requested", () => {
     access: { kind: "guest", fullAccess: false, billingEnabled: false },
     plusOnSale: false,
     capabilities: {},
-    authentication: { method: "email_code", loginEnabled: true, reason: null, pendingCode: null, codesResumeAt: null, ...authentication },
+    authentication: { method: "email_code", loginEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null, ...authentication },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
   });
   for (const codesEnabled of [true, false]) assert.equal(decodeSession(session({ codesEnabled })).authentication.codesEnabled, codesEnabled);
   for (const value of [undefined, null, "true", 1]) assert.throws(() => decodeSession(session({ codesEnabled: value })), /sign-in code availability/);
+  const personCheck = { siteKey: "1x00000000000000000000AA", action: "sign_in_code", required: true };
+  assert.deepEqual(decodeSession(session({ codesEnabled: true, personCheck })).authentication.personCheck, personCheck);
+  for (const value of [undefined, {}, { ...personCheck, required: "yes" }]) assert.throws(() => decodeSession(session({ codesEnabled: true, personCheck: value })));
   const pendingCode = { purpose: "sign_in", email: "r…@example.test", expiresAt: "2026-12-22T09:10:00.000Z" };
   assert.deepEqual(decodeSession(session({ codesEnabled: true, pendingCode })).authentication.pendingCode, pendingCode);
   for (const value of [undefined, {}, { ...pendingCode, purpose: "other" }]) assert.throws(() => decodeSession(session({ codesEnabled: true, pendingCode: value })));
@@ -38,7 +41,7 @@ test("the welcome-month flag decodes as a boolean and defaults to the standard f
     access: { kind: "free", fullAccess: true, billingEnabled: false, ...access },
     plusOnSale: false,
     capabilities: {},
-    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
+    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
   });
   assert.equal(decodeSession(session({ legacy: true })).access.legacy, true);
@@ -53,13 +56,23 @@ test("an expired account's ending decodes as free_period or paid, and anything e
     access: { kind: "expired", fullAccess: false, billingEnabled: false, ...access },
     plusOnSale: false,
     capabilities: {},
-    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
+    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
   });
   assert.equal(decodeSession(session({ ended: "free_period" })).access.ended, "free_period");
   assert.equal(decodeSession(session({ ended: "paid" })).access.ended, "paid");
   assert.equal("ended" in decodeSession(session({})).access, false);
   for (const value of [null, "trial", 1]) assert.throws(() => decodeSession(session({ ended: value })), /access ending/);
+  for (const plan of ["weekly", "monthly", null]) assert.equal(decodeSession(session({ plan })).access.plan, plan);
+  assert.throws(() => decodeSession(session({ plan: "yearly" })), /plan/);
+  assert.equal(decodeSession(session({ billedUntil: null })).access.billedUntil, null);
+  assert.equal("billedUntil" in decodeSession(session({})).access, false);
+  assert.equal(decodeSession(session({ renewalStopped: true })).access.renewalStopped, true);
+  assert.equal("renewalStopped" in decodeSession(session({})).access, false);
+  assert.throws(() => decodeSession(session({ renewalStopped: "yes" })), /renewal/);
+  assert.equal(decodeSession(session({ cancelling: true })).access.cancelling, true);
+  assert.equal("cancelling" in decodeSession(session({})).access, false);
+  assert.throws(() => decodeSession(session({ cancelling: 1 })), /cancellation/);
 });
 test("whether Plus is on sale is required and says nothing about whether a Stripe action can run", () => {
   const session = (plusOnSale: unknown, billing = false) => ({
@@ -68,7 +81,7 @@ test("whether Plus is on sale is required and says nothing about whether a Strip
     access: { kind: "free", fullAccess: true, billingEnabled: billing, until: null },
     ...(plusOnSale === undefined ? {} : { plusOnSale }),
     capabilities: { billing },
-    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
+    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
   });
   for (const [onSale, billing] of [[true, false], [false, true]] as const) {
@@ -95,7 +108,7 @@ test("company-not-found hints survive search and proposal decoding with bounded 
   const accepted = decodeSearch(search(warnings));
   const proposal = decodeTask({
     id: "t",
-    kind: "search_intent",
+    kind: "search_intent", updatedAt: "2026-12-06T08:00:00.000Z",
     status: "warning",
     error: null,
     result: {
@@ -205,4 +218,55 @@ test('policy metadata preserves exact locale approval and rejects inconsistent d
   for (const patch of [{locale:'esp'},{locale:undefined},{reviewedLocale:null},{reviewedLocale:'xx'},{fallback:false},{fallback:'true'},{version:''},{privacyUrl:null},{reviewed:false}]) {
     assert.throws(() => decodePolicies({...policy,...patch}), /policy|privacy/);
   }
+});
+
+test('structured posting locations and ambiguous-place warnings decode cleanly and reject invalid country codes', () => {
+  const zurich = { id: '2657896', name: 'Zurich', names: { de: 'Zürich', it: 'Zurigo', es: 'Zúrich', pt: 'Zurique' }, region: null, country: null, countryCode: 'CH', workplace: 'hybrid' };
+  const portland = { id: '5746545', name: 'Portland', names: {}, region: 'Oregon', country: null, countryCode: 'US', workplace: 'onsite' };
+  const pristina = { id: '786714', name: 'Pristina', names: { it: 'Priština', es: 'Priština' }, region: null, country: 'Kosovo', countryCode: null, workplace: 'onsite' };
+  const page = decodeResults({
+    searchId: 's', revision: 1,
+    items: [{
+      id: 'job-1', title: 'Engineer', company: { id: 'c', name: 'Company' },
+      sourceUrl: 'https://example.test/job-1', firstObserved: '2026-11-01T12:00:00Z',
+      locations: [zurich, portland, pristina], employmentTypes: ['full_time'], salary: null, skills: [],
+    }],
+    continuation: { state: 'exhausted', cursor: null },
+  });
+  assert.deepEqual(page.items[0]?.locations, [
+    { id: '2657896', name: 'Zurich', names: { de: 'Zürich', it: 'Zurigo', es: 'Zúrich' }, region: null, country: null, countryCode: 'CH', workplace: 'hybrid' },
+    { id: '5746545', name: 'Portland', names: {}, region: 'Oregon', country: null, countryCode: 'US', workplace: 'onsite' },
+    { id: '786714', name: 'Pristina', names: { it: 'Priština', es: 'Priština' }, region: null, country: 'Kosovo', countryCode: null, workplace: 'onsite' },
+  ]);
+  assert.throws(() => decodeResults({
+    searchId: 's', revision: 1,
+    items: [{
+      id: 'job-bad', title: 'Engineer', company: { id: 'c', name: 'Company' },
+      sourceUrl: 'https://example.test/job-bad', firstObserved: '2026-11-01T12:00:00Z',
+      locations: [{ id: '1', name: 'Nowhere', names: {}, region: null, country: null, countryCode: 'ZZ', workplace: 'onsite' }],
+      employmentTypes: [], salary: null, skills: [],
+    }],
+    continuation: { state: 'exhausted', cursor: null },
+  }), /country code/);
+
+  const ambiguous = {
+    code: 'ambiguous_place',
+    message: '"Quebec" can mean several places, and all of these are searched: Quebec (region), Canada; Québec, Canada. Add a country or a region to choose one.',
+    input: 'Quebec',
+    places: [
+      { id: '6115047', name: 'Quebec (region)', names: { de: 'Quebec (Region)', fr: 'Québec (région)', it: 'Quebec (regione)', es: 'Quebec (región)' }, region: null, country: null, countryCode: 'CA' },
+      { id: '6325494', name: 'Québec', names: { de: 'Quebec', es: 'Quebec' }, region: null, country: null, countryCode: 'CA' },
+    ],
+    total: 2,
+  };
+  const decoded = decodeSearch({ ...search([ambiguous]), places: ambiguous.places });
+  assert.deepEqual(decoded.places, ambiguous.places);
+  assert.deepEqual(decoded.warnings[0]?.places, ambiguous.places);
+  assert.equal(decoded.warnings[0]?.input, 'Quebec');
+  assert.equal(decoded.warnings[0]?.total, 2);
+
+  // Malformed ambiguous_place metadata leaves the warning message usable.
+  const broken = decodeSearch(search([{ code: 'ambiguous_place', message: 'Fallback.', input: 'Quebec', places: [{ name: 'Bad', countryCode: 'ZZ' }], total: 2 }]));
+  assert.equal(broken.warnings[0]?.message, 'Fallback.');
+  assert.equal(broken.warnings[0]?.places, undefined);
 });

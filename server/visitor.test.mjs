@@ -1,5 +1,6 @@
 // API/queue contracts for ephemeral visitor searches. All models, identities and
 // postings are synthetic; only localhost HTTP is used.
+import { TEST_TOKEN } from './local-providers.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,6 +27,7 @@ import { createAccessReader } from './entitlements.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { request as httpRequest } from 'node:http';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureAccount, ensureOwner } from './fixtures/owners.mjs';
 const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
 const START=Date.parse('2026-10-31T12:00:00Z'),DAY=86_400_000,ORIGIN='https://preview.example.org';
@@ -43,15 +45,16 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
   let time=START,modelCalls=0,providerCalls=0,companyCalls=0,failNextHandoff=false;
   const accounts=new Map(['one','two'].map(id=>[id,{id,email:`${id}@example.test`,access:{kind:'paid',fullAccess:true,legacy:false,premium:false,billingEnabled:false,until:null}}]));
   const sessions=new Map();let identity,intent,matching,visitor,companies,records;
-  const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:ORIGIN,policiesReviewed,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policyVersion:'test-reviewed',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-reviewed'}),visitor:visitorConfig,...SIGN_IN_CONFIG,...runtime,rateLimits:{auth:100,...runtime.rateLimits}};
+  const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:ORIGIN,policiesReviewed,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policyVersion:'test-reviewed',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-reviewed'}),visitor:visitorConfig,...SIGN_IN_CONFIG,...runtime,rateLimits:{...runtime.rateLimits}};
   databaseFile(config.dbPath,{now:()=>time});
   const app=await createApplication({now:()=>time,config,
-    authFactory:realAuth?undefined:({db,deleteAccountData})=>({cleanup:accountCleanup,acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
+    authFactory:realAuth?undefined:({db,deleteAccountData})=>{ensureAccount(db,'one','one@example.test',START);ensureAccount(db,'two','two@example.test',START);return {cleanup:accountCleanup,acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
       session:token=>{const id=sessions.get(token),a=accounts.get(id);return a?{account:{id:a.id,email:a.email},expiresAt:time+DAY,access:a.access}:null;},
+      browsersOf:()=>null,
       signIn({email},{consume,afterAuthenticated}) {const a=[...accounts.values()].find(account=>account.email===email);const token=randomBytes(32).toString('base64url');db.exec('BEGIN IMMEDIATE');try{consume();sessions.set(token,a.id);const result={token,account:a,expiresAt:time+DAY};afterAuthenticated({db,accountId:a.id});if(failNextHandoff){failNextHandoff=false;throw Object.assign(new Error('safe'),{code:'dependency_unavailable',status:503});}db.exec('COMMIT');return {...result,created:false};}catch(error){db.exec('ROLLBACK');sessions.delete(token);throw error;}},
       logout:token=>sessions.delete(token),
       deleteAccount:(token,{consume})=>{const id=sessions.get(token);db.exec('BEGIN IMMEDIATE');try{consume();deleteAccountData(id);accounts.delete(id);sessions.delete(token);db.exec('COMMIT');return {deleted:true};}catch(e){db.exec('ROLLBACK');throw e;}},
-    }),serviceFactories:[deps=>{
+    };},serviceFactories:[deps=>{
       identity=createVisitorIdentity(deps);
       if(measurement){records=createProductRecords({...deps,ownerAuthority:identity.principal});deps={...deps,records};}
       const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
@@ -80,10 +83,10 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
 // Two page-local CSRF snapshots share one browser cookie jar. Consume the real
 // replies first, then publish their cookies in a deliberate transport order.
 for(const order of [[0,1],[1,0]])test(`logout guest bootstraps converge in reply order ${order.join('-')} without replaying credentials`,async t=>{
-  const s=await setup(t,{realAuth:true,runtime:{...diskRuntime(t),rateLimits:{auth:30,read:200,mutation:100}}});
+  const s=await setup(t,{realAuth:true,runtime:{...diskRuntime(t),rateLimits:{read:200,mutation:100}}});
   for(const name of ['first-reader','second-reader'])s.app.auth.signIn({email:`${name}@example.test`});
   const browser=s.client();await browser.session();
-  const codeRequest=(client,headers={})=>client.request('/auth/code',{method:'POST',body:{email:'second-reader@example.test',acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true}},headers});
+  const codeRequest=(client,headers={})=>client.request('/auth/code',{method:'POST',body:{email:'second-reader@example.test',acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true},personCheck:TEST_TOKEN},headers});
   const first=await browser.login('first-reader');assert.equal(first.status,200);
   const signedIn=browser.snapshot();
   assert.equal((await browser.request('/workspace',{method:'PATCH',body:{expectedRevision:0,activeSearchId:null,drafts:{new:'Account A private draft'}}})).status,200);
@@ -296,7 +299,7 @@ test('visitor submits, edits and retries its own search with filtered exact hidd
 });
 
 test('visitor policy, Origin, CSRF, bounded admission and lifetime submission controls run before models',async t=>{
-  const s=await setup(t,{visitor:{maxSubmissions:1},runtime:{rateLimits:{visitor:1}}}),a=s.client();const first=await a.session();
+  const s=await setup(t,{visitor:{maxSubmissions:1},runtime:{rateLimits:{visitorSite:1}}}),a=s.client();const first=await a.session();
   const invalid=await a.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'bad'},headers:{Origin:'https://elsewhere.example'}});assert.equal(invalid.status,403);
   const csrf=await a.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'bad'},headers:{'X-CSRF-Token':'x'.repeat(43)}});assert.equal(csrf.status,403);
   await s.create(a);assert.equal((await a.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'another'}})).status,429);
@@ -434,14 +437,14 @@ test('a full list of viewed positions gives up its oldest mark for a new one and
 });
 
 test('a failing visitor cleanup never fails a visitor request',async t=>{
-  const s=await setup(t),c=s.client();await c.session();await s.create(c);s.app.store.db.prepare("INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES('visitor:expired','expired',1,2)").run();
+  const s=await setup(t),c=s.client();await c.session();await s.create(c);ensureOwner(s.app.store.db,'visitor:expired');s.app.store.db.prepare("INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES('visitor:expired','expired',1,2)").run();
   s.app.store.db.exec("CREATE TRIGGER keep_expired BEFORE DELETE ON justup_visitors BEGIN SELECT raise(ABORT,'synthetic damage'); END");
   assert.throws(()=>s.visitor.cleanup(),/synthetic damage/);const read=await c.session();assert.equal(read.status,200);assert(read.body.visitor);
   const other=s.client();await other.session();await s.create(other);
 });
 
 test('an expired visitor that cannot be deleted keeps neither the others nor a new visitor',async t=>{
-  const s=await setup(t,{visitor:{maxVisitors:3}}),db=s.app.store.db,add=(id,expires)=>db.prepare('INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES(?,?,1,?)').run(`visitor:${id}`,id,expires);
+  const s=await setup(t,{visitor:{maxVisitors:3}}),db=s.app.store.db,add=(id,expires)=>{ensureOwner(db,`visitor:${id}`);db.prepare('INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES(?,?,1,?)').run(`visitor:${id}`,id,expires);};
   for(const [id,expires] of [['first',2],['stuck',3],['last',4]])add(id,expires);
   db.exec("CREATE TRIGGER keep_stuck BEFORE DELETE ON justup_visitors WHEN OLD.id='visitor:stuck' BEGIN SELECT raise(ABORT,'synthetic damage'); END");
   assert.throws(()=>s.visitor.cleanup(),/synthetic damage/);const left=()=>db.prepare('SELECT id FROM justup_visitors ORDER BY created_at,id').all().map(row=>row.id);assert.deepEqual(left(),['visitor:stuck']);
@@ -579,6 +582,51 @@ test('new visitors are limited per network; existing visitors, empty saves and o
   assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,3);
 });
 
+test('visitors at one address have their own allowance, which others there cannot use up',async t=>{
+  const s=await setup(t,{runtime:{rateLimits:{mutation:2,mutationGuest:3}}}),[one,two,third]=Array.from({length:3},()=>s.client());
+  const save=(c,revision,text)=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:revision,activeSearchId:null,drafts:{new:text}}});
+  for(const c of [one,two]){await c.session();assert.equal((await save(c,0,'Engineer')).status,200);}
+  // The first save made each of them a visitor; from here on they are counted by their own ID.
+  assert.equal((await save(one,1,'Designer')).status,200);assert.equal((await save(one,2,'Nurse')).status,200);assert.equal((await save(one,3,'Cook')).status,429);
+  assert.equal((await save(two,1,'Designer')).status,200);
+  await third.session();assert.equal((await save(third,0,'Engineer')).status,200);
+});
+
+test('result pages have a limit of their own, for each visitor and for the site, beside other reads',async t=>{
+  const s=await setup(t,{runtime:{rateLimits:{results:2,resultsSite:3}}}),[one,two]=[s.client(),s.client()];
+  await one.session();await two.session();const first=await s.create(one),second=await s.create(two);
+  const status=async(c,id)=>(await s.results(c,id)).status;
+  assert.deepEqual([await status(one,first),await status(one,first),await status(one,first)],[200,200,429]);
+  const refused=await s.results(one,first);assert.equal(refused.body.error.code,'rate_limit');assert.equal(refused.res.headers.get('retry-after'),'60');
+  assert.equal((await one.request('/visitor/searches')).status,200);
+  // The other visitor has pages left, the site has one.
+  assert.deepEqual([await status(two,second),await status(two,second)],[200,429]);
+  s.advance(60_000);assert.equal(await status(one,first),200);
+  // Without a reader there is nothing to compute: refused, and counted with the other reads.
+  assert.equal((await s.results(s.client(),first)).status,401);
+});
+
+test('a visitor who sends 32 slow bodies keeps nobody else at the address from sending',async t=>{
+  const s=await setup(t,{runtime:{rateLimits:{mutation:1000}}}),[one,two]=Array.from({length:2},()=>s.client());
+  const save=(c,revision)=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:revision,activeSearchId:null,drafts:{new:'Engineer'}}});
+  for(const c of [one,two]){await c.session();assert.equal((await save(c,0)).status,200);}
+  const {jar,csrf}=one.snapshot(),held=Array.from({length:32},()=>{
+    const request=httpRequest({port:s.app.server.address().port,host:'127.0.0.1',path:'/api/v1/visitor/workspace',method:'PATCH',agent:false,
+      headers:{Cookie:jar.map(([k,v])=>`${k}=${v}`).join('; '),Origin:ORIGIN,'X-CSRF-Token':csrf,'Content-Type':'application/json','Content-Length':1000}});
+    request.on('error',()=>{});request.write('{');return request;});
+  while((await save(one,0)).status!==429);
+  assert.equal((await save(two,1)).status,200);held.forEach(request=>request.destroy());
+});
+
+test('an IPv4 address can bring 200 new visitors an hour; the next reader still reads and learns how long to wait',async t=>{
+  const s=await setup(t),save=c=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:0,activeSearchId:null,drafts:{new:'Engineer'}}});
+  for(let index=0;index<200;index++){const c=s.client();await c.session();assert.equal((await save(c)).status,200,`reader ${index+1}`);}
+  s.advance(20*60_000);
+  const late=s.client();await late.session();const refused=await save(late);assert.equal(refused.status,429);assert.equal(refused.res.headers.get('retry-after'),'2400');
+  assert.equal((await late.session()).status,200);assert.equal((await late.request('/companies')).status,200);
+  s.advance(40*60_000);await late.session();assert.equal((await save(late)).status,200);
+});
+
 test('new visitors are limited per IPv6 /48 across its networks',async t=>{
   const secret=Buffer.alloc(32,7).toString('base64url'),s=await setup(t,{runtime:{trustedIngressSecret:secret,rateLimits:{visitor:1,visitorSite:2}}});
   const save=async ip=>{const c=s.client(),headers={'X-Justup-Ingress':secret,'X-Justup-Client-IP':ip};await c.request('/session',{headers});return (await c.request('/visitor/workspace',{method:'PATCH',headers,body:{expectedRevision:0,activeSearchId:null,drafts:{new:'Engineer'}}})).status;};
@@ -586,6 +634,14 @@ test('new visitors are limited per IPv6 /48 across its networks',async t=>{
   assert.equal(await save('2001:db8:0:1::1'),200);assert.equal(await save('2001:db8:0:1::2'),429);
   assert.equal(await save('2001:db8:0:2::1'),200);assert.equal(await save('2001:db8:0:3::1'),429);
   assert.equal(await save('2001:db8:1:1::1'),200);assert.equal(await save('192.0.2.1'),200);
+});
+
+test('new drafts do not push a visitor with an older search out of a full table',async t=>{
+  const s=await setup(t,{visitor:{maxVisitors:3}}),searching=s.client();await searching.session();await s.create(searching);
+  for(let index=0;index<5;index++){s.advance(60_001);const c=s.client();await c.session();
+    assert.equal((await c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:0,activeSearchId:null,drafts:{new:'x'}}})).status,200);}
+  assert.equal((await searching.request('/visitor/searches')).body.items.length,1);
+  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,3);
 });
 
 test('a recent search keeps its visitor in a full table',async t=>{
@@ -665,14 +721,14 @@ test('last-search deletion preserves every nonempty draft, recovered record, vie
     if(kind==='recovery')db.prepare('INSERT INTO justup_recovered_drafts VALUES(?,?,?,?)').run('retained',owner,'Keep this recovered draft',START);
     if(kind==='viewed')assert.equal((await c.request('/visitor/viewed',{method:'POST',body:{jobId:'visible-accepted'}})).status,200);
     const otherTask=kind==='other-task'?s.app.tasks.enqueue({ownerId:owner,kind:'company_resolution',requestKey:'other-work',payload:{requestId:'retained'}}):null;
-    if(kind==='other-table'){db.exec('CREATE TABLE other_owned_state(account_id TEXT NOT NULL,amount INTEGER NOT NULL)');db.prepare('INSERT INTO other_owned_state VALUES(?,123)').run(owner);}
+    if(kind==='other-table'){db.prepare("INSERT INTO justup_preferences(owner_id,revision,interface_locale) VALUES(?,1,'de')").run(owner);}
     assert.equal((await c.request(`/visitor/searches/${id}`,{method:'DELETE',body:{}})).status,200);assert(s.identity.principal(owner));
     const workspace=(await c.request('/visitor/workspace')).body;
     if(kind==='draft')assert.equal(workspace.state.drafts.new,'Keep this unsent draft');
     if(kind==='recovery')assert.equal(workspace.recoveredDrafts[0].text,'Keep this recovered draft');
     if(kind==='viewed')assert.equal(workspace.viewed[0].jobId,'visible-accepted');
     if(otherTask)assert.equal(s.app.tasks.get(owner,otherTask.id).status,'pending');
-    if(kind==='other-table')assert.equal(db.prepare('SELECT amount FROM other_owned_state WHERE account_id=?').get(owner).amount,123);
+    if(kind==='other-table')assert.equal(db.prepare('SELECT interface_locale FROM justup_preferences WHERE owner_id=?').get(owner).interface_locale,'de');
   });
 });
 

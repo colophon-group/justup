@@ -88,7 +88,9 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (initialCompany?.id === id && retry === 0) return;
-    const controller = new AbortController(); setCompany(null); setError(null);
+    const controller = new AbortController();
+    setCompany(shown => shown?.id === id ? shown : null);
+    setError(null);
     client.getCompany(id, controller.signal).then(result => {
       if (controller.signal.aborted) return;
       if (result.id === id) setCompany(result);

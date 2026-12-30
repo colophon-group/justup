@@ -11,6 +11,8 @@ import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
+import { applySchema } from './schema.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 import { COMPANY_EVIDENCE_MAX_BYTES, requestWebsites, validateCompanyUrl } from './companies.mjs';
 import { createCompanyResolver, fetchCompanyEvidence, publicIpv4, resolveCompanyIdentity as resolveIdentity } from './company-resolution.mjs';
 import { createFakeCompanyResearch, createFakeHarness, withToolCalls } from './harness-fake.mjs';
@@ -294,6 +296,14 @@ test('candidate URLs/domain/name must be grounded in the exact retained official
     {evidenceUrls:['https://unrelated.com/']}, {name:'Unrelated Company'}, {evidenceUrls:['https://acme.com/','https://acme.com/']}
   ])await assert.rejects(()=>resolveCompanyIdentity(companyTask(),{fetchPage:async url=>page(url),executeStage:async()=>({data:companyCandidate(change),usage,toolCalls:0})}),{code:'invalid_output'});
 });
+test('a stopped lookup ends only when its model call has ended and its spend is settled',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);const stop=new AbortController();let ended=false;
+  const harness=createFakeHarness({db,answers:{web_discovery:(_,{signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>setTimeout(()=>{ended=true;reject(new Error('killed'));},600),{once:true}))}});
+  const lookup=resolveIdentity({input:'Example Company',domain:null,careerUrl:null,scope:null},{harness,signal:stop.signal});
+  await new Promise(resolve=>setImmediate(resolve));stop.abort();
+  await assert.rejects(lookup,{code:'task_timeout'});assert.equal(ended,true);
+  assert.deepEqual({...db.prepare("SELECT count(*) calls,sum(settled_nano IS NULL) open FROM justup_model_spend WHERE scope='app'").get()},{calls:1,open:0});
+});
 test('mere mentions, hidden instructions and identities outside retained content cannot establish identity',async()=>{
   for(const body of [
     '<title>Different Company</title><h1>Different Company</h1>We mention Acme as a customer.',
@@ -423,7 +433,7 @@ test('a typed directory that is also an employer is looked up on its home page, 
 test('one shared deadline applies across both stages and the page fetches',async()=>{
   let time=0,calls=0;
   await assert.rejects(()=>resolveCompanyIdentity(companyTask({domain:null}),{now:()=>time,timeoutMs:1000,fetchPage:async url=>{time=1001;return page(url);},executeStage:async()=>{calls++;return {data:{status:'discovered_domain',domain:'acme.com',sourceUrls:['https://acme.com/'],clarification:null},usage,toolCalls:1};}}),{code:'task_timeout'});assert.equal(calls,1);
-  await assert.rejects(()=>resolveCompanyIdentity(companyTask(),{timeoutMs:20,fetchPage:async url=>page(url),executeStage:()=>new Promise(()=>{})}),{code:'task_timeout'});
+  await assert.rejects(()=>resolveCompanyIdentity(companyTask(),{timeoutMs:20,fetchPage:async url=>page(url),executeStage:({signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))}),{code:'task_timeout'});
 });
 
 test('discovery may make one WebSearch call and the grounded decision none, without widening on failure',async()=>{
@@ -472,9 +482,10 @@ test('company clarification locale is enum-only and cannot translate identity ev
 });
 
 
-function ledgerDb(t){const db=new DatabaseSync(':memory:');t.after(()=>db.close());return db;}
+function ledgerDb(t){const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);return db;}
 test('the resolver runs both stages through the harness and the ledger and records model, usage and cost',async t=>{
   const db=ledgerDb(t),metrics=[],requests=[];
+  ensureOwner(db,'owner-1');
   const harness=createFakeHarness({db,onRequest:request=>requests.push(request),answers:{
     web_discovery:()=>withToolCalls({status:'discovered_domain',domain:'acme.com',sourceUrls:['https://acme.com/'],clarification:null},{WebSearch:1},
       [{query:'Acme',results:[{title:'Acme',url:'https://acme.com/'}]}]),
@@ -491,19 +502,21 @@ test('the resolver runs both stages through the harness and the ledger and recor
   assert.ok(metric.costNanodollars>10_000_000,'one web search is priced');assert.ok(metric.usage.inputTokens>0);
   const settled=db.prepare("SELECT sum(settled_nano) n FROM justup_model_spend WHERE scope='app' AND workload='company_resolution'").get().n;
   assert.equal(settled,metric.costNanodollars);
-  assert.equal(db.prepare("SELECT sum(settled_nano) n FROM justup_model_spend WHERE scope='account' AND scope_key='owner-1'").get().n,settled);
+  assert.equal(db.prepare("SELECT sum(settled_nano) n FROM justup_model_spend WHERE scope='account' AND owner_id='owner-1'").get().n,settled);
 });
-test('a ledger refusal stops resolution before any agent runs and makes research unavailable',async t=>{
+test('a ledger refusal stops resolution before any agent runs and a halt makes research unavailable',async t=>{
   const db=ledgerDb(t);let calls=0;
   const {createSpendLedger}=await import('./spend-ledger.mjs'),{GEMINI_PROVIDER,readModelLimits}=await import('./gemini.mjs');
   const limits=readModelLimits({});
-  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:{...limits,workloadDailyNanodollars:{...limits.workloadDailyNanodollars,company_resolution:1000}}}});
+  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:{...limits,workloadDailyNanodollars:{...limits.workloadDailyNanodollars,company_resolution:1000}}},openedAt:()=>null});
   const harness=createFakeHarness({ledger,onRequest:()=>calls++,answers:{grounded_decision:()=>companyCandidate()}});
   const resolver=createCompanyResolver({harness,fetchPage:async url=>page(url)});
   await assert.rejects(()=>resolver.resolveCompany(companyTask()),{code:'budget_exhausted'});
   assert.equal(calls,0);
   ledger.reserve({provider:GEMINI_PROVIDER,workload:'company_resolution',subject:null,amountNanodollars:1000});
-  assert.equal(resolver.available('company_resolution'),false);
+  assert.equal(resolver.available('company_resolution'),true,'budget exhaustion leaves the capability on');
+  ledger.halt(GEMINI_PROVIDER,'provider_auth');
+  assert.equal(resolver.available('company_resolution'),false,'a halt makes research unavailable');
   assert.equal(createCompanyResolver({harness:null}).available('company_resolution'),false);
   await assert.rejects(()=>createCompanyResolver({harness:null}).resolveCompany(companyTask()),{code:'dependency_unavailable'});
 });

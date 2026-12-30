@@ -4,7 +4,7 @@ import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import { pollTask, SEARCH_CHECK, TaskFailure } from "../../api/tasks.ts";
 import { useUnsavedChoices } from "../../shared/ReleaseNotice.tsx";
-import type { Search, SearchOptions, SearchScope, SearchSubmission, Session, TaskResult } from "../../api/types.ts";
+import type { SavedWorkspaceState, Search, SearchOptions, SearchScope, SearchSubmission, Session, TaskResult } from "../../api/types.ts";
 import {
   currentProposal,
   draftKey,
@@ -23,8 +23,9 @@ interface Mutation {
 }
 interface Operation { controller: AbortController; token: symbol }
 // A submission that failed: the text that was sent and what to say about it.
-interface Failure { submitted: string; text: string; suggestsAccount: boolean }
+interface Failure { submitted: string; text: string; since?: number | undefined; suggestsAccount: boolean }
 const INTERRUPTED = "Your earlier check was interrupted. Submit this text when you want to try again.";
+const failedAt = (error: unknown) => error instanceof TaskFailure ? error.failedAt : undefined;
 // The record of the check is deleted, or another change of its search ended it.
 const checkGone = (error: unknown): boolean => error instanceof ApiError && (error.status === 404 || error.code === "task_superseded");
 export function useWorkspace(
@@ -36,11 +37,16 @@ export function useWorkspace(
   setViewed: Dispatch<SetStateAction<ReadonlySet<string>>>,
   unsentViewed: Set<string>,
   ended: { text: string; status: string } | null = null,
+  unsaved: SavedWorkspaceState | null = null,
 ) {
   const [state, dispatch] = useReducer(
     workspaceReducer,
-    ended,
-    (kept): Workspace => kept ? { ...emptyWorkspace(), drafts: kept.text ? { new: kept.text } : {}, status: kept.status } : emptyWorkspace(),
+    { ended, unsaved },
+    (initial): Workspace => initial.unsaved
+      ? emptyWorkspace(initial.unsaved)
+      : initial.ended
+        ? { ...emptyWorkspace(), drafts: initial.ended.text ? { new: initial.ended.text } : {}, status: initial.ended.status }
+        : emptyWorkspace(),
   );
   const current = useRef(state);
   current.current = state;
@@ -90,7 +96,7 @@ export function useWorkspace(
       if (!failure || current.current.status) return;
       if (queryText(current.current) !== failure.submitted) { failures.current.delete(tab); return; }
       if (failure.suggestsAccount) setAccountSuggested(true);
-      apply({ type: "status", text: failure.text, busy: false });
+      apply({ type: "status", text: failure.text, since: failure.since, busy: false });
       return;
     }
     operation.current = active;
@@ -103,7 +109,7 @@ export function useWorkspace(
   }, []);
   const userId = session?.user?.id;
   const scope: SearchScope | null = session?.user ? "account" : session?.capabilities.visitorSearch ? "visitor" : null;
-  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, keptText: ended?.text, state, current, serial, apply, viewed, setViewed, unsentViewed });
+  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, keptText: ended?.text, state, current, serial, apply, viewed, setViewed, unsentViewed, opensUnsaved: unsaved !== null });
   useEffect(() => {
     const stop = client.onSessionSuspended(() => {
       // Cancel the poll's wait as well as any current GET. Its recorded task
@@ -191,7 +197,7 @@ export function useWorkspace(
     } catch (error) {
       if (active === operation.current && !isAbortError(error)) {
         const text = await checkFailed(active, search, error);
-        if (active === operation.current) apply({ type: "status", text, busy: false });
+        if (active === operation.current) apply({ type: "status", text, since: failedAt(error), busy: false });
       }
     } finally {
       if (active === operation.current) { operation.current = null; apply({ type: "busy", value: false }); }
@@ -297,7 +303,8 @@ export function useWorkspace(
         await persistence.refreshAfterCreate(undefined, mutation.submittedText);
       }
       if (gone()) return;
-      const suggestsAccount = scope === "visitor" && error instanceof ApiError && error.code === "task_limit";
+      const suggestsAccount = scope === "visitor" && error instanceof ApiError && ["task_limit", "search_limit"].includes(error.code);
+      const since = failedAt(error);
       const explain = (text: string) => `${text}${search && text ? " The last accepted revision and its results are unchanged." : ""}`;
       let text: string;
       if (mutation.submission?.task) {
@@ -308,11 +315,11 @@ export function useWorkspace(
       } else {
         text = errorText(error);
         // What kept a text from being sent may be over when its tab is opened again.
-        failures.current.set(tab, { submitted: submittedText, text: explain(sent ? text : INTERRUPTED), suggestsAccount });
+        failures.current.set(tab, { submitted: submittedText, text: explain(sent ? text : INTERRUPTED), since, suggestsAccount });
         if (active !== operation.current) return;
       }
-      if (suggestsAccount) setAccountSuggested(true);
-      apply({ type: "status", text: explain(text), busy: false });
+      setAccountSuggested(suggestsAccount);
+      apply({ type: "status", text: explain(text), since, busy: false });
     } finally {
       if (sending.current.get(tab) === active) sending.current.delete(tab);
       if (active === operation.current) {
@@ -453,11 +460,6 @@ export function useWorkspace(
       if (shown) enterTab();
     });
   };
-  const flushForAuthentication = useCallback(async (signal?: AbortSignal) => {
-    if (!scope && queryText(current.current).trim())
-      throw new Error("Search storage is unavailable. Reconnect before signing in to keep this draft.");
-    await persistence.flush(signal);
-  }, [scope, persistence.flush]);
   const selected = selectedSearch(state);
   useEffect(() => {
     const taskId = selected?.draft?.taskId;
@@ -467,7 +469,6 @@ export function useWorkspace(
   return {
     ...persistence,
     typedText,
-    flush: flushForAuthentication,
     recover: async (draftId: string, action: "use" | "discard") => {
       leaveTab(); apply({ type: "busy", value: false });
       const recovered = await persistence.recover(draftId, action);

@@ -31,7 +31,7 @@ export const describePart = part => CHECKS[part] ?? { name: `${UNNAMED}${part}`,
 export async function readHealth(origin, request = fetch, watcher = null, { version: readVersion = true } = {}) {
   const response = await read(`${origin}/api/v1/health`, request, watcher ? { 'X-Justup-Check': watcher } : {});
   if (![200, 503].includes(response.status) || !/^application\/json\b/u.test(response.headers.get('Content-Type') ?? '')) throw new Error(`The health request was answered with ${response.status}`);
-  const answer = await response.json() ?? {}, { ready, coverage, ingest } = answer;
+  const answer = await response.json() ?? {}, { ready, coverage, ingest, personCheck } = answer;
   const watchers = Object.fromEntries(['since', 'outside', 'host'].map(name => { const at = answer.watchers?.[name]; return [name, at === null && name !== 'since' ? null : Date.parse(at ?? '')]; }));
   // Without an accepted sweep there is no time; beside one, a missing or broken time must not pass as healthy.
   const acceptedAt = ingest?.lastSuccess ? Date.parse(ingest.lastSuccess.finishedAt ?? '') : null;
@@ -48,7 +48,8 @@ export async function readHealth(origin, request = fetch, watcher = null, { vers
   return { site: origin, ...(readVersion ? { host } : {}), ready, paused: coverage.stale, outdated: coverage.current === false, lastRun: ingest.lastRun, lastSuccess: ingest.lastSuccess,
     // When the listings last changed at the source, and when the last sweep was accepted.
     acceptedAt, changedAt, journalSetAsideUntil: Number.isNaN(setAsideUntil) ? null : setAsideUntil, journalUnreadable: Number(answer.deletionJournal.unreadableLines) || 0,
-    watchers, failing: Object.keys(answer).filter(part => answer[part]?.ok === false) };
+    watchers, failing: Object.keys(answer).filter(part => part !== 'personCheck' && answer[part]?.ok === false),
+    personCheckFault: personCheck?.ok === false ? String(personCheck.reason) : null };
 }
 
 // The build ID that the site reports, or null when the answer has none.
@@ -68,7 +69,7 @@ export async function readSignInCodes(origin, request = fetch) {
   return { enabled: authentication.codesEnabled, closed: authentication.reason === 'policy_unavailable', resumesAt: Number.isNaN(resumesAt) ? null : resumesAt };
 }
 
-export function describeHealth({ site, host, ready, paused, outdated, lastRun, lastSuccess, changedAt, acceptedAt, failing }, now = Date.now()) {
+export function describeHealth({ site, host, ready, paused, outdated, lastRun, lastSuccess, changedAt, acceptedAt, failing, personCheckFault }, now = Date.now()) {
   const minutes = time => time === null ? null : Math.floor((now - time) / 60_000), problems = [];
   const lastSweepAgeMinutes = minutes(acceptedAt), listingsAgeMinutes = minutes(changedAt);
   if (typeof host !== 'string') problems.push('The host does not name its address, so it was not compared with the site.');
@@ -84,5 +85,6 @@ export function describeHealth({ site, host, ready, paused, outdated, lastRun, l
       problems.push(`The ${name} left out ${lastSuccess.failed} of ${lastSuccess.found} postings as unusable.`);
     } else problems.push(`The ${name} ${failure}.`);
   }
+  if (personCheckFault) problems.push(`New browsers get no sign-in code, because the check that a person asks does not work: ${personCheckFault}`);
   return { healthy: !problems.length, lastSweepAgeMinutes, listingsAgeMinutes, problems };
 }

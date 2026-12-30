@@ -19,7 +19,7 @@ export async function fakeWireEditorial(db,decide,{available=true}={}) {
     import('./hiring-wire-editorial.mjs'),import('./model-fake.mjs'),import('./gemini.mjs'),import('./spend-ledger.mjs')]);
   decide??=({candidates})=>({items:[fakeWireItem(candidates[0])]});
   let attempts=0;
-  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
+  const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null});
   const editorial=createHiringWireEditorial({client:available?createFakeModelClient({ledger,answers:{hiring_wire:input=>decide(input,attempts)}}):null});
   return {refusal:editorial.refusal,model:editorial.model,generateHiringWire:(...args)=>{attempts++;return editorial.generateHiringWire(...args);},attempts:()=>attempts};
 }

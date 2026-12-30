@@ -15,6 +15,7 @@ import { listRequestedCompany } from './company-test-fixtures.mjs';
 import { digest } from './hiring-wire-facts.mjs';
 import { runIngest, createSourceClient } from './ingest.mjs';
 import { createFakeSource, sourceDocument, FAKE_SOURCE } from './fixtures/job-source.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 
 const AT = Date.parse('2026-11-01T12:00:00.000Z'), END = '2026-10-26T00:00:00.000Z', iso = at => new Date(at).toISOString();
 function job(id, age = 3, fields = {}) {
@@ -379,6 +380,7 @@ test('source hash, publication order, pending state and future observations fail
 
 test('the scheduled ingest preserves source reports separately from a request sharing its official host', async t => {
   const f = fixture(t, []), id = listRequestedCompany(f, { name: 'Example', domain: 'employer.example', websiteUrl: 'https://employer.example/', evidenceUrls: ['https://employer.example/about'] });
+  ensureOwner(f.db, 'synthetic-owner');
   const reading = createReadingPreferencesService({ db: f.db, feed: f.feed, now: f.now, ownerAuthority: owner => ({ account: { id: owner }, access: { fullAccess: true } }) });
   reading.followAcceptedCompany('synthetic-owner', id);
   const source = createFakeSource({ jobs: [sourceDocument('posting-1', AT - 3 * DAY_MS, { company_id: 'company-1', last_seen_at: AT / 1000 })],

@@ -51,7 +51,7 @@ flowchart LR
     runner -. "evidence fetch" .-> sites["Official company websites"]
     runner -. optional .-> jev["JEV relevance model"]
     runner -. optional .-> email["Resend email"]
-    runner -. optional .-> stripe["Stripe test mode"]
+    runner -. optional .-> stripe["Stripe"]
     stripe -. "signed webhook" .-> edge
 ```
 
@@ -60,7 +60,7 @@ flowchart LR
 | Ingest (`server/ingest.mjs`) | Run hourly by a systemd timer. Sweeps Jobseek's public search for the 14-day window, records closures and writes the differences in short steps ([job data](job-data.md)). |
 | API (`server/main.mjs`) | Serves `/api/v1` on a loopback address, port 8787: sessions, access checks, searches, companies, public reads and SSE ([API](api.md)). Holds no provider API keys, only the Stripe webhook signing secret for `POST /api/v1/billing/stripe/webhook`, and runs no inference. |
 | Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases up to three tasks at a time from SQLite across separate reader, background and billing places, rechecks the owner's access, calls the Google Gemini API (search, Hiring Wire, and company research with Google Search grounding), fetches official company websites itself, reads job descriptions for the AI filter, or calls an optional provider, and commits the accepted result. A started company lookup finishes without preemption; Hiring Wire shares the background place with company research and yields when company research waits, returning to the queue without using an attempt. It alone holds the provider keys ([models](models.md)). |
-| Worker (`deploy/frontend/worker.mjs`) | Serves static assets, server-renders public pages per language and forwards API requests with an ingress secret and the client address. |
+| Worker (`deploy/frontend/worker.mjs`) | Serves static assets, server-renders public pages per language and forwards API requests with an ingress secret and the client address. Its own reads for a page carry no cookie; when the API answers one with 429, it sends the page unrendered with that status and the browser loads the content with its own cookies. |
 
 All optional providers (Gemini, JEV, Resend, Stripe) are off unless configured. Search and Hiring Wire need
 `JUSTUP_SERVICES_ENABLED=true` and a configured Gemini client within its spend limits; company lookup needs
@@ -78,7 +78,8 @@ without any provider. The runner receives its providers from the caller instead 
   discovery finds the typed name on an `example.com` host and an evidence fetcher that serves that host a
   page naming the company, so every request resolves through the real resolution checks and spend ledger;
 - the fake JEV client of `server/jev-fake.mjs` for the AI filter, behind the ordinary spend ledger;
-- a mail client that prints sign-in and deletion codes to the console in place of Resend.
+- a mail client that prints sign-in and deletion codes to the console in place of Resend, and a function that answers
+  the person check in place of the frontend Worker.
 
 Billing is off: there is no Stripe configuration, and the seeded paid account's month is a billing event
 written to the entitlement ledger. The deployed runner cannot select these stand-ins: its configuration

@@ -19,9 +19,9 @@ export const SOURCE_CONTRACT = Object.freeze({
   first_seen_at: always(Number.isInteger), last_seen_at: optional(Number.isInteger),
   // `["_none"]` when unknown.
   locales: always(list(isString)),
-  // Four parallel lists, one entry per place.
+  // Three parallel lists, one entry per place.
   location_direct_ids: always(list(Number.isInteger)), location_names: always(list(isString)),
-  location_types: always(list(isString)), location_geo_types: always(list(isString)),
+  location_types: always(list(isString)),
   // Empty when unknown.
   employment_type: always(isString),
   seniority_id: optional(Number.isInteger), seniority_name: optional(isString),
@@ -34,7 +34,7 @@ export const SOURCE_CONTRACT = Object.freeze({
 });
 export const SOURCE_FIELDS = Object.freeze(Object.keys(SOURCE_CONTRACT));
 export const OPTIONAL_FIELDS = Object.freeze(SOURCE_FIELDS.filter((field) => !SOURCE_CONTRACT[field].always));
-const LOCATION_FIELDS = ['location_direct_ids', 'location_names', 'location_types', 'location_geo_types'];
+const LOCATION_FIELDS = ['location_direct_ids', 'location_names', 'location_types'];
 
 // Whether a document has a value for a field. A field that is always sent carries whatever it holds, null too.
 export const carries = (document, field) => Object.hasOwn(document, field) && (SOURCE_CONTRACT[field].always || document[field] !== null);

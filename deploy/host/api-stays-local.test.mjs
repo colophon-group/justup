@@ -3,7 +3,7 @@
 // that needs stored data gets it from the local seed. The runner's work is done by the local stand-ins.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -14,6 +14,7 @@ import { openLocalRunner } from '../../server/local-runtime.mjs';
 import { createConfiguredApplication } from '../../server/main.mjs';
 import { describeNotices } from '../../server/policy-proof.mjs';
 import { writeRunnerStatus } from '../../server/runner-adapter.mjs';
+import { personCheckHeader } from '../../server/sign-in-test-helper.mjs';
 import { apiConfig, exampleSettings, render, unitEnvironment } from './config.mjs';
 import { RUNNER_BASE } from './settings.mjs';
 
@@ -69,7 +70,8 @@ async function host({ root, open, dbPath }) {
   const code = async email => { await queue.deps.signInMail.sendPending(); return /code is (\d{8})$/u.exec(mail.findLast(line => line.includes(` ${email} `)))[1]; };
   async function signIn(call, email, status = 200) {
     await call('GET', '/session');
-    await call('POST', '/auth/code', { body: { email, acceptance: { usageVersion: VERSION, locale: 'en', adultAndCapable: true } }, status: 202 });
+    const token = randomUUID();
+    await call('POST', '/auth/code', { headers: personCheckHeader(ORIGIN, token), body: { email, acceptance: { usageVersion: VERSION, locale: 'en', adultAndCapable: true }, personCheck: token }, status: 202 });
     return call('POST', '/auth/session', { body: { code: await code(email) }, status });
   }
   return { db: app.store.db, maintenance: app.maintenance, secrets, called, browser, work, code, signIn };
@@ -142,6 +144,7 @@ test('no route of the API tries to reach another machine', async t => {
     await second('PATCH', '/visitor/workspace', { body: { expectedRevision: 0, activeSearchId: null, drafts: { new: 'Another draft' } } }); await signIn(second, PLUS);
     const workspace = await second('GET', '/workspace');
     await second('POST', '/workspace/recovered-drafts/:id', { ids: [workspace.recoveredDrafts[0].id], body: { expectedRevision: workspace.revision, action: 'use' } });
+    await second('POST', '/session/logout-others');
     await second('POST', '/session/logout');
 
     const buyer = browser(); await signIn(buyer, NEW_READER);
@@ -152,8 +155,13 @@ test('no route of the API tries to reach another machine', async t => {
     db.prepare("UPDATE justup_billing_operations SET status='failed'").run(); db.prepare("UPDATE justup_tasks SET status='failed' WHERE kind LIKE 'billing_%'").run(); db.prepare("UPDATE justup_billing_accounts SET customer_id='cus_example'").run();
     await buyer('POST', '/account/billing/manage', { body: { requestKey: 'manage' }, status: 202 });
     await buyer('POST', '/account/billing/reconcile', { body: { requestKey: 'reconcile' }, status: 202 });
-    const event = JSON.stringify({ id: 'evt_example', object: 'event', livemode: false, api_version: STRIPE_API_VERSION, type: 'customer.subscription.updated', data: { object: { id: 'sub_example', object: 'subscription', livemode: false, customer: 'cus_example' } } });
-    const signedAt = Math.floor(Date.now() / 1000), signature = createHmac('sha256', secrets.JUSTUP_STRIPE_TEST_WEBHOOK_SECRET).update(`${signedAt}.${event}`).digest('hex');
+    db.prepare("UPDATE justup_tasks SET status='succeeded' WHERE kind LIKE 'billing_%'").run();
+    db.prepare("INSERT INTO access_subscriptions SELECT 'a' || hex(randomblob(31)), account_id, 1, 'active', 'weekly', ?, 0 FROM justup_billing_accounts").run(Date.now() + 86_400_000);
+    await buyer('POST', '/account/billing/cancel-renewal', { body: { requestKey: 'cancel' }, status: 202 });
+    db.prepare("UPDATE justup_billing_operations SET status='ready' WHERE kind='cancel_renewal'").run(); db.prepare("UPDATE justup_tasks SET status='succeeded' WHERE kind='billing_cancel_renewal'").run();
+    await buyer('POST', '/account/billing/resume-renewal', { body: { requestKey: 'resume' }, status: 202 });
+    const event = JSON.stringify({ id: 'evt_example', object: 'event', livemode: true, api_version: STRIPE_API_VERSION, type: 'customer.subscription.updated', data: { object: { id: 'sub_example', object: 'subscription', livemode: true, customer: 'cus_example' } } });
+    const signedAt = Math.floor(Date.now() / 1000), signature = createHmac('sha256', secrets.JUSTUP_STRIPE_WEBHOOK_SECRET).update(`${signedAt}.${event}`).digest('hex');
     await browser()('POST', '/billing/stripe/webhook', { body: event, origin: null, headers: { 'Stripe-Signature': `t=${signedAt},v1=${signature}` } });
 
     const leaving = browser(); await signIn(leaving, FREE_WEEK);

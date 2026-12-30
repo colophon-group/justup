@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { digest } from '../../scripts/frontend-prepare.mjs';
-import { ARCHIVE, ENTRY_POINTS, POLICY_PROOF, buildRelease, fetchPinned } from './build.mjs';
+import { ARCHIVE, ENTRY_POINTS, POLICY_PROOF, buildRelease, fetchPinned, parseCliArgs, readPinned } from './build.mjs';
 import { verifyRelease } from './release.mjs';
 import { noticePath } from '../../server/policy-proof.mjs';
 import { POLICY_LOCALES, policyState, validatePolicyConfig } from '../../server/policies.mjs';
@@ -129,6 +129,43 @@ test('the job that makes the archive runs no code of npm packages', async () => 
   const [builds, assembles] = jobs, npm = /\bnpm\b|\bnpx\b|frontend-prepare/u;
   assert.match(builds, npm); assert.doesNotMatch(builds, /justup-release/u);
   assert.match(assembles, /\n {4}needs: web\n/u); assert.match(assembles, /name: justup-release\n/u); assert.doesNotMatch(assembles, npm);
+  // Callable by ci.yml and release.yml with read-only permissions; no permission escalation inside release-build.yml.
+  assert.match(workflow, /\non:\n {2}workflow_call:\n/u);
+  assert.doesNotMatch(workflow, /\n {2}(?:push|workflow_dispatch):/u);
+  assert.match(workflow, /\npermissions:\n {2}contents: read\n/u);
+  assert.doesNotMatch(workflow, /\b(?:id-token|attestations)\b|:\s*write\b/u);
+});
+
+test('release.yml isolates attestation permissions in a job that runs no repository or npm code', async () => {
+  const workflow = await readFile(join(cwd, '.github/workflows/release.yml'), 'utf8');
+  assert.match(workflow, /\non:\n {2}push:\n {4}branches:\n {6}- main\n {2}workflow_dispatch:\n {4}inputs:\n {6}commit:\n/u);
+  assert.match(workflow, /\npermissions: \{\}\n/u);
+  const jobs = workflow.slice(workflow.indexOf('\njobs:\n')).split(/\n(?= {2}[a-z-]+:\n)/u).slice(1);
+  assert.deepEqual(jobs.map(job => job.trim().split(':')[0].replace(/^#.*\n\s*/u, '')), ['build', 'attest']);
+  const [build, attest] = jobs;
+
+  // Job 1 calls release-build.yml with read-only contents permission only.
+  assert.match(build, /\n {4}uses: \.\/\.github\/workflows\/release-build\.yml\n/u);
+  assert.match(build, /\n {4}permissions:\n {6}contents: read\n/u);
+  assert.doesNotMatch(build, /\b(?:id-token|attestations)\b|:\s*write\b/u);
+
+  // Job 2 attests the built archive without checking out or running any repository or npm code.
+  assert.match(attest, /\n {4}needs: (?:build|\[build\])\n/u);
+  const permissionBlock = /\n {4}permissions:\n((?: {6}[a-z-]+: [a-z]+\n)+)/u.exec(attest)?.[1];
+  assert.ok(permissionBlock, 'attest job must declare explicit permissions');
+  const permissions = Object.fromEntries(permissionBlock.trim().split('\n').map(line => line.trim().split(/:\s+/u)));
+  assert.deepEqual(permissions, { contents: 'read', 'id-token': 'write', attestations: 'write' });
+  assert.doesNotMatch(attest, /\n {8}run:/u);
+  assert.doesNotMatch(attest, /actions\/checkout|\bnpm\b|\bnpx\b|deploy\/|scripts\//u);
+  assert.match(attest, /uses: actions\/download-artifact@[a-f0-9]{40}\b/u);
+  assert.match(attest, /\n {10}name: justup-release\n/u);
+  assert.match(attest, /uses: actions\/attest-build-provenance@[a-f0-9]{40}\b/u);
+  assert.match(attest, /\n {10}subject-path: \$\{\{ runner\.temp \}\}\/release\/justup-release\.tar\.gz\n/u);
+
+  // Every external action in release.yml is pinned to a full 40-character commit SHA.
+  const externalUses = [...workflow.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gmu)].map(([, target]) => target).filter(target => !target.startsWith('./'));
+  assert.ok(externalUses.length >= 2);
+  for (const target of externalUses) assert.match(target, /^[^@]+@[a-f0-9]{40}$/u, target);
 });
 
 test('building the same commit again gives the same build ID and archive', async () => {
@@ -289,6 +326,99 @@ test('a download that differs from its pin is refused', async () => {
   const bytes = Buffer.from('runtime'), url = `data:application/octet-stream;base64,${bytes.toString('base64')}`;
   await assert.rejects(fetchPinned(url, 'a'.repeat(64)), /checksum differs from its pin/u);
   assert.deepEqual(await fetchPinned(url, createHash('sha256').update(bytes).digest('hex')), bytes);
+});
+
+test('downloadsDir loads pinned runtimes without network and produces a byte-identical archive', async () => {
+  const fakeDownload = await standIn(elf);
+  const pinnedFiles = new Map();
+  // Mirror real runtimes.json with stand-in bytes and their exact SHA-256 digests.
+  const localRuntimes = Object.fromEntries(await Promise.all(Object.entries(RUNTIMES).map(async ([name, { version, files }]) => [name, {
+    version,
+    files: await Promise.all(files.map(async file => {
+      const bytes = await fakeDownload(file.url);
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      pinnedFiles.set(file.url, { bytes, sha256, filename: new URL(file.url).pathname.split('/').pop() });
+      return { ...file, sha256 };
+    })),
+  }])));
+
+  const byHash = await mkdtemp(join(temporary, 'downloads-hash-'));
+  const byName = await mkdtemp(join(temporary, 'downloads-name-'));
+  for (const { bytes, sha256, filename } of pinnedFiles.values()) {
+    await writeFile(join(byHash, sha256), bytes);
+    await writeFile(join(byName, filename), bytes);
+  }
+
+  // Reference build using the fetched/download path; then offline builds using downloadsDir must match byte-for-byte.
+  const fetched = await buildRelease(sha, web, join(temporary, 'fetched-ref'), { cwd, check: () => {}, runtimes: localRuntimes, download: fakeDownload });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () => { throw new Error('Network fetch must not be called when downloadsDir is set'); };
+  try {
+    const fromHash = await buildRelease(sha, web, join(temporary, 'local-hash'), { cwd, check: () => {}, runtimes: localRuntimes, downloadsDir: byHash });
+    const fromName = await buildRelease(sha, web, join(temporary, 'local-name'), { cwd, check: () => {}, runtimes: localRuntimes, downloadsDir: byName });
+    assert.equal(fromHash.buildId, fetched.buildId);
+    assert.equal(fromHash.archiveSha256, fetched.archiveSha256);
+    assert.deepEqual(await readFile(fromHash.archive), await readFile(fetched.archive));
+    assert.equal(fromName.buildId, fetched.buildId);
+    assert.equal(fromName.archiveSha256, fetched.archiveSha256);
+    assert.deepEqual(await readFile(fromName.archive), await readFile(fetched.archive));
+  } finally { globalThis.fetch = originalFetch; }
+
+  // Wrong hash in <sha256> is refused even when a valid <filename> exists alongside it.
+  const [firstUrl, first] = [...pinnedFiles.entries()][0];
+  const badHashDir = await mkdtemp(join(temporary, 'downloads-bad-hash-'));
+  await writeFile(join(badHashDir, first.sha256), Buffer.from('tampered'));
+  await writeFile(join(badHashDir, first.filename), first.bytes);
+  await assert.rejects(readPinned(badHashDir)(firstUrl, first.sha256), /checksum differs from its pin/u);
+
+  // Wrong hash in <filename> is refused.
+  const badNameDir = await mkdtemp(join(temporary, 'downloads-bad-name-'));
+  await writeFile(join(badNameDir, first.filename), Buffer.from('tampered'));
+  await assert.rejects(readPinned(badNameDir)(firstUrl, first.sha256), /checksum differs from its pin/u);
+
+  // Missing file fails closed and leaves no output directory.
+  const incompleteDir = await mkdtemp(join(temporary, 'downloads-missing-'));
+  for (const [url, { bytes, sha256 }] of pinnedFiles.entries()) if (url !== firstUrl) await writeFile(join(incompleteDir, sha256), bytes);
+  const missingOut = join(temporary, 'local-missing');
+  await assert.rejects(buildRelease(sha, web, missingOut, { cwd, check: () => {}, runtimes: localRuntimes, downloadsDir: incompleteDir }), /Missing local download/u);
+  assert.equal(await stat(missingOut).catch(() => null), null);
+
+  // Symlinks (at <sha256>, at <filename>, or dangling) and directories are refused.
+  const targetFile = join(temporary, 'symlink-target');
+  await writeFile(targetFile, first.bytes);
+  const symlinkHashDir = await mkdtemp(join(temporary, 'downloads-link-hash-'));
+  await symlink(targetFile, join(symlinkHashDir, first.sha256));
+  await assert.rejects(readPinned(symlinkHashDir)(firstUrl, first.sha256), /not a regular file/u);
+
+  const symlinkNameDir = await mkdtemp(join(temporary, 'downloads-link-name-'));
+  await symlink(targetFile, join(symlinkNameDir, first.filename));
+  await assert.rejects(readPinned(symlinkNameDir)(firstUrl, first.sha256), /not a regular file/u);
+
+  const danglingDir = await mkdtemp(join(temporary, 'downloads-dangling-'));
+  await symlink(join(temporary, 'does-not-exist'), join(danglingDir, first.sha256));
+  await assert.rejects(readPinned(danglingDir)(firstUrl, first.sha256), /not a regular file/u);
+
+  const subdirCache = await mkdtemp(join(temporary, 'downloads-subdir-'));
+  await mkdir(join(subdirCache, first.sha256));
+  await assert.rejects(readPinned(subdirCache)(firstUrl, first.sha256), /not a regular file/u);
+
+  // Invalid downloadsDir or conflicting download option fails closed.
+  await assert.rejects(buildRelease(sha, web, join(temporary, 'local-nodir'), { cwd, check: () => {}, runtimes: localRuntimes, downloadsDir: join(temporary, 'absent') }), /Downloads directory does not exist/u);
+  await assert.rejects(buildRelease(sha, web, join(temporary, 'local-both'), { cwd, check: () => {}, runtimes: localRuntimes, downloadsDir: byHash, download: fakeDownload }), /either downloadsDir or download/u);
+});
+
+test('build CLI accepts --downloads-dir and rejects malformed flags', () => {
+  assert.deepEqual(parseCliArgs([sha, 'web', 'out']), { source: sha, web: 'web', output: 'out', unmerged: false, downloadsDir: undefined });
+  assert.deepEqual(parseCliArgs(['--unmerged', '--downloads-dir', '/tmp/dl', sha, 'web', 'out']), { source: sha, web: 'web', output: 'out', unmerged: true, downloadsDir: '/tmp/dl' });
+  assert.deepEqual(parseCliArgs(['--downloads-dir=/tmp/dl', '--unmerged', sha, 'web', 'out']), { source: sha, web: 'web', output: 'out', unmerged: true, downloadsDir: '/tmp/dl' });
+  assert.throws(() => parseCliArgs(['--downloads-dir']), /Usage:/u);
+  assert.throws(() => parseCliArgs(['--downloads-dir=', sha, 'web', 'out']), /Usage:/u);
+  assert.throws(() => parseCliArgs(['--downloads-dir', '/a', '--downloads-dir', '/b', sha, 'web', 'out']), /Usage:/u);
+  assert.throws(() => parseCliArgs(['--unknown', sha, 'web', 'out']), /Unknown option: --unknown/u);
+
+  const { status, stderr } = spawnSync(process.execPath, [join(cwd, 'deploy/release/build.mjs'), '--unmerged', '--downloads-dir', join(temporary, 'no-such-dir'), sha, web, join(temporary, 'cli-out')], { encoding: 'utf8' });
+  assert.notEqual(status, 0);
+  assert.match(stderr, /Downloads directory does not exist/u);
 });
 
 test('pins name their version, and the bundled Node is the one CI tests with', async () => {

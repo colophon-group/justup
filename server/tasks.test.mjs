@@ -4,11 +4,13 @@ import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openStore } from './store.mjs';
-import { createTasks, DEFAULT_LANES, WIRE_PAUSE_MS } from './tasks.mjs';
+import { createTasks, DEFAULT_LANES, readerAdmission, WIRE_PAUSE_MS } from './tasks.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
+const withOwners = (db, tasks) => ({ ...tasks, enqueue(args) { if (typeof args?.ownerId === 'string' && args.ownerId) ensureOwner(db, args.ownerId); return tasks.enqueue(args); } });
 function setup(t, config = {}) {
   const s = openStore(); t.after(() => s.close()); let at = 100_000;
-  return { db: s.db, tasks: createTasks({ db: s.db, now: () => at, ...config }), advance: (v) => { at += v; } };
+  return { db: s.db, tasks: withOwners(s.db, createTasks({ db: s.db, now: () => at, ...config })), advance: (v) => { at += v; } };
 }
 const ONE_PLACE = { system: 1, billing: 1, background: 1, backgroundPaid: 1, paid: 1, trial: 1, open: 1 };
 const input = (extra = {}) => ({ ownerId: 'a', kind: 'search_intent', requestKey: 'one', payload: { query: 'Engineer' }, ...extra });
@@ -43,7 +45,7 @@ test('completed work leaves active capacity while exact retries survive a SQLite
   const directory=mkdtempSync(join(tmpdir(),'task-history-')),path=join(directory,'queue.sqlite');
   let store=openStore(databaseFile(path)),at=100_000;
   t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
-  let tasks=createTasks({db:store.db,now:()=>at}),first;
+  let tasks=withOwners(store.db,createTasks({db:store.db,now:()=>at})),first;
   for(let i=0;i<96;i++){
     const task=tasks.enqueue(input({ownerId:`owner-${i%4}`,requestKey:`work:${i}`}));
     if(i===0)first=task;
@@ -259,7 +261,7 @@ test('other owners\' history never refuses new work or termination, and only a p
   const seed=db.prepare(`INSERT INTO justup_tasks
     (id,owner_id,kind,request_key,payload_json,status,created_at,updated_at,lane)
     VALUES (?,?, 'search_intent', ?,?,'succeeded',100000,100000,'system')`);
-  for(let i=0;i<2048;i++) seed.run(`ordinary-${i}`,`owner-${i}`,`request-${i}`,JSON.stringify({query:'Engineer'}));
+  for(let i=0;i<2048;i++) { ensureOwner(db,`owner-${i}`); seed.run(`ordinary-${i}`,`owner-${i}`,`request-${i}`,JSON.stringify({query:'Engineer'})); }
   const ordinaryRetry=tasks.enqueue(input({ownerId:'owner-0',requestKey:'request-0'}));
   assert.equal(ordinaryRetry.id,'ordinary-0');
   const termination=tasks.enqueue(input({ownerId:'closing-owner',kind:'billing_terminate',requestKey:'termination:1',payload:{operationId:'operation-1'}}));
@@ -347,10 +349,10 @@ test('deletion and cancellation invalidate running work and public view omits pr
 
 test('safe transient task failures report retryable while validation and unknown failures do not', (t) => {
   const { tasks } = setup(t), task = tasks.enqueue(input());
-  for (const code of ['provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit']) {
+  for (const code of ['task_interrupted', 'provider_unavailable', 'dependency_unavailable', 'task_timeout', 'rate_limit']) {
     assert.equal(tasks.publicView({ ...task, status: 'failed', errorCode: code }).error.retryable, true);
   }
-  for (const code of ['invalid_output', 'unsupported_requirements', 'provider_secret_value']) {
+  for (const code of ['invalid_output', 'free_searches_used_month', 'provider_secret_value']) {
     assert.equal(tasks.publicView({ ...task, status: 'failed', errorCode: code }).error.retryable, false);
   }
 });
@@ -367,7 +369,7 @@ test('two stores share one lease and one turn position per place', t => {
   const directory=mkdtempSync(join(tmpdir(),'task-priority-')),path=join(directory,'queue.sqlite');
   const store=openStore(databaseFile(path)),rival=openStore(path);t.after(()=>{rival.close();store.close();rmSync(directory,{recursive:true,force:true});});
   let at=100_000;
-  const tasks=createTasks({db:store.db,now:()=>at++}),other=createTasks({db:rival.db,now:()=>at++});
+  const tasks=withOwners(store.db,createTasks({db:store.db,now:()=>at++})),other=withOwners(rival.db,createTasks({db:rival.db,now:()=>at++}));
   const system=other.enqueue(input({kind:'future_system'}));
   const trial=tasks.enqueue(input({ownerId:'reader',admission:{networkKey:'n',access:'trial'}}));
   const claimed=tasks.claim({workerId:'worker'});
@@ -461,4 +463,19 @@ test('the billing place claims two from the billing lane for each one of system 
   const order = [];
   for (let lease; (lease = tasks.claim({ workerId: 'worker', place: 'billing' }));) { order.push(lease.ownerId); tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded', output: {} }); }
   assert.deepEqual(order, ['buyer-1', 'buyer-2', 'checked-1', 'buyer-3', 'checked-2']);
+});
+test('cleanup removes finished records after the retention without new work, and keeps active work and termination receipts', (t) => {
+  const { tasks, advance } = setup(t, { retentionMs: 1000 });
+  const finish = (task) => { const lease = tasks.claim({ workerId: 'worker', kinds: [task.kind] }); assert.equal(lease.id, task.id); tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded' }); };
+  const done = tasks.enqueue(input({ requestKey: 'done' })); finish(done);
+  const closing = tasks.enqueue(input({ ownerId: 'closing', kind: 'billing_terminate', requestKey: 'termination:1', payload: { operationId: 'op' } })); finish(closing);
+  const waiting = tasks.enqueue(input({ requestKey: 'waiting' }));
+  advance(999); tasks.cleanup(); assert.equal(tasks.get('a', done.id).status, 'succeeded');
+  advance(1); tasks.cleanup();
+  assert.equal(tasks.get('a', done.id), null); assert.equal(tasks.get('a', waiting.id).status, 'pending'); assert.equal(tasks.get('closing', closing.id).status, 'succeeded');
+});
+test('the lane of a request follows accessTier, and every free account is trial', () => {
+  const access = viewer => readerAdmission({ viewer, networkKey: 'n1' }).access;
+  assert.deepEqual([{}, { access: { kind: 'free', fullAccess: true } }, { access: { kind: 'free', fullAccess: true, legacy: true } }, { access: { kind: 'paid', fullAccess: true } }, { access: { kind: 'pending', fullAccess: false } }].map(access),
+    ['open', 'trial', 'trial', 'paid', 'open']);
 });

@@ -4,9 +4,8 @@ import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, ls
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { LIVE_MARK, refusal } from './database.mjs';
-import { locked } from './maintenance.mjs';
 import { hasRemoval, REMOVAL_KINDS } from './removals.mjs';
-import { problem, transaction } from './store.mjs';
+import { databaseBusy, problem, transaction } from './store.mjs';
 
 // Backups expire at this age, and so does an entry: every backup older than it is gone.
 export const DELETION_RETENTION_MS = 7 * 86_400_000;
@@ -17,7 +16,14 @@ export const SET_ASIDE_MS = 86_400_000, UNREADABLE_ASIDE_MS = 3 * 86_400_000;
 // later than that note was not made against this copy of the database.
 const SEEN_WINDOW_MS = 3 * 60_000;
 // What an entry can name. Each table has a random `id` that stands for one record for good.
-const TABLES = { account: 'auth_accounts', search: 'justup_searches', company_request: 'justup_company_requests', recovered_draft: 'justup_recovered_drafts' };
+// `account_closing` is an account whose confirmed deletion still waits for its billing to end.
+export const JOURNAL_RECORD_TABLES = Object.freeze({
+  account: 'auth_accounts',
+  search: 'justup_searches',
+  company_request: 'justup_company_requests',
+  recovered_draft: 'justup_recovered_drafts',
+});
+const TABLES = { ...JOURNAL_RECORD_TABLES, account_closing: 'auth_accounts' };
 const known = kind => Object.hasOwn(TABLES, kind) || REMOVAL_KINDS.includes(kind);
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const RESTORED = 'The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.';
@@ -27,11 +33,11 @@ const exact = (value, keys) => value !== null && typeof value === 'object' && Ob
 // A service composed without a journal cannot delete account data.
 export const noDeletionJournal = () => { throw unavailable(); };
 
-const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
-// Whether the deletion is still to be done. A removal is done when the database remembers it, whether or not it ever held the posting.
+const closing = (db, id) => Boolean(db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id=? AND closing_revision>0').get(id));
+// Whether the deletion is still to be done. A removal is done when the database remembers it, whether or not it ever held the posting, and an account to close is open.
 const stored = (db, { kind, id }) => REMOVAL_KINDS.includes(kind)
   ? !hasRemoval(db, { kind, id })
-  : hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id));
+  : Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id)) && !(kind === 'account_closing' && closing(db, id));
 
 // The first line is {journal,since}: the journal's identity and the time from
 // which it is complete. Then {at,kind,id} per deletion, with the IDs of its `postings` for a removed company or address, and {kept} for a
@@ -50,7 +56,8 @@ const isEntry = line => (exact(line, 'at,kind,id')
   || exact(line, 'at,kind,id,postings') && validPostings(line.postings))
   && Number.isSafeInteger(line.at) && known(line.kind) && ID.test(line.id);
 const entryLine = ({ at, kind, id, postings, by }) => ({ at, kind, id, ...(postings !== undefined && { postings }), ...(by && { by }) });
-const keep = (entries, id) => { for (const entry of entries) if (entry.id === id) entry.kept = true; };
+// Cancels the open entry of `id` and any earlier copy of the same kind (as when taking over several attempts), without touching an earlier `account_closing` of the same account.
+const keep = (entries, id) => { const last = entries.findLast(item => item.id === id && !item.kept); if (last) for (const entry of entries) if (entry.id === id && entry.kind === last.kind) entry.kept = true; };
 function read(path, options) {
   const text = readBytes(path, options).toString('utf8');
   // An append cut short has no newline, and its SQL transaction never committed.
@@ -133,8 +140,6 @@ function exists(path) {
 
 // What the database noted about its journal: the identity, when it last saw it, and
 // the newest deletion in it. A backup carries the note as of the time it was taken.
-const createNote = db => db.exec(`CREATE TABLE IF NOT EXISTS justup_deletion_journal(id INTEGER PRIMARY KEY CHECK(id=1),
-  journal_id TEXT NOT NULL,seen_at INTEGER NOT NULL,last_at INTEGER,last_id TEXT) STRICT`);
 const readNote = db => db.prepare('SELECT * FROM justup_deletion_journal WHERE id=1').get();
 const writeNote = (db, { journal, at, last }) => db.prepare('INSERT OR REPLACE INTO justup_deletion_journal VALUES(1,?,?,?,?)').run(journal, at, last?.at ?? null, last?.id ?? null);
 const newest = entries => entries.findLast(entry => !entry.kept);
@@ -228,7 +233,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     unsettled = null;
   }
 
-  // Call once per SQL transaction, inside it and before deleting the record.
+  // Call once per SQL transaction, inside it and before deleting the record or closing the account.
   function record(kind, id, postings) {
     if (!db.isTransaction) throw new TypeError('A deletion is recorded inside its SQL transaction.');
     if (!known(kind) || !ID.test(id) || postings !== undefined && !validPostings(postings)) throw new TypeError('Unknown deletion.');
@@ -275,13 +280,13 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
       });
       setWorking(true);
     } catch (error) {
-      if (locked(error)) throw error;
+      if (databaseBusy(error)) throw error;
       setWorking(false, error);
     }
   }
 
   transaction(db, () => {
-    const note = hasTable(db, 'justup_deletion_journal') ? readNote(db) : null;
+    const note = readNote(db);
     if (!note) throw refusal('database_no_journal_note');
     if (!exists(path)) throw new Error('The deletion journal of this database is missing. Put its latest copy back.');
     const state = read(path), last = state.entries.at(-1), problem = mismatch(note, state);
@@ -299,7 +304,6 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
 // The journal of a new database: its note first, then its file, which fails with EEXIST when a journal is there.
 export function noteNewDeletionJournal({ db, now = Date.now }) {
   const journal = randomUUID(), at = now();
-  createNote(db);
   writeNote(db, { journal, at, last: null });
   return { journal, since: at, entries: [] };
 }
@@ -310,7 +314,6 @@ export const placeNewDeletionJournal = (path, state) => place(path, state, linkS
 // by the new one. Cut off at any point, it can run again: the name always has the old file or the new one.
 export function startNewDeletionJournal({ db, path, now = Date.now }) {
   return transaction(db, () => {
-    createNote(db);
     const note = readNote(db);
     let entries = [];
     if (exists(path)) {
@@ -395,16 +398,17 @@ export function takeOverDeletions({ db, path, from }) {
 // Whether the database noted a deletion that this journal lacks. It reads only the note, so an unreadable record elsewhere in
 // the database does not look like a gap in the journal.
 export function lacksNotedDeletion({ db, path }) {
-  const note = hasTable(db, 'justup_deletion_journal') ? readNote(db) : null;
+  const note = readNote(db);
   return Boolean(note) && mismatch(note, read(path)) !== null;
 }
 
 // The deletions a restored database must repeat, oldest first, and the time of the
 // newest one in the journal. Refuses a backup the journal cannot vouch for.
 export function deletionsToReplay({ db, path }) {
-  const state = read(path), note = hasTable(db, 'justup_deletion_journal') ? readNote(db) : null;
+  const state = read(path), note = readNote(db);
   if (!note || note.journal_id !== state.journal || note.seen_at < state.since) throw new Error('The deletion journal does not cover this backup.');
   const problem = mismatch(note, state);
   if (problem) throw new Error(problem);
-  return { deletions: state.entries.filter(entry => !entry.kept && stored(db, entry)), lastEntryAt: newest(state.entries)?.at ?? null };
+  const deleted = new Set(state.entries.filter(({ kind, kept }) => kind === 'account' && !kept).map(({ id }) => id));
+  return { deletions: state.entries.filter(entry => !entry.kept && stored(db, entry) && !(entry.kind === 'account_closing' && deleted.has(entry.id))), lastEntryAt: newest(state.entries)?.at ?? null };
 }

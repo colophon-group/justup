@@ -90,8 +90,8 @@ private scope selectors return `400 invalid_query`. It creates no visitor sessio
 task or source read. The standard API no-store/noindex headers still apply.
 
 The report has `companyId`, `asOf`, `provenance`, `scope`, `freshness`,
-`monitoringSince`, `sourceChecks`, `hiringRoles`, `reportedSalaries`, `hiringFootprint` and
-`methodology`. The browser decoder also accepts the optional
+`monitoringSince`, `sourceChecks`, `hiringHistory`, `hiringRoles`, `reportedSalaries`, `experienceMix`,
+`workplaceMix`, `hiringFootprint` and `methodology`. The browser decoder also accepts the optional
 [report layout fields](#read-the-report-layout-fields). `asOf` is when the report was computed: once per company after each ingest run or published Hiring Wire edition, and when that edition turns a week old, on the first request,
 and again only when that result was dropped from memory. The sample's window ends 48 hours before `asOf`, so a kept
 report never includes a listing that guests may not see. Missing or stale import evidence is judged on every request. Listing verification,
@@ -126,6 +126,11 @@ occupation IDs to the domains. A listing without an occupation, or with an ID
 that is not in the table, counts as unlabelled; nothing is guessed from titles.
 The browser shows its own label for the slug
 (`web/src/features/companies/occupationDomains.ts`) in the interface language.
+
+Both `experienceMix` and `workplaceMix` are
+`{state,sampleSize,labelledSampleSize,unknownSampleSize,items}`, with items
+`{min,max,count}` in years for experience and `{mode,count}` (`onsite`, `remote`,
+`hybrid`) for workplace, and only `{state}` when the listings are stale.
 
 `hiringFootprint` contains `state`, `source`, `sampleSize`, `knownSampleSize`,
 `unknownSampleSize` and `countries:[{code,count}]`. The source

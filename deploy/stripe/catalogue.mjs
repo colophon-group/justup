@@ -274,9 +274,7 @@ async function run({ argv, env, fetchImpl, print, terminal, ask }) {
   const idOf = (kind, name) => { const entry = rows.find(row => row.kind === kind && row.name === name); return entry?.state === 'same' ? entry.id : 'none yet'; };
   print('Settings to enter:');
   print(`  Stripe account: ${account}`);
-  for (const { plan: name } of currentPrices()) print(`  price ${name}: ${idOf('price', name)}`);
   print(`  portal configuration: ${idOf('portal configuration', origin)}`);
-  print('  Do not store the portal configuration: this version of the server opens only a portal that allows cancelling.');
   return rows.every(({ state }) => state === 'same') ? 0 : 1;
 }
 

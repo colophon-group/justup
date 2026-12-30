@@ -13,15 +13,15 @@ import { createFreeWeekRecords } from './free-week.mjs';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { createOpeningReader, settlePlusSale, statePlusOpening, validatePlusConfig } from './plus-sales.mjs';
 import { skipRestoredBilling } from './restored-billing.mjs';
+import { applySchema } from './schema.mjs';
 import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
 
 const DAY = 86_400_000, WEEK = 7 * DAY, OPENED_AT = '2027-01-15T08:00:00Z', OPENING = Date.parse(OPENED_AT);
 const ORIGIN = 'https://preview.example', { freeWeekKey } = FREE_WEEK_CONFIG;
 const iso = at => new Date(at).toISOString();
-const offer = priceId => ({ priceId, currency: 'usd', amount: 300 });
-const stripeBilling = { enabled: true, accountId: 'acct_Synthetic', portalConfigurationId: 'bpc_Synthetic', origin: ORIGIN,
-  offers: { weekly: offer('price_Weekly'), monthly: offer('price_Monthly') }, webhookSecret: 'whsec_synthetic_endpoint_secret_value' };
-const OFF = { enabled: false }, ON = { stripeBilling, plusOnSale: true, plusOpenedAt: OPENED_AT };
+const stripeBilling = { mode: 'test', accountId: 'acct_Synthetic', portalConfigurationId: 'bpc_Synthetic', origin: ORIGIN,
+  webhookSecret: 'whsec_synthetic_endpoint_secret_value' };
+const OFF = { mode: 'off' }, ON = { stripeBilling, plusOnSale: true, plusOpenedAt: OPENED_AT };
 
 async function store(t) {
   const dir = mkdtempSync(join(tmpdir(), 'justup-plus-sales-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -118,7 +118,7 @@ test('the release from before the opening starts without a date, follows the sto
 });
 
 test('a runner that starts before the opening date is stored follows it once it is', () => {
-  const db = new DatabaseSync(':memory:'), runner = createOpeningReader(db);
+  const db = new DatabaseSync(':memory:'); applySchema(db); const runner = createOpeningReader(db);
   try {
     assert.equal(runner(), null);
     settlePlusSale({ db, config: ON, now: () => OPENING - DAY }); assert.equal(runner(), OPENING);
@@ -134,7 +134,7 @@ test('a restore stops until somebody states when Plus opened, and names what the
   await assert.rejects(f.prepare('2027-02-30T08:00:00Z'), { code: 'opening_date_invalid', message: /Invalid opening date/ });
   // A future (planned) opening date is refused before the copy is marked as being prepared.
   await assert.rejects(f.prepare('2027-01-20T08:00:00Z'), { code: 'opening_date_invalid', message: /in the future/ });
-  const mem = new DatabaseSync(':memory:');
+  const mem = new DatabaseSync(':memory:'); applySchema(mem);
   try { assert.throws(() => statePlusOpening({ db: mem, plusOpenedAt: '2027-01-20T08:00:00Z', now: () => OPENING + 2 * DAY }), { code: 'opening_date_invalid', message: /in the future/ }); } finally { mem.close(); }
   assert.equal(checkDatabase(f.backup, { state: 'copy' }), LIVE_MARK);
   assert.deepEqual((await f.prepare(null)).plusOpening, { backup: null, stated: null });
@@ -146,16 +146,15 @@ test('a restore stops until somebody states when Plus opened, and names what the
   f.differences(); await f.start({ ...ON }, OPENING + 2 * DAY, f.backup); assert.deepEqual(f.differences(), [[OPENED_AT, '2027-01-16T08:00:00Z']]);
 });
 
-test('the columns for a mail about the opening stay at 0 through the opening, a restore and a second start, and keep what is written to them', async t => {
+test('selling follows the sale switch and a restore within the opening week holds the opening mail until released', async t => {
   const f = await store(t), query = (path, sql) => { const db = new DatabaseSync(path); try { return db.prepare(sql).all().map(row => ({ ...row })); } finally { db.close(); } };
   const row = path => query(path, 'SELECT opens_at,on_sale,selling,mail_held FROM justup_plus_opening'), opened = (selling, mail_held) => [{ opens_at: OPENING, on_sale: 1, selling, mail_held }];
   await f.start({}, OPENING - 5 * DAY); assert.deepEqual(row(f.dbPath), []);
   await f.start({ stripeBilling, plusOpenedAt: OPENED_AT }, OPENING - 3 * DAY); assert.deepEqual(row(f.dbPath), [{ ...opened(0, 0)[0], on_sale: 0 }]);
-  await f.start(ON, OPENING - DAY); await f.start(ON, OPENING); assert.deepEqual(row(f.dbPath), opened(0, 0));
-  f.copy(); await f.prepare(OPENED_AT); await f.start(ON, OPENING + 2 * DAY, f.backup); assert.deepEqual(row(f.backup), opened(0, 0));
-  // Written by a release that sends the mail, before a rollback to this one.
-  query(f.backup, 'UPDATE justup_plus_opening SET selling=1,mail_held=1 RETURNING id');
-  await f.start(ON, OPENING + 3 * DAY, f.backup); assert.deepEqual(row(f.backup), opened(1, 1));
+  await f.start(ON, OPENING - DAY); await f.start(ON, OPENING); assert.deepEqual(row(f.dbPath), opened(1, 0));
+  f.copy(); await f.prepare(OPENED_AT); assert.deepEqual(row(f.backup), opened(0, 1));
+  await f.start(ON, OPENING + 2 * DAY, f.backup); assert.deepEqual(row(f.backup), opened(1, 1));
+  await f.start({ ...ON, plusOnSale: false }, OPENING + 3 * DAY, f.backup); assert.deepEqual(row(f.backup), opened(0, 1));
 });
 
 test('a backup with billing accounts cannot be declared to be from before the opening', async t => {
@@ -167,7 +166,7 @@ test('a backup with billing accounts cannot be declared to be from before the op
 });
 
 test('free access has no end before the opening, and then ends a week after it or with the own week', async t => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   let at; const auth = createAuth({ db, config: { freeWeekKey }, now: () => at, billingEventVerifier: event => event }), runner = createAccessReader({ db, now: () => at });
   const joined = (time, email) => { at = time; return auth.signIn({ email }).account.id; };
   // The last millisecond with access and the first one without.
@@ -195,7 +194,7 @@ test('free access has no end before the opening, and then ends a week after it o
 });
 
 test('paid access comes first, then free access, then a payment that is due', t => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); let at = OPENING - 10 * DAY; statePlusOpening({ db, plusOpenedAt: OPENED_AT, now: () => OPENING });
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db); let at = OPENING - 10 * DAY; statePlusOpening({ db, plusOpenedAt: OPENED_AT, now: () => OPENING });
   const auth = createAuth({ db, config: { freeWeekKey }, now: () => at }), { id } = auth.signIn({ email: 'reader@example.test' }).account;
   db.prepare('INSERT INTO access_subscriptions (subscription_hash,account_id,state_version,status,plan,paid_through_at,reconcile_pending) VALUES(?,?,?,?,?,?,?)').run('synthetic', id, at, 'past_due', 'weekly', OPENING + DAY, 0);
   const seen = time => { at = time; const { kind, fullAccess, paymentDue = false, until } = auth.accessForAccount(id); return [kind, fullAccess, paymentDue, until]; };

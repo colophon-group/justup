@@ -1,4 +1,5 @@
 import { parseInterfaceLocale, type InterfaceLocale } from "../i18n/locales.ts";
+import { DAILY_RESET } from "../i18n/messages.ts";
 // Same-origin transport owns credentials, timeouts and response validation, not UI state.
 import {
   decodeAccountCompanyPage,
@@ -10,6 +11,7 @@ import {
   decodeCompanyCataloguePage,
   decodeCompanyRequest,
   decodeHiringWire,
+  decodeOthersLoggedOut,
   decodeRequestList,
   decodeRequestSubmission,
   decodeResults,
@@ -22,7 +24,7 @@ import {
   decodeWorkspace,
   record,
 } from "./decode.ts";
-import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
+import type { AccountCatalogueView, BillingPlan, RenewalChange, TermsAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
 import { decodeShownRows, liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sameReader } from './sessionOwner.ts';
 import { release, type ReleaseWatch } from '../shared/release.ts';
@@ -59,7 +61,7 @@ function retryText(seconds: number | undefined): string {
 }
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) {
-    const retry = retryText(error.retryAfter);
+    const retry = error.message.includes(DAILY_RESET) ? "" : retryText(error.retryAfter);
     // A known wait replaces the vague one.
     const message = retry ? WITHOUT_VAGUE_WAIT[error.message] ?? error.message : error.message;
     return `${message}${retry}${error.requestId ? ` Reference: ${error.requestId}.` : ""}`;
@@ -563,8 +565,12 @@ export class ApiClient {
       method: "POST", body: { jobId }, signal,
     });
   }
-  /** Asks for a sign-in code by mail. The reply never says whether the address has an account. */
-  requestSignInCode(body: { email: string; acceptance: RegistrationAcceptance }, signal?: AbortSignal) {
+  /**
+   * Asks for a sign-in code by mail. The reply never says whether the address has an account. Without `personCheck`, the
+   * token of a finished check, the server refuses with `person_check_required` where nobody has signed in with this address
+   * or the codes without a check are used up.
+   */
+  requestSignInCode(body: { email: string; acceptance: TermsAcceptance; personCheck?: string }, signal?: AbortSignal) {
     return this.request("/auth/code", ignored, { method: "POST", body, signal });
   }
   /** Signs in with the code last requested by this browser, creating the account on first use. Resolves with whether it was created now. */
@@ -573,13 +579,20 @@ export class ApiClient {
     this.onAuthenticationChanged?.();
     return created;
   }
-  /** Asks for a hosted Stripe Checkout for one plan; the operation becomes ready with its URL. */
-  startCheckout(plan: BillingPlan, requestKey: string, signal?: AbortSignal) {
-    return this.request("/account/billing/checkout", decodeBillingOperation, { method: "POST", body: { plan, requestKey }, signal });
+  /**
+   * Asks for a hosted Stripe Checkout for one plan; the operation becomes ready with its URL. Without `acceptance`
+   * the server refuses with `terms_acceptance_required` when the account has not accepted the current Terms.
+   */
+  startCheckout(plan: BillingPlan, requestKey: string, acceptance: TermsAcceptance | null, signal?: AbortSignal) {
+    return this.request("/account/billing/checkout", decodeBillingOperation, { method: "POST", body: { plan, requestKey, ...(acceptance ? { acceptance } : {}) }, signal });
   }
-  /** Asks for the hosted Stripe billing portal, where a subscriber cancels renewal at the end of the period. */
+  /** Asks for the hosted Stripe billing portal, where a subscriber updates the card and finds the invoices. */
   openBillingPortal(requestKey: string, signal?: AbortSignal) {
     return this.request("/account/billing/manage", decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
+  }
+  /** Stops the renewal of the subscription or takes that back. Once the operation is ready, re-read the session. */
+  changeRenewal(change: RenewalChange, requestKey: string, signal?: AbortSignal) {
+    return this.request(`/account/billing/${change}-renewal`, decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
   }
   /** Asks the server to compare its record of the subscription with Stripe's; then re-read the session. */
   reconcileBilling(requestKey: string, signal?: AbortSignal) {
@@ -597,8 +610,13 @@ export class ApiClient {
     }
     this.onAuthenticationChanged?.();
   }
-  requestDeletionCode(signal?: AbortSignal) {
-    return this.request("/account/deletion-code", ignored, { method: "POST", body: {}, signal });
+  /** Ends the sessions of this account from before this one. False: a later one is left, and only a new sign-in here can end it. */
+  logoutOthers(signal?: AbortSignal) {
+    return this.request("/session/logout-others", decodeOthersLoggedOut, { method: "POST", signal });
+  }
+  /** Mails a deletion code to the reader's address. `personCheck` is needed once the codes without a check are used up. */
+  requestDeletionCode(body: { personCheck?: string } = {}, signal?: AbortSignal) {
+    return this.request("/account/deletion-code", ignored, { method: "POST", body, signal });
   }
   async deleteAccount(code: string, key?: string, signal?: AbortSignal) {
     await this.request("/account", ignored, {

@@ -4,11 +4,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
-import { createCompanyService, validateCompanyUrl } from './companies.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createCompanyService, REQUEST_REASONS, validateCompanyUrl } from './companies.mjs';
+import { foldName } from './catalogue.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { createTasks } from './tasks.mjs';
+import { applySchema } from './schema.mjs';
 import { validateCompanyIdentities } from './company-identities.mjs';
 import { resolveCompanyIdentity } from './company-resolution.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 // A harness that answers every stage with answer(stage, task).
 const harness=(answer)=>({run:async(task)=>({...await answer(task.stage,task),webSearches:0,toolCalls:0,costNanodollars:0,model:'test-model',durationMs:1})});
 
@@ -18,6 +24,7 @@ const COMPANY = { id: 'source-company', name: 'Known Company', websiteUrl: null,
 function fixture(t, { companies = [], model = null, recordDeletion = () => {}, maxPerOwner = 32 } = {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
+  applySchema(db);
   let clock = AT, serial = 0;
   const records = new Map();
   const tasks = {
@@ -37,11 +44,13 @@ function fixture(t, { companies = [], model = null, recordDeletion = () => {}, m
       Object.assign(task, outcome, { leaseToken: null, leaseUntil: null }); return true;
     },
   };
-  const feed = { companies: () => ({ items: companies }) };
+  const feed = { companiesNamed: (name) => companies.filter((company) => foldName(company.name) === foldName(name)) };
   const service = createCompanyService({ db, feed, tasks, model, recordDeletion, now: () => clock,
     config: { maxCompanyRequestsPerOwner: maxPerOwner } });
-  const ctx = (method, path = '/company-requests', body, ownerId = 'owner-a', extra = {}) => ({ method, path, body,
-    viewer: ownerId ? { account: { id: ownerId } } : null, accountId: ownerId, ...extra });
+  const ctx = (method, path = '/company-requests', body, ownerId = 'owner-a', extra = {}) => {
+    if (typeof ownerId === 'string' && ownerId) ensureOwner(db, ownerId);
+    return { method, path, body, viewer: ownerId ? { account: { id: ownerId } } : null, accountId: ownerId, ...extra };
+  };
   const create = (body, ownerId) => service.route(ctx('POST', '/company-requests', body, ownerId));
   const claim = (id) => {
     const task = records.get(id); Object.assign(task, { status: 'running', leaseToken: `lease-${id}`, leaseUntil: clock + 60_000 });
@@ -302,15 +311,23 @@ test('research spends against the requesting account, and a spend limit says whe
   let options;
   const f = fixture(t, { model: { async resolveCompany(_input, given) { options = given; throw Object.assign(new Error('limit'), { code: 'budget_exhausted' }); } } });
   const created = await f.create(body()), outcome = await f.service.runTask(f.claim(created.body.task.id));
-  assert.deepEqual(options.subject, { scope: 'account', id: 'owner-a' });
+  const { live, ...subject } = options.subject;
+  assert.equal(live(), false, 'the finished task may spend no more');
+  assert.deepEqual(subject, { scope: 'account', id: 'owner-a', tier: 'open' }, 'access that cannot be read counts as none');
   assert.equal(outcome.status, 'failed'); assert.equal(outcome.errorCode, 'company_research_limit');
   const [item] = (await f.service.route(f.ctx('GET'))).body.items;
   assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_limit_day'); assert.equal(item.clarification, null);
-  for (const [scope, reason] of [['month', 'research_limit_month'], ['workload', 'research_limit_day'], ['account', 'research_limit_day']]) {
+  for (const [scope, reason] of [['month', 'research_limit_month'], ['workload', 'research_limit_day'], ['share', 'research_limit_free'], ['share_month', 'research_limit_free_month'], ['day', 'research_limit_day'], ['account', 'research_limit_own']]) {
     const g = fixture(t, { model: { async resolveCompany() { throw Object.assign(new Error('limit'), { code: 'budget_exhausted', scope }); } } });
     const again = await g.create(body(scope)); await g.service.runTask(g.claim(again.body.task.id));
-    assert.equal((await g.service.route(g.ctx('GET'))).body.items[0].reason, reason, scope);
+    const stopped = (await g.service.route(g.ctx('GET'))).body.items[0];
+    assert.equal(stopped.reason, reason, scope); assert.ok(Number.isFinite(Date.parse(stopped.reasonAt)));
   }
+});
+test('every reason in the list can be stored', async (t) => {
+  const f = fixture(t); await f.create(body());
+  const store = (reason) => f.db.prepare('UPDATE justup_company_requests SET reason=?').run(reason).changes;
+  for (const reason of REQUEST_REASONS) assert.equal(store(reason), 1, reason);
 });
 test('new request key retries unresolved research and deletion purges every attempt',async t=>{
   let down=true;const f=fixture(t,{model:{resolveCompany:async()=>{if(down)throw Error('offline');return candidate();}}});
@@ -403,10 +420,10 @@ test('bounded requests and malformed task projections fail without publishing pr
 });
 
 test('a research task that fails outside its handler leaves the request unresolved, and the same input can be asked again', async (t) => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db); ensureOwner(db, 'owner-a');
   let clock = AT;
   const tasks = createTasks({ db, now: () => clock, maxAttempts: 1 });
-  const service = createCompanyService({ db, feed: { companies: () => ({ items: [] }) }, tasks, model: { resolveCompany: async () => candidate() }, now: () => clock });
+  const service = createCompanyService({ db, feed: { companiesNamed: () => [] }, tasks, model: { resolveCompany: async () => candidate() }, now: () => clock });
   const ctx = (method, path = '/company-requests', payload) => ({ method, path, body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
   const first = await service.route(ctx('POST', '/company-requests', body('first')));
   // The runner fails the task itself (a deadline), then a later lease expires during recovery.
@@ -423,9 +440,9 @@ test('a research task that fails outside its handler leaves the request unresolv
 });
 
 test('a lookup that waited while a release changed is told as interrupted, one without permission as unavailable', async (t) => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db); ensureOwner(db, 'owner-a');
   let key = 'release-1', calls = 0; const tasks = createTasks({ db, now: () => AT });
-  const service = createCompanyService({ db, feed: { companies: () => ({ items: [] }) }, tasks, model: { resolveCompany: async () => { calls++; return candidate(); } }, now: () => AT,
+  const service = createCompanyService({ db, feed: { companiesNamed: () => [] }, tasks, model: { resolveCompany: async () => { calls++; return candidate(); } }, now: () => AT,
     ownerAuthority: () => key && { processingPolicy: { key } } });
   const ctx = (method, payload) => ({ method, path: '/company-requests', body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
   const lookup = async (requestKey, next) => {
@@ -479,6 +496,35 @@ test('research from one named website starts a few times an hour per reader and 
   assert.equal(counted(), 0, 'cleanup removes the hour');
   assert.equal((await ask('neighbour-16', 'net-home')).status, 202, 'an hour later');
 });
+test('a runner in another process never sees a research task before its request', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'company-queue-')); t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const path = join(folder, 'state.sqlite'), db = new DatabaseSync(path), runnerDb = new DatabaseSync(path, { timeout: 0 });
+  t.after(() => { runnerDb.close(); db.close(); });
+  db.exec('PRAGMA journal_mode = WAL');
+  applySchema(db); ensureOwner(db, 'owner-a');
+  let down = true;
+  const tasks = createTasks({ db }), runnerTasks = createTasks({ db: runnerDb });
+  const service = createCompanyService({ db, feed: { companiesNamed: () => [] }, tasks,
+    model: { resolveCompany: async () => { if (down) throw Error('offline'); return candidate(); } } });
+  const enqueue = tasks.enqueue; let tries = 0;
+  tasks.enqueue = (input) => {
+    const task = enqueue(input); tries++;
+    assert.throws(() => runnerTasks.claim({ workerId: 'runner', place: 'background' }), /locked|busy/i, 'the runner waits for the request');
+    return task;
+  };
+  const ctx = (payload) => ({ method: 'POST', path: '/company-requests', body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
+  const first = await service.route(ctx(body('first')));
+  let lease = runnerTasks.claim({ workerId: 'runner', place: 'background' });
+  assert.equal(lease.id, first.body.task.id);
+  await service.runTask(lease);
+  assert.equal(db.prepare('SELECT status FROM justup_company_requests').get().status, 'unresolved');
+  down = false;
+  const retry = await service.route(ctx(body('retry')));
+  lease = runnerTasks.claim({ workerId: 'runner', place: 'background' });
+  assert.equal(lease.id, retry.body.task.id); assert.equal(tries, 2);
+  await service.runTask(lease);
+  assert.equal(db.prepare('SELECT status FROM justup_company_requests').get().status, 'candidate');
+});
 test('the host limit counts every host research reads first, in the order the resolver takes them', async (t) => {
   const f = fixture(t, { model: { resolveCompany: async () => candidate() } });
   let n = 0;
@@ -504,4 +550,54 @@ test('cleanup removes deleted-request counts after a day', async (t) => {
   f.service.cleanup(); assert.equal(f.db.prepare('SELECT count(*) n FROM justup_company_request_deletions').get().n, 1);
   f.advance(86_400_001); f.service.cleanup();
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_company_request_deletions').get().n, 0);
+});
+
+test('company research shares one daily quarter-cap across mailbox spellings and account deletion until 00:00 UTC', async (t) => {
+  const { createSpendLedger } = await import('./spend-ledger.mjs');
+  const { GEMINI_PROVIDER, readModelLimits } = await import('./gemini.mjs');
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
+  let clock = Date.parse('2026-10-31T23:50:00Z');
+  const now = () => clock, mailboxKey = 'company-mailbox-key-'.repeat(3);
+  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, now, openedAt: () => 0, mailboxKey });
+  const tasks = createTasks({ db, now });
+  const accounts = new Map([
+    ['acc-1', { account: { id: 'acc-1', email: 'alice+1@gmail.com' }, access: { kind: 'expired', fullAccess: false } }],
+    ['acc-2', { account: { id: 'acc-2', email: 'a.l.i.c.e@gmail.com' }, access: { kind: 'expired', fullAccess: false } }],
+    ['acc-3', { account: { id: 'acc-3', email: 'carol@gmail.com' }, access: { kind: 'expired', fullAccess: false } }],
+  ]);
+  ensureOwner(db, 'acc-1', 'acc-2', 'acc-3', 'acc-reborn');
+  const model = {
+    available: () => true,
+    async resolveCompany(_input, { subject }) {
+      const r = ledger.reserve({ provider: GEMINI_PROVIDER, workload: 'company_resolution', subject, amountNanodollars: 60_000_000 });
+      ledger.settle(r.id, 60_000_000);
+      return candidate();
+    },
+  };
+  const service = createCompanyService({ db, feed: { companiesNamed: () => [] }, tasks, model, now, ownerAuthority: (id) => accounts.get(id) ?? null });
+  const runRequest = async (ownerId, name, key) => {
+    const created = await service.route({ method: 'POST', path: '/company-requests', body: { input: name, requestKey: key }, viewer: accounts.get(ownerId), accountId: ownerId });
+    assert.equal(created.status, 202);
+    const lease = tasks.claim({ workerId: 'w', kinds: ['company_resolution'] });
+    const outcome = await service.runTask(lease);
+    if (!outcome.committed) tasks.complete(lease.id, lease.leaseToken, outcome);
+    return { ...db.prepare('SELECT status, reason FROM justup_company_requests WHERE id=?').get(created.body.request.id) };
+  };
+  // Open share: 40 % of 0.60 USD = 0.24 USD; quarter is 0.06 USD. acc-1 uses its full quarter in one lookup.
+  assert.deepEqual(await runRequest('acc-1', 'Alpha Corp', 'k1'), { status: 'candidate', reason: null });
+  // Second spelling of the same mailbox hits research_limit_own.
+  assert.deepEqual(await runRequest('acc-2', 'Beta Corp', 'k2'), { status: 'unresolved', reason: 'research_limit_own' });
+  // Deleting acc-1 removes its account spend row, while a newly registered account on the same mailbox still hits research_limit_own.
+  service.deleteAccountData('acc-1');
+  db.prepare('DELETE FROM justup_owners WHERE id=?').run('acc-1');
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND owner_id='acc-1'").get().n, 0);
+  accounts.set('acc-reborn', { account: { id: 'acc-reborn', email: 'alice+again@googlemail.com' }, access: { kind: 'expired', fullAccess: false } });
+  assert.deepEqual(await runRequest('acc-reborn', 'Gamma Corp', 'k3'), { status: 'unresolved', reason: 'research_limit_own' });
+  // Another mailbox still succeeds.
+  assert.deepEqual(await runRequest('acc-3', 'Delta Corp', 'k4'), { status: 'candidate', reason: null });
+  // After 00:00 UTC, cleanup deletes the mailbox row and the mailbox can research again.
+  clock = Date.parse('2026-11-01T00:00:00Z');
+  ledger.cleanup();
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='mailbox'").get().n, 0);
+  assert.deepEqual(await runRequest('acc-reborn', 'Epsilon Corp', 'k5'), { status: 'candidate', reason: null });
 });

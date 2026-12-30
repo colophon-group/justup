@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { applySchema } from './schema.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 import { createCompanyResolver } from './company-resolution.mjs';
 import { createHarness } from './harness.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
@@ -67,7 +69,8 @@ function geminiResponse(data, {
 function setupClient(t, replies, { limits = readModelLimits({}), models = {}, endpoint = GEMINI_ENDPOINT } = {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: limits } });
+  applySchema(db);
+  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: limits }, openedAt: () => null });
   const requests = [];
   const fetch = async (url, init) => {
     requests.push({ url, ...init, json: init?.body ? JSON.parse(init.body) : null });
@@ -99,8 +102,12 @@ test('config validation checks API key, spend limits, model choices, and reserva
   }
 
   assert.equal(readModelLimits({}).monthlyNanodollars, 40_000_000_000);
+  assert.deepEqual(readModelLimits({}).heldBackDailyNanodollars, { hiring_wire: 150_000_000 });
   assert.equal(readModelLimits({ JUSTUP_GEMINI_MONTHLY_LIMIT_NANODOLLARS: '45000000000' }).monthlyNanodollars, 45_000_000_000);
   assert.throws(() => readModelLimits({ JUSTUP_GEMINI_MONTHLY_LIMIT_NANODOLLARS: '45000000001' }), /45 USD/u);
+  assert.throws(() => readModelLimits({ JUSTUP_GEMINI_SEARCH_DAILY_LIMIT_NANODOLLARS: String(typicalReservationNanodollars('search_intent') * 2) }), /could not run search_intent once/u);
+  for (const reader of ['VISITOR', 'ACCOUNT']) assert.throws(() => readModelLimits({ [`JUSTUP_GEMINI_${reader}_DAILY_LIMIT_NANODOLLARS`]: String(typicalReservationNanodollars('search_intent') - 1) }), /could not run search_intent once/u);
+  assert.throws(() => readModelLimits({ JUSTUP_GEMINI_WIRE_HELD_BACK_DAILY_LIMIT_NANODOLLARS: '1299000000' }), /could not run search_intent once/u);
 
   assert.deepEqual(readModelChoice({}), {});
   assert.deepEqual(readModelChoice({
@@ -126,7 +133,7 @@ test('createModelClient sends expected payload and settles input, cache-read, ou
       modelVersion: 'gemini-2.5-flash-lite-001',
     }),
   ]);
-  const result = await s.call({ subject: { scope: 'account', id: 'acct-1' } });
+  const result = await (ensureOwner(s.db, 'acct-1'), s.call({ subject: { scope: 'account', id: 'acct-1' } }));
   const price = MODELS['gemini-2.5-flash-lite'];
   // 800 uncached input + 200 cached input + (120 + 80) output (thoughts billed at output rate).
   const expectedCost = 800 * price.input + 200 * price.cacheRead + 200 * price.output;
@@ -177,13 +184,21 @@ test('createModelClient maps HTTP 429/500/400/401/403 errors cleanly without lea
   assert.equal((await retried.call()).data.kind, 'beta');
   assert.equal(retried.requests.length, 2);
 
-  // 500 retries once then fails without leaking body and settles at 0.
-  const serverErr = setupClient(t, [
-    Response.json({ error: { message: secretBody } }, { status: 500 }),
-    Response.json({ error: { message: secretBody } }, { status: 503 }),
-  ]);
-  await assert.rejects(serverErr.call(), (e) => e.code === 'provider_unavailable' && !e.message.includes(secretBody));
-  assert.deepEqual(serverErr.spend(), { reserved: 0, settled: 0 });
+  // 503/529 (turned away) settle at 0 without leaking body; 408/500/502/504 keep the full reservation.
+  for (const status of [503, 529]) {
+    const busy = setupClient(t, [
+      Response.json({ error: { message: secretBody } }, { status }),
+      Response.json({ error: { message: secretBody } }, { status }),
+    ]);
+    await assert.rejects(busy.call(), (e) => e.code === 'provider_unavailable' && !e.message.includes(secretBody));
+    assert.deepEqual(busy.spend(), { reserved: 0, settled: 0 }, `${status}: turned away settles 0`);
+  }
+  for (const status of [408, 500, 502, 504]) {
+    const gateway = setupClient(t, [new Response(null, { status }), new Response(null, { status })]);
+    await assert.rejects(gateway.call(), { code: 'provider_unavailable' });
+    assert.equal(gateway.spend().reserved, 0);
+    assert.ok(gateway.spend().settled > 0, `${status}: the model may have worked, so the reservation counts`);
+  }
 
   // Long Retry-After skips retry.
   const longWait = setupClient(t, [new Response(secretBody, { status: 429, headers: { 'retry-after': '60' } })]);
@@ -245,10 +260,15 @@ test('createModelClient settles upper bound on malformed JSON / missing usage an
   assert.equal(aborted.spend().reserved, 0);
   assert.ok(aborted.spend().settled > 0);
 
-  // Budget exhaustion refuses before network call.
+  // Budget exhaustion refuses before network call; available() stays true for search_intent and false for hiring_wire.
   const exhausted = setupClient(t, [], { limits: { ...readModelLimits({}), accountDailyNanodollars: 1000 } });
   await assert.rejects(exhausted.call({ subject: { scope: 'account', id: 'a1' } }), (e) => e.code === 'budget_exhausted' && e.scope === 'account');
   assert.equal(exhausted.requests.length, 0);
+  const full = setupClient(t, []);
+  full.ledger.reserve({ provider: GEMINI_PROVIDER, workload: 'hiring_wire', subject: null, amountNanodollars: 500_000_000 });
+  full.ledger.reserve({ provider: GEMINI_PROVIDER, workload: 'search_intent', subject: null, amountNanodollars: 800_000_000 });
+  assert.equal(full.client.available('search_intent'), true, 'used-up budget stays available so reserve returns exact scope');
+  assert.equal(full.client.available('hiring_wire'), false, 'Hiring Wire keeps ledger answer to wait for tomorrow');
 
   // Usage overrun halts provider.
   const overrun = setupClient(t, [geminiResponse({ kind: 'alpha', name: 'ok' }, { usageMetadata: { promptTokenCount: 100_000_000, candidatesTokenCount: 1 } })]);
@@ -324,7 +344,8 @@ test('grounding URL extraction synthesizes public host titles with 0 hops, ignor
 test('createGeminiHarnessAdapter handles grounded_decision and web_discovery through createHarness', async (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) } });
+  applySchema(db);
+  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, openedAt: () => null });
   const sent = [];
   const replies = [
     // 1. web_discovery: markdown-fenced JSON + grounding chunks with redirect URI and host title.
@@ -409,7 +430,8 @@ test('createGeminiHarnessAdapter handles grounded_decision and web_discovery thr
 test('createGeminiHarnessAdapter settles boundNanodollars on network error/missing usage and halts on auth failure', async (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) } });
+  applySchema(db);
+  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, openedAt: () => null });
 
   // Network error -> settles at boundNanodollars (not zero).
   const dropped = createHarness({
@@ -420,6 +442,26 @@ test('createGeminiHarnessAdapter settles boundNanodollars on network error/missi
     workload: 'company_resolution', stage: 'web_discovery', system: 'Find.', input: { input: 'Acme' },
     schema: discoverySchema, webSearch: { maxUses: 1 }, maxOutputTokens: 1024, timeoutMs: 10_000,
   }), (error) => error.code === 'provider_unavailable' && error.spent.costNanodollars > GOOGLE_SEARCH_NANODOLLARS);
+
+  // 503 (turned away) settles at 0; 408/500/502/504 settle at boundNanodollars (not zero).
+  const turnedAway503 = createHarness({
+    ledger,
+    adapter: createGeminiHarnessAdapter({ apiKey: KEY, fetch: async () => new Response(null, { status: 503 }), sleep: async () => {} }),
+  });
+  await assert.rejects(turnedAway503.run({
+    workload: 'company_resolution', stage: 'grounded_decision', system: 'Verify.', input: { officialDomain: 'acme.com' },
+    schema: companySchema, webSearch: { maxUses: 0 }, maxOutputTokens: 1024, timeoutMs: 10_000,
+  }), (error) => error.code === 'provider_unavailable' && error.spent.costNanodollars === 0);
+  for (const status of [408, 500, 502, 504]) {
+    const gateway = createHarness({
+      ledger,
+      adapter: createGeminiHarnessAdapter({ apiKey: KEY, fetch: async () => new Response(null, { status }), sleep: async () => {} }),
+    });
+    await assert.rejects(gateway.run({
+      workload: 'company_resolution', stage: 'grounded_decision', system: 'Verify.', input: { officialDomain: 'acme.com' },
+      schema: companySchema, webSearch: { maxUses: 0 }, maxOutputTokens: 1024, timeoutMs: 10_000,
+    }), (error) => error.code === 'provider_unavailable' && error.spent.costNanodollars > 0, String(status));
+  }
 
   // 401 -> 0 spend + durable halt under gemini provider.
   const authFail = createHarness({
@@ -436,7 +478,8 @@ test('createGeminiHarnessAdapter settles boundNanodollars on network error/missi
 test('integration smoke: createCompanyResolver + createHarness + createGeminiHarnessAdapter resolves a company end to end', async (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) } });
+  applySchema(db);
+  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, openedAt: () => null });
   const replies = [
     geminiResponse(
       { status: 'discovered_domain', domain: 'stripe.com', sourceUrls: ['https://stripe.com/'], clarification: null },
@@ -566,7 +609,8 @@ test('toolUsePromptTokenCount is charged at the input token rate and malformed v
 test('fake model client runs behind the real Gemini adapter and ledger with its own model name', async (t) => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) } });
+  applySchema(db);
+  const ledger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, openedAt: () => null });
   const client = createFakeModelClient({
     ledger,
     answers: { search_intent: ({ query }) => ({ kind: 'beta', name: query }) },

@@ -16,11 +16,14 @@ import {readMonitoringApproval} from './company-monitoring.mjs';
 import {requestedCompanyId,requestedEntry} from './requested-companies.mjs';
 import {createHandler} from './http.mjs';
 import {find,remove} from './remove-posting.mjs';
+import {createDeletion} from './deletion.mjs';
+import {ensureOwner} from './fixtures/owners.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),DAY=86_400_000,TOKENS={alice:'a'.repeat(43),bob:'b'.repeat(43)};
 const candidate=(name='Quillmoss',extra={})=>({name,domain:'quillmoss.example.org',websiteUrl:'https://quillmoss.example.org/',evidenceUrls:['https://quillmoss.example.org/about'],...extra});
 async function fixture(t) {
   const store=openStore(),db=store.db;let clock=AT;const now=()=>clock;
+  ensureOwner(db,'alice','bob');
   const feed=createFeed({db,now,cursorSecret:'requested-test-secret'.repeat(2)}),tasks=createTasks({db,now});
   /** Imports a listed company and these postings, observed now, with the websites of some of their companies. */
   function sweep(postings=[],companyIdentities=[]) {
@@ -94,6 +97,35 @@ test('catalogue and company search: a requested company is in neither, for other
   for(const viewer of [null,'bob','alice'])for(const path of ['/companies','/companies?q=quillmoss'])
     assert.doesNotMatch(JSON.stringify((await f.get(path,viewer)).body),/quillmoss/iu);
   assert.deepEqual(await f.get('/companies?limit=1'),before);
+});
+
+test('catalogue order, cursors, totals and search are those of a catalogue without the requested company, and publication inserts it',async t=>{
+  const [f,plain]=[await fixture(t),await fixture(t)];
+  const extra=[{id:'a-job',companyId:'alder',companyName:'Alder'},{id:'z-job',companyId:'zelkova',companyName:'Zelkova'}];
+  for(const each of [f,plain]){each.advance(60_000);each.sweep(extra);}
+  const own=[(await f.request('alice')).companyId,(await f.request('alice',candidate('Briarwood',{domain:'briarwood.example.org',websiteUrl:'https://briarwood.example.org/',evidenceUrls:['https://briarwood.example.org/about']}))).companyId];
+  for(const q of ['','quillmoss','quillmoss.example.org','briarwood.example.org','alder','l']) {
+    let cursor='';
+    for(;;) {
+      const path=`/companies?q=${encodeURIComponent(q)}&limit=1${cursor}`,expected=await plain.get(path);
+      for(const viewer of [null,'bob','alice'])assert.deepEqual(withoutRequestId(await f.get(path,viewer)),withoutRequestId(expected),`${viewer} ${path}`);
+      if(!expected.body.nextCursor)break;
+      cursor=`&cursor=${expected.body.nextCursor}`;
+    }
+  }
+  const totals=async(path,viewer)=>{const {total,monitoring}=(await f.get(path,viewer)).body;return [total,monitoring];};
+  for(const viewer of [null,'bob','alice'])assert.deepEqual([await totals('/companies',viewer),await totals('/companies?q=quillmoss',viewer)],[[3,0],[0,0]]);
+  assert.deepEqual(await totals('/account/companies?view=requested&limit=1','alice'),[2,0]);assert.deepEqual(await totals('/account/companies?view=requested','bob'),[0,0]);
+  // The requester's own list has them in the same order and finds them by address.
+  const first=(await f.get('/account/companies?view=requested&limit=1','alice')).body,second=(await f.get(`/account/companies?view=requested&limit=1&cursor=${first.nextCursor}`,'alice')).body;
+  assert.deepEqual([...first.items,...second.items].map(item=>item.id),[own[1],own[0]]);assert.equal(second.nextCursor,null);
+  assert.deepEqual((await f.get('/account/companies?view=requested&q=https://jobs.quillmoss.example.org/eng','alice')).body.items.map(item=>item.id),[own[0]]);
+  assert.deepEqual((await f.get('/account/companies?view=requested&q=quillmoss.example.org','bob')).body.items,[]);
+  // From publication on a page that was already open reaches it.
+  const open=(await f.get('/companies?limit=2')).body;const published=f.recordMonitoring(own[0],{sourceCompanyId:SOURCE});
+  assert.deepEqual((await f.get(`/companies?cursor=${open.nextCursor}`)).body.items.map(item=>item.id),[published,'zelkova']);
+  assert.deepEqual(await totals('/companies',null),[4,1]);
+  assert.deepEqual((await f.get('/companies?q=https://quillmoss.example.org/careers')).body.items.map(item=>item.id),[published]);
 });
 
 test('company address, positions and report: everyone else gets the answer for a company that does not exist',async t=>{
@@ -292,11 +324,12 @@ test('deleting a request or an account leaves nothing of it, and the company goe
   assert.equal((await f.get(`/companies/${own.companyId}`,'bob')).status,200);
   // Alice's account still exists; of her request nothing is left beside Bob's.
   for(const trace of [first.id,first.companyId,'Quillmoss"','/about'])assert.equal(f.stored().includes(trace),false,trace);
-  for(const [owner,request,order] of [['bob',own,['companies','reading']],['alice',await f.request('alice'),['reading','companies']]]) {
+  const deletion=createDeletion({db:f.db,tasks:f.tasks,feed:f.feed,companies:f.companies,readingPreferences:f.reading});
+  for(const [owner,request] of [['bob',own],['alice',await f.request('alice')]]) {
     f.db.exec('BEGIN IMMEDIATE');
-    for(const service of order)f[service].deleteAccountData(owner);
-    f.tasks.deleteOwner(owner);f.db.exec('COMMIT');
-    for(const trace of [owner,request.id,request.companyId])assert.equal(f.stored().includes(trace),false,`${trace} after ${order.join(', ')}`);
+    deletion.deleteRecord('account',owner,{journal:false});
+    f.db.exec('COMMIT');
+    for(const trace of [owner,request.id,request.companyId])assert.equal(f.stored().includes(trace),false,trace);
   }
   assert.doesNotMatch(f.stored(),/quillmoss|moosfeder/iu);
   for(const table of ['justup_requested_companies','justup_requested_company_handles','justup_company_setups'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
@@ -495,7 +528,6 @@ test('a removed company leaves the catalogue for good, and its requester reads t
   const approval=f.approvalFor(own.companyId,{sourceCompanyId:SOURCE});f.apply(approval);
   assert.equal((await f.get(`/companies/${SOURCE}`)).status,200);
   // In the catalogue, and no posting of it has arrived yet.
-  f.db.exec('CREATE TABLE justup_viewed(owner_id TEXT,job_id TEXT)');
   const {company}=find({db:f.db,wanted:SOURCE});assert.deepEqual([company.companyId,company.company,company.postings],[SOURCE,'Quillmoss',0]);
   assert.deepEqual(find({db:f.db,wanted:'quillmoss'}).companies.map(found=>[found.companyId,found.website]),[[SOURCE,'https://quillmoss.example.org/']]);
   const journal={record(){}},take=()=>remove({db:f.db,journal,kind:'company',id:SOURCE,postings:0,now:()=>AT});

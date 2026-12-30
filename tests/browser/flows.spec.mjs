@@ -106,13 +106,22 @@ test('an unavailable service during sign-in keeps the entered code and says so',
   failing = false; await page.locator('#sign-in-confirm').click(); await expect(page.locator('#header-sign-in')).toBeHidden();
 });
 
-test('a refused sixth request says how long to wait and keeps the code step', async ({ page }) => {
-  let refuse = false;
+const localTime = (page, at) => page.evaluate(value => new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short' }).format(new Date(value)), at);
+test('a refused sixth request says when codes are sent again and keeps the code step', async ({ page }) => {
+  let refuse = false; await page.clock.setFixedTime(new Date('2026-12-22T09:00:00Z'));
   await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/code': () => refuse ? { httpStatus: 429, headers: { 'Retry-After': '3540' }, body: { error: { code: 'rate_limit', message: 'Synthetic limit.' } } } : { requested: true } });
   await page.goto('/'); await page.locator('#header-sign-in').click(); await requestSignInCode(page); refuse = true;
   await page.locator('#sign-in-code').fill('1234'); await page.locator('#sign-in-resend').click();
-  await expect(page.locator('#auth-status')).toHaveText('Too many tries. Try again in 59 min.'); await expect(page.locator('#sign-in-code')).toHaveValue('1234'); await expect(page.locator('#sign-in-code')).toHaveAttribute('aria-invalid', 'false');
+  await expect(page.locator('#auth-status')).toHaveText(`We can’t send more codes right now. Codes are sent again from ${await localTime(page, '2026-12-22T09:59:00Z')}.`); await expect(page.locator('#sign-in-code')).toHaveValue('1234'); await expect(page.locator('#sign-in-code')).toHaveAttribute('aria-invalid', 'false');
   await page.locator('#sign-in-change-email').click(); await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
+});
+
+test('a refusal for the rest of the day names the time from which codes are sent again', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-22T09:00:00Z'));
+  await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/code': { httpStatus: 429, headers: { 'Retry-After': '54000' }, body: { error: { code: 'rate_limit', message: 'Synthetic limit.', requestId: 'synthetic' } } } });
+  await page.goto('/'); await page.locator('#header-sign-in').click();
+  await page.locator('#sign-in-email').fill('tester@example.test'); await page.locator('#auth-submit').click();
+  await expect(page.locator('#auth-status')).toHaveText(`We can’t send more codes right now. Codes are sent again from ${await localTime(page, '2026-12-23T00:00:00Z')}.`);
 });
 
 for (const done of [true, false]) test(`a deletion whose answer is lost ${done ? 'says that the account is gone, not that a session expired' : 'keeps the account and the code when it did not happen'}`, async ({ page }) => {
@@ -141,10 +150,11 @@ test('the code step ends with the code, ten minutes after the request, on a page
 });
 
 test('after a reload, a refused new code returns to the one that still works', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-22T09:00:00Z'));
   await mockApi(page, { 'GET /session': session({ user: null, authentication: { ...session().authentication, pendingCode: pendingCode() } }), 'POST /auth/code': { status: 429, headers: { 'Retry-After': '600' }, body: { error: { code: 'rate_limit', message: 'Synthetic limit.' } } } });
   await page.goto('/'); await page.locator('#header-sign-in').click(); await page.locator('#sign-in-resend').click();
   await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click();
-  await expect(page.locator('#sign-in-code')).toBeFocused(); await expect(page.locator('#auth-status')).toHaveText('Too many tries. Try again in 10 min.');
+  await expect(page.locator('#sign-in-code')).toBeFocused(); await expect(page.locator('#auth-status')).toHaveText(`We can’t send more codes right now. Codes are sent again from ${await localTime(page, '2026-12-22T09:10:00Z')}.`);
 });
 
 for (const [state, current, text] of [
@@ -219,6 +229,21 @@ test('the first page appears at once; later rows wait offscreen until scrolling,
   await expect(page.locator('[data-job]')).toHaveCount(6); await page.waitForTimeout(800); expect(await page.locator('[data-job]').count()).toBe(6);
   await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect.poll(() => page.locator('[data-job]').count()).toBeGreaterThan(6);
   await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(550); const stopped = await page.locator('[data-job]').count(); await page.waitForTimeout(700); expect(await page.locator('[data-job]').count()).toBe(stopped); expect(stopped).toBeLessThan(16);
+});
+
+test('a page over the limit is asked for again after the wait, and the reader loses neither rows nor place', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 550 });
+  const first = { ...completed(Array.from({ length: 6 }, (_, index) => job(index))), continuation: { state: 'open', cursor: 'next', retryAfterMs: null } }; let asked = 0;
+  await mockApi(page, { ...saved, 'GET /searches/search-1/results': call => {
+    if (!call.url.searchParams.get('cursor')) return first;
+    return ++asked === 1 ? { status: 429, headers: { 'Retry-After': '3' }, body: { error: { code: 'rate_limit', message: 'Too many requests. Try again later.' } } } : completed([job(6), job(7)]);
+  } });
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(6); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect.poll(() => asked).toBe(1); const started = Date.now();
+  await expect(page.locator('#feed-status')).toContainText('Looking for more matches'); await expect(page.locator('#retry-results')).toHaveCount(0); await expect(page.locator('[data-job]')).toHaveCount(6);
+  await expect.poll(() => asked).toBe(2); expect(Date.now() - started).toBeGreaterThan(2000);
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('[data-job="job-6"]')).toBeVisible();
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('[data-job]')).toHaveCount(8); await expect(page.locator('#feed-status')).toContainText('back page');
 });
 
 test('stale result requests cannot overwrite a newer accepted revision', async ({ page }) => {
@@ -316,7 +341,7 @@ test('an older save finishing cannot release the busy state of a newer tab submi
 });
 
 test('configured authentication availability is enforced independently of reviewed policies', async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'dependency_unavailable', pendingCode: null, codesResumeAt: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
+  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'dependency_unavailable', personCheck: null, pendingCode: null, codesResumeAt: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
 });
 
 for (const [language, prefix, search, signIn] of [['en', '', 'Search is unavailable right now. Try again later.', 'Sign-in is unavailable right now. Try again later.'],
@@ -324,7 +349,7 @@ for (const [language, prefix, search, signIn] of [['en', '', 'Search is unavaila
   ['fr', '/fr', 'La recherche est momentanément indisponible. Réessayez plus tard.', 'La connexion est momentanément indisponible. Réessayez plus tard.'],
   ['it', '/it', 'La ricerca non è disponibile al momento. Riprova più tardi.', 'L’accesso non è disponibile al momento. Riprova più tardi.'],
   ['es', '/es', 'No se puede buscar ahora. Vuelve a intentarlo más tarde.', 'No se puede iniciar sesión ahora. Vuelve a intentarlo más tarde.']]) test(`while search and sign-in are closed the page says so before the reader writes (${language})`, async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ user: null, visitor: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', pendingCode: null, codesResumeAt: null },
+  await mockApi(page, { 'GET /session': session({ user: null, visitor: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', personCheck: null, pendingCode: null, codesResumeAt: null },
     capabilities: { search: false, visitorSearch: false, companyRequests: false } }) });
   await page.goto(`${prefix}/`); await expect(page.locator('#search-status')).toHaveText(search);
   await page.evaluate(() => { location.hash = '#request'; });
@@ -416,7 +441,7 @@ test('logout and deletion mutations send the JSON object required by the HTTP bo
   }
 });
 
-test('reported salary ranges show their currency, bounds in thousands and any period other than a year, while unknown pay is omitted', async ({ page }) => {
+test('reported salary ranges show their currency, bounds in thousands and any period other than a year, skills follow the pay, and unknown pay is omitted', async ({ page }) => {
   const cases = [
     { salary: { min: 80000, max: 110000, currency: 'USD', period: 'year' }, expected: 'USD 80k–110k' },
     { salary: { min: 6000, max: null, currency: 'CHF', period: 'month' }, expected: 'CHF 6k / month' },
@@ -425,8 +450,10 @@ test('reported salary ranges show their currency, bounds in thousands and any pe
     { salary: { min: 400, max: 500, currency: 'GBP', period: 'fortnight' }, expected: 'GBP 400–500 / fortnight' },
     { salary: null, expected: null },
     { salary: { min: null, max: null, currency: 'USD', period: 'year' }, expected: null },
+    { salary: { min: 80000, max: 110000, currency: 'USD', period: 'year' }, skills: ['Go'], expected: 'USD 80k–110k · Go' },
+    { salary: null, skills: ['Go', 'Terraform'], expected: 'Go · Terraform' },
   ];
-  await page.setViewportSize({ width: 1280, height: 2400 }); await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed(cases.map((item, index) => ({ ...job(index), salary: item.salary }))) }); await page.goto('/');
+  await page.setViewportSize({ width: 1280, height: 2400 }); await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed(cases.map((item, index) => ({ ...job(index), salary: item.salary, skills: item.skills ?? [] }))) }); await page.goto('/');
   for (const [index, item] of cases.entries()) {
     const row = page.locator(`[data-job="job-${index}"]`); await expect(row).toBeVisible();
     if (item.expected) await expect(row.locator('.job-salary')).toHaveText(item.expected);

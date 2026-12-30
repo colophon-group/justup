@@ -8,17 +8,18 @@
 // about     What it is.
 // secret    Its value must never be shown.
 // type      'boolean' (a switch), 'integer', 'json', or text when absent.
+// off       The value that switches a non-boolean setting off (writes nothing to runner.json).
 // on        What an enabled switch writes into runner.json, instead of true. A disabled one writes nothing.
 // fallback  What applies when it is not given. An entry without one is required.
-// when      The switches that make it required and used, if any of them is true.
-// needs     Another switch that must be true for this one to be true.
+// when      The switches that make it required and used, if any of them is on.
+// needs     Another switch that must be on for this one to be on.
 // group     Settings of one group depend on each other. config.mjs tries them together.
 // pattern   The form of a valid value.
 // example   A valid value, for the entries without a fallback. config.mjs tries every other setting beside these.
 const LONG_SECRET = /^[\x21-\x7e]{32,512}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
 const HTTPS_ORIGIN = /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u;
-const STRIPE = ['JUSTUP_STRIPE_TEST_BILLING_ENABLED'];
+const STRIPE = ['JUSTUP_STRIPE_MODE'];
 
 const limit = (name, fallback, about, files) => ({ name: `JUSTUP_${name}_LIMIT_NANODOLLARS`, in: files, type: 'integer', fallback, about });
 const gemini = (name, fallback, about) => limit(`GEMINI_${name}`, fallback, about, ['api.env', 'runner.env']);
@@ -55,13 +56,12 @@ export const SETTINGS = [
   { name: 'JUSTUP_BACKUP_ACCESS_KEY_ID', in: ['backup.env'], secret: true, pattern: /^[a-f0-9]{32}$/u, example: '0'.repeat(32), about: 'The ID of the R2 key, which is limited to the bucket.' },
   { name: 'JUSTUP_BACKUP_SECRET_ACCESS_KEY', in: ['backup.env'], secret: true, pattern: /^[a-f0-9]{64}$/u, example: '1'.repeat(64), about: 'The secret of the R2 key.' },
   // Billing
-  { name: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', in: ['api.env', 'runner.json:stripeBilling.enabled'], type: 'boolean', example: 'true', about: 'Whether Stripe test billing is on.' },
-  { name: 'JUSTUP_STRIPE_TEST_ACCOUNT_ID', in: ['api.env', 'runner.json:stripeBilling.accountId'], when: STRIPE, pattern: /^acct_[A-Za-z0-9]{1,128}$/u, example: 'acct_example', about: 'The Stripe account (`acct_…`).' },
-  { name: 'JUSTUP_STRIPE_TEST_OFFERS', in: ['api.env', 'runner.json:stripeBilling.offers'], type: 'json', when: STRIPE, example: '{"weekly":{"priceId":"price_week","currency":"usd","amount":300},"monthly":{"priceId":"price_month","currency":"usd","amount":1000}}', about: 'The two prices, each with `priceId`, `currency` in lower case and `amount` ([form](../../docs/account-billing.md)).' },
-  { name: 'JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID', in: ['api.env', 'runner.json:stripeBilling.portalConfigurationId'], when: STRIPE, pattern: /^bpc_[A-Za-z0-9]{1,128}$/u, example: 'bpc_example', about: 'The customer portal configuration (`bpc_…`).' },
-  { name: 'JUSTUP_STRIPE_TEST_WEBHOOK_SECRET', in: ['api.env'], secret: true, when: STRIPE, pattern: /^whsec_[A-Za-z0-9_]{16,256}$/u, example: `whsec_${'example'.repeat(4)}`, about: 'The signing secret of the webhook endpoint (`whsec_…`).' },
-  { name: 'JUSTUP_STRIPE_TEST_API_KEY', in: ['runner.json:stripeBilling.apiKey'], secret: true, when: STRIPE, pattern: /^rk_test_[A-Za-z0-9_]{1,256}$/u, example: 'rk_test_example', about: 'The restricted Stripe key (`rk_test_…`).' },
-  { name: 'JUSTUP_PLUS_ON_SALE', in: ['api.env'], type: 'boolean', group: 'plus', needs: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', fallback: 'false', about: 'Whether Plus can be bought. Needs billing and `JUSTUP_PLUS_OPENED_AT`. Subscribers keep everything when it is `false` ([states](../../docs/account-billing.md#open-and-close-the-sale)).' },
+  { name: 'JUSTUP_STRIPE_MODE', in: ['api.env', 'runner.json:stripeBilling.mode'], off: 'off', group: 'stripe', pattern: /^(?:off|test|live)$/u, example: 'live', about: 'Stripe billing mode: `off`, `test` or `live`.' },
+  { name: 'JUSTUP_STRIPE_ACCOUNT_ID', in: ['api.env', 'runner.json:stripeBilling.accountId'], when: STRIPE, pattern: /^acct_[A-Za-z0-9]{1,128}$/u, example: 'acct_example', about: 'The Stripe account (`acct_…`).' },
+  { name: 'JUSTUP_STRIPE_PORTAL_CONFIGURATION_ID', in: ['api.env', 'runner.json:stripeBilling.portalConfigurationId'], when: STRIPE, pattern: /^bpc_[A-Za-z0-9]{1,128}$/u, example: 'bpc_example', about: 'The customer portal configuration (`bpc_…`).' },
+  { name: 'JUSTUP_STRIPE_WEBHOOK_SECRET', in: ['api.env'], secret: true, when: STRIPE, pattern: /^whsec_[A-Za-z0-9_]{16,256}$/u, example: `whsec_${'example'.repeat(4)}`, about: 'The signing secret of the webhook endpoint (`whsec_…`).' },
+  { name: 'JUSTUP_STRIPE_API_KEY', in: ['runner.json:stripeBilling.apiKey'], secret: true, when: STRIPE, group: 'stripe', pattern: /^rk_(?:test|live)_[A-Za-z0-9_]{1,256}$/u, example: 'rk_live_example', about: 'The restricted Stripe key (`rk_test_…` or `rk_live_…`).' },
+  { name: 'JUSTUP_PLUS_ON_SALE', in: ['api.env'], type: 'boolean', group: 'plus', needs: 'JUSTUP_STRIPE_MODE', fallback: 'false', about: 'Whether Plus can be bought. Needs billing and `JUSTUP_PLUS_OPENED_AT`. Subscribers keep everything when it is `false` ([states](../../docs/account-billing.md#open-and-close-the-sale)).' },
   { name: 'JUSTUP_PLUS_OPENED_AT', in: ['api.env'], group: 'plus', pattern: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u, fallback: 'none', about: 'When Plus first went or goes on sale, as `2027-01-15T08:00:00Z`. It can be moved or removed until it has passed with Plus on sale; then the date stored in the database decides.' },
   // What the runner does
   { name: 'JUSTUP_GEMINI_ENABLED', in: ['runner.json:gemini'], type: 'boolean', on: { client: 'live' }, example: 'true', about: 'Whether Gemini reads searches. Without it search is closed.' },
@@ -75,9 +75,9 @@ export const SETTINGS = [
   gemini('DAILY', '1300000000', 'Gemini, a day.'),
   gemini('VISITOR_DAILY', '50000000', 'Gemini, a day for one visitor.'),
   gemini('ACCOUNT_DAILY', '250000000', 'Gemini, a day for one account.'),
-  gemini('VISITOR_POOL_DAILY', '500000000', 'Gemini, a day for all visitors together.'),
   gemini('SEARCH_DAILY', '1000000000', 'Gemini, a day for searches.'),
   gemini('WIRE_DAILY', '500000000', 'Gemini, a day for the Hiring Wire.'),
+  gemini('WIRE_HELD_BACK_DAILY', '150000000', 'Gemini, the part of a day that only the Hiring Wire may use.'),
   gemini('COMPANY_DAILY', '600000000', 'Gemini, a day for company research.'),
   { name: 'JUSTUP_GEMINI_SEARCH_MODEL', in: ['api.env', 'runner.env'], fallback: 'gemini-2.5-flash-lite', about: 'The model that reads searches.' },
   { name: 'JUSTUP_GEMINI_WIRE_MODEL', in: ['api.env', 'runner.env'], fallback: 'gemini-2.5-flash-lite', about: 'The model that writes the Hiring Wire.' },
@@ -86,6 +86,9 @@ export const SETTINGS = [
   jev('DAILY', '500000000', 'JEV, a day.'),
   jev('VISITOR_DAILY', '50000000', 'JEV, a day for one visitor.'),
   jev('ACCOUNT_DAILY', '250000000', 'JEV, a day for one account.'),
+  // Request limits
+  { name: 'JUSTUP_RESULTS_PER_MINUTE', in: ['api.env'], type: 'integer', fallback: '30', about: 'The pages of search results one account or visitor gets a minute, openings of a live stream included ([limits](../../docs/api.md)).' },
+  { name: 'JUSTUP_RESULTS_SITE_PER_MINUTE', in: ['api.env'], type: 'integer', fallback: '120', about: 'The same for all accounts of one IPv4 address or IPv6 /48 together, and as much again for its visitors.' },
   // Jobs
   { name: 'JUSTUP_SWEEP_TTL_MS', in: ['api.env', 'runner.json:sweepTtlMs'], type: 'integer', fallback: '86400000', about: 'The age of the source\'s last change at which listings pause, in milliseconds, up to a day.' },
   { name: 'JUSTUP_CURRENT_TTL_MS', in: ['api.env'], type: 'integer', fallback: '10800000', about: 'The age of the source\'s last change from which the site shows that age and calls nothing new, in milliseconds, up to a day.' },
@@ -117,11 +120,15 @@ export const placesOf = setting => setting.in.map(place => { const [file, path] 
 export const FILES = [...new Set(SETTINGS.flatMap(setting => placesOf(setting).map(({ file }) => file)))];
 
 // What justup-deploy needs to tell whether a configuration names every setting, and only settings, of this release.
-export const shippedSettings = () => ({ runner: RUNNER_BASE, settings: SETTINGS.map(({ name, in: places, type, fallback, when }) =>
-  ({ name, in: places, switch: type === 'boolean', required: fallback === undefined, ...(when ? { when } : {}) })) });
+export const shippedSettings = () => ({ runner: RUNNER_BASE, settings: SETTINGS.map(({ name, in: places, type, off, fallback, when }) =>
+  ({ name, in: places, switch: type === 'boolean' || off !== undefined, ...(off !== undefined ? { off } : {}), required: fallback === undefined, ...(when ? { when } : {}) })) });
 
 export function settingsGuide() {
-  const needed = ({ fallback, when }) => fallback !== undefined ? `No: ${fallback}` : when ? `With ${when.map(name => `\`${name}\``).join(' or ')}` : 'Yes';
+  const whenText = name => {
+    const setting = SETTINGS.find(entry => entry.name === name);
+    return setting?.off !== undefined ? `\`${name}\` other than \`${setting.off}\`` : `\`${name}\``;
+  };
+  const needed = ({ fallback, when }) => fallback !== undefined ? `No: ${fallback}` : when ? `With ${when.map(whenText).join(' or ')}` : 'Yes';
   const rows = SETTINGS.map(setting => `| \`${setting.name}\` | ${FILES.filter(file => placesOf(setting).some(place => place.file === file)).join(', ')} | ${needed(setting)} | ${setting.secret ? 'Secret' : ''} | ${setting.about} |`);
   return `---
 summary: Every setting of a host, the files it goes to, and whether it is required or secret.

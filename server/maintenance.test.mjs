@@ -78,3 +78,17 @@ test('a pass never waits for a lock and gives the connection its own patience ba
   for (fail of [null, busy, () => { throw new Error('damaged'); }]) { maintenance.run(); assert.equal(timeout(), 5000); }
   assert.deepEqual(seen, [0, 0, 0]); db.close();
 });
+test('tasks cleanup runs on its own and its failure is reported without blocking services', () => {
+  const ran = [], events = []; let fail = true;
+  const maintenance = createMaintenance({ now: () => AT, report: (event) => events.push(event), journal: { maintain: () => ran.push('journal') },
+    auth: { cleanup: () => ran.push('accounts') },
+    tasks: { cleanup() { ran.push('tasks'); if (fail) throw new Error('damaged'); } },
+    services: [{ name: 'searches', cleanup: () => ran.push('searches') }] });
+  maintenance.run();
+  assert.deepEqual(ran, ['accounts', 'tasks', 'searches', 'journal']);
+  assert.equal(maintenance.accountsClean(), true);
+  assert.deepEqual(maintenance.state(), { ok: false, failing: ['tasks'] });
+  fail = false; maintenance.run();
+  assert.deepEqual(maintenance.state(), { ok: true, failing: [] });
+  assert.equal(events.at(-1).event, 'maintenance_recovered');
+});

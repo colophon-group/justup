@@ -8,8 +8,10 @@ import { openStore, largeShare, SOURCE_WINDOW_MS, MAX_SWEEP_JOBS } from './store
 import { validateCompanyIdentities } from './company-identities.mjs';
 import { EMPLOYMENT_TYPES } from './employment-types.mjs';
 import { MAX_POSTING_TAGS } from './language-tags.mjs';
+import { isRecruitingHost } from './shared-hosts.mjs';
 import { runtimeEnv, booleanEnv, integerEnv, httpsOrigin } from './config.mjs';
 import { createSourceHost, SourceFailure } from './source-host.mjs';
+import { places } from './places.mjs';
 import { SOURCE_FIELDS, OPTIONAL_FIELDS, carries, contractProblems } from './source-contract.mjs';
 
 export const DEFAULT_SOURCE = Object.freeze({
@@ -35,6 +37,8 @@ const LOOKUP_CONTROLS = 3, LOOKUP_CONTROLS_REQUIRED = 2;
 // From this many hits on, an optional field that no hit has is a field the source dropped.
 const OPTIONAL_FIELD_HITS = 1000;
 const COMPANY_BATCH = 250;
+// How many place IDs that the table of places does not have a run writes to its log.
+const UNKNOWN_PLACES_LOGGED = 20;
 const JSON_LIMIT = 8 * 1024 * 1024;
 // A key is renewed this long before it expires.
 const KEY_MARGIN_MS = 30_000;
@@ -42,9 +46,6 @@ const KEY_MARGIN_MS = 30_000;
 const LOCALE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/u;
 const IDENTIFIER = /^[A-Za-z0-9_-]{1,128}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/gu;
-const ATS_DOMAINS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayjobs.com', 'smartrecruiters.com', 'ashbyhq.com',
-  'bamboohr.com', 'recruitee.com', 'personio.com', 'personio.de', 'teamtailor.com', 'icims.com', 'jobvite.com',
-  'successfactors.com', 'oraclecloud.com'];
 
 const iso = (ms) => new Date(ms).toISOString();
 // A writer that found the database locked asks again after at most this long.
@@ -158,7 +159,7 @@ function unusedValues(raw, job) {
   const fields = [];
   if (raw.employment_type && !EMPLOYMENT_TYPES.has(raw.employment_type)) fields.push('employment_type');
   if (raw.location_types.some((value) => value && !WORKPLACES.has(value))) fields.push('location_types');
-  if (job.locations.some(({ name }) => !name)) fields.push('location_names');
+  if (job.locations.some(({ id, name }) => !name && !places().has(id))) fields.push('location_names');
   if (raw.salary_period && !Object.hasOwn(PERIODS, raw.salary_period)) fields.push('salary_period');
   else if (raw.salary_period && !job.salary && (raw.salary_min > 0 || raw.salary_max > 0)) fields.push('salary_min');
   return fields;
@@ -182,8 +183,7 @@ export function normalizeDocument(raw, fetchedAt, windowStart, windowEnd) {
   // The store canonicalises the tags; ingest passes only locale-shaped strings, so one odd value cannot drop the posting.
   const locales = raw.locales.filter((value) => value.length <= 200 && LOCALE.test(value)).slice(0, MAX_POSTING_TAGS);
   const locations = raw.location_direct_ids.slice(0, 64).map((id, position) => ({ id: taxonomyId(id), name: text(raw.location_names[position], 200) || null,
-    workplace: WORKPLACES.has(raw.location_types[position]) ? raw.location_types[position] : 'unknown',
-    geoType: text(raw.location_geo_types[position], 40) || null })).filter(({ id, name }) => id || name);
+    workplace: WORKPLACES.has(raw.location_types[position]) ? raw.location_types[position] : 'unknown' })).filter(({ id, name }) => id || name);
   const experienceMin = amount(raw.experience_min_years), experienceMax = amount(raw.experience_max_years);
   const openEnded = experienceMax === 99;
   const last = sourceTime(raw.last_seen_at);
@@ -209,7 +209,7 @@ function officialDomain(website) {
       || !host.includes('.') || !/^[a-z0-9.-]+$/u.test(host)
       || host.split('.').some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))
       || /(?:^|\.)(?:localhost|local|internal|home|lan|invalid|test)$/u.test(host) || /(?:^|\.)localhost\./u.test(host)
-      || ATS_DOMAINS.some((ats) => host === ats || host.endsWith(`.${ats}`))) return null;
+      || isRecruitingHost(host)) return null;
   return host;
 }
 const idFilter = (ids) => `id:=[${ids.map((id) => `\`${id}\``).join(',')}]`;
@@ -350,7 +350,8 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
     let compacted;
     try { compacted = await paced(store.compactSearch(), sleep); } catch { compacted = 'failed'; }
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
-      closed: result.closed, withdrawn: result.withdrawn, ...(result.removed && { removed: result.removed }), failed: result.failed, companiesUnread, companyLookupError, compacted, ...findings(), answerMs, durationMs: now() - startedAt,
+      closed: result.closed, withdrawn: result.withdrawn, ...(result.removed && { removed: result.removed }), failed: result.failed,
+      unknownPlaces: { count: result.unknownPlaces.length, ids: result.unknownPlaces.slice(0, UNKNOWN_PLACES_LOGGED) }, companiesUnread, companyLookupError, rebuilt: result.rebuilt, compacted, ...findings(), answerMs, durationMs: now() - startedAt,
       hosts: client.stats() };
     log(summary);
     return summary;

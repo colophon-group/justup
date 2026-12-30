@@ -29,6 +29,9 @@ import type {
   HiringWire,
   HiringWireItem,
   Job,
+  JobLocation,
+  LocalizedPlaceNames,
+  Place,
   RequestSubmission,
   Requirement,
   ResultPage,
@@ -88,7 +91,7 @@ function list<T>(
   return Array.isArray(value) ? value.map(decode) : fail(label);
 }
 // An unknown reason from a newer server reads as no reason: the page then shows the general text.
-const REQUEST_REASONS: readonly CompanyRequestReason[] = ["research_limit_day", "research_limit_month", "research_unavailable", "research_interrupted", "official_website_needed", "websites_conflict"];
+const REQUEST_REASONS: readonly CompanyRequestReason[] = ["research_limit_own", "research_limit_free", "research_limit_free_month", "research_limit_day", "research_limit_month", "research_unavailable", "research_interrupted", "official_website_needed", "websites_conflict"];
 function requestReason(value: unknown): { reason?: CompanyRequestReason } {
   const reason = REQUEST_REASONS.find(known => known === value);
   return reason ? { reason } : {};
@@ -546,6 +549,65 @@ function decodePrefill(value: unknown): CompanyRequestPrefill | undefined {
     scope: o.scope === null ? null : o.scope.trim(),
   };
 }
+const PLACE_LOCALES = ["de", "fr", "it", "es"] as const;
+function decodePlaceNames(value: unknown): LocalizedPlaceNames {
+  const o = record(value, "location names");
+  const result: LocalizedPlaceNames = {};
+  for (const [locale, entry] of Object.entries(o)) {
+    const label = text(entry, "location name");
+    if ((PLACE_LOCALES as readonly string[]).includes(locale)) {
+      result[locale as (typeof PLACE_LOCALES)[number]] = label;
+    }
+  }
+  return result;
+}
+function decodePlace(value: unknown): Place {
+  const l = record(value, "location");
+  let countryCode: string | null | undefined;
+  if (l.countryCode !== undefined) {
+    if (l.countryCode === null) countryCode = null;
+    else {
+      const code = text(l.countryCode, "country code");
+      if (!isKnownCountryCode(code)) fail("country code");
+      countryCode = code;
+    }
+  }
+  return {
+    ...(l.id === undefined ? {} : { id: nullableText(l.id, "location identity") }),
+    name: nullableText(l.name, "location name"),
+    ...(l.names == null ? {} : { names: decodePlaceNames(l.names) }),
+    ...(l.region === undefined ? {} : { region: nullableText(l.region, "location region") }),
+    ...(l.country === undefined ? {} : { country: nullableText(l.country, "location country") }),
+    ...(countryCode === undefined ? {} : { countryCode }),
+  };
+}
+function decodeLocation(value: unknown): JobLocation {
+  const l = record(value, "location");
+  return {
+    ...decodePlace(l),
+    ...optionalText(l, "workplace"),
+  };
+}
+function decodeAmbiguousPlace(o: Record<string, unknown>): Pick<Warning, "input" | "text" | "places" | "total"> {
+  if (!Array.isArray(o.places) || o.places.length < 1 || o.places.length > 64) return {};
+  let places: Place[];
+  try {
+    places = o.places.map(decodePlace);
+  } catch {
+    return {};
+  }
+  const total = typeof o.total === "number" && Number.isSafeInteger(o.total) && o.total >= places.length ? o.total : places.length;
+  const bounded = (v: unknown): string | undefined =>
+    typeof v === "string" && v.trim().length > 0 && v.length <= 4000 && !/[\u0000-\u001f\u007f]/u.test(v) ? v : undefined;
+  const input = bounded(o.input), textValue = bounded(o.text);
+  if (!input && !textValue) return {};
+  return {
+    places,
+    total,
+    ...(input ? { input } : {}),
+    ...(textValue ? { text: textValue } : {}),
+  };
+}
 const decodeWarning = (value: unknown): Warning => {
   if (typeof value === "string") return { message: value };
   const o = record(value, "warning");
@@ -553,10 +615,13 @@ const decodeWarning = (value: unknown): Warning => {
     o.code === "company_not_found"
       ? decodePrefill(o.companyRequestPrefill)
       : undefined;
+  const ambiguous =
+    o.code === "ambiguous_place" ? decodeAmbiguousPlace(o) : {};
   return {
     message: text(o.message, "warning"),
     ...optionalText(o, "code"),
     ...(prefill ? { companyRequestPrefill: prefill } : {}),
+    ...ambiguous,
   };
 };
 const decodeRequirement = (value: unknown): Requirement => {
@@ -599,6 +664,7 @@ export function decodeSearch(value: unknown): Search {
     title: text(o.title, "search title"),
     status: text(o.status, "search status"),
     ...optionalText(o, "description"),
+    ...(o.places === undefined ? {} : { places: list(o.places, decodePlace, "search places") }),
     ...(o.options === undefined ? {} : { options: decodeSearchOptions(o.options) }),
     requirements: list(o.requirements ?? [], decodeRequirement, "requirements"),
     warnings: list(o.warnings ?? [], decodeWarning, "warnings"),
@@ -648,6 +714,7 @@ function decodeProposal(value: unknown): SearchProposal {
     expectedRevision: count(o.expectedRevision, "proposal revision"),
     query: text(o.query, "proposed text"),
     title: text(o.title, "proposed title"),
+    ...(o.places === undefined ? {} : { places: list(o.places, decodePlace, "search places") }),
     requirements: list(o.requirements ?? [], decodeRequirement, "requirements"),
     warnings: list(o.warnings ?? [], decodeWarning, "warnings"),
     ...optionalText(o, "message"),
@@ -679,7 +746,7 @@ function hostedUrl(value: unknown): string | null {
 }
 export function decodeBillingOperation(value: unknown): BillingOperation {
   const o = record(record(value, "billing operation").operation, "billing operation");
-  const kinds = ["checkout", "portal", "reconcile", "terminate"] as const, statuses = ["pending", "ready", "failed"] as const;
+  const kinds = ["checkout", "portal", "reconcile", "cancel_renewal", "resume_renewal", "terminate"] as const, statuses = ["pending", "ready", "failed"] as const;
   const kind = kinds.find(entry => entry === o.kind) ?? fail("billing operation kind");
   const status = statuses.find(entry => entry === o.status) ?? fail("billing operation status");
   const error = o.error == null ? null : record(o.error, "billing error");
@@ -690,10 +757,14 @@ export function decodeBillingOperation(value: unknown): BillingOperation {
     error: error === null ? null : { code: text(error.code, "billing error"), retryable: flag(error.retryable, "billing error") },
   };
 }
+function decodePersonCheck(value: Record<string, unknown>) {
+  return { siteKey: text(value.siteKey, "person check key"), action: text(value.action, "person check action"), required: flag(value.required, "person check need") };
+}
 function decodePendingCode(value: Record<string, unknown>) {
   const purpose = value.purpose === 'sign_in' ? 'sign_in' as const : value.purpose === 'delete_account' ? 'delete_account' as const : fail("code purpose");
   return { purpose, email: text(value.email, "code address"), expiresAt: date(value.expiresAt) };
 }
+export const decodeOthersLoggedOut = (value: unknown): boolean => flag(record(value, "sign-out").othersLoggedOut, "sign-out");
 export function decodeSession(value: unknown): Session {
   const o = record(value, "session"),
     access = record(o.access, "access"),
@@ -722,6 +793,10 @@ export function decodeSession(value: unknown): Session {
       legacy: access.legacy === undefined ? false : flag(access.legacy, "welcome period"),
       billingEnabled: flag(access.billingEnabled, "billing status"),
       ...(access.until === undefined ? {} : { until: access.until === null ? null : date(access.until) }),
+      ...(access.plan === undefined ? {} : { plan: access.plan === null || access.plan === 'weekly' || access.plan === 'monthly' ? access.plan : fail('plan') }),
+      ...(access.renewalStopped === undefined ? {} : { renewalStopped: flag(access.renewalStopped, 'renewal') }),
+      ...(access.cancelling === undefined ? {} : { cancelling: flag(access.cancelling, 'cancellation') }),
+      ...(access.billedUntil === undefined ? {} : { billedUntil: access.billedUntil === null ? null : date(access.billedUntil) }),
       ...(access.paymentDue === undefined ? {} : { paymentDue: flag(access.paymentDue, "payment status") }),
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),
@@ -740,6 +815,7 @@ export function decodeSession(value: unknown): Session {
       codesEnabled: flag(auth.codesEnabled, "sign-in code availability"),
       codesResumeAt: auth.codesResumeAt === null ? null : date(auth.codesResumeAt),
       reason: nullableText(auth.reason, "authentication reason"),
+      personCheck: auth.personCheck === null ? null : decodePersonCheck(record(auth.personCheck, "person check")),
       pendingCode: auth.pendingCode === null ? null : decodePendingCode(record(auth.pendingCode, "pending code")),
     },
     policies: decodePolicies(policies),
@@ -766,23 +842,14 @@ export function decodeJob(value: unknown): Job {
     company: decodeCompany(o.company),
     sourceUrl: safeSourceURL(o.sourceUrl) ?? fail("position source URL"),
     firstObserved: date(o.firstObserved),
-    locations: list(
-      o.locations ?? [],
-      (v) => {
-        const l = record(v, "location");
-        return {
-          name: nullableText(l.name, "location name"),
-          ...optionalText(l, "workplace"),
-        };
-      },
-      "locations",
-    ),
+    locations: list(o.locations ?? [], decodeLocation, "locations"),
     employmentTypes: list(
       o.employmentTypes ?? [],
       (v) => text(v, "employment type"),
       "employment types",
     ),
     salary: decodeSalary(o.salary),
+    skills: list(o.skills ?? [], (v) => text(v, "skill"), "skills"),
     ...(o.isNew == null ? {} : { isNew: flag(o.isNew, "arrival state") }),
   };
 }
@@ -896,6 +963,7 @@ export function decodeCompanyRequest(value: unknown): CompanyRequest {
         : count(o.previewRevision, "preview revision"),
     ...optionalText(o, "clarification"),
     ...requestReason(o.reason),
+    ...(o.reasonAt == null ? {} : { reasonAt: date(o.reasonAt) }),
     ...optionalText(o, "message"),
     ...optionalText(o, "scope"),
     ...(o.setup == null || status !== "accepted" ? {} : {setup:decodeCompanySetup(o.setup), ...requestPriority(record(o.setup, "company setup").priority)}),
@@ -927,7 +995,7 @@ export function decodeTask(value: unknown): Task {
   }
   // Another change of the same search ended this check: it was cancelled, or its result belongs to a past revision.
   if (status === "cancelled" || (status === "succeeded" || status === "warning") && o.result == null && o.error == null)
-    return { id: text(o.id, "task identity"), kind: text(o.kind, "task kind"), status: "failed", result: null,
+    return { id: text(o.id, "task identity"), kind: text(o.kind, "task kind"), status: "failed", updatedAt: date(o.updatedAt), result: null,
       error: { code: "task_superseded", message: "Your earlier check was interrupted. Submit this text when you want to try again.", retryable: true } };
   const error = o.error == null ? null : record(o.error, "task failure");
   if (
@@ -946,6 +1014,7 @@ export function decodeTask(value: unknown): Task {
     id: text(o.id, "task identity"),
     kind: text(o.kind, "task kind"),
     status: status as Task["status"],
+    updatedAt: date(o.updatedAt),
     result,
     error:
       error === null
@@ -976,7 +1045,7 @@ export const decodeSearchList = (value: unknown): Search[] =>
 export const decodeRequestList = (value: unknown): CompanyRequest[] =>
   list(record(value).items, decodeCompanyRequest, "request list");
 
-// Public catalogue pages have bounded source-owned continuation, never a position total.
+// Public catalogue pages have bounded source-owned continuation and totals over all pages.
 export function decodeCompanyCataloguePage(value: unknown): CompanyCataloguePage {
   const o = record(value, 'company catalogue');
   if (!Array.isArray(o.items) || o.items.length > 50) return fail('bounded company catalogue');
@@ -984,7 +1053,9 @@ export function decodeCompanyCataloguePage(value: unknown): CompanyCataloguePage
   if (new Set(items.map(item => item.id)).size !== items.length) return fail('unique company catalogue');
   const nextCursor = o.nextCursor === null ? null : text(o.nextCursor, 'company catalogue continuation');
   if (nextCursor && (nextCursor.length > 4096 || !items.length)) return fail('bounded company catalogue continuation');
-  return { items, nextCursor };
+  const total = count(o.total, 'company catalogue total'), monitoring = count(o.monitoring, 'monitored company total');
+  if (total < items.length) return fail('company catalogue total');
+  return { items, nextCursor, total, monitoring };
 }
 
 // Account catalogue pages name their owner and view; the caller binds both to its own request.

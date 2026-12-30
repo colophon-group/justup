@@ -150,12 +150,90 @@ test('a lost workspace save still requires review when its remote draft differs'
   expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
 });
 
+const resumePage = page => page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+const refusedSave = { status: 429, headers: { 'Retry-After': '2400' }, body: { error: { code: 'rate_limit', message: 'Too many requests. Try again later.' } } };
+test('a refused draft save does not stop the sign-in, and the account gets the text afterwards', async ({ page }) => {
+  const member = stored(); let signedIn = false;
+  const calls = await mockApi(page, {
+    'GET /session': () => signedIn ? session() : guest(), 'GET /visitor/searches': { items: [] }, 'GET /visitor/workspace': empty,
+    'PATCH /visitor/workspace': refusedSave,
+    'POST /auth/session': () => { signedIn = true; return session(); },
+    'GET /searches': { items: [] }, 'GET /workspace': member.read, 'PATCH /workspace': member.save,
+  });
+  await page.goto('/'); await page.locator('#query').fill('Museum jobs near home');
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#header-sign-in')).toBeHidden(); await expect(page.locator('#query')).toHaveValue('Museum jobs near home');
+  await expect.poll(() => member.read().state.drafts.new).toBe('Museum jobs near home');
+  expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(1);
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+});
+for (const [name, failures, again] of [
+  ['', 0, null],
+  [' although the first read fails and is retried', 1, page => page.locator('#retry-workspace').click()],
+  [' although the first read fails and the reader returns to the tab', 1, page => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))],
+]) test(`an unsaved edit of a transferred search opens with that search after the sign-in${name}`, async ({ page }) => {
+  let failing = failures;
+  const saved = { ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: {} } }, member = stored(saved); let signedIn = false;
+  await mockApi(page, {
+    'GET /session': () => signedIn ? session() : guest(), 'GET /visitor/searches': { items: [search()] }, 'GET /visitor/workspace': saved,
+    'GET /visitor/searches/search-1/results': completed([visibleJob(1)]), 'PATCH /visitor/workspace': refusedSave,
+    'POST /auth/session': () => { signedIn = true; return session(); },
+    'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed([visibleJob(1)]), 'GET /workspace': () => failing-- > 0 ? { status: 503, body: { error: { code: 'dependency_unavailable', message: 'The service is unavailable.' } } } : member.read(), 'PATCH /workspace': member.save,
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Remote library jobs'); await page.locator('#query').fill('Library jobs without nights');
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#header-sign-in')).toBeHidden(); await expect(page.locator('#query')).toHaveValue('Library jobs without nights');
+  if (again) { await expect(page.locator('#workspace-sync-status')).toContainText('Saved workspace unavailable'); await again(page); }
+  await expect.poll(() => member.read().state).toEqual({ activeSearchId: 'search-1', drafts: { 'search-1': 'Library jobs without nights' } });
+  await expect(page.locator('#query')).toHaveValue('Library jobs without nights');
+});
+test('unsaved text meets another unsent draft in the account: the reader chooses, nothing is overwritten', async ({ page }) => {
+  const member = stored({ ...empty(), revision: 4, state: { activeSearchId: null, drafts: { new: 'Draft from the laptop' } } }); let signedIn = false;
+  await page.clock.install();
+  const calls = await mockApi(page, {
+    'GET /session': () => signedIn ? session() : guest(), 'GET /visitor/searches': { items: [] }, 'GET /visitor/workspace': empty, 'PATCH /visitor/workspace': refusedSave,
+    'POST /auth/session': () => { signedIn = true; return session(); },
+    'GET /searches': { items: [] }, 'GET /workspace': member.read, 'PATCH /workspace': member.save,
+  });
+  await page.goto('/'); await page.locator('#query').fill('Draft from the phone');
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#workspace-conflict')).toContainText('Your account already has an unsent draft.'); await expect(page.locator('#query')).toHaveValue('Draft from the phone');
+  // Looking at another tab and coming back does not answer the question.
+  const reads = () => calls.filter(call => call.key === 'GET /workspace').length;
+  for (let visit = 0; visit < 2; visit++) {
+    const before = reads(); await resumePage(page); await expect.poll(reads).toBe(before + 1); await expect(page.locator('#keep-local-drafts')).toBeEnabled(); await page.clock.runFor(6000);
+    await expect(page.locator('#workspace-conflict')).toContainText('Your account already has an unsent draft.'); await expect(page.locator('#query')).toHaveValue('Draft from the phone');
+  }
+  expect(calls.filter(call => call.key === 'PATCH /workspace')).toHaveLength(0);
+  expect(member.read().state.drafts.new).toBe('Draft from the laptop');
+  await page.locator('#keep-local-drafts').click();
+  await expect.poll(() => member.read().state.drafts.new).toBe('Draft from the phone');
+});
+test('text written after a search deletion without an answer stops the sign-in until the reader has reviewed it', async ({ page }) => {
+  let deleted = false; const saved = { ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: {} } };
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': () => ({ items: deleted ? [] : [search()] }), 'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
+    'GET /visitor/workspace': () => deleted ? { ...empty(), revision: 2 } : saved,
+    'DELETE /visitor/searches/search-1': () => { deleted = true; return { abort: true }; },
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Remote library jobs');
+  const dialog = page.locator('#delete-search-dialog');
+  await page.locator('.search-tab .tab-remove').click(); await page.locator('#confirm-delete-search').click();
+  await expect(dialog.getByRole('alert')).not.toBeEmpty(); await dialog.getByRole('button', { name: 'Keep search' }).click();
+  await page.locator('#query').fill('Library jobs in Lugano');
+  await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#auth-status')).toContainText('Reconnect the saved workspace before continuing.');
+  expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Close sign in' }).click(); await expect(page.locator('#query')).toHaveValue('Library jobs in Lugano');
+  await page.locator('#retry-workspace').click();
+  await expect(page.locator('#deleted-search-drafts')).toContainText('Library jobs in Lugano');
+});
+
 // Two saved searches, each with a stored draft. Only the first one is edited here.
 const garden = { ...search(1, 'Garden jobs'), id: 'search-2', title: 'Garden desk' };
 const twoDrafts = () => stored({ ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: { 'search-1': 'Library draft', 'search-2': 'Garden draft' } } });
 const elsewhere = (state, changes) => { const now = state.read(); state.replace({ ...now, revision: now.revision + 1, state: { ...now.state, drafts: { ...now.state.drafts, ...changes } } }); };
 const workspaceReads = calls => calls.filter(call => call.key === 'GET /visitor/workspace').length;
-const resumePage = page => page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
 
 for (const order of ['check first', 'page first']) test(`keeping my edits leaves a draft I did not touch as the other tab saved it, ${order}`, async ({ page }) => {
   await page.clock.install(); const state = twoDrafts(); let superseded = false;
@@ -192,6 +270,20 @@ test('saving again after an outage keeps this edit and the other tab\'s draft wi
   await page.locator('#retry-workspace').click(); await expect(page.locator('#retry-workspace')).toHaveCount(0);
   await expect(page.locator('#workspace-conflict')).toHaveCount(0); await expect(page.locator('#query')).toHaveValue('Library here');
   await page.clock.runFor(6000); await expect.poll(() => state.read().state.drafts).toEqual({ 'search-1': 'Library here', 'search-2': 'Garden elsewhere' });
+});
+
+test('after an interrupted first read, keeping my edits leaves drafts I did not touch as the other tab saved them', async ({ page }) => {
+  await page.clock.install(); const state = twoDrafts(); let reads = 0;
+  elsewhere(state, { new: 'Museum jobs elsewhere' });
+  await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': { items: [search(), garden] }, 'GET /visitor/searches/search-1/results': completed([]),
+    'GET /visitor/workspace': () => ++reads === 1 ? new Promise(() => {}) : state.read(), 'PATCH /visitor/workspace': state.save,
+  });
+  await page.goto('/'); await expect.poll(() => reads).toBe(1); await page.locator('#query').fill('Museum jobs here');
+  await resumePage(page); const keep = page.locator('#keep-local-drafts'); await expect(keep).toBeEnabled();
+  elsewhere(state, { 'search-2': 'Garden elsewhere' });
+  await resumePage(page); await expect.poll(() => reads).toBe(3); await expect(keep).toBeEnabled(); await keep.click();
+  await expect.poll(() => state.read().state.drafts).toEqual({ 'search-1': 'Library draft', 'search-2': 'Garden elsewhere', new: 'Museum jobs here' });
 });
 
 for (const again of [false, true]) test(`text typed after a question that outlived a failed read ${again ? 'keeps a way to save it while reading fails' : 'is saved'}`, async ({ page }) => {

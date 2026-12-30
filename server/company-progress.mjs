@@ -1,5 +1,5 @@
 // Shared company setup milestones and the bounded private operator handoff.
-import {initializeCompanyMonitoring, monitoringStatus} from './company-monitoring.mjs';
+import {monitoringStatus} from './company-monitoring.mjs';
 import {endFollows,isRequesterId,publishRequestedCompany,requestedCompanyId,requestedEntry,unpublishRequestedCompany} from './requested-companies.mjs';
 import {hasRemoval} from './removals.mjs';
 
@@ -9,29 +9,14 @@ const DEFAULT=Object.freeze({state:'blocked',reason:'source_evidence_unavailable
 const TRANSITIONS=Object.freeze({queued:{reason:'operator_handoff_pending',nextAction:'await_setup'},in_progress:{reason:'source_validation_pending',nextAction:'await_validation'},blocked:null});
 const BLOCKED=Object.freeze({source_validation_pending:'await_validation',source_evidence_unavailable:'retry_later'});
 
-export function initializeCompanyProgress(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_company_setups(
-    company_id TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>=1),
-    state TEXT NOT NULL CHECK(state IN ('queued','in_progress','blocked')),
-    reason TEXT NOT NULL CHECK(reason IN ('operator_handoff_pending','source_validation_pending','source_evidence_unavailable')),
-    next_action TEXT NOT NULL CHECK(next_action IN ('await_setup','await_validation','retry_later')),
-    created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL
-  ) STRICT;`);
-  initializeCompanyMonitoring(db);
-}
-
 export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,now=Date.now,accessForAccount=()=>null}={}) {
   if(!db||typeof catalogueId!=='function'||typeof now!=='function'||typeof accessForAccount!=='function')throw new TypeError('Invalid company setup dependencies.');
-  const exists=name=>Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
   // Requests hold their account's handle. Setup belongs to the entry that the handles share and, from publication on,
   // to the catalogue company, as monitoring always does.
-  const handles=exists('justup_requested_company_handles');
-  const canonicalCompanyId=id=>catalogueId(handles?requestedCompanyId(db,id):id);
-  const row=id=>exists('justup_company_setups')?db.prepare('SELECT * FROM justup_company_setups WHERE company_id=?').get(canonicalCompanyId(id)):null;
+  const canonicalCompanyId=id=>catalogueId(requestedCompanyId(db,id));
+  const row=id=>db.prepare('SELECT * FROM justup_company_setups WHERE company_id=?').get(canonicalCompanyId(id));
   const safe=value=>value?{state:value.state,reason:value.reason,nextAction:value.next_action,updatedAt:iso(value.updated_at)}:{...DEFAULT};
-  const sources = id => exists('justup_company_monitoring')
-    ? db.prepare('SELECT * FROM justup_company_monitoring WHERE company_id=?').all(id)
-    : [];
+  const sources = id => db.prepare('SELECT * FROM justup_company_monitoring WHERE company_id=?').all(id);
   function snapshot(id, request) {
     const companyId = canonicalCompanyId(id), found = row(companyId);
     const stored = request?.monitoring_boards_json;
@@ -49,14 +34,10 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
   }
   function accepted() {
     const groups=new Map();
-    if(!exists('justup_company_requests'))return groups;
-    const names = new Set(db.prepare('PRAGMA table_info(justup_company_requests)').all().map(column => column.name));
-    const priorityColumn = names.has('acceptance_priority') ? 'acceptance_priority' : "'standard' AS acceptance_priority";
-    const boardsColumn = names.has('monitoring_boards_json') ? ',monitoring_boards_json' : '';
     // The operator reviews the name and website that recording monitoring puts into the catalogue.
-    const entry=exists('justup_requested_companies')?db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=? OR catalogue_id=? ORDER BY published_at,id LIMIT 1'):null;
+    const entry=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=? OR catalogue_id=? ORDER BY published_at,id LIMIT 1');
     const access=new Map();
-    for(const request of db.prepare(`SELECT owner_id,scope,created_at,candidate_json,${priorityColumn}${boardsColumn}
+    for(const request of db.prepare(`SELECT owner_id,scope,created_at,candidate_json,acceptance_priority,monitoring_boards_json
       FROM justup_company_requests WHERE status='accepted' AND candidate_json IS NOT NULL ORDER BY created_at,id`).all()) {
       const candidate=JSON.parse(request.candidate_json);if(typeof candidate.companyId!=='string')continue;
       if(!access.has(request.owner_id))access.set(request.owner_id,accessForAccount(request.owner_id));
@@ -98,19 +79,6 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
         .run(state,reason,transition.nextAction,now(),companyId,expectedRevision);
       const result=snapshot(companyId);db.exec('RELEASE company_setup_write');return result;
     } catch(error) {db.exec('ROLLBACK TO company_setup_write; RELEASE company_setup_write');throw error;}
-  }
-  function publicReader() {
-    const values=new Map(exists('justup_company_setups')?db.prepare('SELECT * FROM justup_company_setups').all().map(value=>[value.company_id,value]):[]);
-    const grouped = new Map();
-    if (exists('justup_company_monitoring')) {
-      for (const source of db.prepare('SELECT * FROM justup_company_monitoring').all()) {
-        const entries = grouped.get(source.company_id) ?? [];
-        entries.push(source);
-        grouped.set(source.company_id, entries);
-      }
-    }
-    const at = now();
-    return id => monitoringStatus(grouped.get(id) ?? [], at) ?? safe(values.get(id));
   }
   function monitoringRequests(companyId, after = '') {
     companyId = canonicalCompanyId(companyId);
@@ -232,5 +200,5 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
     db.prepare('UPDATE justup_company_setups SET revision=? WHERE company_id=?').run(current + 1, companyId);
     return {companyId, revision:current + 1, changed:true};
   }
-  return {ensure,snapshot,publicSnapshot,publicReader,pending,update,monitoringRequests,published,applyMonitoring,makePrivate};
+  return {ensure,snapshot,publicSnapshot,pending,update,monitoringRequests,published,applyMonitoring,makePrivate};
 }

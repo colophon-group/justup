@@ -59,9 +59,10 @@ failure is `invalid_output`. Validation issues carry paths and rule codes only, 
 uses them for its one repair.
 
 Each request first reserves its upper bound in the spend ledger: (request bytes + 1,024) at the input price, plus the
-full output allowance. The reply's usage settles it. A refused HTTP response settles at zero; a request with no usable
-reply keeps its whole reservation, since the provider may have billed it. A settled cost above the reservation halts
-the provider. A 429 or a 5xx is retried once, after at most five seconds. A 401, 403 or invalid-key 400 halts the
+full output allowance. The reply's usage settles it. A request the provider turned away (a 4xx other than 408, a 503 or
+a 529) settles at zero; a request with no usable reply, a 408 or any other 5xx keeps its whole reservation, since the
+model may have worked. A settled cost above the reservation halts
+the provider. A 429, 408 or 5xx is retried once, after at most five seconds. A 401, 403 or invalid-key 400 halts the
 provider (`provider_auth`), and so does a 400 that reports an exhausted credit, billing or usage limit
 (`provider_limit`). A halt is durable: it survives restart, restore preparation adds one, and only an operator clears
 it, after comparing the provider console with the ledger, with
@@ -79,24 +80,78 @@ default below.
 | `DAILY_LIMIT_NANODOLLARS` | 1.30 USD | All workloads, per UTC day. |
 | `SEARCH_DAILY_LIMIT_NANODOLLARS` | 1.00 USD | Search interpretation, per UTC day. |
 | `WIRE_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | Hiring Wire, per UTC day. |
-| `VISITOR_POOL_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | All visitors together, per UTC day. |
+| `WIRE_HELD_BACK_DAILY_LIMIT_NANODOLLARS` | 0.15 USD | The part of each day only the Hiring Wire may use, 4.80 USD of the rolling month. All other workloads together stay within the rest, 1.15 USD a day and 35.20 USD in 32 days. |
 | `VISITOR_DAILY_LIMIT_NANODOLLARS` | 0.05 USD | One visitor, per UTC day. |
 | `COMPANY_DAILY_LIMIT_NANODOLLARS` | 0.60 USD | Company resolution, per UTC day. |
 | `ACCOUNT_DAILY_LIMIT_NANODOLLARS` | 0.25 USD | One account, per UTC day. |
 
-A reservation is refused at the first limit it would cross, in this order: halt, month, day, workload, visitor pool,
-subject. The runner enforces the limits when it dispatches a request. The API checks the same limits read-only when
-a search is submitted, using a typical search reservation, and refuses early:
+Readers share each limit by their current access (`spendSubject`). This holds for the rolling month and the day, both
+without the part held back for the Wire (0.15 USD a day, 4.80 USD in 32 days), for each workload's daily limit, and for
+the [AI filter](matching.md)'s month and day:
+
+| Readers | Most they may use together | Month (35.20 USD) | Day (1.15 USD) | Search (1.00 USD) | Company resolution (0.60 USD) | AI filter, month (4.50 USD) | AI filter, day (0.50 USD) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Without full access: visitors and accounts without a free week or paid access | 40 % | 14.08 USD | 0.46 USD | 0.40 USD | 0.24 USD | 1.80 USD | 0.20 USD |
+| The above and readers in a free week | 70 % | 24.64 USD | 0.805 USD | 0.70 USD | 0.42 USD | 3.15 USD | 0.35 USD |
+| Paid readers | 100 % | 35.20 USD | 1.15 USD | 1.00 USD | 0.60 USD | 4.50 USD | 0.50 USD |
+
+The AI filter's days are the largest possible; [the month sets less on most days](matching.md), 0.129 USD at least, and
+the shares are taken from that. One account, paid or not, may use half of such a day at most: 0.065 USD of 0.129 USD, and
+0.25 USD, its own limit, of 0.50 USD.
+
+The ledger requires an `openedAt` reader whenever limits are given (`createOpeningReader(db)` in the API and runner) and
+asks at every request when Plus first went on sale. Until then nobody can pay for access, so every account may use the
+whole limit less the Wire's part, its spend is counted in no share, and visitors keep their 40 %. A quarter of the whole
+limit is then one account's part. Refusals are `visitors` and `visitors_month` instead of `share` and `share_month`,
+because the texts of those speak of free searches. Shares begin empty at the opening, so use before it does not close
+the first free weeks.
+
+One reader without paid access may use a quarter of the daily share of their row, for each kind of work: with a search
+or a company resolution, of that workload's limit; with the AI filter, of the day. A request starts while the reader's
+spending on that kind of work, open reservations included, is below this part; the last request may pass it. The daily
+limits per visitor and account hold as well.
+
+For signed-in accounts, both the reader's quarter of the daily share and the account's daily limit are counted per
+mailbox (`mailboxOf`, the same normal form as sign-in code limits and free weeks). Both the API and the runner key that
+daily row (`scope = 'mailbox'`) with a day-salted HMAC-SHA256 of the mailbox using `JUSTUP_SIGN_IN_CODE_KEY` (domain
+prefix `spend-mailbox:`), storing no email address. Different spellings of one mailbox share one daily part, and
+deleting an account does not reset it: `deleteOwner` deletes every `account`-scoped row immediately while the day's
+`mailbox` row stays until `00:00 UTC`. Cleanup deletes every `mailbox` row and clears every reservation's `mailbox_key`
+as soon as its UTC day has ended (`day < today`), so no mailbox spend record is kept past `00:00 UTC`.
+
+What the Wire spends beyond its part comes off the month or day before the shares are taken, so the shares of readers
+without paid access shrink and the 30 % for paid readers stays 30 % of the rest. Once readers without paid access have
+used more than the smaller shares would allow, the Wire gets its own part and no more.
+
+A subject without a tier counts as a reader without full access. Every `kind: 'free'` account counts as `'trial'`;
+only accounts with active paid access count as `'paid'`. Work for no reader (`subject:null`) counts against the month,
+the day and its workload only. The runner and the API refuse to start when some reader could not run one typical search:
+when it does not fit the visitor or account limit, or 40 % of the search limit, of the month, or of a day on which the
+Wire spends its whole limit. The runner checks the largest company resolution reservation the same way, without the
+visitor limit, because company requests need an account.
+
+A reservation is refused at the first limit it would cross, in this order: halt, month, reader share of the month, day,
+workload, reader share of the day, the reader's own part, subject. For a reader without paid access, a full day,
+workload or daily share is one refusal, `share`; a full share of the month is `share_month`. A reservation for a task
+first checks, in the same transaction, that the task is still running, so a deleted reader gets no new rows. For
+searches and company research, `available()` stays true when a budget is exhausted (false only for a halt or missing
+configuration), so tasks and submissions receive the exact refusal code; the Hiring Wire keeps the ledger's answer so it
+knows when to wait for the next day. The runner enforces the limits when it dispatches a request. The API checks the
+same limits read-only when a search is submitted, using a typical search reservation, and refuses early:
 
 | Refusal | Code | Message |
 | --- | --- | --- |
-| Month, day, workload or visitor-pool limit | `model_budget_exhausted` (503) | Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work. |
-| An account's daily limit | `search_limit` (429) | You have reached today's limit for new searches. Your saved searches and their results still work. |
-| A visitor's daily limit | `task_limit` (429) | The task limit has been reached. |
+| Share of readers without paid access | `free_searches_used` (429) | Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work. |
+| Share of the month for readers without paid access | `free_searches_used_month` (429) | Free searches have reached their limit for the last 32 days. Try again later. Your saved searches and their results still work. |
+| Visitors' share of the day before Plus is on sale | `visitor_searches_used` (429) | Today’s limit for new searches without an account has been reached. New searches are back at 00:00 UTC. Your saved searches and their results still work. |
+| Visitors' share of the month before Plus is on sale | `visitor_searches_used_month` (429) | New searches without an account have reached their limit for the last 32 days. Try again later. Your saved searches and their results still work. |
+| Day or workload, for a paid reader, or for an account before Plus is on sale | `model_budget_exhausted` (503) | Search is paused: Justup has reached today’s limit for reading new searches. New searches are back at 00:00 UTC. Your saved searches and their results still work. |
+| Month | `model_budget_exhausted_month` (503) | Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work. |
+| The reader's own part of the day, or the account's or visitor's daily limit | `search_limit` (429) | You have reached today’s limit for new searches. New searches are back at 00:00 UTC. Your saved searches and their results still work. |
 | Halted provider | `dependency_unavailable` (503) | This feature is temporarily unavailable. |
 
 A daily refusal carries `Retry-After` until the next UTC day; a monthly refusal carries none. The browser translates these messages in
-all five languages and states a wait of more than an hour in hours.
+all five languages, shows 00:00 UTC in the reader's local time, removes such a text when that time comes, and otherwise states a wait of more than an hour in hours.
 
 ## Configure the runner
 
@@ -126,6 +181,11 @@ capabilities and repair) with the same model and prompt version is answered from
 again against the current catalogue. A cached answer costs nothing and counts against no limit. Each row belongs to the owner who first asked; a
 visitor's rows move to the account at sign-in, and they are deleted with that owner. The runner's cleanup cycle
 removes expired rows every minute.
+
+Places reach the model as names only: what the query can name, with what each can mean (`mentioned`), and the places of an
+earlier search as English labels. The model writes each place as the query does, and the compiler looks it up in the
+[table of places](places.md), whether or not a posting is there. A name with several meanings searches all of them and
+needs the reader's confirmation.
 
 The full catalogue compiler remains authoritative even when the prompt carries a partial relevance projection. A
 known company with no eligible jobs is still a known identity. An unsatisfied positive company requirement can offer
@@ -158,7 +218,7 @@ A candidate's domain must match the inspected domain. Its website and evidence U
 ### The harness
 
 `createHarness({ledger,adapter})` (`server/harness.mjs`) returns `{available(),run(task),modelFor(workload),toolVersion}`.
-A task names the workload (`company_resolution`), the stage, a system prompt, JSON input of at most 24,576 bytes,
+A task names the workload (`company_resolution`), the stage, a system prompt and JSON input of together at most 24,576 bytes,
 the output schema, `webSearch:{maxUses}` (0 to 2), `maxOutputTokens` (at most 4,096), the spend subject, a signal
 and a deadline of at most 60 seconds. `run` reserves the adapter's upper bound in the spend ledger, runs the
 adapter, prices the per-model usage it reports with the adapter's price table, settles, and then checks the tools
@@ -176,8 +236,8 @@ after the reservation carries `spent` like the plain Gemini adapter's errors.
 | A 401/403, a usage limit, a 429, or no usable reply | `provider_auth`, `provider_limit`, `provider_rate_limited`, `provider_unavailable` |
 
 Settlement follows what the run shows. A run that reports usage settles at its priced usage. A request the API
-refused (401, 403, 429, a usage limit) with no usage report settles at zero. A run that stops without a usage
-report (abort, deadline, connection failure) settles at the adapter's bound or the whole reservation.
+turned away (4xx other than 408, 503 or 529) with no usage report settles at zero. A run that stops without a usage
+report (abort, deadline, connection failure, 408 or another 5xx) settles at the adapter's bound or the whole reservation.
 `provider_auth` and `provider_limit` halt the provider, as in the plain Gemini adapter.
 
 ### Run company research in Gemini

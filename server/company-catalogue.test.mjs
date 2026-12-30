@@ -10,10 +10,12 @@ import {createCompanyService} from './companies.mjs';
 import {listRequestedCompany} from './company-test-fixtures.mjs';
 import {createReadingPreferencesService} from './reading-preferences.mjs';
 import {createHandler} from './http.mjs';
+import {ensureOwner} from './fixtures/owners.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z');
 function fixture(t) {
   const store=openStore(),db=store.db; t.after(()=>store.close());
+  ensureOwner(db,'alice','bob');
   let clock=AT;
   const feed=createFeed({db,now:()=>clock,cursorSecret:'catalogue-test-secret'.repeat(2)}),tasks=createTasks({db,now:()=>clock});
   const authority=id=>['alice','bob'].includes(id)?{account:{id},access:{fullAccess:false,premium:false}}:null;
@@ -55,23 +57,23 @@ test('requested pages contain only accepted canonical relationships and deletion
   const first=(await f.page('view=requested&limit=1')).body;
   await f.companies.route(f.ctx('DELETE',`/company-requests/${accepted.id}`));
   assert.deepEqual((await f.page('view=requested')).body.items.map(c=>c.id),[f.ids[41]]);
-  await assert.rejects(f.page(`view=requested&cursor=${first.nextCursor}`),{code:'stale_cursor',status:409});
-  f.companies.deleteAccountData('alice');f.reading.deleteAccountData('alice');
+  assert.deepEqual((await f.page(`view=requested&cursor=${first.nextCursor}`)).body.items.map(c=>c.id),[f.ids[41]]);
+  f.companies.deleteAccountData('alice');f.db.prepare('DELETE FROM justup_owners WHERE id=?').run('alice');
   assert.deepEqual((await f.page('view=requested')).body.items,[]);assert.deepEqual((await f.page()).body.items,[]);
   assert.equal(f.feed.company(f.ids[40]).id,f.ids[40]);assert.equal((await f.page('view=requested','bob')).body.items[0].id,f.ids[59]);
 });
 
-test('private continuations bind scope, normalized filter, catalogue and membership generations with strict bounds',async t=>{
+test('private continuations bind scope and normalized filter, and continue across follows and sweeps',async t=>{
   const f=fixture(t);f.follow(40);f.follow(41);
   const first=(await f.page('view=followed&q=company&limit=1')).body,cursor=first.nextCursor;
   await assert.rejects(f.page(`view=followed&cursor=${cursor}x`),{code:'invalid_cursor'});
   await assert.rejects(f.page(`view=requested&q=company&cursor=${cursor}`),{code:'invalid_cursor'});
   assert.throws(()=>f.feed.companies({cursor}),{code:'invalid_cursor'});
   await assert.rejects(f.page(`view=followed&q=40&cursor=${cursor}`),{code:'stale_cursor'});
-  f.follow(59);await assert.rejects(f.page(`view=followed&q=company&cursor=${cursor}`),{code:'stale_cursor'});
+  f.follow(59);assert.deepEqual((await f.page(`view=followed&q=company&cursor=${cursor}`)).body.items.map(c=>c.id),[f.ids[41],f.ids[59]]);
   const next=(await f.page('view=followed&limit=1')).body.nextCursor;
   f.store.importSnapshot({schemaVersion:1,snapshotAt:new Date(AT).toISOString(),verifiedAt:new Date(AT).toISOString(),jobs:[],observations:[]});
-  await assert.rejects(f.page(`view=followed&cursor=${next}`),{code:'stale_cursor'});
+  assert.deepEqual((await f.page(`view=followed&cursor=${next}`)).body.items.map(c=>c.id),[f.ids[41],f.ids[59]]);
   const later=(await f.page('view=followed&limit=1')).body.nextCursor;f.advance(600_000);
   assert.ok((await f.page(`view=followed&cursor=${later}`)).body.items.length,'a cursor has no age limit');
   for(const query of ['','view=all','view=followed&view=requested','view=followed&ownerId=bob','view=followed&q=a&q=b',`view=followed&q=${'a'.repeat(101)}`])await assert.rejects(f.page(query),{code:'invalid_query'});

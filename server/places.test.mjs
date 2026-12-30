@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
-import {MAX_MEANINGS,foldPlaceName,openPlaces} from './places.mjs';
+import {MAX_MEANINGS,describePlaceValue,foldPlaceName,openPlaces,publicPlace} from './places.mjs';
 import {buildPlaces,csv} from '../scripts/places.mjs';
 
 const places=openPlaces(),ids=text=>places.find(text).ids;
@@ -47,10 +47,35 @@ test('no region has the label of a city in its country, and its label finds it i
   const rows=table(),regions=rows.filter(row=>row[2]==='region'),cities=new Set(rows.filter(row=>row[2]==='city').map(row=>places.label(row[0])));
   assert.deepEqual(regions.filter(row=>cities.has(places.label(row[0]))),[]);
   assert.equal(places.label('5128638'),'New York (region), United States');assert.equal(places.label('2745909','de'),'Utrecht (Region), Niederlande');
-  // A few names belong to two regions of one country, of which one is much larger.
   for(const locale of LANGUAGES)assert.ok(regions.filter(row=>!ids(places.label(row[0],locale)).includes(row[0])).length<=6,locale);
   // The name of the country has brackets of its own.
   assert.deepEqual(ids('Andreas, Man (Île)'),['9782164']);
+});
+
+test('an English label means the place that has it, and the region too where the name alone means both',()=>{
+  const having=new Map();for(const [id] of table()){const label=places.label(id);having.set(label,[...having.get(label)??[],id]);}
+  const labels=[...having].filter(([label])=>/[,(]/.test(label));
+  const differing=labels.filter(([label,wanted])=>String([...ids(label)].sort())!==String([...wanted].sort()));
+  assert.ok(differing.length>0);
+  for(const [label,wanted] of differing){
+    const found=ids(label).map(id=>places.place(id));assert.ok(wanted.every(id=>ids(label).includes(id)),label);
+    assert.ok(found.some(({type})=>type==='region')&&found.some(({type})=>type==='city'),label);
+  }
+  // A country alone can share its name with places elsewhere, and a city with its country.
+  const others=[...having].filter(([label])=>!labels.some(([other])=>other===label)&&ids(label).some(id=>!having.get(label).includes(id))).map(([label])=>label);
+  assert.deepEqual(others.sort(),['Georgia','Grenada','Palau','Saint Barthélemy','Saint Martin']);
+  assert.deepEqual([ids('Porto'),ids('Porto, Portugal')],[['2735941','2735943'],['2735941','2735943']]);
+  assert.deepEqual([ids('Chiba, Japan'),ids('Chiba (region), Japan'),ids('Kota, India').length],[['2113014','2113015'],['2113014'],1]);
+  for(const name of ['Quebec','Quebec, Canada','Quebec, Kanada'])assert.deepEqual(ids(name),['6115047','6325494'],name);
+});
+
+test('the word for a region counts only where it belongs to the name',()=>{
+  const labels=text=>places.mentioned(text).flatMap(({places})=>places.map(({label})=>label));
+  assert.deepEqual(labels('Remote in any state. Georgia office'),['Georgia','Georgia, United States']);
+  assert.deepEqual(labels('Solid state Zurich'),['Zurich, Switzerland']);assert.deepEqual(labels('Zurich department store'),['Zurich, Switzerland']);
+  assert.deepEqual(labels('Berlin land use'),['Berlin, Germany']);assert.deepEqual(labels('the state of Georgia'),['Georgia, United States']);
+  for(const name of ['Canton of St. Gallen','Kanton St. Gallen','canton de Saint-Gall','St. Gallen (Kanton)'])assert.deepEqual(ids(name),['2658821'],name);
+  assert.deepEqual(['Tashkent (region), Uzbekistan','Almaty (region), Kazakhstan','Adrar (region), Algeria'].map(name=>places.label(ids(name)[0])),['Tashkent (region), Uzbekistan','Almaty (region), Kazakhstan','Adrar (region), Algeria']);
 });
 
 test('one place is left where another of its name is clearly larger or holds it',()=>{
@@ -114,30 +139,54 @@ test('a place knows its names, its parents and its country code',()=>{
   assert.equal(places.place('999'),null);assert.deepEqual(places.parents('sent:neustadt'),[]);
 });
 
+test('structured API place descriptions carry differing names, disambiguating regions and country codes',()=>{
+  assert.deepEqual(places.describe(ZURICH),{id:ZURICH,name:'Zurich',names:{de:'Zürich',it:'Zurigo',es:'Zúrich'},region:null,country:null,countryCode:'CH'});
+  assert.deepEqual(places.describe('2867714'),{id:'2867714',name:'Munich',names:{de:'München',it:'Monaco di Baviera',es:'Múnich'},region:null,country:null,countryCode:'DE'});
+  assert.deepEqual(places.describe(GERMANY),{id:GERMANY,name:'Germany',names:{de:'Deutschland',fr:'Allemagne',it:'Germania',es:'Alemania'},region:null,country:null,countryCode:'DE'});
+  assert.deepEqual(places.describe('1880251'),{id:'1880251',name:'Singapore',names:{de:'Singapur',fr:'Singapour',es:'Singapur'},region:null,country:null,countryCode:'SG'});
+  assert.deepEqual(places.describe('1880252'),{id:'1880252',name:'Singapore',names:{de:'Singapur',fr:'Singapour',es:'Singapur'},region:null,country:null,countryCode:'SG'});
+  assert.deepEqual(places.describe('831053'),{id:'831053',name:'Kosovo',names:{},region:null,country:null,countryCode:null});
+  assert.deepEqual(places.describe('786714'),{id:'786714',name:'Pristina',names:{it:'Priština',es:'Priština'},region:null,country:'Kosovo',countryCode:null});
+  assert.deepEqual(places.describe('5'),{id:'5',name:'DACH',names:{},region:null,country:null,countryCode:null});
+  assert.deepEqual(places.describe('area:europe'),{id:'area:europe',name:'Europe',names:{de:'Europa',it:'Europa',es:'Europa'},region:null,country:null,countryCode:null});
+  assert.deepEqual(places.describe('5746545'),{id:'5746545',name:'Portland',names:{},region:'Oregon',country:null,countryCode:'US'});
+  assert.deepEqual(places.describe('6115047'),{id:'6115047',name:'Quebec (region)',names:{de:'Quebec (Region)',fr:'Québec (région)',it:'Quebec (regione)',es:'Quebec (región)'},region:null,country:null,countryCode:'CA'});
+  assert.equal(places.describe('999'),null);
+  assert.deepEqual(publicPlace({id:ZURICH,workplace:'hybrid'}),{id:ZURICH,name:'Zurich',names:{de:'Zürich',it:'Zurigo',es:'Zúrich'},region:null,country:null,countryCode:'CH',workplace:'hybrid'});
+  assert.deepEqual(publicPlace({id:'999',name:'Neustadt',workplace:'onsite'}),{id:'999',name:'Neustadt',names:{},region:null,country:null,countryCode:null,workplace:'onsite'});
+  assert.deepEqual(publicPlace({id:'999',name:null,workplace:'remote'}),{id:'999',name:null,names:{},region:null,country:null,countryCode:null,workplace:'remote'});
+  assert.deepEqual(describePlaceValue('sent:newtown'),{id:'sent:newtown',name:'newtown',names:{},region:null,country:null,countryCode:null});
+});
+
+// What a filter covers, without the names for postings whose place is not in the table.
+const known=ids=>new Set(places.expand(ids).filter(places.has));
 test('a filter on a group, an area or a city also covers its members',()=>{
-  assert.deepEqual(new Set(places.expand(['5'])),new Set(['5','2658434','2782113',GERMANY]));
-  assert.deepEqual(places.expand(['9']),['9'],'"worldwide" covers only the postings that say so');
-  assert.deepEqual(places.expand([GERMANY,'sent:neustadt']),[GERMANY,'sent:neustadt']);
+  assert.deepEqual(known(['5']),new Set(['5','2658434','2782113',GERMANY]));
+  assert.deepEqual(places.expand(['9']).filter(id=>places.has(id)),['9'],'"worldwide" covers only the postings that say so');
+  assert.deepEqual(known([GERMANY,'sent:xyzzy']),new Set([GERMANY]));assert.ok(places.expand([GERMANY,'sent:xyzzy']).includes('sent:xyzzy'));
+  assert.deepEqual(places.expand(['sent:neustadt']),['sent:neustadt',...places.find('Neustadt').ids],'a name that the table has learned');
+  assert.ok(places.expand(['2950159']).includes('sent:berlin'),'a posting that names it under an unknown ID');
+  assert.ok(!places.expand(['4717560']).includes('sent:paris'),'Paris in Texas is not what the name alone means');
   const bay=places.expand(['area:bay-area']);assert.ok(bay.includes('5391959')&&bay.includes('5392171')&&!bay.includes('area:bay-area'));
   const zurich=places.expand([ZURICH]);assert.equal(zurich[0],ZURICH);assert.ok(zurich.length>5);
-  for(const id of zurich)assert.deepEqual(places.parents(id),['2657895','2658434']);
+  for(const id of known([ZURICH]))assert.deepEqual(places.parents(id),['2657895','2658434']);
 });
 
 test('a filter on a group reaches the groups inside it, and one on a city-state its region',()=>{
   const emea=places.expand(['1']);for(const id of ['4','5','7','8',GERMANY])assert.ok(emea.includes(id),id);
   assert.ok(places.expand(['3']).includes('6'));
   assert.ok(places.expand(['2950159']).includes('2950157'));
-  assert.deepEqual(new Set(places.expand(['area:lake-geneva'])),new Set(['2660645','2658182','2658205']));
-  const copenhagen=places.expand(['area:copenhagen']),oresund=places.expand(['area:oresund']);
+  assert.deepEqual(known(['area:lake-geneva']),new Set(['2660645','2658182','2658205']));
+  const copenhagen=[...known(['area:copenhagen'])],oresund=places.expand(['area:oresund']);
   assert.ok(copenhagen.every(id=>places.countryCode(id)==='DK'&&oresund.includes(id)));assert.ok(oresund.includes('2692969'));
   const ruhr=places.expand(['area:ruhr']);assert.ok(ruhr.includes('2928810')&&ruhr.includes('2911240')&&!ruhr.includes('2934246'),'Essen and Hamm, not Düsseldorf');
 });
 
 test('the names in a query are found with all their meanings, and stay hints',()=>{
-  const place=(label,type)=>({label,type});
+  const place=(id,label,type)=>({id,label,type});
   assert.deepEqual(places.mentioned('Remote data engineer in München, London, Ontario or the Bay Area, not in the UK, reading documents'),[
-    {name:'Bay Area',places:[place('San Francisco Bay Area','area')]},{name:'UK',places:[place('United Kingdom','country')]},
-    {name:'München',places:[place('Munich, Germany','city')]},{name:'London, Ontario',places:[place('London, Canada','city')]}]);
+    {name:'Bay Area',places:[place('area:bay-area','San Francisco Bay Area','area')]},{name:'UK',places:[place('2635167','United Kingdom','country')]},
+    {name:'München',places:[place('2867714','Munich, Germany','city')]},{name:'London, Ontario',places:[place('6058560','London, Canada','city')]}]);
   assert.deepEqual(places.mentioned('empleo en León').map(({places:found})=>found.map(({label})=>label)),[['León de los Aldama, Mexico','León, Nicaragua','León, Spain']]);
   assert.deepEqual(places.mentioned('uk or eu, not us').map(({name})=>name),['eu','uk']);
   assert.deepEqual(places.mentioned('Sede: Milano (MI), 2 giorni').map(({name})=>name),['Milano (MI)']);
@@ -220,4 +269,66 @@ test('CSV fields keep quotes, commas and line breaks, and an empty field is null
 
 test('names compare without case, accents and punctuation',()=>{
   assert.equal(foldPlaceName(' Saint-Étienne '),foldPlaceName('saint etienne'));assert.equal(foldPlaceName('Malmø'),'malmo');assert.equal(foldPlaceName('東京'),'東京');
+});
+
+test('a text states a place and its country also apart, surely, perhaps or not at all',()=>{
+  const states=(text,value)=>{const {ids}=places.find(value);assert.ok(ids.length,value);return Math.min(...ids.map(id=>places.states(text,value,id)));};
+  for(const [sure,cases] of [
+    [2,[['Jobs in London in Canada','London, Canada'],['Jobs in Georgia in the US','Georgia, US'],['Jobs in Canada: London or Toronto','Toronto, Canada'],['Canadian jobs','Canada'],['Swiss jobs','Switzerland'],
+      ['American startups','United States'],['Emplois à Londres au Royaume-Uni','London, United Kingdom'],['Zurich office of a Swiss bank','Zurich, Switzerland']]],
+    [1,[['Canadian jobs, London only','London, Canada'],['Jobs in London or in Canada','London, Canada'],['Jobs in Canada: London or Toronto','London, Canada'],['Canadian city of London','London, Canada'],
+      ['Kanadische Stellen, nur London','London, Canada'],['German-speaking sales manager','Germany'],['German jobs','Germany'],['French teacher','France'],['Turkish coffee','Turkey'],['polish the UI','Poland'],
+      ['Swiss German speaker','Switzerland'],['Holländisch von Vorteil','Netherlands'],['Contact us about Georgia','Georgia, US'],
+      ['deutschlandweit','Germany'],['Berliner Startup in Germany','Berlin, Germany']]],
+    [0,[['Jobs in London','London, Canada'],['Jobs in Canada','London, Canada'],['Indiana jobs, Salem','Salem, India'],['Nigerian jobs, Dosso','Dosso, Niger'],
+      ['Australian jobs, Vienna','Vienna, Austria'],['Jobs in Quebec','Canada'],['American jobs, London','London, Canada'],['Empleos estadounidenses en Portland','Portland, Oregon, United States']]],
+  ])for(const [text,value] of cases)assert.equal(states(text,value),sure,`${text}: ${value}`);
+});
+
+test('an adjective that is also a language, an ordinary word or another place never proves its country alone',()=>{
+  const read=name=>JSON.parse(readFileSync(new URL(`./data/${name}.json`,import.meta.url),'utf8')),ordinary=new Set(read('ordinary-words'));
+  const countries=new Map(table().filter(row=>row[2]==='country').map(row=>[places.countryCode(row[0]),row[0]])),certain=[];
+  const spoken=['en','de','fr','it','es'].flatMap(locale=>{const names=new Intl.DisplayNames([locale],{type:'language'});return ['de','fr','it','es','pt','nl','pl','tr','ru','zh','ja','ko','sv','da','no','fi','el','cs','uk','ga'].map(code=>names.of(code).normalize('NFKD').toLowerCase().replace(/\p{M}+/gu,''));});
+  for(const [code,stems] of Object.entries(read('country-adjectives'))){
+    const id=countries.get(code);assert.ok(id,code);
+    for(const stem of stems){
+      assert.match(stem,/^[a-z]+(?: [a-z]+)?$/u);
+      const sure=places.states(`${stem} jobs`,places.label(id),id),found=ids(stem);assert.ok(sure>0,stem);
+      if(sure<2)continue;
+      certain.push(code);assert.ok(!ordinary.has(stem)&&(!found.length||found.includes(id)),stem);
+    }
+  }
+  for(const word of spoken)for(const [code,id] of countries)assert.notEqual(places.states(`${word} required`,places.label(id),id),2,`${word}: ${code}`);
+  assert.deepEqual([...new Set(certain)].sort(),['AE','AR','AT','AU','BE','BR','CA','CH','CL','CO','EG','GB','IL','IN','KE','MX','MY','NG','NZ','PK','SA','SG','US','ZA']);
+});
+
+test('the name of a language is no hint of a place and never proves one alone, whatever language it is',()=>{
+  const letters=[...'abcdefghijklmnopqrstuvwxyz'],codes=letters.flatMap(one=>letters.map(two=>one+two)),both=[];
+  for(const locale of LANGUAGES){
+    const languages=new Intl.DisplayNames([locale],{type:'language',fallback:'none'});
+    for(const name of codes.map(code=>languages.of(code)).filter(name=>name&&!/[^\p{L}\p{M}]/u.test(name))){
+      for(const text of [`${name}-speaking manager`,`${name} courant`,`Senior sales manager, ${name.toLowerCase()} courant`]){
+        assert.ok(places.names(text,name)<2,text);
+        assert.ok(!places.mentioned(text).some(found=>foldPlaceName(found.name)===foldPlaceName(name)),text);
+      }
+      if(ids(name).length)both.push(foldPlaceName(name));
+    }
+  }
+  for(const name of ['german','russe','corse','chino','persian','italien'])assert.ok(both.includes(name),name);
+  // Written as a place, it is a hint, and the shown name of a country is that country.
+  assert.deepEqual(places.mentioned('emplois en Corse').map(({name})=>name),['Corse']);assert.equal(places.names('emplois en Corse','Corse'),1);
+  assert.deepEqual([places.names('Jobs in Italien','Italien'),places.names('Jobs in Nauru','Nauru'),places.names('cours en italien','Italien')],[2,2,1]);
+});
+
+test('a word that only begins with a name, and a small-written code, may mean the place',()=>{
+  for(const [sure,cases] of [
+    [2,[['jobs in us','US'],['jobs in the us','US'],['remote US','US'],['Jobs in Italien','Italien'],['Stellen nach Georgien','Georgien'],['Jobs in Armenien','Armenien'],['jobs in indonesien','Indonesien']]],
+    [1,[['Berliner Startup','Berlin'],['European startups','Europe'],['Latin American sales','Latin America'],['europaweit','Europa'],['deutschlandweit','Deutschland'],['New Yorker Büro','New York'],
+      ['remote us','US'],['Contact us','US'],['Commercial, Italien courant','Italien'],['Vertrieb, Georgien bevorzugt','Georgien']]],
+    [0,[['Career for a woman','Oman'],['Indiana jobs','India'],['Indianapolis','India'],['Nigerian food','Niger'],['Business jobs','US'],['Romania','Oman'],['Limassol','Lima'],['Romer','Rom'],[`Berlin${'a'.repeat(900)}`,'Berlin']]],
+  ])for(const [text,name] of cases)assert.equal(places.names(text,name),sure,`${text}: ${name}`);
+});
+
+test('a name counts only as whole words',()=>{
+  assert.deepEqual([places.names('Career for a woman','Oman'),places.names('Jobs in Oman','Oman'),places.names('Romania','Oman'),places.names('Jobs in the US','US')],[0,2,0,2]);
 });

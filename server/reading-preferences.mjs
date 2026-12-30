@@ -26,10 +26,6 @@ export function createReadingPreferencesService({db,feed,ownerAuthority,now=Date
   if(!db||!feed||typeof ownerAuthority!=='function')throw new TypeError('Reading preferences need current account authority.');
   const supported=config.supportedInterfaceLocales??SUPPORTED_INTERFACE_LOCALES;
   if(!Array.isArray(supported)||!supported.includes('en')||new Set(supported).size!==supported.length||supported.some(v=>!SUPPORTED_INTERFACE_LOCALES.includes(v)))throw new TypeError('Unsupported interface locale configuration.');
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_company_follows(owner_id TEXT NOT NULL,company_id TEXT NOT NULL,followed INTEGER NOT NULL CHECK(followed IN (0,1)),followed_at INTEGER NOT NULL,PRIMARY KEY(owner_id,company_id)) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_follow_revisions(owner_id TEXT PRIMARY KEY,revision INTEGER NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_preferences(owner_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,interface_locale TEXT) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_search_options(owner_id TEXT NOT NULL,search_id TEXT NOT NULL,options_json TEXT NOT NULL,PRIMARY KEY(owner_id,search_id)) STRICT;`);
   let invalidateFollowedSearches=()=>[];
   const options=(owner,id)=>{const r=db.prepare('SELECT options_json FROM justup_search_options WHERE owner_id=? AND search_id=?').get(owner,id);return r?JSON.parse(r.options_json):structuredClone(DEFAULT_SEARCH_OPTIONS);};
   function requireOwner(ctx) {
@@ -93,7 +89,6 @@ export function createReadingPreferencesService({db,feed,ownerAuthority,now=Date
     return {followedOnly:value.followedOnly,postingLanguages:[...new Set(languages)].sort()};
   }
   const saveOptions=(owner,id,value)=>db.prepare('INSERT INTO justup_search_options VALUES(?,?,?) ON CONFLICT(owner_id,search_id) DO UPDATE SET options_json=excluded.options_json').run(owner,id,JSON.stringify(value));
-  function deleteAccountData(owner) {for(const table of ['justup_company_follows','justup_follow_revisions','justup_preferences','justup_search_options'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(owner);}
   function route(ctx) {
     if(ctx.path!=='/follows'&&!/^\/follows\/[^/]+$/.test(ctx.path)&&ctx.path!=='/preferences')return null;
     const owner=requireOwner(ctx);
@@ -118,7 +113,7 @@ export function createReadingPreferencesService({db,feed,ownerAuthority,now=Date
     }
     return null;
   }
-  return {route,capabilities:{follows:true,preferences:true},follows,followedIds,preferences,options,validateOptions,saveOptions,
+  return {name:'reading_preferences',route,capabilities:{follows:true,preferences:true},follows,followedIds,preferences,options,validateOptions,saveOptions,
     configurationForSearch:(owner,search)=>{
       const configuration=structuredClone(search.configuration);
       for(const field of ['companyInclude','companyExclude'])if(configuration.filters[field])configuration.filters[field]=[...new Set(configuration.filters[field].map(id=>feed.canonicalCompanyId?.(id)??id))];
@@ -126,7 +121,5 @@ export function createReadingPreferencesService({db,feed,ownerAuthority,now=Date
     },
     followAcceptedCompany:(owner,id,locale)=>updateFollow(owner,id,true,{automatic:true,locale}),
     forgetCompany,
-    setFollowInvalidator(fn){if(typeof fn!=='function')throw new TypeError('Search invalidator required.');invalidateFollowedSearches=fn;},
-    deleteSearchData(owner,id){db.prepare('DELETE FROM justup_search_options WHERE owner_id=? AND search_id=?').run(owner,id);},
-    transferSearches(from,to){db.prepare('UPDATE justup_search_options SET owner_id=? WHERE owner_id=?').run(to,from);},deleteAccountData};
+    setFollowInvalidator(fn){if(typeof fn!=='function')throw new TypeError('Search invalidator required.');invalidateFollowedSearches=fn;}};
 }

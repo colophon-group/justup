@@ -13,6 +13,8 @@ import { MAX_VERDICTS } from './match-verdicts.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { DAY_MS, openStore } from './store.mjs';
 import { createTasks } from './tasks.mjs';
+import { createDeletion } from './deletion.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 import { generatedJobs, misleadStatistics, postingAccess, recordReads, seededRandom, sweepWindow, windowJobs, WINDOW_AT as START } from './fixtures/window-store.mjs';
 
 const HOUR = 3_600_000, MINUTE = 60_000, CONDITION = 'A documented four day week.';
@@ -28,21 +30,22 @@ const postings = (count) => Array.from({ length: count }, (_, i) => posting(i));
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
 // `decide` answers by posting title, `read` with the description of a posting. `hold` keeps a request open until released.
-function setup(t, { jobs = postings(FULL), decide = () => 'accepted', matching = {}, read = () => ({ text: TEXT }), provider: supplied, limits = readJevLimits({}) } = {}) {
+function setup(t, { jobs = postings(FULL), decide = () => 'accepted', matching = {}, read = () => ({ text: TEXT }), provider: supplied, limits = readJevLimits({}), openedAt = () => 0 } = {}) {
   const store = openStore(), { db } = store; t.after(() => store.close());
   let time = START, version = 1;
   const now = () => time, checked = [], viewers = new Map(), hold = { until: null };
-  const access = (fullAccess) => ({ kind: fullAccess ? 'paid' : 'limited', fullAccess });
-  const signIn = (owner, fullAccess = true) => { viewers.set(owner, { ...(owner.startsWith('visitor:') ? { visitor: { id: owner } } : { account: { id: owner } }), access: access(fullAccess) }); return owner; };
+  const access = (fullAccess) => typeof fullAccess === 'object' ? fullAccess : { kind: fullAccess ? 'paid' : 'limited', fullAccess };
+  const signIn = (owner, fullAccess = true) => { ensureOwner(db, owner); viewers.set(owner, { ...(owner.startsWith('visitor:') ? { visitor: { id: owner } } : { account: { id: owner } }), access: access(fullAccess) }); return owner; };
   const feed = createFeed({ db, now }), tasks = createTasks({ db, now }), ownerAuthority = (owner) => viewers.get(owner) ?? null;
-  createIntentService({ db, feed, tasks, now, ownerAuthority });
-  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: limits }, now });
+  const intent = createIntentService({ db, feed, tasks, now, ownerAuthority });
+  const deletion = createDeletion({ db, now, tasks });
+  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: limits }, now, openedAt });
   const fake = createFakeJevClient({ ledger, now, decide: (job) => decide(job.title) });
   const refused = { active: false };
   const provider = supplied ?? { ...fake, async classify(request) {
     if (refused.active) throw Object.assign(new Error('Limit reached.'), { code: 'budget_exhausted' });
-    checked.push(request.jobs.map((job) => job.id));
     const result = await fake.classify(request);
+    checked.push(request.jobs.map((job) => job.id));
     if (hold.until) { const { promise } = hold.until; await promise; }
     return result;
   } };
@@ -52,6 +55,7 @@ function setup(t, { jobs = postings(FULL), decide = () => 'accepted', matching =
   function sweep(next) { jobs = next; sweepWindow(store, jobs.map((job) => ({ ...job, lastObserved: new Date(time).toISOString() })), time); }
   // Store a new revision of a search, as the intent service does.
   function save({ owner = 'one', search = 'search-1', filters = {}, condition = CONDITION } = {}) {
+    ensureOwner(db, owner);
     const accepted = JSON.stringify({ id: search, configuration: { schemaVersion: 1, filters, residualAi: { condition, requirementIds: ['r1'] } } });
     db.prepare('INSERT INTO justup_searches(id,owner_id,revision,accepted_json,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET revision=excluded.revision,accepted_json=excluded.accepted_json')
       .run(search, owner, version++, accepted, time, time);
@@ -89,7 +93,7 @@ function setup(t, { jobs = postings(FULL), decide = () => 'accepted', matching =
   const total = (table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
   const queued = () => total('justup_tasks', "status='pending'");
   signIn('one'); sweep(jobs); save();
-  return { store, db, feed, tasks, ledger, service, provider, descriptions, reads, fake, checked, viewers, signIn, sweep, save, request, page, pages, exhaust, hidden, claim, run, walk, total, queued, hold, now, ownerAuthority,
+  return { store, db, feed, tasks, intent, deletion, ledger, service, provider, descriptions, reads, fake, checked, viewers, signIn, sweep, save, request, page, pages, exhaust, hidden, claim, run, walk, total, queued, hold, now, ownerAuthority,
     jobs: () => jobs, verdicts: () => total('justup_match_decisions'), advance: (ms) => { time += ms; } };
 }
 
@@ -169,7 +173,7 @@ test('a hundred readers with AI searches are all served', async (t) => {
 
 test('pages show known matches in feed order, never an undecided one, and end only when nothing is undecided', async (t) => {
   const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 } });
-  const empty = s.page(); assert.deepEqual([empty.items, empty.continuation, empty.ai], [[], { position: null, state: 'pending', retryAfterMs: 1000 }, { status: 'matching', newerUnchecked: false }]);
+  const empty = s.page(); assert.deepEqual([empty.items, empty.continuation, empty.ai], [[], { position: null, state: 'pending', retryAfterMs: 3000 }, { status: 'matching', newerUnchecked: false }]);
   await s.run();
   const head = s.page(); assert.deepEqual(ids(head), [0, 1, 2, 3, 4].map(id)); assert.equal(head.continuation.state, 'pending'); assert.ok(!JSON.stringify(head).includes('evidence'));
   assert.equal(head.ai.newerUnchecked, false, 'only older postings are undecided');
@@ -212,9 +216,9 @@ for (const budget of [true, false]) test(`4,000 unchecked postings above known m
 });
 
 test('only postings that pass the filters are sent, each once for all readers of a condition', async (t) => {
-  const cities = ['Bern', 'Paris', 'Rome'], place = (i) => ({ locations: [{ name: cities[i % 3], workplace: i % 2 ? 'remote' : 'onsite' }] });
+  const cities = ['2661552', '2988507', '3169070'], place = (i) => ({ locations: [{ id: cities[i % 3], workplace: i % 2 ? 'remote' : 'onsite' }] });
   const s = setup(t, { jobs: Array.from({ length: 120 }, (_, i) => posting(i, place(i))), matching: { batchSize: 5 } });
-  const searches = [['one', 'search-1', { locations: ['Bern'] }], [s.signIn('two'), 'search-2', { workplaces: ['remote'] }], [s.signIn('visitor:three'), 'search-3', { locations: ['Bern'], workplaces: ['remote'] }]];
+  const searches = [['one', 'search-1', { locations: ['2661552'] }], [s.signIn('two'), 'search-2', { workplaces: ['remote'] }], [s.signIn('visitor:three'), 'search-3', { locations: ['2661552'], workplaces: ['remote'] }]];
   for (const [owner, search, filters] of searches) s.save({ owner, search, filters });
   // All three read at once, so their checks take turns.
   const places = new Map();
@@ -339,7 +343,11 @@ test('a stopping runner cancels the request, and an answer without its lease com
 });
 
 test('nothing is kept for a search or owner deleted during the call, or whose processing ended', async (t) => {
-  for (const end of [(s) => s.service.deleteSearchData('one', 'search-1'), (s) => s.service.deleteAccountData('one'), (s) => s.viewers.delete('one')]) {
+  for (const end of [
+    (s) => s.store.transaction(() => s.deletion.deleteRecord('search', 'search-1', { ownerId: 'one', journal: false })),
+    (s) => s.store.transaction(() => s.deletion.deleteRecord('account', 'one', { journal: false })),
+    (s) => s.viewers.delete('one'),
+  ]) {
     const s = setup(t); s.page(); s.hold.until = deferred();
     const running = s.run(); await new Promise(setImmediate); end(s); s.hold.until.resolve();
     assert.equal((await running).committed, undefined, end.toString()); assert.equal(s.verdicts(), 0, end.toString());
@@ -351,16 +359,16 @@ test('verdicts are shared by condition and go with the last search that uses it'
   s.save({ search: 'search-2' }); s.save({ owner: 'two', search: 'search-3' });
   assert.equal(s.page({ search: 'search-2' }).items.length, FULL); assert.equal(s.page({ owner: 'two', search: 'search-3' }).items.length, FULL); assert.equal(s.checked.length, 1);
   assert.equal(s.db.prepare("SELECT count(*) AS n FROM pragma_table_info('justup_match_decisions') WHERE name LIKE '%owner%' OR name LIKE '%search%'").get().n, 0);
-  s.service.deleteSearchData('one', 'search-1'); assert.equal(s.verdicts(), FULL);
-  s.service.deleteAccountData('one'); assert.equal(s.verdicts(), FULL); assert.equal(s.total('justup_match_links', "owner_id='one'"), 0);
-  s.service.deleteSearchData('two', 'search-3');
+  s.store.transaction(() => s.deletion.deleteRecord('search', 'search-1', { ownerId: 'one', journal: false })); assert.equal(s.verdicts(), FULL);
+  s.store.transaction(() => s.deletion.deleteRecord('account', 'one', { journal: false })); assert.equal(s.verdicts(), FULL); assert.equal(s.total('justup_match_links', "owner_id='one'"), 0);
+  s.store.transaction(() => s.deletion.deleteRecord('search', 'search-3', { ownerId: 'two', journal: false }));
   for (const table of ['justup_match_decisions', 'justup_match_links', 'justup_match_work']) assert.equal(s.total(table), 0, table);
 });
 
 test('a visitor who signs up keeps verdicts and work, without the visitor\'s tasks', async (t) => {
   const s = setup(t, { jobs: postings(40), matching: { batchSize: 5 } }), visitor = s.signIn('visitor:one');
   s.save({ owner: visitor, search: 'theirs' }); s.page({ owner: visitor, search: 'theirs' }); await s.run(); s.page({ owner: visitor, search: 'theirs' }); assert.equal(s.queued(), 1);
-  s.service.transferOwner(visitor, 'one'); s.db.prepare("UPDATE justup_searches SET owner_id='one' WHERE id='theirs'").run();
+  s.store.transaction(() => { s.intent.transferOwner(visitor, 'one'); s.tasks.cancelOwner(visitor); s.tasks.deleteOwner(visitor); });
   assert.equal(s.queued(), 0); assert.equal(s.total('justup_match_links', "owner_id='visitor:one'"), 0); assert.equal(s.total('justup_match_work', "owner_id='visitor:one'"), 0);
   assert.equal(s.page({ search: 'theirs' }).items.length, 5); assert.equal(s.checked.length, 1); assert.equal(s.queued(), 1);
 });
@@ -395,9 +403,9 @@ const oneBatch = () => planJevBatch(CONDITION, postings(5).map((job) => ({ ...jo
 test('a used-up daily limit pauses that reader each minute, keeps decided rows and leaves others going', async (t) => {
   const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 }, limits: { ...readJevLimits({}), accountDailyNanodollars: oneBatch() } });
   s.page(); await s.run(); const head = s.page(); assert.equal(head.items.length, 5);
-  const paused = await s.run(); assert.equal(paused.status, 'warning'); assert.equal(paused.output.pause, 'budget_exhausted');
+  const paused = await s.run(); assert.equal(paused.status, 'warning'); assert.equal(paused.output.pause, 'own_checks_used');
   const page = s.page({ position: head.continuation.position });
-  assert.deepEqual([page.items, page.ai.status, page.continuation], [[], 'budget_exhausted', { position: head.continuation.position, state: 'paused', retryAfterMs: 60_000 }]);
+  assert.deepEqual([page.items, page.ai.status, page.continuation], [[], 'own_checks_used', { position: head.continuation.position, state: 'paused', retryAfterMs: 60_000 }]);
   assert.equal(s.page().items.length, 5); assert.equal(s.queued(), 0);
   s.save({ owner: s.signIn('two'), search: 'theirs' }); assert.equal(s.page({ owner: 'two', search: 'theirs' }).items.length, 5, 'stored verdicts are free'); await s.run();
   assert.equal(s.page().items.length, 10); s.advance(MINUTE); s.page(); assert.equal(s.queued(), 1);
@@ -405,6 +413,101 @@ test('a used-up daily limit pauses that reader each minute, keeps decided rows a
   s.db.prepare("INSERT INTO justup_model_spend_halts VALUES('typesafe','usage_overrun',0)").run();
   const halted = s.page(); assert.deepEqual([halted.items.length, halted.continuation.state, halted.ai.status], [10, 'paused', 'dependency_unavailable']);
   assert.equal(s.service.available(), false); assert.equal(s.service.readiness().reason, 'dependency_unavailable');
+});
+
+test('a used-up share pauses only readers without paid access, and the month pauses with its own status', async (t) => {
+  const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 }, decide: () => 'rejected' });
+  s.signIn('one', { kind: 'free', fullAccess: false });
+  ensureOwner(s.db, 'a', 'b');
+  for (const owner of ['a', 'b']) s.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: owner, tier: 'trial' }, amountNanodollars: 175_000_000 });
+  s.page(); assert.equal((await s.run()).output.pause, 'free_checks_used'); assert.equal(s.checked.length, 0);
+  const paused = s.page(); assert.deepEqual([paused.continuation.state, paused.ai.status], ['paused', 'free_checks_used']);
+  s.signIn('one', { kind: 'paid', fullAccess: true }); s.advance(MINUTE);
+  s.page(); assert.equal((await s.run()).output.pause, null); assert.equal(s.checked.length, 1);
+
+  const m = setup(t, { jobs: postings(5), limits: { ...readJevLimits({}), monthlyNanodollars: 500_000_000 } });
+  m.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: null, amountNanodollars: 499_999_999 });
+  m.page(); assert.equal((await m.run()).output.pause, 'budget_exhausted_month');
+
+  // The 32-day part of readers without paid access is used up on earlier days; today's part is not.
+  const small = { ...readJevLimits({}), monthlyNanodollars: 500_000_000 }, f = setup(t, { jobs: postings(5), limits: small });
+  f.signIn('one', { kind: 'free', fullAccess: false });
+  const earlier = createSpendLedger({ db: f.db, limits: { [JEV_PROVIDER]: small }, now: () => START - 2 * DAY_MS, openedAt: () => 0 });
+  ensureOwner(f.db, 'a', 'b');
+  for (const owner of ['a', 'b']) earlier.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: owner, tier: 'trial' }, amountNanodollars: 175_000_000 });
+  f.page(); assert.equal((await f.run()).output.pause, 'free_checks_used_month');
+});
+
+test('a reader whose part is used up keeps the matches found', async (t) => {
+  const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 }, decide: () => 'accepted' });
+  s.signIn('one', { kind: 'free', fullAccess: false });
+  s.page(); await s.run(); assert.equal(s.checked.length, 1);
+  s.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: 'one', tier: 'trial' }, amountNanodollars: 87_500_000 });
+  const head = s.page(); assert.equal(head.items.length, 5);
+  s.page({ position: head.continuation.position }); assert.equal((await s.run()).output.pause, 'own_checks_used');
+  assert.equal(s.page().items.length, 5); assert.equal(s.checked.length, 1);
+});
+
+test('before Plus is on sale a used-up visitors’ share pauses with its own status, for the day and for the month', async (t) => {
+  for (const [earlier, pause] of [[0, 'visitor_checks_used'], [2 * DAY_MS, 'visitor_checks_used_month']]) {
+    const limits = { ...readJevLimits({}), ...(earlier ? { monthlyNanodollars: 500_000_000 } : {}) };
+    const s = setup(t, { jobs: postings(5), limits, openedAt: () => null });
+    const visitor = s.signIn('visitor:one', { kind: 'none', fullAccess: false });
+    s.save({ owner: visitor, search: 'theirs' });
+    const spent = createSpendLedger({ db: s.db, limits: { [JEV_PROVIDER]: limits }, now: () => START - earlier, openedAt: () => null });
+    ensureOwner(s.db, 'v0', 'v1', 'v2', 'v3');
+    for (let n = 0; n < 4; n++) spent.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'visitor', id: `v${n}` }, amountNanodollars: 50_000_000 });
+    s.page({ owner: visitor, search: 'theirs' }); assert.equal((await s.run()).output.pause, pause);
+    assert.equal(s.page({ owner: visitor, search: 'theirs' }).ai.status, pause);
+  }
+});
+
+test('a used-up month still reports the monthly pause past 00:00 UTC, for an existing search and a new one', async (t) => {
+  for (const [mode, expected] of [['all', 'budget_exhausted_month'], ['free', 'free_checks_used_month']]) {
+    const limits = { ...readJevLimits({}), monthlyNanodollars: 500_000_000 };
+    const s = setup(t, { jobs: postings(5), limits });
+    if (mode === 'all') {
+      s.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: null, amountNanodollars: 499_999_999 });
+    } else {
+      s.signIn('one', { kind: 'free', fullAccess: false });
+      const earlier = createSpendLedger({ db: s.db, limits: { [JEV_PROVIDER]: limits }, now: () => START - 2 * DAY_MS, openedAt: () => 0 });
+      ensureOwner(s.db, 'a', 'b');
+      for (const owner of ['a', 'b']) earlier.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: owner, tier: 'trial' }, amountNanodollars: 175_000_000 });
+    }
+    s.page(); assert.equal((await s.run()).output.pause, expected);
+    assert.equal(s.page().ai.status, expected);
+    // Advance past 00:00 UTC into the next day and refresh the sweep so listings stay fresh.
+    s.advance(DAY_MS); s.sweep(postings(5));
+    // Existing search keeps the monthly pause while re-checking and after the runner confirms it is still used up.
+    assert.equal(s.page().ai.status, expected, `${mode}: existing search before retry`);
+    assert.equal((await s.run()).output.pause, expected, `${mode}: existing search after retry`);
+    assert.equal(s.page().ai.status, expected, `${mode}: existing search paused again`);
+    // A brand new search started on the next day also reports the monthly pause, never a daily one.
+    s.save({ owner: 'one', search: 'search-2', condition: 'Another monthly condition.' });
+    s.page({ search: 'search-2' });
+    assert.equal((await s.run()).output.pause, expected, `${mode}: new search`);
+    assert.equal(s.page({ search: 'search-2' }).ai.status, expected, `${mode}: new search status`);
+    // Even if the provider halts, pausedToday keeps the monthly pause past midnight.
+    s.db.prepare("INSERT INTO justup_model_spend_halts VALUES('typesafe','usage_overrun',0)").run();
+    assert.equal(s.page().ai.status, expected, `${mode}: monthly pause survives halt past midnight`);
+  }
+});
+
+test('a used-up day resumes on its own after 00:00 UTC without waiting out the minute pause', async (t) => {
+  const s = setup(t, { jobs: postings(10), matching: { batchSize: 5 }, limits: { ...readJevLimits({}), accountDailyNanodollars: oneBatch() } });
+  // Move to 23:59:30 UTC so the 60s retry_at falls at 00:00:30 the next day.
+  const nextMidnight = (Math.floor(START / DAY_MS) + 1) * DAY_MS;
+  s.advance(nextMidnight - 30_000 - START);
+  s.sweep(postings(10));
+  s.page(); await s.run(); assert.equal(s.checked.length, 1);
+  s.page(); assert.equal((await s.run()).output.pause, 'own_checks_used');
+  assert.equal(s.page().ai.status, 'own_checks_used');
+  // Five seconds past midnight (still 25 s before the old retry_at): checks resume immediately.
+  s.advance(35_000);
+  const afterMidnight = s.page();
+  assert.deepEqual([afterMidnight.continuation.state, afterMidnight.ai.status], ['pending', 'matching']);
+  assert.equal(s.queued(), 1);
+  await s.run(); assert.equal(s.checked.length, 2);
 });
 
 test('the page says that checks go on only while one is queued, running or due', async (t) => {
@@ -451,19 +554,69 @@ test('the reason of a pause stays until a check succeeds, also while the retry w
 test('a visitor is held to the visitor limit', async (t) => {
   const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 }, limits: { ...readJevLimits({}), visitorDailyNanodollars: oneBatch() } }), owner = s.signIn('visitor:one');
   s.save({ owner, search: 'theirs' }); s.page({ owner, search: 'theirs' }); await s.run(); s.page({ owner, search: 'theirs' });
-  assert.equal((await s.run()).output.pause, 'budget_exhausted'); assert.equal(s.total('justup_model_spend', "scope='visitor' AND scope_key='visitor:one'"), 1);
+  assert.equal((await s.run()).output.pause, 'own_checks_used'); assert.equal(s.total('justup_model_spend', "scope='visitor' AND owner_id='visitor:one'"), 1);
 });
 
-test('a provider failure or malformed answer pauses with every undecided row left, and resumes', async (t) => {
+test('a provider failure or malformed answer pauses with every undecided row left, grows on outages, and resumes', async (t) => {
   let answer = () => { throw Object.assign(new Error('safe fake outage'), { code: 'provider_unavailable' }); };
   const s = setup(t, { jobs: postings(2), provider: { classifierVersion: CLASSIFIER_VERSION, available: () => true, classify: async (request) => answer(request) } });
-  for (const next of [answer, () => ({ decisions: [{ id: 'unexpected', decision: 'accepted' }] }), ({ jobs }) => ({ decisions: jobs.map((job) => ({ id: job.id, decision: 'maybe' })) }), () => ({ decisions: [] })]) {
-    answer = next; s.page(); const task = await s.run(); assert.equal(task.output.pause, 'provider_unavailable');
-    const paused = s.page(); assert.deepEqual([paused.items, paused.continuation.state, paused.ai.status], [[], 'paused', 'provider_unavailable']); assert.equal(s.verdicts(), 0);
-    s.advance(5001);
+  s.page(); assert.equal((await s.run()).output.pause, 'provider_unavailable');
+  assert.deepEqual([s.page().items, s.page().continuation.state, s.page().ai.status, s.page().continuation.retryAfterMs], [[], 'paused', 'provider_unavailable', 10_000]);
+  assert.equal(s.verdicts(), 0);
+  // Malformed answers and rejections wait the first step and do not grow the outage pause.
+  for (const next of [() => { throw Object.assign(new Error('bad'), { code: 'invalid_response' }); },
+    () => { throw Object.assign(new Error('rejected'), { code: 'provider_rejected' }); },
+    () => ({ decisions: [{ id: 'unexpected', decision: 'accepted' }] }),
+    ({ jobs }) => ({ decisions: jobs.map((job) => ({ id: job.id, decision: 'maybe' })) }),
+    () => ({ decisions: [] })]) {
+    answer = next; s.advance(10_000); s.page(); assert.equal((await s.run()).output.pause, 'provider_unavailable');
+    assert.equal(s.page().continuation.retryAfterMs, 10_000); assert.equal(s.verdicts(), 0);
+  }
+  // Each further outage in a row doubles the wait, up to two minutes.
+  answer = () => { throw Object.assign(new Error('safe fake outage'), { code: 'provider_unavailable' }); };
+  for (const wait of [20_000, 40_000, 80_000, 120_000, 120_000]) {
+    s.advance(120_000); s.page(); assert.equal((await s.run()).output.pause, 'provider_unavailable');
+    assert.equal(s.page().continuation.retryAfterMs, wait);
   }
   answer = ({ jobs }) => ({ decisions: jobs.map((job) => ({ id: job.id, decision: 'accepted' })) });
-  s.page(); await s.run(); assert.equal(s.page().items.length, 2);
+  s.advance(120_000); s.page(); await s.run(); assert.equal(s.page().items.length, 2);
+});
+
+test('after an outage no search asks the provider before the pause ends', async (t) => {
+  let asked = 0, failing = true;
+  const s = setup(t, { jobs: postings(2), provider: { classifierVersion: CLASSIFIER_VERSION, available: () => true, classify: async ({ jobs }) => {
+    asked++; if (failing) throw Object.assign(new Error('safe fake outage'), { code: 'provider_unavailable' });
+    return { decisions: jobs.map((job) => ({ id: job.id, decision: 'accepted' })) };
+  } } });
+  s.save({ search: 'search-2', condition: 'Another condition.' });
+  s.page(); await s.run(); assert.equal(asked, 1);
+  s.advance(4000); s.page({ search: 'search-2' }); assert.equal((await s.run()).output.pause, 'provider_unavailable'); assert.equal(asked, 1);
+  assert.equal(s.page({ search: 'search-2' }).continuation.retryAfterMs, 6000, 'what is left of the one pause');
+  failing = false; s.advance(6000); s.page({ search: 'search-2' }); await s.run(); assert.equal(asked, 2);
+  assert.equal(s.page({ search: 'search-2' }).items.length, 2);
+});
+
+test('a clock that steps back waits for the longest outage pause at most, for outage and stored work pauses', async (t) => {
+  let asked = 0;
+  const s = setup(t, { jobs: postings(2), provider: { classifierVersion: CLASSIFIER_VERSION, available: () => true, classify: async () => { asked++; throw Object.assign(new Error('safe fake outage'), { code: 'provider_unavailable' }); } } });
+  s.save({ search: 'search-2', condition: 'Another condition.' });
+  s.advance(2 * HOUR);
+  s.page(); await s.run(); assert.equal(asked, 1);
+  s.advance(-HOUR); s.page({ search: 'search-2' }); await s.run(); assert.equal(asked, 1);
+  assert.equal(s.page({ search: 'search-2' }).continuation.retryAfterMs, 120_000);
+  s.advance(120_000); s.page({ search: 'search-2' }); await s.run(); assert.equal(asked, 2);
+
+  let asked2 = 0, limited = true;
+  const s2 = setup(t, { jobs: postings(2), provider: { classifierVersion: CLASSIFIER_VERSION, available: () => true, classify: async ({ jobs }) => {
+    asked2++; if (limited) throw Object.assign(new Error('safe fake limit'), { code: 'budget_exhausted', scope: 'day' });
+    return { decisions: jobs.map((job) => ({ id: job.id, decision: 'accepted' })) };
+  } } });
+  s2.advance(2 * HOUR);
+  s2.page(); await s2.run(); assert.equal(asked2, 1); limited = false;
+  s2.advance(-HOUR);
+  const paused = s2.page(); assert.equal(paused.ai.status, 'budget_exhausted'); assert.equal(paused.continuation.retryAfterMs, 120_000);
+  s2.advance(60_000); assert.equal(s2.page().continuation.retryAfterMs, 60_000, 'reading it again does not start the pause anew');
+  s2.advance(60_000); s2.page(); await s2.run(); assert.equal(asked2, 2); assert.equal(s2.page().items.length, 2);
 });
 
 test('a posting that cannot be judged is never accepted and leaves a notice at the end', async (t) => {
@@ -560,19 +713,28 @@ test('concurrent reads share one task, and a full queue pauses instead of refusi
   const page = s.page({ search: 'more-3' }); assert.deepEqual([page.continuation.state, page.ai.status, page.continuation.retryAfterMs], ['paused', 'task_limit', 60_000]);
 });
 
-test('verdicts, links and work end seven days after their last use, and the oldest verdicts go above the total', async (t) => {
+test('verdicts, links and work end fourteen days after their last use, and the oldest verdicts go above the total', async (t) => {
   const s = setup(t, { jobs: postings(3) }); await s.walk();
-  s.db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<${MAX_VERDICTS}) INSERT INTO justup_match_decisions SELECT 0,${START},'job-'||i,'00','rejected',${START + 7 * DAY_MS}+i FROM n`);
+  s.db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<${MAX_VERDICTS}) INSERT INTO justup_match_decisions SELECT 0,${START},'job-'||i,'00','rejected',${START + 14 * DAY_MS}+i FROM n`);
   s.save({ condition: 'Another condition.' }); s.advance(1000); s.page(); await s.run();
-  assert.equal(s.verdicts(), MAX_VERDICTS); assert.equal(s.total('justup_match_decisions', `expires_at=${START + 7 * DAY_MS}`), 0); assert.equal(s.total('justup_match_decisions', 'condition_id<>0'), 3);
-  s.advance(7 * DAY_MS); s.service.cleanup();
+  assert.equal(s.verdicts(), MAX_VERDICTS); assert.equal(s.total('justup_match_decisions', `expires_at=${START + 14 * DAY_MS}`), 0); assert.equal(s.total('justup_match_decisions', 'condition_id<>0'), 3);
+  s.advance(13 * DAY_MS); s.service.cleanup();
+  assert.equal(s.total('justup_match_decisions', 'condition_id<>0'), 3, 'verdicts are still kept on day 13');
+  s.advance(DAY_MS); s.service.cleanup();
   for (const table of ['justup_match_links', 'justup_match_work']) assert.equal(s.total(table), 0, table);
   assert.equal(s.total('justup_match_decisions', 'condition_id<>0'), 0);
 });
 
-test('a verdict stops counting the moment it expires, without a sweep in between', async (t) => {
+test('a verdict lasts fourteen days and stops counting the moment it expires, without a sweep in between', async (t) => {
   const s = setup(t, { jobs: postings(5) }); await s.walk();
-  s.advance(7 * DAY_MS - MINUTE); s.sweep(postings(5)); assert.deepEqual([s.page().items.length, s.page().continuation.state], [5, 'exhausted']);
+  assert.equal(s.total('justup_match_decisions', `expires_at=${START + 14 * DAY_MS}`), 5);
+  // Ten days later (past the old seven-day TTL) the verdicts still hold without re-checking.
+  s.advance(10 * DAY_MS); s.sweep(postings(5)); assert.deepEqual([s.page().items.length, s.page().continuation.state], [5, 'exhausted']);
+  assert.equal(s.checked.length, 1);
+  // Once a verdict reaches its expiry instant it stops counting immediately without a sweep.
+  s.db.prepare('UPDATE justup_match_decisions SET expires_at=?').run(s.now() + MINUTE);
+  s.sweep(postings(5));
+  assert.deepEqual([s.page().items.length, s.page().continuation.state], [5, 'exhausted']);
   s.advance(MINUTE); for (const read of [s.page(), s.page({ snapshot: true, limit: 96 })]) assert.deepEqual([read.items, read.continuation.state, read.ai.status], [[], 'pending', 'matching']);
   await s.run(); assert.deepEqual([s.page().items.length, s.page().continuation.state], [5, 'exhausted']); assert.equal(s.checked.length, 2);
 });
@@ -587,7 +749,9 @@ test('a posting whose description was unreadable is checked again after an hour,
 
 test('two processes on one database both notice verdicts that expire or are deleted early', async (t) => {
   const s = setup(t, { jobs: postings(5) }), start = () => createMatchingService({ db: s.db, feed: s.feed, tasks: s.tasks, provider: s.provider, descriptions: s.descriptions, ownerAuthority: s.ownerAuthority, now: s.now });
-  await s.walk(); s.advance(7 * DAY_MS - MINUTE); s.sweep(postings(5)); s.page(); s.advance(MINUTE);
+  await s.walk(); s.advance(10 * DAY_MS); s.sweep(postings(5));
+  s.db.prepare('UPDATE justup_match_decisions SET expires_at=?').run(s.now() + MINUTE);
+  s.page(); s.advance(MINUTE);
   // The API restarted and knows nothing; the runner remembers that all was decided.
   const api = start(); assert.equal(api.page(s.request()).continuation.state, 'pending'); assert.equal((await s.run()).output.evaluated, 5);
   for (const service of [api, s.service]) assert.equal(service.page(s.request()).continuation.state, 'exhausted');
@@ -612,4 +776,49 @@ test('every read walks the narrow table in order and takes only the postings of 
   // Whole postings are read for the page alone, one by one.
   const whole = reads.filter(({ sql }) => sql.includes('data_json')); assert.ok(whole.length > 0 && whole.length <= 12 + 96);
   for (const { sql } of whole) assert.deepEqual(postingAccess(s.db, sql), ['sqlite_autoindex_justup_jobs_1']);
+});
+
+test('two spellings of one mailbox and a re-registered account share one daily AI filter quarter-cap until 00:00 UTC', async (t) => {
+  const mailboxKey = 'matching-mailbox-key-'.repeat(3);
+  const store = openStore(), { db } = store; t.after(() => store.close());
+  let time = Date.parse('2026-03-10T23:50:00Z');
+  const now = () => time;
+  const viewers = new Map();
+  const signIn = (owner, email) => { ensureOwner(db, owner); viewers.set(owner, { account: { id: owner, email }, access: { kind: 'expired', fullAccess: false } }); return owner; };
+  const feed = createFeed({ db, now }), tasks = createTasks({ db, now }), ownerAuthority = (owner) => viewers.get(owner) ?? null;
+  createIntentService({ db, feed, tasks, now, ownerAuthority });
+  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) }, now, openedAt: () => 0, mailboxKey });
+  const provider = createFakeJevClient({ ledger, now, decide: () => 'accepted' });
+  const descriptions = { read: async () => ({ text: TEXT }) };
+  const service = createMatchingService({ db, feed, tasks, provider, descriptions, ledger, batchSize: 5, ownerAuthority, now });
+  const jobs = postings(20).map((job) => ({ ...job, firstObserved: new Date(time - 3 * DAY_MS).toISOString(), lastObserved: new Date(time).toISOString() }));
+  sweepWindow(store, jobs, time);
+  const save = (owner, search, condition) => db.prepare('INSERT INTO justup_searches(id,owner_id,revision,accepted_json,created_at,updated_at) VALUES(?,?,1,?,?,?)')
+    .run(search, owner, JSON.stringify({ id: search, configuration: { schemaVersion: 1, filters: {}, residualAi: { condition, requirementIds: ['r1'] } } }), time, time);
+  const runOne = async () => { const task = tasks.claim({ workerId: 'w', kinds: ['ai_match'], leaseMs: 30_000 }); assert(task); const r = await service.runTask(task); if (!r.committed) tasks.complete(task.id, task.leaseToken, r); return r; };
+
+  signIn('acc-1', 'foo@proton.me'); signIn('acc-2', 'f.oo+alias@pm.me');
+  // Open share on day 1 (paced 0.50 USD): 40 % = 0.20 USD, quarter = 0.05 USD. Exhaust acc-1's quarter directly.
+  ledger.settle(ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: 'acc-1', tier: 'open', email: 'foo@proton.me' }, amountNanodollars: 50_000_000 }).id, 50_000_000);
+  save('acc-2', 's-2', 'Condition for variant.');
+  service.page({ ownerId: 'acc-2', searchId: 's-2', revision: 1, viewer: viewers.get('acc-2') });
+  assert.equal((await runOne()).output.pause, 'own_checks_used', 'pm.me variant shares the proton.me quarter');
+
+  // Deleting acc-1 removes its account spend row immediately, but a recreated account on the same mailbox still pauses with own_checks_used.
+  db.prepare('DELETE FROM justup_owners WHERE id=?').run('acc-1');
+  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='account' AND owner_id='acc-1'").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='mailbox'").get().n, 1);
+  signIn('acc-3', 'f-o_o@protonmail.ch');
+  save('acc-3', 's-3', 'Condition after deletion.');
+  service.page({ ownerId: 'acc-3', searchId: 's-3', revision: 1, viewer: viewers.get('acc-3') });
+  assert.equal((await runOne()).output.pause, 'own_checks_used', 're-registering the same mailbox on the same UTC day keeps the cap');
+
+  // After 00:00 UTC, matching.cleanup() deletes the mailbox row completely and checks resume.
+  time = Date.parse('2026-03-11T00:00:00Z');
+  service.cleanup();
+  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='mailbox'").get().n, 0);
+  service.page({ ownerId: 'acc-3', searchId: 's-3', revision: 1, viewer: viewers.get('acc-3') });
+  const resumed = await runOne();
+  assert.equal(resumed.output.pause, null);
+  assert.equal(resumed.output.evaluated, 5);
 });

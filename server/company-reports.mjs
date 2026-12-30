@@ -182,20 +182,18 @@ function withoutThinBreakdowns(report) {
 
 export function createCompanyReports({ db, feed, now = Date.now } = {}) {
   if (!db || !feed?.companyJobs || !feed?.company || typeof now !== 'function') throw new TypeError('Invalid company report configuration.');
-  const wireTable = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='hiring_wire_editions'").get());
   const EDITION = "FROM hiring_wire_editions WHERE status='published' AND period_end<=? ORDER BY period_end DESC LIMIT 1";
   const historyFreshness = (end, at) => at - end >= WEEK ? 'stale' : 'fresh';
   // Names the edition that `history` reads and its freshness. A published edition never
   // changes, so its hash, which lies behind the stored snapshot, is not read on every request.
   function editionAt(at) {
-    const row = wireTable() ? db.prepare(`SELECT period_id,period_end,published_at ${EDITION}`).get(iso(at)) : null;
+    const row = db.prepare(`SELECT period_id,period_end,published_at ${EDITION}`).get(iso(at));
     return row ? `${row.period_id} ${row.published_at} ${historyFreshness(Date.parse(row.period_end), at)}` : null;
   }
   function history(companyId, at) {
     const unavailable = { monitoringSince: null, provenance: null, freshness: 'unavailable',
       sourceChecks: { state: 'unavailable', items: [] },
       hiringHistory: { state: 'unavailable', scopeCount: 0, points: [] } };
-    if (!wireTable()) return unavailable;
     const row = db.prepare(`SELECT period_id,period_end,published_at,snapshot_json,snapshot_sha256 ${EDITION}`).get(iso(at));
     if (!row?.snapshot_json || Buffer.byteLength(row.snapshot_json) > 4 * 1024 * 1024) return unavailable;
     let snapshot;

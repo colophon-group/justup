@@ -1,5 +1,6 @@
 // The local seed produces the promised shape through the real store and API.
 import { test } from 'node:test';
+import { places } from './places.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -44,7 +45,7 @@ test('the local seed fills postings, catalogue, history and accounts in every ac
   assert.deepEqual([...new Set(jobs.map(job => job.seniority?.id))].sort(), ['2', '4', '5', undefined]);
   assert.ok(jobs.every(job => [job.occupation, ...job.locations].every(value => value === null || /^\d+$/u.test(value.id))));
   assert.ok(jobs.every(job => job.descriptionLocale && job.employmentTypes.length === 1));
-  assert.ok(new Set(jobs.map(job => job.locations[0].name.split(', ').at(-1))).size >= 8, 'several countries');
+  assert.ok(new Set(jobs.map(job => places().countryCode(job.locations[0].id))).size >= 8, 'several countries');
 
   const catalogue = application.feed.companies({ limit: 50 }).items;
   assert.equal(catalogue.length, 32, 'imported companies and the two requested ones that are monitored');
@@ -81,7 +82,7 @@ test('a Plus search with a mentioning condition gets verdicts from the fake JEV 
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'justup-local-ai-')));
   let application, deps; const mail = [];
   t.after(async () => {
-    try { deps?.close(); application?.server.closeAllConnections(); await application?.close(); }
+    try { await deps?.close(); application?.server.closeAllConnections(); await application?.close(); }
     finally { rmSync(root, { recursive: true, force: true }); }
   });
   await seedLocalStore({ root });

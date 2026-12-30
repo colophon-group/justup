@@ -12,7 +12,7 @@ const iso = (v) => new Date(v).toISOString();
 function fixture(id = 'job-1', first = AT - 3 * DAY_MS) {
   return { id, companyId: 'co-1', companyName: 'Example', companySlug: 'example', title: 'Engineer',
     sourceUrl: `https://example.org/jobs/${id}`, active: true, reserved: false, hasContent: true,
-    firstObserved: iso(first), lastObserved: iso(AT), locales: ['en'], locations: [{ id: '1', name: 'Zurich', workplace: 'onsite', geoType: 'city' }],
+    firstObserved: iso(first), lastObserved: iso(AT), locales: ['en'], locations: [{ id: '2657896', name: 'Zurich', workplace: 'onsite' }],
     employmentTypes: ['full_time'], seniority: null, salary: null, experience: { min: -1, max: 99 },
     evidence: { source: 'jobseek_public', metadataFetchedAt: iso(AT) } };
 }
@@ -27,7 +27,7 @@ test('a shared database reopens without changing modes on files owned by the oth
   try {
     chmodSync(directory, 0o2770);
     api = openStore(databaseFile(path, { sharedState: true }), { sharedState: true });
-    api.db.exec('CREATE TABLE shared_probe (value TEXT);');
+    api.db.exec("INSERT INTO justup_companies(id,name,newest_posting_at) VALUES('probe','api',1);");
     for (const file of files) assert.equal(lstatSync(file).mode & 0o7777, 0o660);
 
     const originalChmod = fs.chmodSync;
@@ -38,8 +38,8 @@ test('a shared database reopens without changing modes on files owned by the oth
     syncBuiltinESMExports();
 
     runner = openStore(path, { sharedState: true });
-    runner.db.prepare('INSERT INTO shared_probe VALUES (?)').run('runner');
-    assert.equal(api.db.prepare('SELECT value FROM shared_probe').get().value, 'runner');
+    runner.db.prepare("UPDATE justup_companies SET name=? WHERE id='probe'").run('runner');
+    assert.equal(api.db.prepare("SELECT name FROM justup_companies WHERE id='probe'").get().name, 'runner');
     for (const file of files) assert.equal(lstatSync(file).mode & 0o7777, 0o660);
   } finally {
     t.mock.restoreAll();
@@ -78,12 +78,12 @@ test('a sweep stores canonical posting-language tags and rewrites older tags of 
 
 test('a sweep records its counts and a run row; a changed source discovery is withheld, not rewritten', (t) => {
   const s = openStore(); t.after(() => s.close());
-  assert.deepEqual(s.importSnapshot(snapshot([fixture('a'), fixture('b')], { found: 2 })), { generation: s.latestSweep().generation, seen: 2, new: 2, updated: 0, closed: 0, failed: 0, withdrawn: 0, removed: 0 });
+  assert.deepEqual(s.importSnapshot(snapshot([fixture('a'), fixture('b')], { found: 2 })), { generation: s.latestSweep().generation, seen: 2, new: 2, updated: 0, closed: 0, failed: 0, withdrawn: 0, removed: 0, rebuilt: false, unknownPlaces: [] });
   const renamed = fixture('b'); renamed.title = 'Senior Engineer';
   const later = (job) => { job.evidence.metadataFetchedAt = iso(AT + 1000); return job; };
   const result = s.importSnapshot(snapshot([later(fixture('a')), later(renamed), later(fixture('c', AT - DAY_MS)), later(fixture('d', AT - 2 * DAY_MS))],
     { snapshotAt: iso(AT + 1000), verifiedAt: iso(AT + 2000) }));
-  assert.deepEqual({ ...result, generation: undefined }, { generation: undefined, seen: 4, new: 2, updated: 1, closed: 0, failed: 0, withdrawn: 0, removed: 0 });
+  assert.deepEqual({ ...result, generation: undefined }, { generation: undefined, seen: 4, new: 2, updated: 1, closed: 0, failed: 0, withdrawn: 0, removed: 0, rebuilt: false, unknownPlaces: [] });
   const conflict = later(fixture('a', AT - DAY_MS)); conflict.evidence.metadataFetchedAt = iso(AT + 3000);
   assert.equal(s.importSnapshot(snapshot([conflict], { snapshotAt: iso(AT + 3000), verifiedAt: iso(AT + 3000) })).failed, 1);
   assert.equal(s.db.prepare("SELECT first_seen_at FROM justup_jobs WHERE id='a'").get().first_seen_at, AT - 3 * DAY_MS);
@@ -141,7 +141,7 @@ test('a sweep withholds a changed discovery time, applies a changed company and 
   const sweep = (jobs, seconds) => s.importSnapshot(snapshot(jobs, { snapshotAt: iso(AT + seconds * 1000), verifiedAt: iso(AT + seconds * 1000) }));
   sweep([fixture()], 0);
   const { generation, ...counts } = sweep([later(fixture('job-1', AT - DAY_MS), 1)], 1);
-  assert.deepEqual(counts, { seen: 0, new: 0, updated: 0, closed: 0, failed: 1, withdrawn: 1, removed: 0 });
+  assert.deepEqual(counts, { seen: 0, new: 0, updated: 0, closed: 0, failed: 1, withdrawn: 1, removed: 0, rebuilt: false, unknownPlaces: [] });
   assert.deepEqual({ ...s.db.prepare('SELECT first_seen_at,active,listed FROM justup_jobs').get() }, { first_seen_at: AT - 3 * DAY_MS, active: 1, listed: 0 });
   const newest = later(Object.assign(fixture('job-2', AT - DAY_MS), { companyName: 'Example Group' }), 2);
   assert.equal(sweep([later(Object.assign(fixture(), { companyId: 'co-2' }), 2), newest, later(fixture('job-3'), 2)], 2).updated, 1);
@@ -214,10 +214,10 @@ test('the commit refuses to withdraw a large share of listed postings unless the
 test('staging a sweep takes no lock: another process writes and reads the previous window until the commit', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-sweep-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = databaseFile(join(dir, 'store.sqlite')), s = openStore(path), api = openStore(path); t.after(() => { s.close(); api.close(); });
-  api.db.exec('PRAGMA busy_timeout = 0; CREATE TABLE probe(value TEXT)');
+  api.db.exec('PRAGMA busy_timeout = 0');
   const sweep = s.beginSweep(AT), jobs = () => api.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE listed=1').get().n;
   assert.deepEqual(sweep.stage([fixture('a'), fixture('a'), { ...fixture('b'), title: '' }, fixture('c')]), { added: 2, rejected: ['b'] });
-  api.db.prepare('INSERT INTO probe VALUES (?)').run('written while staging');
+  api.db.prepare("INSERT INTO justup_companies(id,name,newest_posting_at) VALUES('probe',?,1)").run('written while staging');
   assert.equal(jobs(), 0);
   assert.equal(sweep.commit({ verifiedAt: AT, found: 2 }).new, 2); sweep.discard();
   assert.equal(jobs(), 2);
@@ -229,4 +229,11 @@ test('a source time ahead of the observation is clamped to it', (t) => {
   const ahead = fixture(); ahead.lastObserved = iso(AT + 3_600_000);
   store.importSnapshot(snapshot([ahead]));
   assert.equal(store.latestSweep().newest_source_at, AT);
+});
+test('the runner waits twice as long for a write lock as the API', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'justup-busy-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = databaseFile(join(dir, 'state.sqlite')), timeout = (options) => { const s = openStore(path, options); try { return s.db.prepare('PRAGMA busy_timeout').get().timeout; } finally { s.close(); } };
+  assert.equal(timeout(), 5000);
+  assert.equal(timeout({ busyTimeoutMs: 10_000 }), 10_000);
+  assert.throws(() => openStore(path, { busyTimeoutMs: -1 }), TypeError);
 });

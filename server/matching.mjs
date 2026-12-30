@@ -5,9 +5,28 @@ import { randomUUID } from 'node:crypto';
 import { canonicalCondition, CLASSIFIER_VERSION, JEV_MAX_CANDIDATES, planJevBatch } from './jev.mjs';
 import { conditions } from './job-search.mjs';
 import { conditionHash, createVerdicts, DECISIONS, precedes, RETENTION_MS } from './match-verdicts.mjs';
-import { utcDay } from './spend-ledger.mjs';
+import { spendSubject, utcDay } from './spend-ledger.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, transaction } from './store.mjs';
-import { readerAdmission } from './tasks.mjs';
+import { readerAdmission, storeTaskResult } from './tasks.mjs';
+
+// Why spend paused checks, by the ledger scope that refused: the part of the day or of
+// the rolling month for readers without paid access, the visitors' part of the day or
+// the month before Plus is on sale, the reader's own part of the day, or the whole month.
+// Every other scope is a daily limit. The browser words each of them.
+const SPEND_PAUSES = {
+  share: 'free_checks_used',
+  visitors: 'visitor_checks_used',
+  share_month: 'free_checks_used_month',
+  visitors_month: 'visitor_checks_used_month',
+  visitor: 'own_checks_used',
+  account: 'own_checks_used',
+  month: 'budget_exhausted_month',
+};
+const spendPause = (scope) => SPEND_PAUSES[scope] ?? 'budget_exhausted';
+const isSpendPause = (code) => code === 'budget_exhausted' || Object.values(SPEND_PAUSES).includes(code);
+// The wait after a failed batch. While the provider is unreachable or overloaded it doubles with
+// each failure in a row, and no search asks before it ends; an answer that cannot be used says nothing about the next.
+const OUTAGE_PAUSE_MS = 10_000, MAX_OUTAGE_PAUSE_MS = 120_000;
 
 /**
  * Checks run only while someone reads the search: a page or count read within
@@ -49,7 +68,15 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   // search. The API takes the version its runner publishes and keeps the last
   // one seen while the runner is away, so a missed heartbeat hides no verdict.
   if (provider && (!validVersion(provider.classifierVersion) || !readOnlyProvider && typeof descriptions?.read !== 'function')) throw new TypeError('Invalid matching role configuration.');
-  let lastRunnerVersion = CLASSIFIER_VERSION;
+  let lastRunnerVersion = CLASSIFIER_VERSION, outagesInARow = 0, outageUntil = 0;
+  const pauseMs = (pause, outage) => isSpendPause(pause) ? LIMIT_PAUSE_MS
+    : pause !== 'provider_unavailable' ? PAUSE_MS
+    : outage ? Math.min(MAX_OUTAGE_PAUSE_MS, OUTAGE_PAUSE_MS * 2 ** (outagesInARow - 1)) : OUTAGE_PAUSE_MS;
+  // What is left of the pause after an outage. A clock that steps back never makes it longer than the longest pause.
+  function outageLeft() {
+    outageUntil = Math.min(outageUntil, now() + MAX_OUTAGE_PAUSE_MS);
+    return Math.max(0, outageUntil - now());
+  }
   function runnerVersion() {
     let value = null;
     try { value = runnerClassifier?.() ?? null; } catch { return null; }
@@ -67,16 +94,6 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > JEV_MAX_CANDIDATES
       || !Number.isInteger(lookahead) || lookahead < 12 || lookahead > 48
       || !Number.isInteger(workMs) || workMs < 1 || workMs > 60_000) throw new TypeError('Invalid matching bounds.');
-  db.exec(`
-    -- Scheduling only. Losing a row costs nothing but a restart from the newest posting.
-    CREATE TABLE IF NOT EXISTS justup_match_work (
-      owner_id TEXT NOT NULL, search_id TEXT NOT NULL, cohort TEXT NOT NULL CHECK (cohort IN ('visible','hidden')),
-      revision INTEGER NOT NULL, condition_id INTEGER NOT NULL,
-      generation TEXT NOT NULL, -- the sweep last read
-      delivered_at INTEGER, delivered_id TEXT, -- the lowest row the reader has fetched
-      read_at INTEGER NOT NULL, task_id TEXT, pause_code TEXT, retry_at INTEGER, updated_at INTEGER NOT NULL,
-      PRIMARY KEY (owner_id, search_id, cohort)
-    ) STRICT, WITHOUT ROWID;`);
   const verdicts = createVerdicts({ db, now, generation: () => feed.generation() });
   const tx = (work) => db.isTransaction ? work() : transaction(db, work);
   // Reads that must agree: a sweep in another process can end between two of them.
@@ -148,8 +165,8 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     }
     if (!work) db.prepare('INSERT INTO justup_match_work(owner_id,search_id,cohort,revision,condition_id,generation,read_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
       .run(...key, search.revision, id, generation, at, at);
-    const moved = further(work, last);
-    db.prepare(`UPDATE justup_match_work SET generation=?,read_at=?,updated_at=?${moved ? ',delivered_at=?,delivered_id=?' : ''} WHERE owner_id=? AND search_id=? AND cohort=?`)
+    const moved = further(work, last), clearPause = staleDailyPause(work);
+    db.prepare(`UPDATE justup_match_work SET generation=?,read_at=?,updated_at=?${moved ? ',delivered_at=?,delivered_id=?' : ''}${clearPause ? ',pause_code=NULL,retry_at=NULL' : ''} WHERE owner_id=? AND search_id=? AND cohort=?`)
       .run(generation, at, at, ...(moved ? [last.first, last.id] : []), ...key);
     return workRow(...key);
   }
@@ -166,12 +183,23 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const ahead = verdicts.accepted(search, range, { after, limit: lookahead });
     return verdicts.undecided(search, range, { before: ahead[lookahead - 1], limit });
   }
-  const wantsCheck = (search, work, viewer) => watched(work) && !(work.retry_at > now()) && available()
+  // A daily spend pause ends at 00:00 UTC; a monthly one stays past midnight until checks resume.
+  const staleDailyPause = (work) => work != null && isSpendPause(work.pause_code) && !work.pause_code.endsWith('_month')
+    && utcDay(work.retry_at != null ? work.retry_at - LIMIT_PAUSE_MS : work.updated_at) < utcDay(now());
+  // What is left of a work row's stored pause. A time further away than the longest pause was
+  // written before the clock stepped back; readWork cuts it in the row so that it passes.
+  function pauseLeft(work) {
+    if (work?.retry_at == null || staleDailyPause(work)) return 0;
+    return Math.max(0, Math.min(work.retry_at, now() + MAX_OUTAGE_PAUSE_MS) - now());
+  }
+  const wantsCheck = (search, work, viewer) => watched(work) && pauseLeft(work) === 0 && available()
     && terminal(work.task_id ? tasks.get(work.owner_id, work.task_id) : null) && nextChecks(search, work, viewer, 1).length > 0;
   // Whether a check is queued, running or due, so that more is decided without another visit.
   const checking = (search, work, viewer) => !work || !terminal(work.task_id ? tasks.get(work.owner_id, work.task_id) : null) || wantsCheck(search, work, viewer);
-  // Whether the last check was stopped today (UTC), as the limits count days.
-  const pausedToday = (work) => work?.pause_code != null && work.retry_at != null && utcDay(work.retry_at - LIMIT_PAUSE_MS) === utcDay(now());
+  // Whether the last check's pause still applies while the runner is away: a monthly limit stays
+  // past midnight, while a daily one ends at 00:00 UTC, as the limits count days.
+  const pausedToday = (work) => work?.pause_code != null && (work.pause_code.endsWith('_month')
+    || (work.retry_at != null && utcDay(work.retry_at - LIMIT_PAUSE_MS) === utcDay(now())));
   function schedule(work, viewer, admission) {
     const set = (taskId, pauseCode, retryAt) => db.prepare('UPDATE justup_match_work SET task_id=?,pause_code=?,retry_at=?,updated_at=? WHERE owner_id=? AND search_id=? AND cohort=?')
       .run(taskId, pauseCode, retryAt, now(), work.owner_id, work.search_id, work.cohort);
@@ -179,8 +207,8 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       taskAdmission?.(work.owner_id, viewer.interfaceLocale);
       const task = tasks.enqueue({ ownerId: work.owner_id, kind: 'ai_match', requestKey: `match:${randomUUID()}`, admission, payload: { searchId: work.search_id, cohort: work.cohort,
         ...(viewer.processingPolicy ? { presentationLocale: viewer.processingPolicy.locale, policyKey: viewer.processingPolicy.key } : {}) } });
-      // What stopped the last check stays the reason until one succeeds.
-      set(task.id, work.task_id && work.pause_code !== 'import_unavailable' ? work.pause_code : null, null);
+      // What stopped the last check stays the reason until one succeeds, unless a daily spend pause ended at 00:00 UTC.
+      set(task.id, work.task_id && work.pause_code !== 'import_unavailable' && !staleDailyPause(work) ? work.pause_code : null, null);
     } catch (error) {
       if (error.code !== 'task_limit' && error.code !== 'queue_busy') throw error;
       set(null, 'task_limit', now() + LIMIT_PAUSE_MS);
@@ -193,9 +221,15 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const current = known?.revision === search.revision && known.condition_id === verdicts.conditionId(search);
     const arrived = !current || known.generation !== generation;
     const mark = arrived || !snapshot && (now() - known.read_at >= READ_MARK_MS || further(known, last));
-    if (!mark && !reading(() => wantsCheck(search, known, viewer))) return known;
+    const clamp = known?.retry_at != null && known.retry_at > now() + MAX_OUTAGE_PAUSE_MS;
+    if (!mark && !clamp && !reading(() => wantsCheck(search, known, viewer))) return known;
     writeUnlessBusy(() => {
       const work = mark ? touch(search, cohort, known, { generation, last: snapshot ? null : last }) : known;
+      if (work?.retry_at != null && work.retry_at > now() + MAX_OUTAGE_PAUSE_MS) {
+        const latest = now() + MAX_OUTAGE_PAUSE_MS;
+        db.prepare('UPDATE justup_match_work SET retry_at=? WHERE owner_id=? AND search_id=? AND cohort=?').run(latest, work.owner_id, work.search_id, work.cohort);
+        work.retry_at = latest;
+      }
       if (wantsCheck(search, work, viewer)) schedule(work, viewer, readerAdmission({ networkKey, viewer }));
     });
     return workRow(search.ownerId, search.searchId, cohort);
@@ -230,10 +264,11 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     });
     const last = rows[Math.min(limit, rows.length) - 1] ?? null, work = readWork(search, 'visible', viewer, { snapshot, last, networkKey });
     // How the checks stand, whatever this page holds.
+    const left = pauseLeft(work), statusCode = staleDailyPause(work) ? null : work?.pause_code;
     const checks = !undecided ? { state: 'exhausted', status: lacking ? 'insufficient_evidence' : 'complete', retryAfterMs: null }
-      : work?.retry_at > now() ? { state: 'paused', status: work.pause_code, retryAfterMs: work.retry_at - now() }
+      : left > 0 ? { state: 'paused', status: work.pause_code, retryAfterMs: left }
       : !available() ? { state: 'paused', status: pausedToday(work) ? work.pause_code : 'dependency_unavailable', retryAfterMs: 5000 }
-      : { state: 'pending', status: work?.pause_code ?? (reading(() => checking(search, work, viewer)) ? 'matching' : 'waiting'), retryAfterMs: 1000 };
+      : { state: 'pending', status: statusCode ?? (reading(() => checking(search, work, viewer)) ? 'matching' : 'waiting'), retryAfterMs: 3000 };
     const { state, retryAfterMs } = rows.length > limit ? { state: 'open', retryAfterMs: null } : checks;
     return { ...envelope, items, ai: { status: checks.status, newerUnchecked },
       continuation: { position: state === 'exhausted' ? null : last ? { first: last.first, id: last.id } : position, state, retryAfterMs } };
@@ -315,14 +350,16 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const admitted = () => { const viewer = authority(ownerId, presentationLocale); return viewer && (!viewer.processingPolicy || viewer.processingPolicy.key === policyKey) ? viewer : null; };
     if (!ownWork() || !taskLive(task)) return failed('revision_conflict');
     const started = now(), usage = { inputTokens: 0, outputTokens: 0, costNanodollars: 0, attempts: 0, ambiguousAttempts: 0 };
-    let pause = null, resumeAt = 0, batches = 0, evaluated = 0, insufficient = 0;
+    let pause = null, outage = false, resumeAt = 0, batches = 0, evaluated = 0, insufficient = 0;
     while (!batches && !signal?.aborted && now() - started < workMs && taskLive(task)) {
       const work = ownWork(), search = acceptedSearch(ownerId, searchId), viewer = admitted();
       if (!viewer || !work || search?.revision !== work.revision || !watched(work)) break;
       if (feed.coverage().stale) { pause = 'import_unavailable'; break; }
       if (verdicts.conditionId(search) !== work.condition_id || !executionAvailable()) {
-        const reason = readOnlyProvider ? null : provider?.readiness?.().reason;
-        pause = ['budget_exhausted', 'budget_halted'].includes(reason) ? reason : 'dependency_unavailable'; break;
+        const ready = readOnlyProvider ? null : provider?.readiness?.();
+        pause = ready?.reason === 'budget_exhausted' ? spendPause(ready.scope)
+          : ready?.reason === 'budget_halted' ? 'budget_halted' : 'dependency_unavailable';
+        break;
       }
       const candidates = reading(() => nextChecks(search, work, viewer, batchSize).map((row) => ({ ...row, job: posting(row) })));
       if (!candidates.length) break;
@@ -335,14 +372,20 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       }
       // The texts are kept in memory, so the next task can use them at once.
       if (workMs - (now() - started) < Math.min(CLASSIFY_MS, workMs / 2)) break;
-      const subject = viewer.visitor ? { scope: 'visitor', id: ownerId } : { scope: 'account', id: ownerId };
+      if (outageLeft()) { pause = 'provider_unavailable'; break; }
+      const subject = spendSubject(ownerId, viewer, () => taskLive(task));
       let result;
       try {
         result = await classify({ subject, condition: search.condition, jobs: plan.selected.map((j) => j.job) }, workMs - (now() - started), signal);
       } catch (e) {
         usage.attempts += e.attempts ?? 0; usage.ambiguousAttempts += e.ambiguousAttempts ?? 0;
-        pause = ['budget_exhausted', 'budget_halted', 'budget_unavailable', 'usage_overrun', 'dependency_unavailable'].includes(e.code) ? e.code : 'provider_unavailable'; break;
+        pause = e.code === 'budget_exhausted' ? spendPause(e.scope)
+          : ['budget_halted', 'budget_unavailable', 'usage_overrun', 'dependency_unavailable'].includes(e.code) ? e.code : 'provider_unavailable';
+        outage = ['provider_unavailable', 'provider_timeout'].includes(e.code);
+        if (outage) { outagesInARow++; outageUntil = now() + pauseMs(pause, outage); }
+        break;
       }
+      outagesInARow = 0; outageUntil = 0;
       batches++; evaluated += result.decisions.length;
       for (const key of ['inputTokens', 'outputTokens']) usage[key] += result.usage?.[key] ?? 0;
       for (const key of ['costNanodollars', 'attempts', 'ambiguousAttempts']) usage[key] += result[key] ?? 0;
@@ -352,16 +395,17 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     }
     const output = { schemaVersion: 2, classifierVersion: currentVersion(), batches, evaluated, insufficient,
       ...usage, latencyMs: Math.max(0, now() - started), pause };
-    return tx(() => {
+    return storeTaskResult(db, ownerId, () => tx(() => {
       if (!admitted()) return failed('processing_unavailable');
       if (signal?.aborted || !taskLive(task)) return failed('task_interrupted');
       const status = pause ? 'warning' : 'succeeded', at = now();
       const work = ownWork();
+      const waitMs = pause ? (pause === 'provider_unavailable' && outageLeft() || pauseMs(pause, outage)) : 0;
       if (work) db.prepare('UPDATE justup_match_work SET pause_code=?,retry_at=?,updated_at=? WHERE owner_id=? AND search_id=? AND cohort=?')
-        .run(pause ?? (batches || insufficient ? null : work.pause_code), pause ? Math.max(resumeAt, at + (pause === 'budget_exhausted' ? LIMIT_PAUSE_MS : PAUSE_MS)) : null, at, ownerId, searchId, cohort);
+        .run(pause ?? (batches || insufficient ? null : work.pause_code), pause ? Math.max(resumeAt, at + waitMs) : null, at, ownerId, searchId, cohort);
       if (!tasks.complete(task.id, task.leaseToken, { status, output })) throw err('revision_conflict', 409);
       return { status, output, committed: true };
-    });
+    }));
   }
 
   function deleteWork(where, ...values) {
@@ -378,25 +422,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function resetSearch(ownerId, searchId) {
     for (const work of db.prepare('DELETE FROM justup_match_work WHERE owner_id=? AND search_id=? RETURNING owner_id,task_id').all(ownerId, searchId)) dropPendingTask(work);
   }
-  function deleteSearchData(ownerId, searchId) {
-    deleteWork('owner_id=? AND search_id=?', ownerId, searchId);
-    verdicts.unlink('owner_id=? AND search_id=?', ownerId, searchId);
-  }
-  function deleteAccountData(ownerId) {
-    deleteWork('owner_id=?', ownerId);
-    verdicts.unlink('owner_id=?', ownerId);
-    ledger?.deleteOwner(ownerId);
-  }
-  // Verdicts are reusable evidence, never an access grant. A visitor's links and
-  // work move to the account without their tasks; every later read still checks
-  // current access.
-  function transferOwner(from, to) {
-    for (const work of db.prepare('SELECT * FROM justup_match_work WHERE owner_id=?').all(from)) if (work.task_id) tasks.delete(from, work.task_id);
-    db.prepare('UPDATE OR IGNORE justup_match_work SET owner_id=?,task_id=NULL WHERE owner_id=?').run(to, from);
-    verdicts.copyLinks(from, to);
-    deleteAccountData(from);
-  }
-  return { name: 'matching', available, page, hiddenCount, progress, acceptedIds, runTask, transferOwner, resetSearch, deleteSearchData, deleteAccountData, cleanup,
+  return { name: 'matching', available, page, hiddenCount, progress, acceptedIds, runTask, resetSearch, cleanup,
     capabilities: () => ({ aiMatching: available() }), readiness: () => {
       const ready = available();
       return { ...provider?.readiness?.(), available: ready, reason: ready ? null : 'dependency_unavailable',

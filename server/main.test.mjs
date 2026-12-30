@@ -16,23 +16,21 @@ import { readJevLimits } from './jev.mjs';
 import { deletionJournalPath } from './database.mjs';
 import { createDatabase } from './create-database.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 
 test('feature deletion and tasks compose synchronously inside the auth transaction', async (t) => {
   let cleanup;
   const application = await createApplication({ config: { allowedOrigin: 'https://preview.example' },
-    authFactory: ({ deleteAccountData }) => { cleanup = deleteAccountData; return {}; },
-    serviceFactories: [({ db }) => {
-      db.exec('CREATE TABLE feature_private(owner_id TEXT, data TEXT)');
-      return { deleteAccountData: (id) => db.prepare('DELETE FROM feature_private WHERE owner_id=?').run(id) };
-    }] }); t.after(() => application.close());
-  application.store.db.prepare('INSERT INTO feature_private VALUES (?,?)').run('a', 'private');
+    authFactory: ({ deleteAccountData }) => { cleanup = deleteAccountData; return {}; } }); t.after(() => application.close());
+  ensureOwner(application.store.db, 'a');
+  application.store.db.prepare("INSERT INTO justup_preferences(owner_id,revision,interface_locale) VALUES('a',1,'de')").run();
   const task = application.tasks.enqueue({ ownerId: 'a', kind: 'search_intent', requestKey: 'one', payload: {} });
   assert.throws(() => application.store.transaction(() => { cleanup('a'); throw new Error('rollback'); }), /rollback/);
   assert.equal(application.tasks.get('a', task.id).id, task.id);
-  assert.equal(application.store.db.prepare('SELECT count(*) AS n FROM feature_private').get().n, 1);
+  assert.equal(application.store.db.prepare('SELECT count(*) AS n FROM justup_preferences').get().n, 1);
   application.store.transaction(() => cleanup('a'));
   assert.equal(application.tasks.get('a', task.id), null);
-  assert.equal(application.store.db.prepare('SELECT count(*) AS n FROM feature_private').get().n, 0);
+  assert.equal(application.store.db.prepare('SELECT count(*) AS n FROM justup_preferences').get().n, 0);
 });
 test('the server listens on loopback only', t => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-application-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -106,7 +104,7 @@ test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects u
     }
     const application = await createApplication({ config: { ...config, deletionJournalPath: join(dir, 'journal/deletion-journal.jsonl') }, authFactory });
     try {
-      application.store.db.exec('CREATE TABLE shared_probe(id INTEGER); INSERT INTO shared_probe VALUES(1);');
+      application.store.db.exec("INSERT INTO justup_companies(id,name,newest_posting_at) VALUES('probe','probe',1);");
       for (const file of [path, path + '-wal', path + '-shm']) assert.equal(statSync(file).mode & 0o777, 0o660);
       assert.equal(statSync(dir).mode & 0o7777, 0o2770);
     } finally { await application.close(); }
@@ -166,5 +164,64 @@ test('disk restore preparation invalidates sessions while preserving durable ide
   assert.equal(reopened.store.db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
   // The restored spend ledger is as old as the backup: the AI filter stays off until an operator clears the halt.
   assert.deepEqual({...reopened.store.db.prepare("SELECT reason FROM justup_model_spend_halts WHERE provider='typesafe'").get()},{reason:'restored_database'});
-  assert.deepEqual(createSpendLedger({db:reopened.store.db,limits:{typesafe:readJevLimits({})}}).status('typesafe'),{available:false,reason:'budget_halted'});
+  assert.deepEqual(createSpendLedger({db:reopened.store.db,limits:{typesafe:readJevLimits({})},openedAt:()=>null}).status('typesafe'),{available:false,reason:'budget_halted',scope:'halt'});
+});
+test('a running application deletes finished task records 30 days after they ended, without new work', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'justup-task-age-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ended = Date.UTC(2026, 10, 1), path = databaseFile(join(dir, 'application.sqlite'), { now: () => ended });
+  const open = (at) => createApplication({ now: () => at, config: { dbPath: path, allowedOrigin: 'https://preview.example' }, authFactory: () => ({ cleanup() {} }) });
+  let application = await open(ended);
+  ensureOwner(application.store.db, 'a', 'b');
+  const finished = application.tasks.enqueue({ ownerId: 'a', kind: 'search_intent', requestKey: 'old', payload: { query: 'Private text' } });
+  const lease = application.tasks.claim({ workerId: 'worker' }); application.tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded' });
+  const waiting = application.tasks.enqueue({ ownerId: 'b', kind: 'search_intent', requestKey: 'waiting', payload: {} });
+  await application.close();
+  application = await open(ended + 30 * 86_400_000); t.after(() => application.close());
+  assert.equal(application.tasks.get('a', finished.id), null);
+  assert.equal(application.tasks.get('b', waiting.id).status, 'pending');
+});
+
+test('composed API shares daily search spend per mailbox across spellings and deletion, and maintenance deletes it at 00:00 UTC', async (t) => {
+  const { createConfiguredApplication } = await import('./main.mjs');
+  const { writeFileSync } = await import('node:fs');
+  const { SIGN_IN_CONFIG } = await import('./sign-in-test-helper.mjs');
+  const { syntheticPolicyProof } = await import('./policy-test-fixtures.mjs');
+  const { GEMINI_PROVIDER, readModelLimits } = await import('./gemini.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'justup-mailbox-spend-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statusPath = join(dir, 'runner-status.json'), sourceCommit = 'a'.repeat(40), buildIdentity = 'build-mailbox', origin = 'http://127.0.0.1:18787';
+  let clock = Date.parse('2026-10-31T23:50:00Z');
+  const writeStatus = () => writeFileSync(statusPath, JSON.stringify({ schemaVersion: 1, identity: 'runner', sourceCommit, buildIdentity, ready: true, updatedAt: new Date(clock).toISOString(), capabilities: { search: true, companyRequests: true, aiMatching: false, signInCodes: true } }), { mode: 0o640 });
+  writeStatus();
+  const policy = { privacyUrl: `${origin}/privacy.html`, usageUrl: `${origin}/usage.html`, version: 'v1', reviewed: true };
+  const app = await createConfiguredApplication({ config: { dbPath: ':memory:', servicesEnabled: true, allowedOrigin: origin, allowInsecureLocalhost: true, ...FREE_WEEK_CONFIG, signInCodeKey: SIGN_IN_CONFIG.signInCodeKey,
+    sourceCommit, buildIdentity, runnerStatusPath: statusPath, policiesReviewed: true, policyLocales: { en: policy }, policyAssetProof: syntheticPolicyProof({ origin, sourceCommit, version: 'v1' }) }, now: () => clock });
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  t.after(async () => { app.server.closeAllConnections(); await app.close(); });
+  const base = `http://127.0.0.1:${app.server.address().port}/api/v1`, db = app.store.db;
+  const runnerLedger = createSpendLedger({ db, limits: { [GEMINI_PROVIDER]: readModelLimits({}) }, now: () => clock, openedAt: () => null, mailboxKey: SIGN_IN_CONFIG.signInCodeKey });
+  const submit = async (token, requestKey) => {
+    const sess = await (await fetch(`${base}/session`, { headers: { cookie: `justup_session=${token}` } })).json();
+    const res = await fetch(`${base}/searches`, { method: 'POST', headers: { cookie: `justup_session=${token}`, origin, 'content-type': 'application/json', 'x-csrf-token': sess.csrfToken }, body: JSON.stringify({ query: 'Engineer', requestKey }) });
+    return { status: res.status, body: await res.json() };
+  };
+  const first = app.auth.signIn({ email: 'alice+1@gmail.com' });
+  const second = app.auth.signIn({ email: 'a.l.i.c.e@gmail.com' });
+  // Before Plus opens, one account's quarter of search_intent (1.00 USD) is 0.25 USD.
+  runnerLedger.settle(runnerLedger.reserve({ provider: GEMINI_PROVIDER, workload: 'search_intent', subject: { scope: 'account', id: first.account.id, tier: 'trial' }, amountNanodollars: 250_000_000 }).id, 250_000_000);
+  // Second spelling on the same mailbox is refused immediately by the API with 429 search_limit.
+  const variant = await submit(second.token, 'variant-req');
+  assert.equal(variant.status, 429); assert.equal(variant.body.error.code, 'search_limit');
+  // Deleting the first account removes its account-scoped spend rows, while the mailbox row survives until 00:00 UTC.
+  await app.auth.deleteAccount(first.token);
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND owner_id=?").get(first.account.id).n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='mailbox'").get().n, 1);
+  const reborn = app.auth.signIn({ email: 'alice@googlemail.com' });
+  const afterDelete = await submit(reborn.token, 'reborn-req');
+  assert.equal(afterDelete.status, 429); assert.equal(afterDelete.body.error.code, 'search_limit');
+  // After 00:00 UTC, maintenance removes the mailbox row completely and the account can submit again.
+  clock = Date.parse('2026-11-01T00:00:00Z'); writeStatus();
+  app.maintenance.run();
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='mailbox'").get().n, 0);
+  const nextDay = await submit(reborn.token, 'next-day-req');
+  assert.equal(nextDay.status, 202);
 });

@@ -3,14 +3,17 @@
 import { lstatSync, chmodSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { checkCompanyIdentities,initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
+import { checkCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
+import { updateCatalogue } from './catalogue.mjs';
 import { EMPLOYMENT_TYPES } from './employment-types.mjs';
-import { dropSearchStages, dropStepRows, initializeJobSearch, mergeTitles, stageSearchRows, UNUSED_SETS } from './job-search.mjs';
+import { buildSearchTables, dropLeftovers, dropSearchStages, dropStepRows, mergeTitles, removeFeedRows, SEARCH_RULES, searchRules, stageSearchRows, swapSearchTables, UNUSED_SETS } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
-import { dateCompanies, initializeRemovals, REMOVAL_KINDS, removalCheck, removeForGood, STAGED_REMOVED, storedPostings, withholdRemoved } from './removals.mjs';
+import { dateCompanies, registerRemovalFunctions, removalCheck, STAGED_REMOVED, withholdRemoved } from './removals.mjs';
+import { places } from './places.mjs';
 
-import { SCHEMA_VERSION } from './schema.mjs';
+import { applySchema, SCHEMA_VERSION } from './schema.mjs';
 import { checkDatabase, connectDatabase, newDatabase, startLog, truncateLog } from './database.mjs';
+export { databaseBusy } from './database.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
 export const SOURCE_WINDOW_MS = 14 * DAY_MS;
@@ -85,6 +88,12 @@ function strings(value, max = 32) {
 function number(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
+// A place of the table is stored by its ID alone, another one with the name the source sent.
+function storedPlace(raw) {
+  const id = string(raw.id, 200, true), name = string(raw.name, 200, true);
+  const workplace = ['onsite', 'remote', 'hybrid'].includes(raw.workplace) ? raw.workplace : null;
+  return id && places().has(id) ? { id, workplace } : { id, name, workplace };
+}
 // The listing fields of one swept record. Observation times are returned
 // beside the stored JSON, so an unchanged posting has unchanged JSON.
 function normalizedListing(raw, startedAt) {
@@ -101,9 +110,7 @@ function normalizedListing(raw, startedAt) {
     firstObserved: new Date(first).toISOString(),
     // The source's own spelling: it addresses the posting's description.
     descriptionLocale: string(raw.descriptionLocale, 200, true),
-    locales, locations: raw.locations.map((l) => ({ id: string(l.id, 200, true), name: string(l.name, 200, true),
-      workplace: ['onsite', 'remote', 'hybrid'].includes(l.workplace) ? l.workplace : null,
-      geoType: string(l.geoType, 100, true) })), employmentTypes: strings(raw.employmentTypes).filter((t) => EMPLOYMENT_TYPES.has(t)),
+    locales, locations: raw.locations.map(storedPlace), employmentTypes: strings(raw.employmentTypes).filter((t) => EMPLOYMENT_TYPES.has(t)),
     seniority: raw.seniority == null ? null : { id: string(raw.seniority.id, 100, true), name: string(raw.seniority.name, 200, true) },
     occupation: raw.occupation == null ? null : { id: string(raw.occupation.id, 100), name: string(raw.occupation.name, 200) },
     salary: raw.salary == null ? null : { min: number(raw.salary.min), max: number(raw.salary.max), currency: string(raw.salary.currency, 10, true), period: string(raw.salary.period, 30, true) },
@@ -111,7 +118,8 @@ function normalizedListing(raw, startedAt) {
   };
   // A source clock ahead of ours cannot make a record newer than its observation.
   const sourceAt = Math.max(first, raw.lastObserved == null ? 0 : Math.min(timestamp(raw.lastObserved), observedAt));
-  return { id: listing.id, companyId: listing.companyId, first, sourceAt, observedAt, json: boundedJson(listing, 16_384) };
+  const unknownPlaces = listing.locations.filter((place) => place.id && 'name' in place).map(({ id }) => id);
+  return { id: listing.id, companyId: listing.companyId, first, sourceAt, observedAt, unknownPlaces, json: boundedJson(listing, 16_384) };
 }
 function applyStorageMode(path, mode, allowMissing = false) {
   let info;
@@ -139,7 +147,7 @@ const DROP_STAGES = ['swept_jobs', 'swept_closures', 'swept_companies', 'sweep_c
 
 // Opens the live database, or one in memory. The commands that work on a backup name another
 // `state` of checkDatabase, and createDatabase names 'new' for its empty file.
-export function openStore(path = ':memory:', { sharedState = false, state = 'live' } = {}) {
+export function openStore(path = ':memory:', { sharedState = false, state = 'live', busyTimeoutMs } = {}) {
   const mode = sharedState ? 0o660 : 0o600;
   const sidecars = [`${path}-wal`, `${path}-shm`];
   const file = path !== ':memory:', existing = file && state !== 'new';
@@ -151,62 +159,21 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
         || (sharedState && ((directory.mode & 0o7777) !== 0o2770 || process.umask() !== 0o007))) throw new Error('Shared application storage requires a setgid 02770 directory and umask 0007.');
     for (const name of [path, ...sidecars]) applyStorageMode(name, mode, true);
   }
-  const db = existing ? connectDatabase(path, { state }) : newDatabase(path);
+  const db = existing ? connectDatabase(path, { state, busyTimeoutMs }) : newDatabase(path, { busyTimeoutMs });
   try {
     if (file) applyStorageMode(path, mode);
     startLog(db);
-    db.exec(`PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = ${MAX_PAGES}; PRAGMA journal_size_limit = 67108864;`);
+    db.exec(`PRAGMA synchronous = FULL; PRAGMA max_page_count = ${MAX_PAGES}; PRAGMA journal_size_limit = 67108864;`);
     if (file) for (const name of sidecars) applyStorageMode(name, mode, true);
+    if (!existing) {
+      applySchema(db);
+      db.prepare('INSERT INTO justup_search_rules(one,version) VALUES(1,?)').run(SEARCH_RULES);
+    }
+    registerRemovalFunctions(db);
   } catch (error) {
     db.close();
     throw error;
   }
-  transaction(db, () => db.exec(`
-    CREATE TABLE IF NOT EXISTS justup_ingest_runs (
-      id INTEGER PRIMARY KEY, generation TEXT UNIQUE, status TEXT NOT NULL CHECK (status IN ('succeeded','failed')),
-      started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, newest_source_at INTEGER, found INTEGER,
-      seen INTEGER NOT NULL DEFAULT 0, new INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0,
-      closed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, error TEXT,
-      -- Companies without a known official host whose lookup failed; the next run asks again.
-      companies_unread INTEGER NOT NULL DEFAULT 0,
-      -- How long the source's search took to answer, in milliseconds.
-      answer_ms_median INTEGER, answer_ms_max INTEGER,
-      -- 1 for a run whose large loss an operator accepted. Runs before it no longer count for the loss of a day.
-      drop_accepted INTEGER NOT NULL DEFAULT 0 CHECK (drop_accepted IN (0,1)),
-      -- 1 for the run that filled an empty store: its postings were there from the start, not new that day.
-      baseline INTEGER NOT NULL DEFAULT 0 CHECK (baseline IN (0,1)),
-      -- How many of its postings no longer count for the loss of a day: a later sweep deleted them by age.
-      expired INTEGER NOT NULL DEFAULT 0,
-      -- Postings the source sent and an operator had removed.
-      removed INTEGER NOT NULL DEFAULT 0,
-      CHECK ((status = 'succeeded') = (generation IS NOT NULL AND error IS NULL))
-    ) STRICT;
-    -- The sweep that is writing. A later one takes over, and the earlier one stops at its next step.
-    CREATE TABLE IF NOT EXISTS justup_ingest_writer (one INTEGER PRIMARY KEY CHECK (one = 1), token TEXT NOT NULL) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_ingest_runs_succeeded ON justup_ingest_runs(id) WHERE status = 'succeeded';
-    CREATE TABLE IF NOT EXISTS justup_jobs (
-      id TEXT PRIMARY KEY, company_id TEXT NOT NULL, first_seen_at INTEGER NOT NULL,
-      active INTEGER NOT NULL CHECK (active IN (0,1)), reserved INTEGER NOT NULL CHECK (reserved IN (0,1)),
-      -- 1 while the last sweep that wrote returned the posting; only such a job is shown.
-      listed INTEGER NOT NULL CHECK (listed IN (0,1)),
-      closed_observed_at INTEGER, -- when a lookup found it closed or reserved
-      -- When Justup first listed the posting: finished_at of that run. Never changed while the row exists,
-      -- except by the run that completes an unfinished first import.
-      first_listed_at INTEGER NOT NULL,
-      data_json TEXT NOT NULL,
-      CHECK (listed = 0 OR (active = 1 AND reserved = 0))
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_jobs_order ON justup_jobs(first_seen_at DESC, id);
-    CREATE INDEX IF NOT EXISTS justup_jobs_listed ON justup_jobs(first_seen_at DESC, id) WHERE listed = 1;
-    CREATE INDEX IF NOT EXISTS justup_jobs_company ON justup_jobs(company_id, first_seen_at DESC, id);
-    CREATE TABLE IF NOT EXISTS justup_companies (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT, newest_posting_at INTEGER NOT NULL
-    ) STRICT;
-    PRAGMA user_version = ${SCHEMA_VERSION};
-  `));
-  initializeCompanyIdentities(db);
-  initializeJobSearch(db);
-  initializeRemovals(db);
   const latestSweep = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
   const latestRun = () => db.prepare('SELECT * FROM justup_ingest_runs ORDER BY id DESC LIMIT 1').get() ?? null;
   // One sweep of the source window: stage records as they arrive, then write
@@ -220,7 +187,8 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
         first_seen_at INTEGER NOT NULL, source_at INTEGER NOT NULL, data_json TEXT NOT NULL) STRICT;
       CREATE TEMP TABLE swept_closures (id TEXT PRIMARY KEY, active INTEGER NOT NULL, reserved INTEGER NOT NULL, observed_at INTEGER NOT NULL) STRICT;`);
     const windowStart = startedAt - SOURCE_WINDOW_MS;
-    let staged = 0, observedThrough = startedAt;
+    const unknownPlaces = new Set();
+    let staged = 0, observedThrough = startedAt, build = null, removalsBeforeBuild = null;
     const addJob = db.prepare(`INSERT INTO swept_jobs(id,company_id,first_seen_at,source_at,data_json)
       VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING`);
     const addClosure = db.prepare('INSERT INTO swept_closures(id,active,reserved,observed_at) VALUES(?,?,?,?)');
@@ -240,6 +208,7 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
           try { job = normalizedListing(raw, startedAt); } catch { rejected.push(raw?.id); continue; }
           if (!addJob.run(job.id, job.companyId, job.first, job.sourceAt, job.json).changes) continue;
           observedThrough = Math.max(observedThrough, job.observedAt);
+          for (const place of job.unknownPlaces) unknownPlaces.add(place);
           added++;
         }
       });
@@ -306,6 +275,16 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
     // The IDs of the staged companies without a recorded official host. A removed posting does not count.
     const unidentifiedCompanies = () => db.prepare(`SELECT DISTINCT company_id AS id FROM swept_jobs s
       WHERE NOT EXISTS(SELECT 1 FROM justup_company_aliases a WHERE a.source_company_id=s.company_id) AND NOT ${STAGED_REMOVED} ORDER BY company_id`).all().map((row) => row.id);
+    const rebuildsSearch = () => searchRules(db).version !== SEARCH_RULES;
+    // Write every search row anew when other rules wrote the stored ones, in
+    // batches. Yields the milliseconds each held the write lock, so the caller
+    // can let other writers in. Nothing is visible before the commit.
+    function* rebuildSearch({ batch } = {}) {
+      if (build === null && rebuildsSearch()) {
+        removalsBeforeBuild = db.prepare('SELECT count(*) AS n FROM justup_removals').get().n;
+        build = yield* buildSearchTables(db, { transact: (work) => transaction(db, work), stage: stageAll, batch, excludeSql: ` AND NOT ${STAGED_REMOVED}` });
+      }
+    }
     // Write only what differs from the stored window, in short transactions. Each treats some postings completely, so
     // a reader between two of them sees every posting whole, some already as in this sweep. The generator
     // yields the milliseconds a step held the write lock, for the caller to let other writers in. A sweep that ends early
@@ -357,7 +336,6 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
       const counts = { seen: staged - conflicts - withheld.count, new: changes.added, updated: changes.updated,
         closed: one('SELECT count(*) AS n FROM swept_closures c JOIN justup_jobs j ON j.id=c.id WHERE j.active=1 AND j.reserved=0').n,
         failed: conflicts + malformed };
-      const writeSearchRows = stageAll(() => stageSearchRows(db));
       const owner = db.prepare('SELECT token FROM justup_ingest_writer');
       function step(work) {
         let started;
@@ -368,6 +346,13 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
         });
         return performance.now() - started;
       }
+      const adding = (work) => (...range) => { if (storageReserved(db)) throw problem('storage_reserved', 507, 'The rest of the database is kept for readers.'); work(...range); };
+      const rebuild = rebuildsSearch();
+      if (rebuild && build === null) {
+        removalsBeforeBuild = one('SELECT count(*) AS n FROM justup_removals').n;
+        build = yield* buildSearchTables(db, { transact: (work) => step(adding(work)), stage: stageAll, excludeSql: ` AND NOT ${STAGED_REMOVED}` });
+      }
+      const writeSearchRows = rebuild ? null : stageAll(() => stageSearchRows(db));
       // Treats `total` records in ranges (from, to]. A step takes more of them after a short one and fewer after a long one.
       function* inSteps(total, work) {
         for (let from = 0, size = FIRST_STEP; from < total;) {
@@ -392,7 +377,6 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
         counts.seen -= gone.length; withheld.count += gone.length;
         return gone.map(({ company }) => company);
       }
-      const adding = (work) => (...range) => { if (storageReserved(db)) throw problem('storage_reserved', 507, 'The rest of the database is kept for readers.'); work(...range); };
       // Deletions come first: they make room for the rest. A run that counted a deleted posting remembers it.
       const forget = db.prepare(`UPDATE justup_ingest_runs AS r SET expired=expired+(SELECT count(*) FROM sweep_step t CROSS JOIN justup_jobs j ON j.id=t.id
           WHERE j.first_seen_at>=r.started_at-${SOURCE_WINDOW_MS} AND j.first_listed_at<=r.finished_at AND ((j.active=1 AND j.reserved=0) OR j.closed_observed_at>$last))
@@ -412,25 +396,40 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
       const addPostings = db.prepare(`INSERT INTO justup_jobs(id,company_id,first_seen_at,active,reserved,listed,closed_observed_at,first_listed_at,data_json)
         SELECT s.id,s.company_id,s.first_seen_at,1,0,1,NULL,CAST(? AS INTEGER),s.data_json FROM sweep_step t CROSS JOIN swept_jobs s ON s.id=t.id
         WHERE true ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,active=1,reserved=0,listed=1,closed_observed_at=NULL,data_json=excluded.data_json`);
-      yield* eachPosting('sweep_changes', adding(() => { const removed = skipRemoved(); addPostings.run(verifiedAt); writeSearchRows(); if (removed.length) dateCompanies(db, removed); }));
+      yield* eachPosting('sweep_changes', adding(() => { const removed = skipRemoved(); addPostings.run(verifiedAt); writeSearchRows?.(); if (removed.length) dateCompanies(db, removed); }));
       if (baseline) {
         const restamp = db.prepare('UPDATE justup_jobs SET first_listed_at=? WHERE id IN (SELECT id FROM sweep_step)');
         yield* eachPosting('sweep_restamped', () => restamp.run(verifiedAt));
       }
-      db.exec(`CREATE TEMP TABLE sweep_unused AS ${UNUSED_SETS}`);
-      const dropSets = db.prepare('DELETE FROM justup_value_sets WHERE id IN (SELECT id FROM sweep_unused WHERE rowid>? AND rowid<=?)');
-      yield* inSteps(count('sweep_unused'), (from, to) => dropSets.run(from, to));
+      if (!rebuild) {
+        db.exec(`CREATE TEMP TABLE sweep_unused AS ${UNUSED_SETS}`);
+        const dropSets = db.prepare('DELETE FROM justup_value_sets WHERE id IN (SELECT id FROM sweep_unused WHERE rowid>? AND rowid<=?)');
+        yield* inSteps(count('sweep_unused'), (from, to) => dropSets.run(from, to));
+      }
       const generation = randomUUID();
       step(() => {
-        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,removed,answer_ms_median,answer_ms_max,drop_accepted,baseline)
-          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
-          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, withheld.count, answerMs?.median ?? null, answerMs?.max ?? null, acceptedDrop && dropNeeded ? 1 : 0, baseline ? 1 : 0);
+        if (rebuild) {
+          swapSearchTables(db, build);
+          if (one('SELECT count(*) AS n FROM justup_removals').n !== removalsBeforeBuild) {
+            removeFeedRows(db, db.prepare('SELECT f.* FROM justup_job_feed f WHERE NOT EXISTS(SELECT 1 FROM justup_jobs j WHERE j.id=f.id AND j.listed=1)').all());
+          }
+        } else {
+          if (searchRules(db).version !== SEARCH_RULES) throw problem('stale_import', 409, 'The search rules changed.');
+          // No build outlives the commit of another sweep: what an unfinished one left can go.
+          db.exec('UPDATE justup_search_rules SET building=NULL WHERE building IS NOT NULL');
+        }
+        updateCatalogue(db);
+        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,unknown_places,removed,answer_ms_median,answer_ms_max,drop_accepted,baseline)
+          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
+          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, unknownPlaces.size, withheld.count, answerMs?.median ?? null, answerMs?.max ?? null, acceptedDrop && dropNeeded ? 1 : 0, baseline ? 1 : 0);
         db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RUN_RETENTION_MS);
       });
-      return { generation, ...counts, withdrawn, removed: withheld.count };
+      // The sweep is committed. Tables left here only take space, and the next sweep drops them.
+      try { dropLeftovers(db, (work) => transaction(db, work)); } catch { /* See above. */ }
+      return { generation, ...counts, withdrawn, removed: withheld.count, rebuilt: rebuild, unknownPlaces: [...unknownPlaces] };
     }
     const commit = (options) => finish(write(options));
-    return { stage, close, absentOpen, absence, oldestStaged, unidentifiedCompanies, write, commit, discard };
+    return { stage, close, absentOpen, absence, oldestStaged, unidentifiedCompanies, rebuildsSearch, rebuildSearch, write, commit, discard };
   }
   // One complete sweep given as a single value. A malformed record rejects it.
   function importSnapshot(snapshot) {
@@ -442,12 +441,14 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
       return sweep.commit({ verifiedAt: timestamp(snapshot.verifiedAt), found: snapshot.found, companyIdentities: snapshot.companyIdentities });
     } finally { sweep.discard(); }
   }
-  // After the first successful run of a UTC day, merge the title index in short steps. Yields the milliseconds
-  // each held the write lock, and returns whether it merged.
-  function* compactSearch() {
-    const last = latestSweep();
-    if (!last || db.prepare("SELECT 1 FROM justup_ingest_runs WHERE status='succeeded' AND id<? AND finished_at>=?").get(last.id, Math.floor(last.finished_at / DAY_MS) * DAY_MS)) return false;
-    yield* mergeTitles(db);
+  // Merge the title index once a UTC day, in short steps. Yields the milliseconds
+  // each held the write lock, and returns whether it merged. A merge that stops
+  // halfway goes on after the next sweep.
+  function* compactSearch(options) {
+    const last = latestSweep(), day = last && Math.floor(last.finished_at / DAY_MS);
+    if (!last || searchRules(db).merged_on === day) return false;
+    yield* mergeTitles(db, options);
+    db.prepare('UPDATE justup_search_rules SET merged_on=?').run(day);
     return true;
   }
   // A failed run, with the source's count for the window when the source reported one.
@@ -458,9 +459,5 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
     transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,found,error,answer_ms_median,answer_ms_max)
       VALUES ('failed',?,?,?,?,?,?)`).run(startedAt, finishedAt, found, error, answerMs?.median ?? null, answerMs?.max ?? null));
   }
-  // Repeats a removal in a restored database, which may never have held the posting.
-  const replayDeletion = Object.fromEntries(REMOVAL_KINDS.map((kind) => [kind, (id, at, postings = []) => {
-    removeForGood(db, kind, id, at, [...new Set([...postings, ...storedPostings(db, kind, id)])]);
-  }]));
-  return { replayDeletion, db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, truncateLog: () => truncateLog(db), close: () => db.close() };
+  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, truncateLog: () => truncateLog(db), close: () => db.close() };
 }

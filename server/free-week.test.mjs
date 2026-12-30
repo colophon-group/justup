@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { freeWeekAddress } from './account-provider-clients.mjs';
+import { mailboxOf } from './account-provider-clients.mjs';
 import { createAuth } from './auth.mjs';
 import { deletionJournalPath } from './database.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
 import { createFreeWeekRecords, FREE_WEEK_RECORD_DAYS } from './free-week.mjs';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { skipRestoredBilling } from './restored-billing.mjs';
+import { applySchema } from './schema.mjs';
 import { FREE_WEEK_CONFIG, openPlus } from './sign-in-test-helper.mjs';
 import { openStore } from './store.mjs';
 
@@ -24,6 +25,7 @@ const iso = at => new Date(at).toISOString();
 
 function fixture(t, { path = ':memory:', config = FREE_WEEK_CONFIG } = {}) {
   const db = new DatabaseSync(path); t.after(() => { if (db.isOpen) db.close(); });
+  applySchema(db);
   openPlus(db); const events = []; let at = START;
   const open = (config, connection = db) => createAuth({ db: connection, config, now: () => at, billingEventVerifier: event => event, onAccessTransition: event => events.push(event.event) });
   const auth = open(config), rows = () => db.prepare('SELECT * FROM access_free_week_uses').all();
@@ -85,9 +87,9 @@ test('a used week counts for 365 days after its end, whether or not cleanup ran'
   }
 });
 
-test('the spellings of one mailbox share a week and keep separate accounts', t => {
-  assert.equal(freeWeekAddress('A.b+x@Googlemail.com'), 'ab@gmail.com'); assert.equal(freeWeekAddress('Name+a+b@example.com'), 'name@example.com');
-  for (const whole of ['+x@example.com', 'a.b@example.com', 'ab@example.com']) assert.equal(freeWeekAddress(whole), whole);
+test('the spellings of one mailbox share a week and keep separate accounts', async t => {
+  assert.equal(mailboxOf('A.b+x@Googlemail.com'), 'ab@gmail.com'); assert.equal(mailboxOf('Name+a+b@example.com'), 'name@example.com');
+  for (const whole of ['+x@example.com', 'a.b@example.com', 'ab@example.com']) assert.equal(mailboxOf(whole), whole);
   const f = fixture(t), first = f.signIn('A.b+x@Googlemail.com');
   f.setTime(START + 3 * DAY);
   for (const email of ['ab@gmail.com', 'a.b@gmail.com', 'AB@GMAIL.COM']) assert.equal(f.access(f.signIn(email)).until, iso(DATE), email);
@@ -95,6 +97,11 @@ test('the spellings of one mailbox share a week and keep separate accounts', t =
   f.signIn('name@example.com'); for (let index = 0; index < 20; index++) f.signIn(`name+${index}@example.com`);
   assert.equal(f.rows().length, 2);
   f.signIn('na.me@example.com'); assert.equal(f.rows().length, 3);
+  // Proton has one mailbox for both.
+  f.signIn('f.oo@proton.me'); assert.equal(f.rows().length, 4);
+  f.setTime(START + 60 * DAY);
+  for (const email of ['foo@pm.me', 'FOO@PM.ME']) { assert.equal(f.access(f.signIn(email)).kind, 'expired', email); await f.deleted(email); }
+  assert.equal(f.rows().length, 4);
 });
 
 test('a deleted account leaves only a keyed hash, the ID of the key and the date the week ends', async t => {

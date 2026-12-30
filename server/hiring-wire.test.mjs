@@ -6,12 +6,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { createTasks } from './tasks.mjs';
 import { createRunner } from './runner.mjs';
 import { createHiringWireService,WIRE_OWNER } from './hiring-wire.mjs';
+import { applySchema } from './schema.mjs';
 import { fakeWireItem,providerError } from './model-fake.mjs';
 import { AT,END,fakeWireEditorial,wireFixture } from './hiring-wire-fixtures.mjs';
 
 const first=({candidates})=>({items:[fakeWireItem(candidates[0])]});
 async function setup(t,{decide,available,source,config}={}) {
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=AT,reads=0,snapshot=wireFixture();
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);let at=AT,reads=0,snapshot=wireFixture();
   const tasks=createTasks({db,now:()=>at});
   const editorial=await fakeWireEditorial(db,decide,{available});
   const service=createHiringWireService({db,tasks,now:()=>at,source:source??{authoritative:true,version:'wire-history-v1',readSnapshot:async()=>{reads++;return snapshot;}},editorial,config});
@@ -157,7 +158,7 @@ test('an edition stays up through one failed week and gives way to the next one'
   assert.equal(service.publicRoute({method:'GET',path:'/hiring-wire/editions/2026-11-09'}).body.edition.expiresAt,'2026-11-23T00:00:00.000Z');
 });
 test('weekly continuity reads prior editions and retains the configured complete history budget',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=AT,featured=[];
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);let at=AT,featured=[];
   const tasks=createTasks({db,now:()=>at});
   const source={authoritative:true,version:'wire-history-v1',readSnapshot:async({periodEnd})=>{
     const snapshot=wireFixture(),offset=Date.parse(periodEnd)-Date.parse(END),shift=value=>new Date(Date.parse(value)+offset).toISOString();

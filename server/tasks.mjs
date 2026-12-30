@@ -1,20 +1,28 @@
 // Durable task queue, owner isolation and compare-and-set leases. This module
 // stores bounded private data; HTTP exposes only a feature-specific projection.
 import { randomUUID } from 'node:crypto';
+import { accessTier } from './entitlements.mjs';
 import { boundedJson, problem, transaction, DAY_MS } from './store.mjs';
 
-const SAFE_TASK_ERRORS = new Set(['processing_unavailable', 'task_failed', 'task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', 'invalid_output', 'unsupported_requirements', 'revision_conflict', 'preview_conflict', 'model_budget_exhausted', 'search_limit', 'task_limit', 'queue_busy', 'company_queue_busy', 'billing_queue_busy', 'company_research_limit']);
 // Failures with their own user-visible text; every other failure says the task could not finish.
 export const TASK_ERROR_MESSAGES = Object.freeze({
   processing_unavailable: 'This is unavailable right now. Try again later.',
-  model_budget_exhausted: 'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
-  search_limit: 'You have reached today\'s limit for new searches. Your saved searches and their results still work.',
+  // The browser replaces "00:00 UTC" with the reader's local time.
+  model_budget_exhausted: 'Search is paused: Justup has reached today’s limit for reading new searches. New searches are back at 00:00 UTC. Your saved searches and their results still work.',
+  model_budget_exhausted_month: 'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
+  free_searches_used: 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.',
+  free_searches_used_month: 'Free searches have reached their limit for the last 32 days. Try again later. Your saved searches and their results still work.',
+  visitor_searches_used: 'Today’s limit for new searches without an account has been reached. New searches are back at 00:00 UTC. Your saved searches and their results still work.',
+  visitor_searches_used_month: 'New searches without an account have reached their limit for the last 32 days. Try again later. Your saved searches and their results still work.',
+  search_limit: 'You have reached today’s limit for new searches. New searches are back at 00:00 UTC. Your saved searches and their results still work.',
   task_limit: 'The task limit has been reached.',
   queue_busy: 'Many searches are waiting. Try again in a minute.',
   company_queue_busy: 'Many company requests are waiting. Try again in a minute.',
   billing_queue_busy: 'Many billing requests are waiting. Try again in a minute.',
   company_research_limit: 'Company research has reached its spending limit.',
 });
+// Every code a task may show or record as its failure. Billing adds its own (server/stripe-billing.mjs).
+export const TASK_ERROR_CODES = new Set(['task_failed', 'task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'task_timeout', 'rate_limit', 'invalid_output', 'revision_conflict', 'preview_conflict', ...Object.keys(TASK_ERROR_MESSAGES)]);
 // A full lane refuses with the code of the work asked for. The refusal's sentence
 // has no wait in it: the client adds the wait from Retry-After.
 export const QUEUE_BUSY_MESSAGES = Object.freeze({
@@ -23,7 +31,7 @@ export const QUEUE_BUSY_MESSAGES = Object.freeze({
   billing_queue_busy: 'Many billing requests are waiting.',
 });
 const busyCode = (kind) => kind === 'company_resolution' ? 'company_queue_busy' : kind.startsWith('billing_') ? 'billing_queue_busy' : 'queue_busy';
-const RETRYABLE_TASK_ERRORS = new Set(['dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', ...Object.keys(QUEUE_BUSY_MESSAGES)]);
+const RETRYABLE_TASK_ERRORS = new Set(['task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'task_timeout', 'rate_limit', ...Object.keys(QUEUE_BUSY_MESSAGES)]);
 const TERMINAL = new Set(['succeeded', 'warning', 'failed', 'cancelled']);
 const KIND = /^[a-z][a-z0-9_.-]{0,63}$/;
 const WIRE_KIND = 'hiring_wire', WIRE_OWNER = '__hiring_wire__';
@@ -92,11 +100,35 @@ function checkedNetworkKey(key) {
   if (typeof key !== 'string' || !key || key.length > 128) throw problem('invalid_input');
   return key;
 }
+const SQLITE_CONSTRAINT_FOREIGNKEY = 787;
+
+/**
+ * Whether `error` is a foreign-key failure (787) caused by `ownerId` no longer existing
+ * in `justup_owners` (a late runner insert for a deleted owner). Any other 787 is a bug
+ * and returns false so callers rethrow loudly.
+ */
+export function ownerGoneError(db, ownerId, error) {
+  return error?.code === 'ERR_SQLITE_ERROR' && error.errcode === SQLITE_CONSTRAINT_FOREIGNKEY
+    && typeof ownerId === 'string' && !db.prepare('SELECT 1 FROM justup_owners WHERE id=?').get(ownerId);
+}
+
+/**
+ * Runs `work()` where a task stores its result and treats a foreign-key 787 for a
+ * deleted owner as `{ status: 'cancelled' }` (no retry, no error log, no alert).
+ * Any other 787 rethrows loudly.
+ */
+export function storeTaskResult(db, ownerId, work) {
+  try {
+    return work();
+  } catch (error) {
+    if (ownerGoneError(db, ownerId, error)) return { status: 'cancelled' };
+    throw error;
+  }
+}
+
 // The admission of work a signed-in reader or visitor asked for in a request.
 export function readerAdmission(ctx) {
-  const access = ctx.viewer?.access;
-  return { networkKey: ctx.networkKey ?? null,
-    access: access?.fullAccess !== true ? 'open' : access.kind === 'free' && access.legacy !== true ? 'trial' : 'paid' };
+  return { networkKey: ctx.networkKey ?? null, access: accessTier(ctx.viewer?.access) };
 }
 export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxReceiptsPerOwner = 64,
   maxCleanupReceipts = 16, maxPendingPerOwner = 4, maxAttempts = 3, retentionMs = 30 * DAY_MS } = {}) {
@@ -105,19 +137,6 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
       || Object.keys(lanes).length !== laneSizes.length || laneSizes.reduce((a, b) => a + b, 0) > 96 || maxReceiptsPerOwner > 256
       || maxReceiptsPerOwner < maxPendingPerOwner || maxCleanupReceipts > 96 || retentionMs > 30 * DAY_MS)
     throw new TypeError('Invalid task configuration.');
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_tasks (
-    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, request_key TEXT NOT NULL,
-    payload_json TEXT NOT NULL, output_json TEXT, status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','warning','failed','cancelled')),
-    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, lease_until INTEGER, lease_token TEXT, worker_id TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0, error_code TEXT, lane TEXT NOT NULL, network_key TEXT,
-    access TEXT, UNIQUE(owner_id,kind,request_key)
-  ) STRICT;
-  CREATE INDEX IF NOT EXISTS justup_tasks_owner ON justup_tasks(owner_id);
-  CREATE INDEX IF NOT EXISTS justup_tasks_queue ON justup_tasks(status,created_at);`);
-  // Per place: the next slot of its cycle and the next other-lane turn. Kept
-  // apart from task rows, which owners can delete.
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_task_turn (place TEXT PRIMARY KEY CHECK(place IN ('reader','background','billing')),
-    slot INTEGER NOT NULL CHECK(slot >= 0), position INTEGER NOT NULL CHECK(position >= 0)) STRICT`);
   // Called in the same transaction as each terminal failure of their kind, with
   // {id, ownerId, kind, errorCode}, however the task failed: by its handler, by
   // the runner, or by recovery of an expired lease.
@@ -161,8 +180,7 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
         if (existing.payload_json !== json) throw problem('idempotency_conflict', 409, 'This request key was already used.');
         return hydrate(existing);
       }
-      db.prepare("DELETE FROM justup_tasks WHERE updated_at<=? AND kind<>? AND status IN ('succeeded','warning','failed','cancelled')")
-        .run(now() - retentionMs, CLEANUP_KIND);
+      cleanup();
       if (kind === CLEANUP_KIND) {
         // Account termination has a small bounded reserve. Its receipt can be released
         // only after billing has absorbed the outcome.
@@ -214,14 +232,20 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
     db.prepare('UPDATE justup_tasks SET status=\'failed\',error_code=?,network_key=NULL,updated_at=? WHERE id=?').run(busyCode(victim.kind), now(), victim.id);
     failed([db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(victim.id)]);
   }
-  function recoverWithinTransaction() {
-    const exhausted = db.prepare("SELECT id FROM justup_tasks WHERE status='running' AND lease_until<=? AND attempts>=?").all(now(), maxAttempts);
-    db.prepare(`UPDATE justup_tasks SET status=CASE WHEN attempts>=? THEN 'failed' ELSE 'pending' END,
+  // Ends the lease of the running tasks that match. Each waits again, or fails when that was its last attempt.
+  function interrupt(where, ...values) {
+    const rows = db.prepare(`UPDATE justup_tasks SET status=CASE WHEN attempts>=? THEN 'failed' ELSE 'pending' END,
       error_code=CASE WHEN attempts>=? THEN 'task_interrupted' ELSE NULL END,network_key=CASE WHEN attempts>=? THEN NULL ELSE network_key END,updated_at=?,lease_until=NULL,lease_token=NULL,worker_id=NULL
-      WHERE status='running' AND lease_until<=?`).run(maxAttempts, maxAttempts, maxAttempts, now(), now());
-    failed(exhausted.map(({ id }) => db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(id)).filter((row) => row?.status === 'failed'));
+      WHERE status='running' AND ${where} RETURNING *`).all(maxAttempts, maxAttempts, maxAttempts, now(), ...values);
+    failed(rows.filter((row) => row.status === 'failed'));
+    return rows;
   }
+  function recoverWithinTransaction() { interrupt('lease_until<=?', now()); }
   function recover() { return transaction(db, recoverWithinTransaction); }
+  // Gives back a task that its worker cannot finish, as if its lease had ended. Returns its status, or null without a live lease.
+  function release(id, leaseToken) {
+    return transaction(db, () => interrupt('id=? AND lease_token=? AND lease_until>?', id, leaseToken, now())[0]?.status ?? null);
+  }
   // Claims the next task of a place, or null while that place already runs one.
   // Without a place, kinds that all belong to one place name it.
   function claim({ workerId, kinds = null, leaseMs = 60_000,
@@ -327,7 +351,14 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
         || Object.keys(result).length !== 1 || !['search', 'request', 'proposal'].includes(Object.keys(result)[0]))) throw new TypeError('Task projections must contain one typed result.');
     return { id: task.id, kind: task.kind, status: task.status, createdAt: task.createdAt, updatedAt: task.updatedAt,
       result: completed ? result : null,
-      error: failed ? { code: SAFE_TASK_ERRORS.has(task.errorCode) ? task.errorCode : 'task_failed', message: TASK_ERROR_MESSAGES[task.errorCode] ?? 'This task could not finish.', retryable: RETRYABLE_TASK_ERRORS.has(task.errorCode) } : null };
+      error: failed ? { code: TASK_ERROR_CODES.has(task.errorCode) ? task.errorCode : 'task_failed', message: TASK_ERROR_MESSAGES[task.errorCode] ?? 'This task could not finish.', retryable: RETRYABLE_TASK_ERRORS.has(task.errorCode) } : null };
   }
-  return { enqueue, get, claim, heartbeat, complete, recover, onTerminalFailure, waitingAhead, pauseBackground, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView };
+  // Finished records older than retentionMs go, termination receipts aside, whether or not new work arrives.
+  // Enqueue, the minute maintenance and restore preparation call it.
+  function cleanup() {
+    db.prepare("DELETE FROM justup_tasks WHERE updated_at<=? AND kind<>? AND status IN ('succeeded','warning','failed','cancelled')")
+      .run(now() - retentionMs, CLEANUP_KIND);
+  }
+  const ownerGone = (ownerId, error) => ownerGoneError(db, ownerId, error);
+  return { enqueue, cleanup, get, claim, heartbeat, complete, release, recover, onTerminalFailure, waitingAhead, pauseBackground, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView, ownerGone };
 }

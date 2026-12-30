@@ -18,7 +18,7 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const fixtureSha256 = (name) => sha256(readFileSync(new URL(`./${name}-cases-v1.json`, import.meta.url)));
 const USAGE_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
 // Codes after which no later call can succeed: a ledger refusal or a halted provider.
-const STOPS = new Set(['model_budget_exhausted', 'search_limit', 'task_limit', 'dependency_unavailable', 'budget_exhausted', 'budget_halted',
+const STOPS = new Set(['model_budget_exhausted', 'model_budget_exhausted_month', 'search_limit', 'task_limit', 'dependency_unavailable', 'budget_exhausted', 'budget_halted',
   'budget_unavailable', 'provider_auth', 'provider_limit', 'usage_overrun']);
 
 // The model client with every call's usage and cost counted, including billed failures.
@@ -85,7 +85,7 @@ function repeatsOf(manifest, observations) {
 export const INTENT_CATALOGUE = Object.freeze({
   companies: [{ companyId: 'acme-labs', companyName: 'Acme Labs', companySlug: 'acme-labs' },
     { companyId: 'northwind', companyName: 'Northwind Traders', companySlug: 'northwind' }],
-  locations: ['Zurich, Switzerland', 'Berlin, Germany'],
+  locations: ['2657896', '2950159'],
   workplaces: ['onsite', 'hybrid', 'remote'],
   employmentTypes: ['full-time', 'part-time', 'contract'],
   postingLanguages: ['de', 'en', 'fr'],

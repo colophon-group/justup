@@ -684,7 +684,8 @@ test('every event for the operator in the log is mailed', async () => {
     for (const [, event] of (await readFile(new URL(name, server), 'utf8')).matchAll(/\bevent:\s*['"`]([a-z_]+)/gu)) written.add(event);
   }
   for (const [, event] of (await readFile(new URL('maintenance.mjs', server), 'utf8')).matchAll(/\bevent:\s*'(database_log_[a-z_]+)/gu)) written.add(event);
-  assert.ok(['billing_check_unresolved', 'database_log_not_cut'].every(event => written.has(event)));
+  for (const [, event] of (await readFile(new URL('opening-mail.mjs', server), 'utf8')).matchAll(/\bevent:\s*'(opening_mail_[a-z_]+)/gu)) written.add(event);
+  assert.ok(['billing_check_unresolved', 'database_log_not_cut', 'opening_mail_held'].every(event => written.has(event)));
   assert.deepEqual([...written].filter(event => !Object.hasOwn(OPERATOR_EVENTS, event)), [], 'Add it to OPERATOR_EVENTS, or nobody reads it');
   for (const [name, { title, id, form, where }] of Object.entries(OPERATOR_EVENTS)) {
     assert.match(title, /^[\x20-\x7e]{1,45}$/u, name);
@@ -832,4 +833,25 @@ test('cards-only failures and disputes without a known charge are mailed without
   assert.deepEqual([disputeMail.subject, extraDispute], ['Justup: New: Stripe sent a dispute without a known charge', []]);
   assert.match(disputeMail.text, /^Stripe: It sent a dispute that names no known charge\.[^\n]*\n2 since 2026-01-01 00:15 UTC\. See the log of the API, which names the event type\.\n$/u);
   assert.doesNotMatch(disputeMail.text, /undefined/u);
+});
+
+test('opening-mail operator events are mailed without exposing account IDs', async t => {
+  const site = await host(t); site.fresh = true;
+  site.events.push(
+    { event: 'opening_mail_held', settled: 1, open: 5 },
+    { event: 'opening_mail_refused', refused: 3 },
+    { event: 'opening_mail_late', state: 'sending', settled: 1, open: 5, room: 2 },
+    { event: 'opening_mail_incomplete', settled: 1, open: 4 },
+    { event: 'opening_mail_unconfirmed', accountId: 'account-secret-1' },
+    { event: 'opening_mail_unconfirmed', accountId: 'account-secret-2' },
+  );
+  const [mail, ...more] = await site.look();
+  assert.deepEqual(more, []);
+  assert.equal(mail.subject, 'Justup: New: the mail about the opening of Plus waits (4 more wrong)');
+  assert.match(mail.text, /Continue the mail about the opening" in server\/README\.md\.\n1 since [^\n]*\. See the log of the runner\./u);
+  assert.match(mail.text, /Three mails in a row were refused\.[^\n]*\n1 since [^\n]*\. See the log of the runner\./u);
+  assert.match(mail.text, /within seven days after the opening\.[^\n]*\n1 since [^\n]*\. See the log of the runner\./u);
+  assert.match(mail.text, /The seven days are over[^\n]*\n1 since [^\n]*\. See the log of the runner\./u);
+  assert.match(mail.text, /Resend confirmed no try for these accounts[^\n]*\n2 since [^\n]*\. See the log of the runner, which names the accounts\./u);
+  assert.doesNotMatch(mail.text, /undefined|account-secret/u);
 });

@@ -6,11 +6,14 @@ import { mkdtempSync,readFileSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider,createModelProvider,createHarnessProvider } from './runner-adapter.mjs';
-import { GEMINI_PROVIDER,readModelLimits } from './gemini.mjs';
+import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider,createModelProvider,createHarnessProvider,readRunnerModelLimits } from './runner-adapter.mjs';
+import { GEMINI_PROVIDER,WORKLOADS as GEMINI_WORKLOADS,geminiHarnessReservation,readModelLimits } from './gemini.mjs';
+import { largestCompanyReservation } from './company-resolution.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
+import { applySchema } from './schema.mjs';
 import { CLASSIFIER_VERSION,JEV_PROVIDER,readJevLimits } from './jev.mjs';
 import { LANGUAGES,REQUIRED_CALLS } from './jev-qualification.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 
 const env={JUSTUP_SOURCE_COMMIT:'a'.repeat(40),JUSTUP_BUILD_ID:'b'.repeat(64)};
 const config=()=>({dbPath:'/preview/state/application.sqlite'});
@@ -36,7 +39,7 @@ test('operator JSON cannot duplicate or override the build identities',()=>{
 test('the runner configuration turns the AI filter off or on with the live client only',async()=>{
   for(const jev of [undefined,{client:'live',timeoutMs:5000,maxRetries:0}])assert.deepEqual(bindRunnerConfig({...config(),jev},env).jev,jev);
   for(const jev of [null,{},{client:'fake'},{client:'other'},{client:'live',token:'x'},{client:'live',projectId:'x'}])assert.throws(()=>bindRunnerConfig({...config(),jev},env),/configuration is unavailable/);
-  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[JEV_PROVIDER]:readJevLimits({})}});
+  const db=new DatabaseSync(':memory:');applySchema(db);const ledger=createSpendLedger({db,limits:{[JEV_PROVIDER]:readJevLimits({})},openedAt:()=>null});
   try{
     const read=[];
     const watched=new Proxy({TYPESAFE_API_KEY:'synthetic-key-value'},{get(target,key){read.push(key);return target[key];}});
@@ -56,7 +59,7 @@ test('the runner configuration turns the AI filter off or on with the live clien
 test('the Gemini client is off or live as configured, and only live reads the key',()=>{
   for(const gemini of [undefined,{client:'live'}])assert.deepEqual(bindRunnerConfig({...config(),gemini},env).gemini,gemini);
   for(const gemini of [null,{},{client:'fake'},{client:'other'},{client:'live',apiKey:'x'},{client:'live',model:'gemini-2.5-flash'}])assert.throws(()=>bindRunnerConfig({...config(),gemini},env),/configuration is unavailable/);
-  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
+  const db=new DatabaseSync(':memory:');applySchema(db);const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null});
   try{
     const read=[];
     const watched=new Proxy({GEMINI_API_KEY:'synthetic-gemini-key-value'},{get(target,key){read.push(key);return target[key];}});
@@ -67,10 +70,18 @@ test('the Gemini client is off or live as configured, and only live reads the ke
   }finally{db.close();}
 });
 
+test('the runner refuses limits under which a reader could not run one company lookup',()=>{
+  assert.deepEqual(readRunnerModelLimits({}),readModelLimits({}));
+  const lookup=largestCompanyReservation({reservation:geminiHarnessReservation,model:GEMINI_WORKLOADS.company_resolution.model});
+  assert.throws(()=>readRunnerModelLimits({JUSTUP_GEMINI_COMPANY_DAILY_LIMIT_NANODOLLARS:String(2*lookup)}),/could not run company_resolution once/u);
+  assert.throws(()=>readRunnerModelLimits({JUSTUP_GEMINI_ACCOUNT_DAILY_LIMIT_NANODOLLARS:String(lookup-1)}),/could not run company_resolution once/u);
+  assert.equal(readRunnerModelLimits({JUSTUP_GEMINI_ACCOUNT_DAILY_LIMIT_NANODOLLARS:String(lookup)}).accountDailyNanodollars,lookup);
+});
+
 test('company research is off without a harness and uses the Gemini harness when configured',()=>{
   for(const harness of [undefined,{client:'gemini'}])assert.deepEqual(bindRunnerConfig({...config(),harness},env).harness,harness);
   for(const harness of [null,{},{client:'fake'},{client:'gemini',executable:'/opt/gemini'},{client:'gemini',flags:['--bare']}])assert.throws(()=>bindRunnerConfig({...config(),harness},env),/configuration is unavailable/);
-  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})}});
+  const db=new DatabaseSync(':memory:');applySchema(db);const ledger=createSpendLedger({db,limits:{[GEMINI_PROVIDER]:readModelLimits({})},openedAt:()=>null});
   try{
     const key={GEMINI_API_KEY:'synthetic-gemini-key-value'};
     assert.equal(createHarnessProvider({config:undefined,ledger,env:key}),null);
@@ -105,4 +116,29 @@ test('runner status publishes each capability as its client reports it',t=>{
   assert.deepEqual(status().capabilities,{search:true,companyRequests:false,aiMatching:true});
   search=false;at+=10_000;publisher.heartbeat();
   assert.equal(status().updatedAt,new Date(at).toISOString());assert.equal(status().capabilities.search,false);
+});
+test('the runner removes finished task records past 30 days when it starts, and waits 10 s for a write lock', async t => {
+  const { openStore } = await import('./store.mjs'), { createTasks } = await import('./tasks.mjs'), { openLocalRunner, newLocalKeys } = await import('./local-runtime.mjs');
+  const { databaseFile } = await import('./fixtures/database-file.mjs');
+  const { spawn } = await import('node:child_process');
+  const root = mkdtempSync(join(tmpdir(), 'justup-runner-deps-'));
+  const dbPath = databaseFile(join(root, 'application.sqlite')), DAY = 86_400_000;
+  let old, deps;
+  t.after(async () => { await deps?.close(); rmSync(root, { recursive: true, force: true }); });
+  { const store = openStore(dbPath), tasks = createTasks({ db: store.db });
+    ensureOwner(store.db, 'a', 'b');
+    old = tasks.enqueue({ ownerId: 'a', kind: 'search_intent', requestKey: 'old', payload: { query: 'Private text' } });
+    const lease = tasks.claim({ workerId: 'worker' }); tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded' });
+    store.db.prepare('UPDATE justup_tasks SET updated_at=? WHERE id=?').run(Date.now() - 30 * DAY - 1000, old.id); store.close(); }
+  ({ deps } = await openLocalRunner({ runner: { dbPath, runnerStatusPath: join(root, 'runner-status.json'), sourceCommit: '0'.repeat(40), buildIdentity: 'local',
+    sweepTtlMs: DAY, sharedState: false, signInMail: { codeKey: newLocalKeys().signInCodeKey, maxDaily: 10, maxMonthly: 100, alertReserveDaily: 1, alertReserveMonthly: 1 } } }, { log: () => {} }));
+  assert.equal(deps.tasks.get('a', old.id), null);
+  // Another process holds the write lock for 7 s, past the API's 5 s; the runner's write waits for it.
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(${JSON.stringify(dbPath)});db.exec('BEGIN IMMEDIATE');console.log('held');setTimeout(()=>{db.exec('COMMIT');db.close();},7000);`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  await new Promise(resolve => child.stdout.once('data', resolve));
+  const started = Date.now();
+  assert.equal(deps.tasks.enqueue({ ownerId: 'b', kind: 'search_intent', requestKey: 'new', payload: {} }).status, 'pending');
+  assert.ok(Date.now() - started > 5000, 'it waited past the API timeout');
+  await exited;
 });

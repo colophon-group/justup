@@ -11,6 +11,7 @@ import { deletionJournalPath } from './database.mjs';
 import { openDeletionJournal } from './deletion-journal.mjs';
 import { createFeed } from './feed.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 import { createFakeSource, FAKE_SOURCE, sourceDocument } from './fixtures/job-source.mjs';
 import { createSourceClient, runIngest } from './ingest.mjs';
 import { createConfiguredApplication, prepareRestoredDatabase } from './main.mjs';
@@ -30,7 +31,7 @@ async function start(t, { count = 9 } = {}) {
   const now = () => at, dbPath = databaseFile(join(dir, 'live.sqlite'), { now });
   const app = await createConfiguredApplication({ now, config: { ...FREE_WEEK_CONFIG, servicesEnabled: true, dbPath, allowedOrigin: ORIGIN } });
   t.after(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }); });
-  const document = (index, fields) => sourceDocument(`job-${index}`, START - DAY_MS - index * 60_000, { company_id: `c${index % 3}`, company_name: `Company ${index % 3}`, title: `Role ${index}`, last_seen_at: START / 1000, location_names: [`Town ${index}, Peru`, 'Germany'], ...fields });
+  const document = (index, fields) => sourceDocument(`job-${index}`, START - DAY_MS - index * 60_000, { company_id: `c${index % 3}`, company_name: `Company ${index % 3}`, title: `Role ${index}`, last_seen_at: START / 1000, location_direct_ids: [1_000_000_000 + index, 2921044], location_names: [`Town ${index}, Peru`, 'Germany'], ...fields });
   const source = createFakeSource({ jobs: Array.from({ length: count }, (_, index) => document(index)) });
   const ingest = (store = app.store) => {
     at += HOUR;
@@ -59,6 +60,8 @@ function traces(db, id) {
 
 test('a removed posting leaves every table at once, and no import brings it back', async (t) => {
   const f = await start(t); await f.ingest();
+  ensureOwner(f.db, 'reader', 'visitor');
+  for (const id of ['search-4', 'search-5']) f.db.prepare("INSERT INTO justup_searches(id,owner_id,created_at,updated_at) VALUES(?,'reader',?,?)").run(id, START, START);
   const view = f.db.prepare('INSERT INTO justup_viewed VALUES(?,?,?)');
   view.run('reader', 'job-4', START); view.run('visitor', 'job-4', START); view.run('reader', 'job-5', START);
   f.db.prepare("INSERT INTO justup_match_conditions(id,hash) VALUES(1,'cond-hash')").run();
@@ -83,7 +86,7 @@ test('a removed posting leaves every table at once, and no import brings it back
     f.db.prepare("SELECT delivered_id FROM justup_match_work WHERE search_id='search-5'").get().delivered_id,
   ], [0, 1, 1, { delivered_at: null, delivered_id: null }, 'job-5']);
   // Its place is no longer offered, a place that others share is, and its title is not found.
-  assert.equal(count(f.db, "justup_value_set_members WHERE value='Town 4, Peru'"), 0); assert.equal(count(f.db, "justup_value_set_members WHERE value='Peru'"), 8);
+  assert.equal(count(f.db, "justup_value_set_members WHERE value='sent:town 4 peru'"), 0); assert.equal(count(f.db, "justup_value_set_members WHERE value='2921044'"), 8);
   assert.equal(count(f.db, `justup_job_titles WHERE justup_job_titles MATCH '"role 4"'`), 0); assert.equal(count(f.db, `justup_job_titles WHERE justup_job_titles MATCH '"role 5"'`), 1);
 
   for (let run = 0; run < 3; run++) {

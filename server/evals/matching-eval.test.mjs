@@ -12,6 +12,7 @@ import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_MAX_CANDIDATES
 import { createFakeJevClient, fakeJevFetch } from '../jev-fake.mjs';
 import { assertJevQualified, JEV_QUALIFICATION, LANGUAGES, qualificationProblems, REQUIRED_CALLS, ROUNDS } from '../jev-qualification.mjs';
 import { createSpendLedger } from '../spend-ledger.mjs';
+import { applySchema } from '../schema.mjs';
 import { ceilingLimits, committedSource, MATCHING_CEILING_USD, MEASURED_FILES, parseArguments, runLiveEval } from './live-eval-cli.mjs';
 import { evaluateMatching, matchingBatches, passRecord, readMatchingCases, validateMatchingCases } from './matching-eval.mjs';
 
@@ -27,8 +28,8 @@ const postings = suite.conditions.flatMap((entry) => entry.postings);
 
 // decide(posting, round) answers for the model.
 async function evaluate(t, decide = (posting) => posting.expected, { ceiling = 300_000_000, cases = suite, ...options } = {}) {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: ceilingLimits(ceiling) } }), seen = new Map();
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
+  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: ceilingLimits(ceiling) }, openedAt: () => null }), seen = new Map();
   const byText = new Map(cases.conditions.flatMap((entry) => entry.postings.map((row) => [row.descriptionText, row])));
   const client = createFakeJevClient({ ledger, decide: ({ descriptionText }) => {
     const posting = byText.get(descriptionText), round = seen.get(posting.id) ?? 0;
@@ -158,7 +159,8 @@ test('an edited, incomplete or short record qualifies nothing, at startup and in
     assert.deepEqual(qualificationProblems(edited), [problem], change.toString());
     assert.throws(() => assertJevQualified(edited), { code: 'jev_not_qualified', message: /invalid or for another version/u });
   }
-  for (const empty of [undefined, null, {}, []]) assert.throws(() => assertJevQualified(empty), { code: 'jev_not_qualified' });
+  for (const empty of [null, {}, []]) assert.throws(() => assertJevQualified(empty), { code: 'jev_not_qualified' });
+  assert.deepEqual(qualificationProblems(undefined), ['malformed schemaVersion']);
   assert.throws(() => assertJevQualified({ schemaVersion: 1, pass: null }), { code: 'jev_not_qualified', message: /no recorded evaluation pass/u });
 });
 

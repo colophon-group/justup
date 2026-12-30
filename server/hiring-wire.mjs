@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { DAY, METHOD, WEEK, bounded, canonical, compileWireSnapshot, exact, iso, periodFor, renderWireItems, validateWireSelection, wireCandidates, wireError } from './hiring-wire-facts.mjs';
 import { validateEditorialExecution } from './hiring-wire-editorial.mjs';
-import { initializeRemovals, removalCheck } from './removals.mjs';
+import { registerRemovalFunctions, removalCheck } from './removals.mjs';
 
 export const WIRE_OWNER='__hiring_wire__';
 // An edition stays up for its week and one more, so a failed week keeps the last one.
@@ -22,23 +22,6 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
   if(!db || typeof now!=='function' || Object.keys(config).some(key=>!['publicationLagMs','retainedEditions'].includes(key))) throw new TypeError('Invalid Hiring Wire configuration.');
   const publicationLagMs=config.publicationLagMs??2*DAY,retainedEditions=config.retainedEditions??52;
   if(!Number.isInteger(publicationLagMs) || publicationLagMs<DAY || publicationLagMs>7*DAY || !Number.isInteger(retainedEditions) || retainedEditions<8 || retainedEditions>52) throw new TypeError('Invalid Hiring Wire configuration.');
-  db.exec(`CREATE TABLE IF NOT EXISTS hiring_wire_editions (
-    period_id TEXT PRIMARY KEY, period_end TEXT NOT NULL UNIQUE, status TEXT NOT NULL CHECK(status IN ('pending','published')),
-    created_at INTEGER NOT NULL, published_at INTEGER, snapshot_json TEXT, snapshot_sha256 TEXT, facts_json TEXT,
-    prior_json TEXT, selection_json TEXT, execution_json TEXT, public_json TEXT, publication_outcome TEXT NOT NULL,
-    editorial_calls INTEGER NOT NULL DEFAULT 0
-  ) STRICT;
-  CREATE TABLE IF NOT EXISTS hiring_wire_executions (
-    id TEXT PRIMARY KEY,period_id TEXT NOT NULL,task_id TEXT NOT NULL,started_at INTEGER NOT NULL,finished_at INTEGER,
-    outcome TEXT NOT NULL CHECK(outcome IN ('running','published','failed')),error_code TEXT
-  ) STRICT;
-  CREATE TRIGGER IF NOT EXISTS hiring_wire_published_immutable BEFORE UPDATE ON hiring_wire_editions WHEN OLD.status='published'
-    BEGIN SELECT RAISE(ABORT,'Published Hiring Wire editions are immutable'); END;
-  CREATE TRIGGER IF NOT EXISTS hiring_wire_period_immutable BEFORE UPDATE ON hiring_wire_editions WHEN NEW.period_id IS NOT OLD.period_id OR NEW.period_end IS NOT OLD.period_end
-    BEGIN SELECT RAISE(ABORT,'Hiring Wire periods are immutable'); END;
-  CREATE TRIGGER IF NOT EXISTS hiring_wire_snapshot_immutable BEFORE UPDATE ON hiring_wire_editions
-    WHEN OLD.snapshot_json IS NOT NULL AND (NEW.snapshot_json IS NOT OLD.snapshot_json OR NEW.snapshot_sha256 IS NOT OLD.snapshot_sha256 OR NEW.facts_json IS NOT OLD.facts_json OR NEW.prior_json IS NOT OLD.prior_json OR NEW.period_end IS NOT OLD.period_end)
-    BEGIN SELECT RAISE(ABORT,'Hiring Wire snapshots are immutable'); END;`);
   const row=id=>db.prepare('SELECT * FROM hiring_wire_editions WHERE period_id=?').get(id);
   const latest=()=>db.prepare("SELECT public_json FROM hiring_wire_editions WHERE status='published' AND period_end>? AND period_end<=? ORDER BY period_end DESC LIMIT 1").get(new Date(now()-EDITION_LIFETIME).toISOString(),new Date(now()).toISOString());
   function enqueuePeriod(periodEnd) {
@@ -59,7 +42,7 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
     if(current?.kind!=='hiring_wire' || current.status!=='running' || current.leaseToken!==task.leaseToken || current.leaseUntil<=now())throw wireError('revision_conflict');
   }
   // Companies taken down on request have the same IDs here as in the import. The compiler checks the shape of the rest.
-  initializeRemovals(db);
+  registerRemovalFunctions(db);
   const isRemoved=removalCheck(db);
   function withoutRemoved(snapshot) {
     if(![snapshot?.companies,snapshot?.scopes,snapshot?.postings].every(Array.isArray))return snapshot;

@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { applySchema } from './schema.mjs';
 import { createHandler } from './http.mjs';
+import { localPersonCheck, TEST_SITE_KEY, TEST_TOKEN } from './local-providers.mjs';
+import { createPersonCheck } from './person-check.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
+import { createTasks } from './tasks.mjs';
 const ORIGIN = 'https://preview.example.org';
 async function setup(t, options = {}) {
   const token = 'a'.repeat(43), account = { id: 'account-a', email: 'tester@example.test' };
@@ -13,6 +18,7 @@ async function setup(t, options = {}) {
     session: (value) => value === token && signedIn ? { account, expiresAt: Date.now() + 60_000, access: { kind: 'account', fullAccess: true, legacy: false, billingEnabled: false, until: null } } : null,
     signIn: (proof, { consume }) => { consume(); signedIn = true; mutations++; return { account, token, expiresAt: Date.now() + 60_000, created: false }; },
     logout: () => { signedIn = false; mutations++; },
+    logoutOthers: () => { mutations++; return true; },
     deleteAccount: async (_token, { consume }) => { consume(); signedIn = false; mutations++; return { deleted: true }; },
   };
   const calls = [], logs = [];
@@ -26,7 +32,7 @@ async function setup(t, options = {}) {
   const services = options.services ?? [{ capabilities: { search: true }, route: async (ctx) => { calls.push(ctx); return ctx.path === '/searches' ? { status: 202, body: { ok: true } } : null; } }];
   const codes = { signInCodes: true, available: () => true, resumesAt: () => null, pending: () => null, request: () => ({ token: 'c'.repeat(43), expiresAt: Date.now() + 600_000 }),
     confirm: ({ code }) => { if (code !== '12345678') throw Object.assign(new Error('safe'), { code: 'code_invalid', status: 400 }); return { email: account.email, acceptance: null, consume() {} }; } };
-  const server = createServer(createHandler({ auth, feed, tasks, services: [...services, codes], config, logger: (v) => logs.push(v) }));
+  const server = createServer(createHandler({ auth, feed, tasks, services: [...services, codes, createPersonCheck({ config: { ...config, personCheck: localPersonCheck() } })], config, logger: (v) => logs.push(v) }));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(async () => { server.closeAllConnections(); await new Promise((r) => server.close(r)); });
   const base = `http://127.0.0.1:${server.address().port}/api/v1`;
@@ -39,14 +45,16 @@ async function setup(t, options = {}) {
     const result = await request('/auth/session', { method: 'POST', headers: { Origin: ORIGIN, 'X-CSRF-Token': guest.body.csrfToken, Cookie: guestCookie, 'Content-Type': 'application/json' }, body: '{"code":"12345678"}' });
     return { ...result, cookie: result.res.headers.getSetCookie().map((v) => v.split(';')[0]).join('; ') };
   }
-  return { request, guest, guestCookie, login, calls, logs, mutations: () => mutations };
+  // Resolves at the next look at a session cookie.
+  const nextSessionRead = () => new Promise(resolve => { const { session } = auth; auth.session = token => { auth.session = session; resolve(); return session(token); }; });
+  return { base, nextSessionRead, request, guest, guestCookie, login, calls, logs, mutations: () => mutations };
 }
 test('the version tells whether sign-in is open in any language, without a rate limit', async (t) => {
   const german = { reviewed: true, version: 'reviewed-1', privacyUrl: `${ORIGIN}/privacy.de.html`, usageUrl: `${ORIGIN}/usage.de.html` };
   const onlyGerman = { privacyUrl: undefined, usageUrl: undefined, policyVersion: undefined, policyLocales: { de: german },
     policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit: 'a'.repeat(40), version: 'reviewed-1', locales: ['de'] }) };
   for (const [config, open] of [[{}, true], [onlyGerman, true], [{ ...onlyGerman, policiesReviewed: false }, false]]) {
-    const s = await setup(t, { config: { ...config, rateLimits: { read: 1 } } });
+    const s = await setup(t, { config: { ...config, rateLimits: { read: 1, readGuest: 1 } } });
     assert.equal(s.guest.body.policies.reviewed, config !== onlyGerman && open, 'The session answers for one language');
     for (let i = 0; i < 3; i++) { const { res, body } = await s.request('/version'); assert.deepEqual([res.status, body.open, body.origin], [200, open, ORIGIN]); }
   }
@@ -123,7 +131,7 @@ test('task status is owner-only and generic stored output never reaches HTTP', a
   assert.ok(!JSON.stringify(task.body).includes('hiddenJob')); assert.ok(!JSON.stringify(task.body).includes('private'));
 });
 test('rate limits, sanitized errors and diagnostic metadata omit sensitive inputs', async (t) => {
-  const s = await setup(t, { config: { rateLimits: { auth: 1 } } });
+  const s = await setup(t, { config: { rateLimits: { mutationGuest: 1 } } });
   assert.equal((await s.login()).res.status, 200);
   const repeated = await s.login(); assert.equal(repeated.res.status, 429); assert.ok(Number(repeated.res.headers.get('retry-after')) > 0);
   for (const log of s.logs) assert.deepEqual(Object.keys(log).sort(), ['category', 'durationMs', 'requestId', 'status']);
@@ -146,10 +154,38 @@ test('Retry-After states the refusal\'s own wait up to a month, a minute when no
   }
 });
 test('a spent monthly budget answers 503 without Retry-After', async (t) => {
-  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('month'), { code: 'model_budget_exhausted', status: 503, retryAfter: null }); } }] });
+  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('month'), { code: 'model_budget_exhausted_month', status: 503, retryAfter: null }); } }] });
   const login = await s.login();
   const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
-  assert.equal(r.res.status, 503); assert.equal(r.body.error.code, 'model_budget_exhausted'); assert.equal(r.res.headers.has('retry-after'), false);
+  assert.equal(r.res.status, 503); assert.equal(r.body.error.code, 'model_budget_exhausted_month'); assert.equal(r.res.headers.has('retry-after'), false);
+});
+test('used-up free searches answer 429 with their own text, at submission and on a failed task', async (t) => {
+  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('share'), { code: 'free_searches_used', status: 429, retryAfter: 3600 }); } }] });
+  const login = await s.login();
+  const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
+  assert.equal(r.res.status, 429); assert.equal(r.res.headers.get('retry-after'), '3600');
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
+  const failed = createTasks({ db }).publicView({ id: 'task', ownerId: 'reader', kind: 'search_intent', status: 'failed', errorCode: 'free_searches_used' }).error;
+  for (const error of [r.body.error, failed]) {
+    assert.equal(error.code, 'free_searches_used');
+    assert.equal(error.message, 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.');
+  }
+  assert.equal(failed.retryable, false);
+  const taskError = (errorCode) => createTasks({ db }).publicView({ id: 'task', ownerId: 'reader', kind: 'search_intent', status: 'failed', errorCode }).error;
+  for (const code of ['free_searches_used_month', 'visitor_searches_used_month']) {
+    const month = taskError(code); assert.deepEqual([month.code, month.retryable], [code, false]); assert.doesNotMatch(month.message, /00:00/);
+  }
+  const visitors = taskError('visitor_searches_used');
+  assert.equal(visitors.message, 'Today’s limit for new searches without an account has been reached. New searches are back at 00:00 UTC. Your saved searches and their results still work.');
+  assert.equal(visitors.retryable, false);
+});
+test('a used-up visitors’ share answers with its own code and text at submission', async (t) => {
+  for (const [code, retryAfter] of [['visitor_searches_used', 3600], ['visitor_searches_used_month', null]]) {
+    const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('share'), { code, status: 429, retryAfter }); } }] });
+    const login = await s.login(), r = await s.request('/searches', { headers: { Cookie: login.cookie } });
+    assert.deepEqual([r.res.status, r.body.error.code, r.res.headers.get('retry-after')], [429, code, retryAfter && String(retryAfter)]);
+    assert.match(r.body.error.message, /new searches without an account/i);
+  }
 });
 test('logout and confirmed account deletion clear cookie and invalidate viewer', async (t) => {
   const s = await setup(t); let login = await s.login();
@@ -168,6 +204,28 @@ test('logout and confirmed account deletion clear cookie and invalidate viewer',
   const before=await s.request('/session',{headers:{Cookie:s.guestCookie}});assert.equal(before.res.headers.getSetCookie().length,0);
   // Both delayed seeded snapshots carry no cookie writes across future transitions.
   assert.notEqual(guest.body.csrfToken,before.body.csrfToken);
+});
+
+test('a request whose session ends while its body arrives changes nothing', async (t) => {
+  const s = await setup(t), login = await s.login();
+  const headers = { Origin: ORIGIN, 'X-CSRF-Token': login.body.csrfToken, Cookie: login.cookie, 'Content-Type': 'application/json' };
+  const reply = Promise.withResolvers(), held = httpRequest(`${s.base}/searches`, { method: 'POST', headers: { ...headers, 'Content-Length': '2' } }, reply.resolve);
+  held.on('error', reply.reject); t.after(() => held.destroy());
+  // The first read is the check of the request's cookie; the rest of the body follows only after it.
+  const checked = s.nextSessionRead(); held.write('{'); await checked;
+  assert.equal((await s.request('/session/logout', { method: 'POST', headers, body: '{}' })).res.status, 200);
+  held.end('}');
+  const response = await reply.promise; response.resume();
+  assert.equal(response.statusCode, 401); assert.equal(s.calls.length, 0);
+});
+
+test('signing out, here and on other devices, works while processing is closed', async (t) => {
+  let ready = true;
+  const s = await setup(t, { config: { authMaintenanceReady: () => ready } }), login = await s.login(); ready = false;
+  const post = path => s.request(path, { method: 'POST', body: '{}', headers: { Origin: ORIGIN, 'X-CSRF-Token': login.body.csrfToken, Cookie: login.cookie, 'Content-Type': 'application/json' } });
+  assert.equal((await post('/searches')).res.status, 503);
+  assert.deepEqual((await post('/session/logout-others')).body, { othersLoggedOut: true });
+  assert.deepEqual((await post('/session/logout')).body, { loggedOut: true });
 });
 
 test('authentication availability reflects maintenance and a wrong deletion code retains the session', async (t) => {
@@ -194,13 +252,13 @@ test('feature idempotency comes only from the bounded HTTP header and request cl
 
 test('both sign-in steps are subject to Origin and CSRF, and closed deletion closes sign-in', async (t) => {
   const s = await setup(t);
-  assert.deepEqual(s.guest.body.authentication, { loginEnabled: true, codesEnabled: true, codesResumeAt: null, method: 'email_code', reason: null, pendingCode: null });
+  assert.deepEqual(s.guest.body.authentication, { loginEnabled: true, codesEnabled: true, codesResumeAt: null, method: 'email_code', reason: null, personCheck: { siteKey: TEST_SITE_KEY, action: 'sign_in_code', required: true }, pendingCode: null });
   const headers = { Origin: ORIGIN, 'X-CSRF-Token': s.guest.body.csrfToken, Cookie: s.guestCookie, 'Content-Type': 'application/json' };
   for (const path of ['/auth/code', '/auth/session']) for (const change of [{ Origin: 'https://evil.example' }, { 'X-CSRF-Token': 'bad' }]) {
     assert.equal((await s.request(path, { method: 'POST', headers: { ...headers, ...change }, body: '{}' })).res.status, 403);
   }
   assert.equal(s.mutations(), 0);
-  const code = await s.request('/auth/code', { method: 'POST', headers, body: JSON.stringify({ email: 'tester@example.test', acceptance: { usageVersion: 'reviewed-1', locale: 'en', adultAndCapable: true } }) });
+  const code = await s.request('/auth/code', { method: 'POST', headers, body: JSON.stringify({ email: 'tester@example.test', acceptance: { usageVersion: 'reviewed-1', locale: 'en', adultAndCapable: true }, personCheck: TEST_TOKEN }) });
   assert.equal(code.res.status, 202); assert.deepEqual(code.body, { requested: true });
 });
 
