@@ -7,7 +7,7 @@ import { conditions } from './job-search.mjs';
 import { conditionHash, createVerdicts, DECISIONS, precedes, RETENTION_MS } from './match-verdicts.mjs';
 import { spendSubject, utcDay } from './spend-ledger.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, transaction } from './store.mjs';
-import { readerAdmission } from './tasks.mjs';
+import { readerAdmission, storeTaskResult } from './tasks.mjs';
 
 // Why spend paused checks, by the ledger scope that refused: the part of the day or of
 // the rolling month for readers without paid access, the visitors' part of the day or
@@ -395,7 +395,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     }
     const output = { schemaVersion: 2, classifierVersion: currentVersion(), batches, evaluated, insufficient,
       ...usage, latencyMs: Math.max(0, now() - started), pause };
-    return tx(() => {
+    return storeTaskResult(db, ownerId, () => tx(() => {
       if (!admitted()) return failed('processing_unavailable');
       if (signal?.aborted || !taskLive(task)) return failed('task_interrupted');
       const status = pause ? 'warning' : 'succeeded', at = now();
@@ -405,7 +405,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
         .run(pause ?? (batches || insufficient ? null : work.pause_code), pause ? Math.max(resumeAt, at + waitMs) : null, at, ownerId, searchId, cohort);
       if (!tasks.complete(task.id, task.leaseToken, { status, output })) throw err('revision_conflict', 409);
       return { status, output, committed: true };
-    });
+    }));
   }
 
   function deleteWork(where, ...values) {
@@ -422,25 +422,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function resetSearch(ownerId, searchId) {
     for (const work of db.prepare('DELETE FROM justup_match_work WHERE owner_id=? AND search_id=? RETURNING owner_id,task_id').all(ownerId, searchId)) dropPendingTask(work);
   }
-  function deleteSearchData(ownerId, searchId) {
-    deleteWork('owner_id=? AND search_id=?', ownerId, searchId);
-    verdicts.unlink('owner_id=? AND search_id=?', ownerId, searchId);
-  }
-  function deleteAccountData(ownerId) {
-    deleteWork('owner_id=?', ownerId);
-    verdicts.unlink('owner_id=?', ownerId);
-    ledger?.deleteOwner(ownerId);
-  }
-  // Verdicts are reusable evidence, never an access grant. A visitor's links and
-  // work move to the account without their tasks; every later read still checks
-  // current access.
-  function transferOwner(from, to) {
-    for (const work of db.prepare('SELECT * FROM justup_match_work WHERE owner_id=?').all(from)) if (work.task_id) tasks.delete(from, work.task_id);
-    db.prepare('UPDATE OR IGNORE justup_match_work SET owner_id=?,task_id=NULL WHERE owner_id=?').run(to, from);
-    verdicts.copyLinks(from, to);
-    deleteAccountData(from);
-  }
-  return { name: 'matching', available, page, hiddenCount, progress, acceptedIds, runTask, transferOwner, resetSearch, deleteSearchData, deleteAccountData, cleanup,
+  return { name: 'matching', available, page, hiddenCount, progress, acceptedIds, runTask, resetSearch, cleanup,
     capabilities: () => ({ aiMatching: available() }), readiness: () => {
       const ready = available();
       return { ...provider?.readiness?.(), available: ready, reason: ready ? null : 'dependency_unavailable',

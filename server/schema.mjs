@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 // Bump version and sha256 together on every schema change so parallel schema PRs conflict in git.
-export const SCHEMA = Object.freeze({ version: 26, sha256: '7f7583e450ddf37cb8f4afff72699c4674d2bd0b33efae014468384af53af634' });
+export const SCHEMA = Object.freeze({ version: 27, sha256: '2fda8ce6dde7149f430ee43d555fdda0793997512050b30b36e4a9ce92fc2e18' });
 export const SCHEMA_VERSION = SCHEMA.version;
 
 const SCHEMA_SQL = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
@@ -94,8 +94,10 @@ export const TABLES = Object.freeze({
   justup_company_setups: { person: null, alone: null, why: 'public shared company setup progress' },
   // company-monitoring.mjs
   justup_company_monitoring: { person: null, alone: null, why: 'public company career-board monitoring receipts' },
+  // owners
+  justup_owners: { person: 'owner', alone: null, why: 'parent row of every account, visitor and the fixed Hiring Wire owner' },
   // auth.mjs
-  auth_accounts: { person: 'account', alone: 'account', why: 'account identity; deleted on request' },
+  auth_accounts: { person: 'account', alone: 'account', why: 'account identity; cascade from justup_owners, deleted on request' },
   auth_sessions: { person: 'account', alone: null, why: 'cascade from auth_accounts' },
   // terms-acceptance.mjs
   auth_terms_acceptances: { person: 'account', alone: null, why: 'cascade from auth_accounts' },
@@ -103,7 +105,7 @@ export const TABLES = Object.freeze({
   auth_address_changes: { person: 'account', alone: null, why: 'cascade from auth_accounts; expires after 14 days' },
   justup_account_mails: { person: 'account', alone: null, why: 'cascade from auth_accounts' },
   // sign-in-codes.mjs
-  justup_sign_in_challenges: { person: 'address', alone: null, why: 'cleared by address on account deletion; expires after 10 minutes' },
+  justup_sign_in_challenges: { person: 'address', alone: null, rule: 'address', why: 'cleared by address on account deletion and cascade from auth_accounts; expires after 10 minutes' },
   justup_sign_in_mail_usage: { person: null, alone: null, why: 'aggregate mail send counts by day and month' },
   justup_sign_in_unused: { person: null, alone: null, why: 'aggregate daily count of unused sign-in codes' },
   justup_sign_in_delivery: { person: null, alone: null, why: 'single-row mail delivery limits and quota state' },
@@ -117,9 +119,9 @@ export const TABLES = Object.freeze({
   // plus-sales.mjs
   justup_plus_opening: { person: null, alone: null, why: 'single-row Plus sale opening schedule' },
   // stripe-billing.mjs
-  justup_billing_accounts: { person: 'account', alone: null, why: 'billing rule; deleted after Stripe termination proof (RESTRICT)' },
-  justup_billing_operations: { person: 'account', alone: null, why: 'billing rule; deleted after Stripe termination proof (RESTRICT)' },
-  justup_billing_charges: { person: 'account', alone: null, why: 'billing rule (RESTRICT); orphan dispute rows pruned by age' },
+  justup_billing_accounts: { person: 'account', alone: null, rule: 'billing', why: 'billing rule; deleted after Stripe termination proof (RESTRICT)' },
+  justup_billing_operations: { person: 'account', alone: null, rule: 'billing', why: 'billing rule; deleted after Stripe termination proof (RESTRICT)' },
+  justup_billing_charges: { person: 'account', alone: null, rule: 'billing', why: 'billing rule (RESTRICT); orphan dispute rows pruned by age' },
   justup_billing_restore: { person: null, alone: null, why: 'single-row post-restore Stripe reconciliation state' },
   justup_billing_unknown_customers: { person: null, alone: null, why: 'unmatched Stripe customer_id without account; pruned 30 days after last report' },
   justup_billing_scope: { person: null, alone: null, why: 'single-row Stripe merchant account (stripe_account_id) and mode guard' },
@@ -145,18 +147,18 @@ export const TABLES = Object.freeze({
   justup_match_links: { person: 'owner', alone: null, why: 'deleted with search or owner' },
   justup_match_work: { person: 'owner', alone: null, why: 'deleted with search or owner' },
   // companies.mjs
-  justup_company_requests: { person: 'owner', alone: 'company_request', why: 'deleted alone or with owner via withdraw rule' },
-  justup_company_request_keys: { person: 'owner', alone: null, why: 'deleted with owner' },
-  justup_company_evidence: { person: 'owner', alone: null, why: 'deleted with company request or owner' },
-  justup_company_request_tasks: { person: 'owner', alone: null, why: 'deleted with company request or owner' },
-  justup_company_request_deletions: { person: 'owner', alone: null, why: 'deleted with owner; pruned after 24 hours' },
-  justup_company_host_asks: { person: 'owner', alone: null, why: 'deleted with owner; pruned after 1 hour' },
+  justup_company_requests: { person: 'owner', alone: 'company_request', rule: 'company_request', why: 'deleted alone or with owner via withdraw rule (RESTRICT)' },
+  justup_company_request_keys: { person: 'owner', alone: null, why: 'cascade from justup_owners' },
+  justup_company_evidence: { person: 'owner', alone: null, why: 'cascade from justup_company_requests' },
+  justup_company_request_tasks: { person: 'owner', alone: null, why: 'cascade from justup_company_requests' },
+  justup_company_request_deletions: { person: 'owner', alone: null, why: 'cascade from justup_owners; pruned after 24 hours' },
+  justup_company_host_asks: { person: 'owner', alone: null, why: 'cascade from justup_owners; pruned after 1 hour' },
   // tasks.mjs
-  justup_tasks: { person: 'owner', alone: null, why: 'deleted with owner; terminal receipts pruned after 30 days' },
+  justup_tasks: { person: 'owner', alone: null, why: 'cascade from justup_owners; terminal receipts pruned after 30 days' },
   justup_task_turn: { person: null, alone: null, why: 'queue lane round-robin cursor' },
   // spend-ledger.mjs
-  justup_model_spend: { person: 'owner', alone: null, why: 'owner rows deleted with owner; app and mailbox rows pruned after 40 days or next UTC day' },
-  justup_model_spend_reservations: { person: 'owner', alone: null, why: 'owner key cleared on deletion; settled rows removed' },
+  justup_model_spend: { person: 'owner', alone: null, why: 'owner rows cascade from justup_owners; app, share and mailbox rows (owner_id IS NULL) intentionally survive deletion until pruned after 40 days or 00:00 UTC' },
+  justup_model_spend_reservations: { person: 'owner', alone: null, why: 'owner_id set to NULL on deletion (ON DELETE SET NULL); settled rows removed' },
   justup_model_spend_halts: { person: null, alone: null, why: 'operator-controlled paid provider halts' },
   // product-records.mjs
   justup_journey_events: { person: 'owner', alone: null, why: 'deleted with owner; pruned after 7 days' },

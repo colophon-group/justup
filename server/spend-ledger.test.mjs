@@ -13,6 +13,7 @@ import { JEV_MAX_RESERVATION_NANODOLLARS, readJevLimits } from './jev.mjs';
 import { createOpeningReader, settlePlusSale } from './plus-sales.mjs';
 import { applySchema } from './schema.mjs';
 import { createSpendLedger, spendSubject, utcDay, MONTH_WINDOW_DAYS } from './spend-ledger.mjs';
+import { ensureAccount, ensureOwner } from './fixtures/owners.mjs';
 
 const USD = 1_000_000_000;
 const limits = { monthlyNanodollars: 4.5 * USD, dailyNanodollars: 0.5 * USD, visitorDailyNanodollars: 0.05 * USD, accountDailyNanodollars: 0.25 * USD };
@@ -20,7 +21,10 @@ function setup(t, { at = '2026-03-10T12:00:00Z', providerLimits = limits, opened
   const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
   let time = Date.parse(at);
   const ledger = createSpendLedger({ db, limits: { typesafe: providerLimits }, now: () => time, openedAt });
-  const reserve = (amountNanodollars, subject = null) => ledger.reserve({ provider: 'typesafe', workload: 'ai_filter', subject, amountNanodollars });
+  const reserve = (amountNanodollars, subject = null) => {
+    if (subject?.id) ensureOwner(db, subject.id);
+    return ledger.reserve({ provider: 'typesafe', workload: 'ai_filter', subject, amountNanodollars });
+  };
   const app = () => ({ ...db.prepare("SELECT coalesce(sum(reserved_nano),0) AS reserved, coalesce(sum(settled_nano),0) AS settled FROM justup_model_spend WHERE scope='app'").get() });
   return { db, ledger, reserve, app, set: (iso) => { time = Date.parse(iso); }, advance: (ms) => { time += ms; } };
 }
@@ -172,10 +176,10 @@ test('deleting an owner keeps anonymous app spend and a late settlement cannot r
   const subject = { scope: 'account', id: 'deleted-account', tier: 'paid' };
   s.ledger.settle(s.reserve(1000, subject).id, 600);
   const inFlight = s.reserve(2000, subject);
-  s.ledger.deleteOwner('deleted-account');
+  s.db.prepare('DELETE FROM justup_owners WHERE id=?').run('deleted-account');
   s.ledger.settle(inFlight.id, 1500);
   assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope<>'app'").get().n, 0);
-  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_model_spend_reservations WHERE scope_key IS NOT NULL').get().n, 0);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_model_spend_reservations WHERE owner_id IS NOT NULL').get().n, 0);
   assert.deepEqual(s.app(), { reserved: 0, settled: 2100 });
 });
 
@@ -205,7 +209,9 @@ test('limits must be positive, the day within the month, each cap within the day
 for (const [name, subject, limit] of [['the limit', null, limits.dailyNanodollars], ['a reader share', { scope: 'account', id: 'a', tier: 'open' }, 0.2 * USD]]) test(`concurrent reservations from separate connections cannot overshoot ${name}`, async (t) => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'justup-spend-ledger-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'ledger.sqlite');
-  const setupDb = new DatabaseSync(path); setupDb.exec('PRAGMA journal_mode=WAL'); applySchema(setupDb); createSpendLedger({ db: setupDb }); setupDb.close();
+  const setupDb = new DatabaseSync(path); setupDb.exec('PRAGMA journal_mode=WAL'); applySchema(setupDb); createSpendLedger({ db: setupDb });
+  for (let i = 0; i < 64; i++) ensureOwner(setupDb, `reader-${i}`);
+  setupDb.close();
   const source = `
     const { workerData, parentPort } = require('node:worker_threads');
     const { DatabaseSync } = require('node:sqlite');
@@ -254,7 +260,10 @@ const shared = { monthlyNanodollars: 40 * USD, dailyNanodollars: 1_300_000_000, 
 function day(t, options = {}) {
   const s = setup(t, { providerLimits: shared, ...options });
   const input = (workload, subject, amountNanodollars) => ({ provider: 'typesafe', workload, subject, amountNanodollars });
-  const use = (workload, subject, amountNanodollars) => s.ledger.reserve(input(workload, subject, amountNanodollars));
+  const use = (workload, subject, amountNanodollars) => {
+    if (subject?.id) ensureOwner(s.db, subject.id);
+    return s.ledger.reserve(input(workload, subject, amountNanodollars));
+  };
   // The limit that would refuse, by the read-only check and by reserve alike.
   const refused = (workload, subject, amountNanodollars = 1) => {
     const scope = s.ledger.check(input(workload, subject, amountNanodollars))?.scope ?? null;
@@ -470,10 +479,10 @@ test('a task that has ended reserves nothing, so a deleted reader gets no new ro
   const s = setup(t); let live = true;
   const subject = { scope: 'account', id: 'gone', tier: 'open', live: () => live };
   s.ledger.settle(s.reserve(1000, subject).id, 0);
-  s.ledger.deleteOwner('gone'); live = false;
-  assert.throws(() => s.reserve(1000, subject), { code: 'task_ended' });
-  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope_key='gone'").get().n, 0);
-  assert.throws(() => s.reserve(1000, { ...subject, live: true }), { code: 'invalid_request' });
+  s.db.prepare('DELETE FROM justup_owners WHERE id=?').run('gone'); live = false;
+  assert.throws(() => s.ledger.reserve({ provider: 'typesafe', workload: 'ai_filter', subject, amountNanodollars: 1000 }), { code: 'task_ended' });
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE owner_id='gone'").get().n, 0);
+  assert.throws(() => s.ledger.reserve({ provider: 'typesafe', workload: 'ai_filter', subject: { ...subject, live: true }, amountNanodollars: 1000 }), { code: 'invalid_request' });
 });
 
 test('every share is free again at 00:00 UTC and not before', (t) => {
@@ -489,7 +498,7 @@ test('settling below a reservation returns the unused room to the share it came 
   const s = day(t);
   const open = s.use('search_intent', visitor('v1'), 400_000_000), trial = s.use('search_intent', reader('trial'), 300_000_000);
   assert.equal(s.refused('search_intent', visitor('v2')), 'share');
-  s.db.exec('BEGIN'); s.ledger.deleteOwner('v1'); s.db.exec('COMMIT');
+  s.db.exec('BEGIN'); s.db.prepare('DELETE FROM justup_owners WHERE id=?').run('v1'); s.db.exec('COMMIT');
   s.ledger.settle(open.id, 100_000_000);
   assert.equal(s.refused('search_intent', visitor('v2'), 300_000_001), 'share');
   assert.equal(s.refused('search_intent', visitor('v2'), 300_000_000), null);
@@ -497,7 +506,7 @@ test('settling below a reservation returns the unused room to the share it came 
   assert.equal(s.refused('search_intent', reader('trial'), 600_000_001), 'share');
   assert.equal(s.refused('search_intent', reader('trial'), 600_000_000), null);
   // Deleting an owner neither returns spend nor leaves its rows.
-  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope_key='v1'").get().n, 0);
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE owner_id='v1'").get().n, 0);
 });
 
 // The AI filter's limits, whose day follows the month. Every batch settles at the cost of the model
@@ -514,12 +523,13 @@ function filter(t, { path = ':memory:', openingTime = 0, openedAt = () => openin
     let sum = 0;
     for (let n = 0; ; n++) {
       const subject = kind === 'visitor' ? { scope: 'visitor', id: `v${n}` } : { scope: 'account', id: `a${n}`, tier: kind };
+      ensureOwner(db, subject.id);
       let scope;
       while (sum < most && !(scope = refused(subject))) { ledger.settle(ledger.reserve(request(subject)).id, BATCH); sum += BATCH; }
       if (sum >= most || !['visitor', 'account'].includes(scope)) return { sum, scope: scope ?? null };
     }
   }
-  const reserve = (subject) => ledger.settle(ledger.reserve(request(subject)).id, BATCH);
+  const reserve = (subject) => { if (subject?.id) ensureOwner(db, subject.id); return ledger.settle(ledger.reserve(request(subject)).id, BATCH); };
   return { spend, refused, reserve, nextDay: () => { time += 86_400_000; }, advance: (ms) => { time += ms; }, close: () => db.close(), open, restart: () => { db.close(); open(); } };
 }
 const windows = (days) => days.map((_, n) => days.slice(Math.max(0, n - MONTH + 1), n + 1).reduce((sum, value) => sum + value, 0));
@@ -594,6 +604,7 @@ test('before Plus is on sale the visitors’ used-up part of the month is named 
   const ledger = createSpendLedger({ db, limits: { typesafe: month }, now: () => Date.parse('2026-03-10T12:00:00Z'), openedAt: () => null });
   const request = (subject, amountNanodollars = BATCH) => ({ provider: 'typesafe', workload: 'search_intent', subject, amountNanodollars });
   const scope = (subject) => ledger.check(request(subject))?.scope ?? null;
+  ensureOwner(db, 'one', 'paid-reader');
   ledger.reserve(request({ scope: 'visitor', id: 'one' }, 4 * USD));
   assert.equal(scope({ scope: 'visitor', id: 'two' }), 'visitors_month'); assert.equal(scope(reader('open')), null);
   ledger.reserve(request(reader('paid'), 6 * USD));
@@ -627,7 +638,7 @@ test('API and runner ledgers sharing one database switch to shares when Plus ope
   const apiLedger = createSpendLedger({ db: apiDb, limits: { gemini: modelLimits }, now: () => time, openedAt: createOpeningReader(apiDb) });
   const runnerLedger = createSpendLedger({ db: runnerDb, limits: { gemini: modelLimits }, now: () => time, openedAt: createOpeningReader(runnerDb) });
   const check = (subject, amountNanodollars = 1) => apiLedger.check({ provider: 'gemini', workload: 'search_intent', subject, amountNanodollars })?.scope ?? null;
-  const spend = (subject, amountNanodollars) => runnerLedger.reserve({ provider: 'gemini', workload: 'search_intent', subject, amountNanodollars });
+  const spend = (subject, amountNanodollars) => { if (subject?.id) ensureOwner(runnerDb, subject.id); return runnerLedger.reserve({ provider: 'gemini', workload: 'search_intent', subject, amountNanodollars }); };
 
   // Before opening: a visitor stops at 40 %, while an account passes 40 % and 70 % of the workload.
   spend(visitor('v1'), 400_000_000);
@@ -684,6 +695,7 @@ test('different spellings of one mailbox share one daily quarter-cap and account
   const alice1 = spendSubject('acc-1', { account: { id: 'acc-1', email: 'Alice+one@gmail.com' }, access: { kind: 'expired', fullAccess: false } });
   const alice2 = spendSubject('acc-2', { account: { id: 'acc-2', email: 'a.l.i.c.e@googlemail.com' }, access: { kind: 'expired', fullAccess: false } });
   const bob = spendSubject('acc-3', { account: { id: 'acc-3', email: 'bob@gmail.com' }, access: { kind: 'expired', fullAccess: false } });
+  ensureOwner(db, 'acc-1', 'acc-2', 'acc-3', 'p-1', 'p-2');
   ledger.settle(ledger.reserve(req('search_intent', alice1, 60_000_000)).id, 60_000_000);
   ledger.settle(ledger.reserve(req('search_intent', alice2, 40_000_000)).id, 40_000_000);
   assert.equal(check('search_intent', alice1), 'account');
@@ -707,15 +719,14 @@ test('account deletion wipes account rows immediately while today’s mailbox sp
   let time = Date.parse('2026-03-10T23:50:00Z');
   const ledger = createSpendLedger({ db, limits: { gemini: shared }, now: () => time, openedAt: () => 0, mailboxKey: MAILBOX_KEY });
   const req = (subject, amountNanodollars = 1) => ({ provider: 'gemini', workload: 'search_intent', subject, amountNanodollars });
-  db.prepare('INSERT INTO auth_accounts(id,email,created_at) VALUES (?, ?, 1)').run('acc-old', 'alice+1@gmail.com');
+  ensureAccount(db, 'acc-old', 'alice+1@gmail.com', 1);
 
   // auth_accounts provides the email even when subject omits it (as runner identity.principal does).
   const oldSubject = { scope: 'account', id: 'acc-old', tier: 'open' };
   ledger.settle(ledger.reserve(req(oldSubject, 40_000_000)).id, 40_000_000);
   const inFlight = ledger.reserve(req(oldSubject, 50_000_000));
   const orphan = ledger.reserve(req(oldSubject, 40_000_000));
-  ledger.deleteOwner('acc-old');
-  db.prepare('DELETE FROM auth_accounts WHERE id=?').run('acc-old');
+  db.prepare('DELETE FROM justup_owners WHERE id=?').run('acc-old');
 
   // Account-id rows are gone immediately, and settling the in-flight reservation returns unused room to the mailbox without recreating account rows.
   assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='account'").get().n, 0);
@@ -725,7 +736,7 @@ test('account deletion wipes account rows immediately while today’s mailbox sp
   const dayKeyBefore = db.prepare("SELECT scope_key FROM justup_model_spend WHERE scope='mailbox'").get().scope_key;
 
   // Re-registering the same mailbox on the same UTC day sees the 90M already spent, so only 10M remains before hitting the 100M quarter cap.
-  db.prepare('INSERT INTO auth_accounts(id,email,created_at) VALUES (?, ?, 1)').run('acc-new', 'a.l.i.c.e+2@gmail.com');
+  ensureAccount(db, 'acc-new', 'a.l.i.c.e+2@gmail.com', 1);
   const newSubject = { scope: 'account', id: 'acc-new', tier: 'open' };
   assert.equal(ledger.check(req(newSubject, 10_000_000)), null);
   ledger.settle(ledger.reserve(req(newSubject, 10_000_000)).id, 10_000_000);
@@ -762,6 +773,7 @@ test('a paid account hitting accountDailyNanodollars is held to that daily cap a
   const paid1 = spendSubject('paid-1', { account: { id: 'paid-1', email: 'alice+paid@gmail.com' }, access: { kind: 'paid', fullAccess: true } });
   const paid2 = spendSubject('paid-2', { account: { id: 'paid-2', email: 'a.l.i.c.e@googlemail.com' }, access: { kind: 'paid', fullAccess: true } });
   const paidReborn = spendSubject('paid-3', { account: { id: 'paid-3', email: 'alice@gmail.com' }, access: { kind: 'paid', fullAccess: true } });
+  ensureOwner(db, 'paid-1', 'paid-2', 'paid-3');
 
   ledger.settle(ledger.reserve(req('search_intent', paid1, 150_000_000)).id, 150_000_000);
   ledger.settle(ledger.reserve(req('company_resolution', paid2, 100_000_000)).id, 100_000_000);
@@ -769,8 +781,8 @@ test('a paid account hitting accountDailyNanodollars is held to that daily cap a
   assert.equal(ledger.check(req('search_intent', paid2))?.scope, 'account');
   assert.throws(() => ledger.reserve(req('search_intent', paid2, 1)), { code: 'budget_exhausted', scope: 'account' });
 
-  ledger.deleteOwner('paid-1');
-  ledger.deleteOwner('paid-2');
+  db.prepare('DELETE FROM justup_owners WHERE id=?').run('paid-1');
+  db.prepare('DELETE FROM justup_owners WHERE id=?').run('paid-2');
   assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='account'").get().n, 0);
   assert.equal(ledger.check(req('search_intent', paidReborn))?.scope, 'account');
   assert.throws(() => ledger.reserve(req('search_intent', paidReborn, 1)), { code: 'budget_exhausted', scope: 'account' });

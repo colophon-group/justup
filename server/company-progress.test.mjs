@@ -22,11 +22,12 @@ import {createHandler} from './http.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
 import { createFreeWeekRecords } from './free-week.mjs';
 import { FREE_WEEK_CONFIG, openPlus } from './sign-in-test-helper.mjs';
+import { ensureAccount } from './fixtures/owners.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z');
 function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   const store=openStore(databaseFile(path,{sharedState,now:()=>at}),{sharedState});let clock=at;const db=store.db;t.after(()=>{if(db.isOpen)store.close();});
-  db.exec("INSERT INTO auth_accounts(id,email,created_at) VALUES('alice','alice@example.test',1),('bob','bob@example.test',1);");
+  ensureAccount(db,'alice','alice@example.test',1);ensureAccount(db,'bob','bob@example.test',1);
   openPlus(db);const entitlements=createEntitlements({db,now:()=>clock,freeWeeks:createFreeWeekRecords({db,config:FREE_WEEK_CONFIG})}),access=createAccessReader({db,now:()=>clock});
   let policy=true;
   const authority=(id,{allowUnavailable=false,locale}={})=>{const current=access(id);return current&&(allowUnavailable||policy&&locale==='fr')?{account:{id},access:current}:null;};
@@ -170,7 +171,7 @@ test('removing one requester drops its current priority while preserving shared 
   assert.equal(f.progress.pending().items[0].priority,'standard');assert.equal(f.progress.pending().items[0].state,'in_progress');
   assert.equal((await f.companies.route(f.ctx('GET','/company-requests',undefined,'bob'))).body.items[0].id,free.id);
   await f.priority('new-relationship');assert.equal(f.progress.pending().items[0].priority,'premium');
-  f.companies.deleteAccountData('alice');f.reading.deleteAccountData('alice');f.db.prepare("DELETE FROM auth_accounts WHERE id='alice'").run();
+  f.companies.deleteAccountData('alice');f.db.prepare("DELETE FROM justup_owners WHERE id='alice'").run();
   assert.equal(f.feed.company(f.id).setup.state,'in_progress');assert.equal(f.progress.pending().items.length,1);
 });
 

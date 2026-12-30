@@ -24,6 +24,7 @@ import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptio
 import { MAX_POSTING_LANGUAGES } from './language-tags.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),iso=n=>new Date(n).toISOString();
@@ -40,6 +41,7 @@ function snapshot(rows) {
 function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]],model,provider,path=':memory:'}={}) {
   const store=openStore(databaseFile(path,{now:()=>AT}));t.after(()=>store.close());store.importSnapshot(snapshot(rows));
   const db=store.db,feed=createFeed({db,now:()=>AT}),tasks=createTasks({db,now:()=>AT}),owners=new Set(['alice','bob']);
+  ensureOwner(db,'alice','bob');
   const ownerAuthority=id=>owners.has(id)?{account:{id},access:{fullAccess:true,kind:'account'}}:null;
   const reading=createReadingPreferencesService({db,feed,ownerAuthority,now:()=>AT});
   const matching=createMatchingService({db,feed,tasks,ownerAuthority,readingPreferences:reading,now:()=>AT,descriptions:DESCRIPTIONS,provider:provider??{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))})}});
@@ -281,7 +283,7 @@ test('real account deletion, rollback, reopen and restored-session invalidation 
   const search=await intent.route(ctx(aliceId,'POST','/searches',{query:'Engineer',requestKey:'search',options:{followedOnly:true,postingLanguages:['fr']}}));
   await app.close();app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});
   assert.equal(reading.preferences(aliceId).interfaceLocale,'es');assert.equal(reading.follows(aliceId).items.length,1);assert.deepEqual(reading.options(aliceId,search.body.search.id),{followedOnly:true,postingLanguages:['fr']});
-  assert.throws(()=>app.store.transaction(()=>{reading.deleteAccountData(aliceId);throw Error('rollback');}),/rollback/);assert.equal(reading.follows(aliceId).items.length,1);
+  assert.throws(()=>app.store.transaction(()=>{app.deletion.deleteRecord('account',aliceId,{journal:false});throw Error('rollback');}),/rollback/);assert.equal(reading.follows(aliceId).items.length,1);
   await app.auth.deleteAccount(alice.token);
   for(const table of ['justup_company_follows','justup_follow_revisions','justup_preferences','justup_search_options'])assert.equal(app.store.db.prepare(`SELECT count(*) n FROM ${table} WHERE owner_id=?`).get(aliceId).n,0);
   assert.equal(reading.preferences(bobId).interfaceLocale,'fr');assert.equal(reading.follows(bobId).items.length,1);

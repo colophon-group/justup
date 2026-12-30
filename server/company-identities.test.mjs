@@ -11,6 +11,7 @@ import {createTasks} from './tasks.mjs';
 import {createCompanyService} from './companies.mjs';
 import {listRequestedCompany} from './company-test-fixtures.mjs';
 import {requestedCompanyId} from './requested-companies.mjs';
+import {ensureOwner} from './fixtures/owners.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00.000Z'),iso=new Date(AT).toISOString();
 const candidate=name=>({name,domain:'group.example.org',websiteUrl:'https://group.example.org/',evidenceUrls:['https://group.example.org/about']});
@@ -26,7 +27,7 @@ function fixture(t) {
 }
 
 test('distinct source IDs sharing an official host keep separate catalogue, follow and report identities after refresh',async t=>{
-  const f=fixture(t);f.load([['source-a','Subsidiary A'],['source-b','Subsidiary B']]);
+  const f=fixture(t);f.load([['source-a','Subsidiary A'],['source-b','Subsidiary B']]);ensureOwner(f.db,'alice');
   assert.deepEqual(f.feed.companies().items.map(company=>[company.id,company.name]),[['source-a','Subsidiary A'],['source-b','Subsidiary B']]);
   f.reading.followAcceptedCompany('alice','source-a');
   assert.deepEqual(f.reading.follows('alice').items.map(item=>item.companyId),['source-a']);
@@ -80,7 +81,7 @@ test('host metadata cannot bind a source identity to a request in either import 
 });
 
 test('known-company preview selects an exact catalogue ID while shared hosts and ambiguous names require research',async t=>{
-  const f=fixture(t);f.load([['source-a','Subsidiary A'],['source-b','Subsidiary B'],['source-c','Same name'],['source-d','Same name']]);
+  const f=fixture(t);f.load([['source-a','Subsidiary A'],['source-b','Subsidiary B'],['source-c','Same name'],['source-d','Same name']]);ensureOwner(f.db,'alice');
   const tasks=createTasks({db:f.db,now:()=>AT}),companies=createCompanyService({db:f.db,feed:f.feed,tasks,now:()=>AT,
     recordDeletion:()=>{},model:{resolveCompany(){assert.fail('A catalogue lookup must not invoke inference.');}}});
   const submit=(body)=>companies.route({method:'POST',path:'/company-requests',url:new URL('https://preview.example/api/v1/company-requests'),accountId:'alice',viewer:{account:{id:'alice'}},body});

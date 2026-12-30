@@ -18,6 +18,7 @@ import { openStore } from './store.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, FREE_WEEK_CONFIG, SIGN_IN_CONFIG, signInWithCode } from './sign-in-test-helper.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 
 const AT = Date.parse('2026-12-01T12:00:00Z'), ORIGIN = 'https://preview.example';
 
@@ -37,7 +38,7 @@ async function start(t, files, { now = () => AT, report, signIn = false } = {}) 
   const service = method => app.services.find(candidate => typeof candidate[method] === 'function');
   const call = (owner, method, path, body) => ({ method, path, body, url: new URL(`${ORIGIN}${path}`), accountId: owner, viewer: { account: { id: owner } } });
   const backup = name => { const path = join(files.dir, name); app.store.db.prepare('VACUUM INTO ?').run(path); return path; };
-  return { app, db: app.store.db, close, call, backup, intent: service('admitVisitorCreation'), companies: app.services.find(candidate => candidate.replayDeletion?.company_request), visitor: service('visitorRoute'),
+  return { app, db: app.store.db, close, call, backup, intent: service('admitVisitorCreation'), companies: app.services.find(candidate => candidate.name === 'companies'), visitor: service('visitorRoute'),
     register: async name => app.auth.signIn({ email: `${name}@example.test` }) };
 }
 const stored = (db, table, id) => Boolean(db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id));
@@ -130,13 +131,13 @@ test('a deletion whose record an old copy of the database brings back is not mar
 });
 
 test('a deletion that rolls back is marked as kept and never repeated', async t => {
-  const files = storage(t), f = await start(t, files), owner = await f.register('reader'), backup = f.backup('restored.sqlite'), original = f.app.tasks.deleteOwner;
-  f.app.tasks.deleteOwner = () => { throw new Error('synthetic rollback'); };
+  const files = storage(t), f = await start(t, files), owner = await f.register('reader'), backup = f.backup('restored.sqlite'), original = f.companies.deleteAccountData;
+  f.companies.deleteAccountData = () => { throw new Error('synthetic rollback'); };
   await assert.rejects(f.app.auth.deleteAccount(owner.token), /synthetic rollback/);
   await nextTurn();
   assert.deepEqual(files.lines(), [{ at: AT, kind: 'account', id: owner.account.id }, { kept: owner.account.id }]);
   assert.equal((await prepareRestoredDatabase({ plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath: backup, journalPath: files.journalPath })).deletionsRepeated, 0);
-  f.app.tasks.deleteOwner = original;
+  f.companies.deleteAccountData = original;
   assert.deepEqual(await f.app.auth.deleteAccount(owner.token), { deleted: true });
 });
 
@@ -226,11 +227,11 @@ test('a full disk refuses the deletion, keeps the record and leaves no partial e
 });
 
 test('a failed kept line is written again before the next deletion', async t => {
-  const files = storage(t), f = await start(t, files), one = await f.register('one'), two = await f.register('two'), original = f.app.tasks.deleteOwner;
+  const files = storage(t), f = await start(t, files), one = await f.register('one'), two = await f.register('two'), original = f.companies.deleteAccountData;
   const free = fillDisk(/"kept"/); t.after(free);
-  f.app.tasks.deleteOwner = () => { throw new Error('synthetic rollback'); };
+  f.companies.deleteAccountData = () => { throw new Error('synthetic rollback'); };
   await assert.rejects(f.app.auth.deleteAccount(one.token), /synthetic rollback/); await nextTurn();
-  f.app.tasks.deleteOwner = original;
+  f.companies.deleteAccountData = original;
   // Without the kept line a restore would delete the first account, so nothing else is recorded.
   await assert.rejects(f.app.auth.deleteAccount(two.token), { code: 'deletion_unavailable' });
   free();
@@ -293,6 +294,7 @@ test('only an explicit command replaces a lost or damaged journal, and earlier b
 test('a damaged journal hands its readable deletions to the new one with their dates, and is gone after three days', t => {
   const files = storage(t); let clock = AT; const now = () => clock, events = [];
   const store = openStore(files.dbPath); t.after(() => store.close());
+  ensureOwner(store.db, 'owner');
   store.db.exec("INSERT INTO justup_searches(id,owner_id,created_at,updated_at) VALUES('stays','owner',1,1)");
   const open = () => openDeletionJournal({ db: store.db, path: files.journalPath, now, report: event => events.push(event) }), journal = open(), DAY = 86_400_000;
   store.transaction(() => journal.record('search', 'first')); clock += DAY;
@@ -635,6 +637,7 @@ test('a deletion that a broken journal refuses leaves its code usable', async t 
 });
 test('preparing a restored backup removes company host asks older than an hour and deletion counts older than a day', async t => {
   const files = storage(t), f = await start(t, files);
+  ensureOwner(f.db, 'owner');
   f.db.prepare("INSERT INTO justup_company_host_asks VALUES('owner','network','slow-site.example',?)").run(AT);
   f.db.prepare("INSERT INTO justup_company_request_deletions VALUES('owner',?)").run(AT);
   const backup = f.backup('restored.sqlite'); await f.close();
@@ -645,6 +648,7 @@ test('preparing a restored backup removes company host asks older than an hour a
 test('preparing a restored backup removes finished task records past their 30 days', async t => {
   const files = storage(t), f = await start(t, files), insert = f.db.prepare(`INSERT INTO justup_tasks (id,owner_id,kind,request_key,payload_json,status,created_at,updated_at,lane)
     VALUES (?,'owner','search_intent',?,'{"query":"Private text"}',?,?,?,'open')`);
+  ensureOwner(f.db, 'owner');
   insert.run('old-finished', 'old', 'succeeded', AT, AT); insert.run('old-waiting', 'waiting', 'pending', AT, AT);
   const backup = f.backup('restored.sqlite'); await f.close();
   await prepareRestoredDatabase({ plusOpenedAt: FREE_WEEK_CONFIG.plusOpenedAt, dbPath: backup, journalPath: files.journalPath, now: () => AT + 30 * 86_400_000 });

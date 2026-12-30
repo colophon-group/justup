@@ -6,7 +6,7 @@ import { isIP } from 'node:net';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { isRecruitingHost } from './shared-hosts.mjs';
 import { lastingLimit, transaction as writeTransaction } from './store.mjs';
-import { readerAdmission } from './tasks.mjs';
+import { readerAdmission, storeTaskResult } from './tasks.mjs';
 
 const KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const COMPANY_EVIDENCE_MAX_BYTES = 384 * 1024;
@@ -217,7 +217,7 @@ function importedCandidate(company) {
     evidenceUrls: [...new Set(evidenceUrls)].slice(0, 8), coverage: { state: company.coverage?.state??'imported_snapshot' } };
 }
 
-export function createCompanyService({ db, feed, tasks, config = {}, now = Date.now, recordDeletion = noDeletionJournal, model = null, availability, readingPreferences, ownerAuthority, records } = {}) {
+export function createCompanyService({ db, feed, tasks, config = {}, now = Date.now, recordDeletion = noDeletionJournal, deleteRecord: removeRecord, model = null, availability, readingPreferences, ownerAuthority, records } = {}) {
   if (!db || !feed?.companiesNamed || !tasks?.enqueue || typeof recordDeletion !== 'function') throw new TypeError('Invalid company service configuration.');
   const maxPerOwner = config.maxCompanyRequestsPerOwner ?? 32;
   if (!Number.isSafeInteger(maxPerOwner) || maxPerOwner < 1 || maxPerOwner > 96) throw new TypeError('Invalid company request limit.');
@@ -431,16 +431,14 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if (!found) return false;
     for(const {task_id} of db.prepare('SELECT task_id FROM justup_company_request_tasks WHERE owner_id=? AND request_id=?').all(ownerId,id)){tasks.cancel(ownerId,task_id);tasks.delete(ownerId,task_id);}
     if(found.task_id)tasks.delete(ownerId,found.task_id);
-    db.prepare('DELETE FROM justup_company_request_tasks WHERE owner_id=? AND request_id=?').run(ownerId,id);
     db.prepare('DELETE FROM justup_company_request_keys WHERE owner_id=? AND request_id=?').run(ownerId, id);
-    db.prepare('DELETE FROM justup_company_evidence WHERE owner_id=? AND request_id=?').run(ownerId, id);
+    // Deletes justup_company_requests; ON DELETE CASCADE removes justup_company_evidence and justup_company_request_tasks.
     db.prepare('DELETE FROM justup_company_requests WHERE owner_id=? AND id=?').run(ownerId, id);
     records?.deleteReference(ownerId,id);
     const companyId=found.status==='accepted'&&found.candidate_json?JSON.parse(found.candidate_json).companyId:null;
     if(companyId&&feed.withdrawRequest?.(ownerId,companyId))readingPreferences?.forgetCompany(ownerId,companyId);
     return true;
   }
-  const replayDeletion={company_request(id){const found=db.prepare('SELECT owner_id FROM justup_company_requests WHERE id=?').get(id);if(found)deleteRecord(found.owner_id,id);}};
   function deleteAccountData(ownerId) {
     for (const found of db.prepare('SELECT id FROM justup_company_requests WHERE owner_id=?').all(ownerId)) deleteRecord(ownerId, found.id);
     db.prepare('DELETE FROM justup_company_request_keys WHERE owner_id=?').run(ownerId);
@@ -486,8 +484,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       writeTransaction(db,() => {
         const found = row(ownerId, id);
         if (!found) throw problem('not_found', 404, 'Not found.');
-        recordDeletion('company_request', id);
-        deleteRecord(ownerId, id);
+        if (removeRecord) removeRecord('company_request', id, { ownerId });
+        else { recordDeletion('company_request', id); deleteRecord(ownerId, id); }
         if (found.created_at > now() - DAY_MS) db.prepare('INSERT INTO justup_company_request_deletions VALUES (?,?)').run(ownerId, found.created_at);
       });
       return { status: 200, body: { deleted: true } };
@@ -526,7 +524,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       resolution = { status: 'unresolved', candidate: null, clarification: failure === 'invalid_output' ? 'The company evidence could not be verified.' : null };
     }
     try {
-      return transaction(db, () => {
+      return storeTaskResult(db, task.ownerId, () => transaction(db, () => {
         if(!taskAdmitted(task))return {status:'failed',output:null,errorCode:refusal(task)};
         if (!live(task, signal)) return { status: 'failed', output: null, errorCode: 'preview_conflict' };
         const current = row(task.ownerId, found.id);
@@ -534,16 +532,16 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         if (!current || current.task_id !== task.id || current.status !== 'pending') return { status: 'failed', output: null, errorCode: 'preview_conflict' };
         db.prepare('UPDATE justup_company_requests SET status=?,candidate_json=?,preview_revision=preview_revision+1,clarification=?,reason=? WHERE owner_id=? AND id=? AND task_id=? AND status=\'pending\'')
           .run(resolution.status, resolution.candidate ? JSON.stringify(resolution.candidate) : null, resolution.clarification, reason, task.ownerId, found.id, task.id);
-        if(resolution.provenance?.length)db.prepare('INSERT OR REPLACE INTO justup_company_evidence VALUES(?,?,?,?)').run(found.id,task.ownerId,current.preview_revision+1,JSON.stringify(resolution.provenance));
+        if(resolution.provenance?.length)db.prepare('INSERT INTO justup_company_evidence(request_id,owner_id,preview_revision,provenance_json) VALUES(?,?,?,?) ON CONFLICT(request_id) DO UPDATE SET preview_revision=excluded.preview_revision,provenance_json=excluded.provenance_json').run(found.id,task.ownerId,current.preview_revision+1,JSON.stringify(resolution.provenance));
         const outcome = { status: failure ? 'failed' : resolution.status === 'candidate' ? 'succeeded' : 'warning',
           output: failure ? null : { requestId: found.id, previewRevision: current.preview_revision + 1 }, ...(failure ? { errorCode: failure } : {}) };
         if (!tasks.complete(task.id, task.leaseToken, outcome)) throw problem('preview_conflict', 409);
         return { ...outcome, committed: true };
-      });
+      }));
     } catch (error) {
       if (error.code === 'preview_conflict') return { status: 'failed', output: null, errorCode: 'preview_conflict' };
       throw error;
     }
   }
-  return { name: 'companies', cleanup, capabilities: ()=>({ companyRequests: typeof availability==='function'?availability()===true:true }), route, taskResult, deleteAccountData, replayDeletion, runTask };
+  return { name: 'companies', cleanup, capabilities: ()=>({ companyRequests: typeof availability==='function'?availability()===true:true }), route, taskResult, deleteRecord, deleteAccountData, runTask };
 }

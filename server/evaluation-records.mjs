@@ -43,10 +43,9 @@ export function createEvaluationRecords({db,now=Date.now,erase,ownerAuthority}={
       return db.prepare('INSERT OR IGNORE INTO justup_evaluation_candidates VALUES(?,?,?,?,?,?)').run(ownerId,referenceId,revision,task,reason,now()).changes===1;
     }catch{return false;}
   }
-  function deleteAccountData(owner){db.prepare('DELETE FROM justup_evaluation_candidates WHERE owner_id=?').run(owner);}
   function deleteReference(owner,id){db.prepare('DELETE FROM justup_evaluation_candidates WHERE owner_id=? AND reference_id=?').run(owner,id);}
-  function transferOwner(from,to){db.prepare('UPDATE OR IGNORE justup_evaluation_candidates SET owner_id=? WHERE owner_id=?').run(to,from);deleteAccountData(from);}
-  return {importCase,stage,cleanup,deleteAccountData,deleteReference,transferOwner,exportCases:()=>exportCases({db,now})};
+  function transferOwner(from,to){db.prepare('UPDATE OR IGNORE justup_evaluation_candidates SET owner_id=? WHERE owner_id=?').run(to,from);db.prepare('DELETE FROM justup_evaluation_candidates WHERE owner_id=?').run(from);}
+  return {importCase,stage,cleanup,deleteReference,transferOwner,exportCases:()=>exportCases({db,now})};
 }
 export function exportCases({db,now=Date.now}={}) {
   const cases=db.prepare("SELECT case_json FROM justup_evaluation_cases WHERE status='reviewed' AND created_at>? ORDER BY task,id,version LIMIT 200").all(now()-CASE_RETENTION_MS).map(row=>JSON.parse(row.case_json));

@@ -440,7 +440,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,terms=cr
     if(ctx.method==='POST'&&ctx.path==='/account/billing/resume-renewal')return {status:202,body:{operation:view(start(ctx,'resume_renewal'))}};
     fail('not_found',404);
   }
-  return {name:'billing',stripeBilling:true,receivesWebhooks:configured,handleBilling,checkWebhook,handleWebhook,prepareDeletion,deletionConfirmed,assertDeletionReady,terminatedAccounts,deleteAccountData,replayDeletion:{account_closing:replayClosing},pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
+  return {name:'billing',stripeBilling:true,receivesWebhooks:configured,handleBilling,checkWebhook,handleWebhook,prepareDeletion,deletionConfirmed,assertDeletionReady,terminatedAccounts,deleteAccountData,replayClosing,pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
     capabilities:()=>({billing:enabled(),cancelRenewal:configured}),refreshAvailability:admission.refreshAvailability};
 }
 

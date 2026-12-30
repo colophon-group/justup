@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { applySchema } from './schema.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 import { createCompanyResolver } from './company-resolution.mjs';
 import { createHarness } from './harness.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
@@ -132,7 +133,7 @@ test('createModelClient sends expected payload and settles input, cache-read, ou
       modelVersion: 'gemini-2.5-flash-lite-001',
     }),
   ]);
-  const result = await s.call({ subject: { scope: 'account', id: 'acct-1' } });
+  const result = await (ensureOwner(s.db, 'acct-1'), s.call({ subject: { scope: 'account', id: 'acct-1' } }));
   const price = MODELS['gemini-2.5-flash-lite'];
   // 800 uncached input + 200 cached input + (120 + 80) output (thoughts billed at output rate).
   const expectedCost = 800 * price.input + 200 * price.cacheRead + 200 * price.output;

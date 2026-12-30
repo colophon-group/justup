@@ -16,23 +16,21 @@ import { readJevLimits } from './jev.mjs';
 import { deletionJournalPath } from './database.mjs';
 import { createDatabase } from './create-database.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 
 test('feature deletion and tasks compose synchronously inside the auth transaction', async (t) => {
   let cleanup;
   const application = await createApplication({ config: { allowedOrigin: 'https://preview.example' },
-    authFactory: ({ deleteAccountData }) => { cleanup = deleteAccountData; return {}; },
-    serviceFactories: [({ db }) => {
-      db.exec('CREATE TABLE feature_private(owner_id TEXT, data TEXT)');
-      return { deleteAccountData: (id) => db.prepare('DELETE FROM feature_private WHERE owner_id=?').run(id) };
-    }] }); t.after(() => application.close());
-  application.store.db.prepare('INSERT INTO feature_private VALUES (?,?)').run('a', 'private');
+    authFactory: ({ deleteAccountData }) => { cleanup = deleteAccountData; return {}; } }); t.after(() => application.close());
+  ensureOwner(application.store.db, 'a');
+  application.store.db.prepare("INSERT INTO justup_preferences(owner_id,revision,interface_locale) VALUES('a',1,'de')").run();
   const task = application.tasks.enqueue({ ownerId: 'a', kind: 'search_intent', requestKey: 'one', payload: {} });
   assert.throws(() => application.store.transaction(() => { cleanup('a'); throw new Error('rollback'); }), /rollback/);
   assert.equal(application.tasks.get('a', task.id).id, task.id);
-  assert.equal(application.store.db.prepare('SELECT count(*) AS n FROM feature_private').get().n, 1);
+  assert.equal(application.store.db.prepare('SELECT count(*) AS n FROM justup_preferences').get().n, 1);
   application.store.transaction(() => cleanup('a'));
   assert.equal(application.tasks.get('a', task.id), null);
-  assert.equal(application.store.db.prepare('SELECT count(*) AS n FROM feature_private').get().n, 0);
+  assert.equal(application.store.db.prepare('SELECT count(*) AS n FROM justup_preferences').get().n, 0);
 });
 test('the server listens on loopback only', t => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-application-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -173,6 +171,7 @@ test('a running application deletes finished task records 30 days after they end
   const ended = Date.UTC(2026, 10, 1), path = databaseFile(join(dir, 'application.sqlite'), { now: () => ended });
   const open = (at) => createApplication({ now: () => at, config: { dbPath: path, allowedOrigin: 'https://preview.example' }, authFactory: () => ({ cleanup() {} }) });
   let application = await open(ended);
+  ensureOwner(application.store.db, 'a', 'b');
   const finished = application.tasks.enqueue({ ownerId: 'a', kind: 'search_intent', requestKey: 'old', payload: { query: 'Private text' } });
   const lease = application.tasks.claim({ workerId: 'worker' }); application.tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded' });
   const waiting = application.tasks.enqueue({ ownerId: 'b', kind: 'search_intent', requestKey: 'waiting', payload: {} });
@@ -214,7 +213,7 @@ test('composed API shares daily search spend per mailbox across spellings and de
   assert.equal(variant.status, 429); assert.equal(variant.body.error.code, 'search_limit');
   // Deleting the first account removes its account-scoped spend rows, while the mailbox row survives until 00:00 UTC.
   await app.auth.deleteAccount(first.token);
-  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND scope_key=?").get(first.account.id).n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND owner_id=?").get(first.account.id).n, 0);
   assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='mailbox'").get().n, 1);
   const reborn = app.auth.signIn({ email: 'alice@googlemail.com' });
   const afterDelete = await submit(reborn.token, 'reborn-req');

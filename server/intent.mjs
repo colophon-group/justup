@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { noDeletionJournal } from './deletion-journal.mjs';
+import { createDeletion } from './deletion.mjs';
 import { transaction } from './store.mjs';
 import { validateModelData } from './model-output.mjs';
 import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
@@ -11,7 +12,7 @@ import { spendSubject } from './spend-ledger.mjs';
 import { fold, observedSeniority, observedValues } from './job-search.mjs';
 import { widerEmploymentTypes } from './employment-types.mjs';
 import { languageMatcher, languageRanges } from './language-tags.mjs';
-import { readerAdmission } from './tasks.mjs';
+import { readerAdmission, storeTaskResult } from './tasks.mjs';
 import { describePlaceValue, isSentName, placeValue, placeValueName, places, sentName, widerPlaces, WORLDWIDE } from './places.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
@@ -308,8 +309,9 @@ export async function interpretQuery({client,query,prior=null,capabilities,expli
 // client: the model client ({available, call, modelFor}); only the runner has one.
 // budget({subject}) -> null or the ledger's refusal ({code, scope}); the API asks
 // it before queueing, so a search the runner could not afford fails at once.
-export function createIntentService({db,feed,tasks,config={},now=Date.now,recordDeletion=noDeletionJournal,client,budget,matching,availability,ownerAuthority,visitorIdentity,readingPreferences,records,onSearchCreated,onSearchDeleted}={}) {
+export function createIntentService({db,feed,tasks,config={},now=Date.now,recordDeletion=noDeletionJournal,deleteRecord,client,budget,matching,availability,ownerAuthority,visitorIdentity,readingPreferences,records,onSearchCreated,onSearchDeleted}={}) {
   if(!db||!feed||!tasks) throw new TypeError('Search dependencies are required.');
+  const removeRecord=deleteRecord??createDeletion({db,now,recordDeletion,tasks,records,onSearchDeleted}).deleteRecord;
   const ownerOf=ctx=>ctx.viewer?.visitor?.id??ctx.accountId;
   const authority=(owner,cleanup=false,locale)=>typeof ownerAuthority==='function'?ownerAuthority(owner,{allowUnavailable:cleanup,locale}):null;
   const row=(owner,id)=>db.prepare('SELECT * FROM justup_searches WHERE owner_id=? AND id=?').get(owner,id);
@@ -376,23 +378,6 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     const ids=db.prepare('SELECT id FROM justup_searches WHERE owner_id=?').all(owner).filter(r=>searchOptions(owner,r.id).followedOnly).map(r=>r.id);
     for(const id of ids)invalidateSearch(owner,id);return ids;
   });
-  function purgeSearch(owner,id) {
-    for(const s of db.prepare('SELECT task_id FROM justup_search_submissions WHERE owner_id=? AND search_id=?').all(owner,id)) tasks.delete(owner,s.task_id);
-    for(const table of ['justup_search_proposals','justup_search_submissions']) db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
-    db.prepare('DELETE FROM justup_searches WHERE owner_id=? AND id=?').run(owner,id);
-    matching?.deleteSearchData?.(owner,id);
-    readingPreferences?.deleteSearchData(owner,id);
-    records?.deleteReference(owner,id);
-  }
-  function deleteSearch(owner,id) {
-    purgeSearch(owner,id);const result=onSearchDeleted?.({ownerId:owner,searchId:id});
-    if(result&&typeof result.then==='function')throw new TypeError('Search deletion hooks must be synchronous.');
-  }
-  const replayDeletion={search(id){const found=db.prepare('SELECT owner_id FROM justup_searches WHERE id=?').get(id);if(found)deleteSearch(found.owner_id,id);}};
-  function deleteAccountData(owner) {
-    for(const s of db.prepare('SELECT id FROM justup_searches WHERE owner_id=?').all(owner)) purgeSearch(owner,s.id);
-    db.prepare('DELETE FROM justup_intent_cache WHERE first_owner_id=?').run(owner);
-  }
   function live(task) { const t=tasks.get(task.ownerId,task.id); return t?.status==='running'&&t.leaseToken===task.leaseToken&&t.leaseUntil>now(); }
   function taskResult(task,ctx) {
     if(task.kind!=='search_intent'||task.ownerId!==ownerOf(ctx)||!['succeeded','warning'].includes(task.status)) return undefined;
@@ -419,7 +404,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
       cache:{get:input=>cached(cacheKey(input)),set:(input,raw)=>remember(cacheKey(input),raw,task.ownerId,r.id)},
       proceed:()=>!taskAuthority(task)?refusal(task):!live(task)?'revision_conflict':null});
     if(result.errorCode) return {status:'failed',errorCode:result.errorCode};
-    return tx(db,()=>{
+    return storeTaskResult(db,task.ownerId,()=>tx(db,()=>{
       const current=row(task.ownerId,r.id);
       if(!taskAuthority(task))return {status:'failed',errorCode:refusal(task)};
       if(!current||current.task_id!==task.id||current.revision!==r.revision||!live(task)) return {status:'failed',errorCode:'revision_conflict'};
@@ -433,7 +418,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
       db.prepare('UPDATE justup_searches SET revision=?,accepted_json=?,draft_json=NULL,task_id=NULL,updated_at=? WHERE id=? AND owner_id=? AND revision=? AND task_id=?').run(search.revision,JSON.stringify(search),now(),r.id,task.ownerId,r.revision,task.id);
       db.prepare('DELETE FROM justup_search_proposals WHERE search_id=? AND owner_id=?').run(r.id,task.ownerId);
       return complete({status:'succeeded',output:{searchId:r.id,revision:search.revision}});
-    });
+    }));
   }
   async function results(r,ctx) {
     const viewer=authority(ownerOf(ctx),false,ctx.interfaceLocale);if(!viewer)throw err('unauthenticated',401);ctx={...ctx,viewer};
@@ -536,7 +521,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     }
     if(ctx.method==='DELETE'&&ctx.path===`/searches/${id}`) {
       // A restored database expires every visitor, so only account searches are recorded.
-      transaction(db,()=>{if(!ctx.viewer.visitor)recordDeletion('search',id);deleteSearch(ownerOf(ctx),id);});
+      transaction(db,()=>{removeRecord('search',id,{ownerId:ownerOf(ctx),journal:!ctx.viewer.visitor});});
       return {status:200,body:{deleted:true}};
     }
     if(ctx.method==='POST'&&ctx.path===`/searches/${id}/confirm`) {
@@ -610,15 +595,16 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
   }
   function transferOwner(from,to) {
     tasks.cancelOwner?.(from);
-    readingPreferences?.transferSearches(from,to);
-    for(const r of db.prepare('SELECT * FROM justup_searches WHERE owner_id=?').all(from)) {
+    // Delete children that must not move before updating searches so ON UPDATE CASCADE
+    // moves proposals, options, match links and match work cleanly without key conflicts.
+    db.prepare('DELETE FROM justup_search_submissions WHERE owner_id=?').run(from);
+    db.prepare('UPDATE justup_match_work SET task_id=NULL WHERE owner_id=?').run(from);
+    for(const r of db.prepare('SELECT id,draft_json FROM justup_searches WHERE owner_id=?').all(from)) {
       const draft=r.draft_json?{...JSON.parse(r.draft_json),taskId:null,status:'interrupted'}:null;
       db.prepare('UPDATE justup_searches SET owner_id=?,draft_json=? WHERE owner_id=? AND id=?').run(to,draft?JSON.stringify(draft):null,from,r.id);
     }
-    db.prepare('UPDATE justup_search_proposals SET owner_id=? WHERE owner_id=?').run(to,from);
     // A visitor's cached answers move with its searches, so the account's deletion removes them.
     db.prepare('UPDATE justup_intent_cache SET first_owner_id=? WHERE first_owner_id=?').run(to,from);
-    db.prepare('DELETE FROM justup_search_submissions WHERE owner_id=?').run(from);
   }
   function admitVisitorCreation(body){
     bodyKeys(body,['query','requestKey','options','presentationLocale']);text(body.query);key(body.requestKey);
@@ -628,5 +614,5 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     // No visitor exists yet: this checks the app's limits and the share of readers without full access.
     admitBudget('new-visitor',{visitor:{}});
   }
-  return {name:'searches',cleanup,transferOwner,admitVisitorCreation,snapshot,snapshotKey,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,deleteAccountData,replayDeletion,runTask};
+  return {name:'searches',cleanup,transferOwner,admitVisitorCreation,snapshot,snapshotKey,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,runTask};
 }

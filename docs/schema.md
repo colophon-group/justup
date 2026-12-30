@@ -17,6 +17,24 @@ Every table, index, trigger and virtual table of the application SQLite database
 
 `PRAGMA foreign_keys = ON` and `PRAGMA secure_delete = ON` are set on every SQLite connection opened by `server/database.mjs`.
 
+## Owners, foreign keys and unified deletion
+
+Every account, visitor and the fixed Hiring Wire owner (`__hiring_wire__`, seeded by `server/schema.sql`) has a parent row in `justup_owners(id)`. Every personal table reaches `justup_owners` through indexed foreign keys:
+
+- `auth_accounts.id` and `justup_visitors.id` reference `justup_owners(id) ON DELETE CASCADE`.
+- Account-owned tables (`auth_sessions`, `auth_terms_acceptances`, `auth_address_changes`, `justup_account_mails`, `justup_sign_in_challenges.account_id`, `access_free_periods`, `access_subscriptions`, `access_billing_events`) reference `auth_accounts(id) ON DELETE CASCADE`.
+- Owner-scoped tables (`justup_workspaces`, `justup_recovered_drafts`, `justup_viewed`, `justup_searches`, `justup_intent_cache`, `justup_company_follows`, `justup_follow_revisions`, `justup_preferences`, `justup_company_request_keys`, `justup_company_request_deletions`, `justup_company_host_asks`, `justup_tasks`, `justup_journey_events`, `justup_model_executions`, `justup_evaluation_candidates`, and owner rows of `justup_model_spend`) reference `justup_owners(id) ON DELETE CASCADE`.
+- Search child tables (`justup_search_submissions`, `justup_search_proposals`, `justup_search_options`, `justup_match_links`, `justup_match_work`) carry a composite `FOREIGN KEY (owner_id, search_id) REFERENCES justup_searches(owner_id, id) ON UPDATE CASCADE ON DELETE CASCADE` over `NOT NULL` columns. Visitor sign-in handoff deletes `justup_search_submissions`, clears `justup_match_work.task_id`, and updates `justup_searches.owner_id` so `ON UPDATE CASCADE` moves the remaining children atomically.
+- Spend ledger rows in `justup_model_spend` store nullable `owner_id REFERENCES justup_owners(id) ON DELETE CASCADE` with a unique index over `(provider, day, scope, scope_key, coalesce(owner_id, ''), workload)`. Owner rows (`account`, `visitor`) cascade on deletion while `app`, `open`, `trial` and `mailbox` rows (`owner_id IS NULL`) survive until pruned. In-flight `justup_model_spend_reservations.owner_id` uses `ON DELETE SET NULL` so settlement still returns room to the app, share and mailbox rows.
+- Two domains enforce `ON DELETE RESTRICT` because deletion carries a rule no foreign key can express:
+  - Billing (`justup_billing_accounts`, `justup_billing_operations`, `justup_billing_charges` → `auth_accounts(id) ON DELETE RESTRICT`): account deletion fails (`errcode 1811`) until Stripe termination proof is verified and billing rows are removed.
+  - Company requests (`justup_company_requests` → `justup_owners(id) ON DELETE RESTRICT`, with `justup_company_evidence` and `justup_company_request_tasks` cascading from `(owner_id, request_id)`): every request goes through `withdraw` first so an unpublished company leaves the database with its last requester.
+- Parent tables are never written with `INSERT OR REPLACE` (`ON CONFLICT … DO UPDATE` preserves children). Late runner inserts for a deleted owner (`errcode 787`) are converted to `'cancelled'` by `storeTaskResult` in `server/tasks.mjs` without retry or error logging, while any other `787` stays loud.
+
+[`server/deletion.mjs`](../server/deletion.mjs) provides `createDeletion(...).deleteRecord(kind, id, options)` as the single deletion and restore-replay path for accounts, visitors, standalone records (`search`, `company_request`, `recovered_draft`), `account_closing`, and public removals. Inside the caller's transaction it writes the journal entry when required, runs the non-FK rules (billing proof/removal, company request `withdraw`, search/request task cleanup, `reference_id` cleanup, workspace JSON pruning, retired visitor tokens and `handed_to` receipts, orphan verdict cleanup, and email sign-in challenge clearing), and deletes the single parent row.
+
+`server/schema.test.mjs` proves table classification, FK reachability and `[P4]`/`[P5]` invariants, index coverage on every FK column, journal-kind parity, and SQLite FK behavior. `server/deletion.test.mjs` seeds two people across every personal table and scans every column of every table after live deletion, visitor expiry, standalone record deletion, visitor handoff, and restored-backup preparation.
+
 There is no in-place migration between schema versions before opening. A database of another version (`database_other_release`) or with a different DDL structure under the same version (`database_wrong_schema`) is refused.
 
 Ingest runs, accepted search configurations, runner heartbeat messages, source-coverage snapshots and model catalogues have independent format versions. Their `schemaVersion:1` values are unrelated to the database schema version.
