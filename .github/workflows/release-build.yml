@@ -1,20 +1,14 @@
-# Build and verify the release without deployment credentials. ci.yml calls this for a pull request that is no draft.
-# A push to main keeps the archive, which is the one an operator deploys; a manual run makes it again for an older
-# commit on main. Nothing is deployed here.
+# Build and verify the release without deployment credentials. ci.yml calls this for a pull request that is no draft,
+# and release.yml calls it on main before attesting the archive in a separate job. Nothing is deployed here.
 name: Release build
-# A manual run belongs to the head of main in GitHub's lists, so the title names the commit it builds.
-run-name: Release build ${{ inputs.commit || github.sha }}
 
 on:
   workflow_call:
-  push:
-    branches:
-      - main
-  workflow_dispatch:
     inputs:
       commit:
         description: The full SHA of a commit on main
-        required: true
+        required: false
+        default: ''
         type: string
 
 permissions:

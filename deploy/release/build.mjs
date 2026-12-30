@@ -1,8 +1,9 @@
 // Build the one release artifact from an exact commit and its web build: server, web files, units and pinned runtimes.
-// Runs off-host, reads no credential, runs no code of npm packages and contacts only the pinned download URLs.
+// Runs off-host, reads no credential, runs no code of npm packages and fetches only the pinned URLs (or reads a local directory).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -87,6 +88,53 @@ export async function fetchPinned(url, sha256) {
   return bytes;
 }
 
+function urlFileName(url) {
+  let pathname;
+  try { pathname = new URL(url).pathname; } catch { return null; }
+  const name = posix.basename(pathname);
+  return /^[A-Za-z0-9._+-]+$/u.test(name) && name !== '.' && name !== '..' ? name : null;
+}
+
+async function readRegularFile(path) {
+  let handle;
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!(await handle.stat()).isFile()) throw new Error(`Local download is not a regular file: ${path}`);
+    return await handle.readFile();
+  } catch (error) {
+    if (error?.code === 'ELOOP') throw new Error(`Local download is not a regular file: ${path}`);
+    throw error;
+  } finally {
+    await handle?.close();
+  }
+}
+
+// Read pinned runtime downloads from a local directory without contacting the network (for example, while GitHub is down).
+// Files may be stored under their 64-character SHA-256 digest (preferred) or their URL filename; symlinks and pin mismatches are refused.
+export function readPinned(directory) {
+  return async (url, sha256) => {
+    if (!/^[a-f0-9]{64}$/u.test(sha256)) throw new Error(`Invalid SHA-256 pin for ${url}`);
+    const fallback = urlFileName(url);
+    let bytes;
+    try {
+      bytes = await readRegularFile(join(directory, sha256));
+    } catch (error) {
+      if (error?.code !== 'ENOENT' || !fallback || fallback === sha256) {
+        if (error?.code === 'ENOENT') throw new Error(`Missing local download for ${url} (expected ${sha256} in ${directory})`);
+        throw error;
+      }
+      try {
+        bytes = await readRegularFile(join(directory, fallback));
+      } catch (fallbackError) {
+        if (fallbackError?.code === 'ENOENT') throw new Error(`Missing local download for ${url} (expected ${sha256} or ${fallback} in ${directory})`);
+        throw fallbackError;
+      }
+    }
+    if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error(`Download checksum differs from its pin: ${url}`);
+    return bytes;
+  };
+}
+
 async function placeRuntimes(root, runtimes, scratch, download) {
   for (const { files } of Object.values(runtimes)) for (const { url, sha256, path, members } of files) {
     const bytes = await download(url, sha256);
@@ -143,8 +191,14 @@ export function checkSource(git, sourceSha, unmerged) {
 
 // `web` is what scripts/frontend-prepare.mjs made of the same commit.
 // Tests pass their own checkout, source check, runtimes and download; the command line uses the real ones.
-export async function buildRelease(source, web, output, { cwd = CHECKOUT, unmerged = false, check = checkSource, runtimes, download = fetchPinned, entryPoints = ENTRY_POINTS } = {}) {
+export async function buildRelease(source, web, output, { cwd = CHECKOUT, unmerged = false, check = checkSource, runtimes, downloadsDir, download, entryPoints = ENTRY_POINTS } = {}) {
   if (!/^[a-f0-9]{40}$/u.test(source)) throw new Error('Source must be an exact 40-character commit SHA');
+  if (downloadsDir !== undefined && download !== undefined) throw new Error('Specify either downloadsDir or download, not both');
+  if (downloadsDir !== undefined) {
+    if (typeof downloadsDir !== 'string' || !downloadsDir.trim()) throw new Error('Downloads directory must be a non-empty path');
+    if (!(await stat(downloadsDir).catch(() => null))?.isDirectory()) throw new Error(`Downloads directory does not exist: ${downloadsDir}`);
+  }
+  const fetchRuntime = download ?? (downloadsDir !== undefined ? readPinned(downloadsDir) : fetchPinned);
   const git = (...args) => execFileSync('git', args, { cwd, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   const sourceSha = git('rev-parse', '--verify', `${source}^{commit}`).toString().trim();
   check(git, sourceSha, unmerged);
@@ -162,7 +216,7 @@ export async function buildRelease(source, web, output, { cwd = CHECKOUT, unmerg
     await placeSource(root, git, sourceSha, entryPoints);
     await placeSettings(root, git, sourceSha);
     await importModules(join(root, 'app'));
-    await placeRuntimes(root, runtimes, scratch, download);
+    await placeRuntimes(root, runtimes, scratch, fetchRuntime);
     const noticesSha256 = await placePolicyProof(root, sourceSha);
     const { SCHEMA_VERSION: schemaVersion } = await import(pathToFileURL(join(root, 'app/server/schema.mjs')).href);
     const versions = Object.fromEntries(Object.entries(runtimes).map(([name, { version }]) => [name, version]));
@@ -175,11 +229,35 @@ export async function buildRelease(source, web, output, { cwd = CHECKOUT, unmerg
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
+const USAGE = 'Usage: node deploy/release/build.mjs [--unmerged] [--downloads-dir <directory>] <exact-commit> <web-build> <new-output-directory>';
+
+export function parseCliArgs(argv) {
+  let unmerged = false, downloadsDir;
+  const positional = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === '--') { positional.push(...argv.slice(index + 1)); break; }
+    if (arg === '--unmerged') { unmerged = true; continue; }
+    if (arg === '--downloads-dir') {
+      if (downloadsDir !== undefined || index + 1 >= argv.length) throw new Error(USAGE);
+      downloadsDir = argv[++index];
+      continue;
+    }
+    if (arg.startsWith('--downloads-dir=')) {
+      if (downloadsDir !== undefined) throw new Error(USAGE);
+      downloadsDir = arg.slice('--downloads-dir='.length);
+      continue;
+    }
+    if (arg.startsWith('-')) throw new Error(`Unknown option: ${arg}\n${USAGE}`);
+    positional.push(arg);
+  }
+  if (positional.length !== 3 || (downloadsDir !== undefined && !downloadsDir)) throw new Error(USAGE);
+  return { source: positional[0], web: positional[1], output: positional[2], unmerged, downloadsDir };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   // Release files and directories are writable by their owner only.
   process.umask(0o022);
-  const args = process.argv.slice(2), unmerged = args[0] === '--unmerged';
-  if (unmerged) args.shift();
-  if (args.length !== 3) throw new Error('Usage: node deploy/release/build.mjs [--unmerged] <exact-commit> <web-build> <new-output-directory>');
-  console.log(JSON.stringify(await buildRelease(...args, { unmerged }), null, 2));
+  const { source, web, output, unmerged, downloadsDir } = parseCliArgs(process.argv.slice(2));
+  console.log(JSON.stringify(await buildRelease(source, web, output, { unmerged, downloadsDir }), null, 2));
 }

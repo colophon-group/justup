@@ -1146,12 +1146,14 @@ page and what the code reads differ, or when the list names other files than the
 
 ### Get the release
 
-The `Release build` workflow builds each commit on `main` without any credential and keeps the archive for 30 days.
-Do not build a release on a machine that holds the deployment key: its web build runs the code of npm packages.
-On GitHub only the job `Build the web files` does; the archive is made by the job `Build and verify release`.
+The `Release` workflow (`.github/workflows/release.yml`) builds each commit on `main` without any credential,
+keeps the archive for 30 days, and attests `justup-release.tar.gz` in a separate job that runs no repository or
+npm code. Do not build a release on a machine that holds the deployment key: its web build runs the code of npm
+packages. On GitHub only the job `Build the web files` does; the archive is made by `Build and verify release`,
+and `Attest release archive` attests it.
 
 ```sh
-gh run list --workflow release-build.yml --event push --branch main --commit <commit>
+gh run list --workflow release.yml --event push --branch main --commit <commit>
 gh run view <run-id> --web
 gh run download <run-id> --name justup-release --dir <new-directory>
 shasum -a 256 <new-directory>/justup-release.tar.gz
@@ -1166,8 +1168,8 @@ the same time. Build the commit again with a new run, whose title names the comm
 ID can be another one.
 
 ```sh
-gh workflow run release-build.yml --ref main -f commit=<commit>
-gh run list --workflow release-build.yml --event workflow_dispatch --branch main
+gh workflow run release.yml --ref main -f commit=<commit>
+gh run list --workflow release.yml --event workflow_dispatch --branch main
 ```
 
 ### Send it
