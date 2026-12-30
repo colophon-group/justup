@@ -65,4 +65,4 @@ It does not describe live page health, recent verification or complete history.
 Valid v1 history produces null public links without changing its counts or hash.
 No raw scope IDs/revisions or posting identities become public.
 
-Tests use synthetic source artifacts, real SQLite publication and fake editorial transport, plus the Python-to-Node configuration and intake checks.
+Tests use synthetic source artifacts, real SQLite publication and fake editorial transport.

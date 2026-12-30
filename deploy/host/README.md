@@ -179,6 +179,18 @@ keeps text that readers deleted. A stuck reader fills the volume in one to two d
 | `unsent_set_deleted` | An old set was deleted for room before it was sent to R2. The new one was made. | Find out why sets are not sent. |
 | `backup_expiry_failed` | Old sets could not be deleted, so they stay longer than seven days. | Delete them in `backups/` as root. |
 
+### Which mail comes by which route
+
+| Mail | Sent by | Through | Still arrives when |
+| --- | --- | --- | --- |
+| Problems on the host, and what to settle in Stripe | `alert.mjs`, every five minutes | Resend | the site's Worker is down |
+| A deployment, rollback, opening or closing | `justup-deploy` | Resend | the site's Worker is down |
+| The site does not answer or is not ready, listings are old, the build has changed, or the host gives no sign | The [outside check](../outside-check/README.md) | Cloudflare | the host or Resend is down |
+
+When Resend refuses the key or pauses the account, no mail comes from the host and readers get no sign-in codes. When Cloudflare is
+down, the outside check is silent, and the host reports the site. No mail at all is no proof that all is well: a dead
+host with Cloudflare down tells nobody.
+
 ## Backups
 
 `backup.mjs` runs every hour as its own user, which alone can read the backups and their keys. Each run first
@@ -467,6 +479,16 @@ A refused restore ends with one of these words:
 | `live_journal_does_not_cover_set` | The journal on this host is older than the set | Put its latest copy back, or restore an earlier set |
 | `live_journal_lacks_known_deletions` | The journal on this host is an older copy that lacks deletions the present database knows | Put a later copy back or, when there is none, [recover the journal](../../server/README.md#recover-the-journal), then send `check-billing` |
 | `live_journal_of_another_database` | The journal on this host began after the set, or belongs to another installation. It repeats deletions that the set does not know | Restore a set taken after the time that the answer names. Without one, the owner decides what is given up; only then move the journal out of `journal/` as root, keep it, and send the request again |
+
+Services can write in `journal/` and `backups/`, so root puts a journal there only with these commands, which follow no
+link, after Justup was [stopped](#stop-justup). The first moves the present one out, the second places a copy, and the third
+gives the restore a signed copy with its manifest:
+
+```sh
+install -d -m 700 /srv/justup_preview/restore && mv -T /srv/justup_preview/journal/deletion-journal.jsonl /srv/justup_preview/restore/deletion-journal.jsonl
+install -T -o justup-preview-api -g justup-backup -m 640 <copy> /srv/justup_preview/journal/deletion-journal.jsonl
+rm -rf /srv/justup_preview/backups/journal && cp -RPT <opened copy> /srv/justup_preview/backups/journal && chown -RP justup-backup:justup-backup /srv/justup_preview/backups/journal
+```
 
 When the database file is gone while the API or the runner still runs, the first request stops nothing and says so. The same
 request again gives the deleted file up.
@@ -1257,7 +1279,7 @@ The [login key](#the-login-key) of `justup-deploy` is in no configuration and ne
 | --- | --- | --- | --- |
 | Gemini | `GEMINI_API_KEY` | New searches, company research and the Hiring Wire stop. The next request halts the provider, and the new key does not lift that: see below | A new search on the site gives results |
 | TypeSafe | `TYPESAFE_API_KEY` | The same for the AI filter | A search with a condition that no filter covers, such as a four-day week |
-| Resend | `JUSTUP_SIGN_IN_RESEND_API_KEY`, `JUSTUP_ALERT_RESEND_API_KEY` | No sign-in codes arrive, and the page does not say so. The operator gets no mail from the host, also none about the first deployment; the mails about the second one repeat it | A code arrives, and so do the two mails about the second deployment |
+| Resend | `JUSTUP_SIGN_IN_RESEND_API_KEY`, `JUSTUP_ALERT_RESEND_API_KEY` | No sign-in codes arrive, and the page does not say so. The outside check uses another route and goes on, but the operator gets no mail from the host, also none about the first deployment; the mails about the second one repeat it | A code arrives, and so do the two mails about the second deployment |
 | Stripe, API | `JUSTUP_STRIPE_API_KEY` | Checkout, the customer portal and the checks of subscriptions fail, accounts with a subscription are not deleted, and a restore cannot end | The membership page opens the checkout |
 | Stripe, webhook | `JUSTUP_STRIPE_WEBHOOK_SECRET` | Events of Stripe are refused. The checks of subscriptions still find each change, later | Stripe shows the next event as delivered |
 | R2 | `JUSTUP_BACKUP_ACCESS_KEY_ID`, `JUSTUP_BACKUP_SECRET_ACCESS_KEY` | Backups stay on the host only, and each hourly run fails with a mail | As root, `systemctl start justup-backup.service` succeeds, and the [requests](#set-up-the-keys-and-the-bucket) show that the key is not too broad |
@@ -1265,9 +1287,10 @@ The [login key](#the-login-key) of `justup-deploy` is in no configuration and ne
 | Signing key | None: `/etc/justup/backup-signing.pem` on the host | It is replaced without a deployment: see below | The owner checks the next set with the new `backupPublicKey` |
 | Ingress secret | `JUSTUP_TRUSTED_INGRESS_SECRET` | There is no old one to keep: see below | `node deploy/frontend/site.mjs health` |
 | Tunnel | `TUNNEL_TOKEN` | Cloudflare knows one token, so there is no old one to keep: see below | `node deploy/frontend/site.mjs health` |
-| Sign-in codes | `JUSTUP_SIGN_IN_CODE_KEY` | A code that was sent before and not entered yet is called wrong; the reader has to ask for a new one. Nobody is signed out. The day's count of codes for each network starts again | A code arrives and signs in |
+| Sign-in codes | `JUSTUP_SIGN_IN_CODE_KEY` | A code that was sent before and not entered yet is called wrong; the reader has to ask for a new one. Nobody is signed out. Known browsers pass the person check again at their next sign-in, and the day's counts of codes (per network and mailbox) and of AI spend per mailbox start again | A code arrives and signs in |
 | Form requests | `JUSTUP_CSRF_SECRET` | In a page that a signed-in reader had open, the next change is refused, such as saving a search, until the page is loaded again. Nobody is signed out | After a reload, a signed-in reader can change a setting |
 | List positions | `JUSTUP_CURSOR_SECRET` | In a list that was open, loading more positions fails until the page is loaded again | A new search loads more positions at its end |
+| Free-week key | `JUSTUP_FREE_WEEK_KEY`, `JUSTUP_FREE_WEEK_PREVIOUS_KEY` | No provider knows it, so nothing is revoked: see below | `logs api` has no line `free_week_key_unknown` since the deployment |
 
 **Gemini and TypeSafe.** A refused key halts the provider until an operator clears it, also across deployments, and a mail says so.
 Clear it after the deployment; before it, the old key sets the halt again:
@@ -1334,6 +1357,10 @@ search and no sign-in until the first deployment has ended.
 
 **Sign-in codes, form requests and list positions.** These three are random values of Justup's own, which no provider knows. Make a new one
 [as described](#configuration) and send both twice. What the table says happens at the first deployment and passes by itself.
+
+**Free-week key.** It finds the addresses that have had a free week. Put the old value into
+`JUSTUP_FREE_WEEK_PREVIOUS_KEY` and a new random one into `JUSTUP_FREE_WEEK_KEY`, then send both twice as above. Without the old value
+those addresses can have another week. Keep it for 372 days, and do not change the key again before that: only one previous key is known.
 
 ### The login key
 
@@ -1483,3 +1510,55 @@ cat | delete_account --delete
 
 `cat |` passes on what you paste: press Enter, then Ctrl-D. `--find` takes the address, `--delete` the address and, on
 the next line, the account ID. Do not use `echo … |`: the shell would keep the address in its history.
+
+## End a subscription for somebody who has lost the mailbox
+
+The address of an account cannot be changed, so without its mailbox nobody can sign in again or delete the account. Deleting
+it by mail needs an answer from that mailbox: see [Delete an account by mail](../../docs/auth.md#delete-an-account-by-mail)
+and [The mailbox is lost](../../docs/auth.md#the-mailbox-is-lost) for the five-language reply. When that answer
+cannot come, the account stays, but the subscription can end.
+
+**Ask first whether the person is still signed in on any device,** such as a phone or another browser. There they can cancel in Justup themselves,
+on the membership page, without a code. Only when they are signed in nowhere, go on.
+
+**Make sure that the person who writes is the one who pays:**
+
+1. Ask for the address of the account, for the date and the amount of the last payment as the bank statement shows them, and for the brand and the last
+   four digits of the card. Never ask for the whole number.
+2. Find the payment in Stripe and open its customer. The last four digits have to match exactly. A bank can book a payment a few days
+   later and in another currency, so a small difference in the date and a converted amount are fine. Exactly one customer may fit.
+3. Look on the host, as root with the [functions above](#run-a-program-of-a-release), which customer belongs to the account:
+
+   ```sh
+   read -rp 'Address: ' address; printf '%s' "$address" |
+     run_as justup-preview-api -p SupplementaryGroups=justup-preview-state -p PrivateNetwork=yes -p ReadWritePaths=$state $node --no-warnings -e '
+       const { DatabaseSync } = require("node:sqlite"), address = require("node:fs").readFileSync(0, "utf8").trim().toLowerCase();
+       const db = new DatabaseSync("/srv/justup_preview/state/preview.sqlite", { readOnly: true });
+       console.log(db.prepare(`SELECT b.customer_id, b.account_id FROM justup_billing_accounts b
+         JOIN auth_accounts a ON a.id = b.account_id WHERE a.email = ?`).all(address));'
+   ```
+
+   Go on only when it prints the `customer_id` of the customer in Stripe. `[]` means that this address has no account, or one that never had a
+   subscription. The address in Stripe is the one typed when paying. It proves nothing.
+4. When something does not agree, say only that you could not confirm the payment, not what was wrong. The person can try once more.
+   After the second attempt stop, and say that their bank can stop the payments.
+
+Until everything agrees, do not say whether the address has an account or a subscription. When the account has another address than the
+one the person wrote, never name it, also not later.
+
+**End it at the end of the paid period:**
+
+1. In Stripe, open the subscription of that customer, choose **Cancel subscription** in its menu, and then the end of the period.
+2. At the same time write to the address of the account, in a new message: the subscription ends on this date; whoever did not
+   ask for that can turn the renewal back on in Justup, with **Resume renewal** on the membership page.
+3. When the last renewal payment failed, there is no paid period left. Justup then ends the subscription and voids its open invoices at
+   its next check. Look a few minutes later, and void in Stripe an invoice that is still open.
+4. See in Stripe that the subscription shows the end date or is canceled.
+
+**To end it at once, or to refund the last payment in full,** which ends the access at once too, write to the address of the account first: what
+will happen, on which date, and that an answer stops it. Wait seven days. Do it only when no objection came, and refund only when
+the [terms](../../web/policies/content.ts) say so or you decide to.
+
+Justup learns the change from Stripe at once, or with its [daily check](../../docs/account-billing.md#when-the-state-is-checked); do not change
+the database. Do not delete the customer in Stripe: the account still belongs to it. Answer the person that nothing more will be
+charged, and until when the access lasts. Say also that the account and its data stay, because you cannot be sure enough to delete them.

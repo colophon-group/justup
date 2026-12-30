@@ -634,9 +634,9 @@ test('the programs that the guide starts reach no more of the network than the u
   const of = name => options.filter(line => line.startsWith(`${name}=`)).map(line => line.slice(name.length + 1)), given = name => new RegExp(`^${name}=(.+)$`, 'mu').exec(unit)[1];
   for (const name of ['RestrictAddressFamilies', 'IPAddressAllow']) assert.deepEqual(of(name), [given(name)]);
   assert.deepEqual(of('IPAddressDeny'), [...given('IPAddressDeny').split(' '), '203.0.113.7', '2001:db8::7']);
-  // `as_api` has no network at all.
+  // `as_api` and the lost-mailbox account lookup have no network at all.
   const calls = [...text.matchAll(/^.*\brun_as justup-(?:[^\n]*\\\n)*[^\n]*/gmu)].map(([call]) => call);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   for (const call of calls) assert.match(call, /-p PrivateNetwork=yes|"\$\{public\[@\]\}"/u);
 });
 

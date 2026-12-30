@@ -33,7 +33,7 @@ the same operation, and a press after returning from Stripe has the queue look a
 language: the billing problem messages (`server/http.mjs`) are in the interface catalogue, and any other text
 becomes "The service is unavailable. Please try again." ("The service could not complete this request." when
 the operation is not retryable). The page offers neither action while `capabilities.billing` is false, nor
-checkout to `limited`, `pending` and `past_due` accounts.
+checkout to `pending` and `past_due` accounts.
 
 Stripe returns the reader to `/?billing=return#membership` (`/de/…`, `/fr/…`, `/it/…`, `/es/…` in those
 languages), after a payment, after cancelling and from the portal. The page then calls `reconcile`, waits for
@@ -473,10 +473,9 @@ Generic task payloads carry operation ID, locale and policy key only, and output
 are null. The application does not retain raw webhook bodies, provider traces,
 email, billing address or card information from Stripe. Hosted payment pages can
 collect those fields at Stripe; exact provider retention and processing remain
-part of reviewed notices and real qualification. No new analytics recipient,
-daemon, database epoch or package dependency is introduced.
+part of reviewed notices and real qualification.
 
 Adjacent suites use real SQLite/auth/task/HTTP boundaries and fake providers.
 They cover signature tampering/replay closure, repeated, unordered and missing events, refunds, disputes, renewals,
 current-state access, pending deletion, ambiguous customer creation, closure
-races, temporary-account denial, restore and old/unaware deletion rollback.
+races, restore and old/unaware deletion rollback.

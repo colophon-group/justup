@@ -5,7 +5,7 @@ read_when: Integrating the weekly source, editorial execution, public API or sch
 
 # Hiring Wire
 
-Hiring Wire is a first-release feature. `server/hiring-wire.mjs` provides the complete consumer and publication transaction. It never manufactures an edition when source history or the model client is unavailable. This module ships no published fixture. A deployment still needs a real, verified source.
+`server/hiring-wire.mjs` provides the complete consumer and publication transaction. It never manufactures an edition when source history or the model client is unavailable. This module ships no published fixture. It needs a verified source.
 
 ## Choose the right guide
 
@@ -54,7 +54,7 @@ New, stale, interrupted, unknown and sparse scopes are suppressed independently.
 
 The consumer accepts at most 500 companies, 2,000 scopes, 128 coverage intervals per scope and 100,000 posting observations. The parser ceiling is 16 MiB, while persisted evidence is capped at 4 MiB; an oversized edition fails closed. The producer must use an approved bounded scope set rather than silently truncate observations. Facts are compiled for all eligible companies.
 
-The existing imported jobs snapshot is insufficient for this interface. `server/store.mjs` imports recent active listings, while Jobseek's `apps/crawler/src/exporter.py` projects `first_seen_at`, `last_seen_at` and current activity without a fourteen-day scope-coverage ledger. `apps/crawler/src/queries/monitor.py` updates latest success/failure state. Those current-state fields cannot prove uninterrupted history or recover closed first observations omitted from the public snapshot. A producer with durable interval evidence is a required integration gate; no backfill may infer that evidence from listing presence or absence.
+The stored jobs cannot serve as this source: they hold no record of when each career page was checked, and no backfill may infer one.
 
 ## Facts, metrics and candidates
 
