@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FACTS, POLICY_LOCALES } from '../web/policies/content.ts';
 import { policyCopy } from '../web/policies/render.ts';
+import { ADDRESS_CHANGE_UNDO_DAYS } from './auth.mjs';
 import { DELETION_RETENTION_MS } from './deletion-journal.mjs';
 import { CASE_RETENTION_MS } from './evaluation-records.mjs';
 import { INTENT_CACHE_TTL_MS } from './intent.mjs';
@@ -22,6 +23,7 @@ test('the periods in the notices are the ones the server applies', () => {
   assert.equal(FACTS.recordRetentionDays * DAY_MS, RECORD_RETENTION_MS);
   assert.equal(FACTS.caseRetentionDays * DAY_MS, CASE_RETENTION_MS);
   assert.equal(FACTS.backupAgeDays * DAY_MS, DELETION_RETENTION_MS);
+  assert.equal(FACTS.addressUndoDays, ADDRESS_CHANGE_UNDO_DAYS);
   assert.equal(FACTS.unknownCustomerDays * DAY_MS, UNKNOWN_CUSTOMER_MS);
   // A number leaves the list after one period, and the last copy that holds it after another.
   assert.equal(FACTS.deletionNumberDays * DAY_MS, 2 * DELETION_RETENTION_MS);
