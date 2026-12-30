@@ -188,19 +188,51 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
   function parentsOf(id) {const row=rowOf(id);return row===-1?[]:ancestors(row).map(idOf);}
   /** ISO 3166-1, null for groups, areas and the few countries without a code. */
   function countryCode(id) {const row=rowOf(id),country=row===-1?-1:countryOf(row);return country===-1?null:isoOf(country);}
+  /** The place's own name in `locale`, marking a region as one when its country or a city there shares that name. */
+  function displayName(row,country,locale) {
+    const name=nameOf(row,locale);
+    if(types[row]===REGION_TYPE&&country!==-1&&(nameOf(country,locale)===name||rowsOf(foldPlaceName(name)).some(other=>types[other]===CITY&&countryOf(other)===country)))
+      return `${name} (${REGION[locale]})`;
+    return name;
+  }
+  /** The city's region row when the country has another city of the same English name, else -1. */
+  function disambiguatingRegion(row,country) {
+    if(types[row]!==CITY||country===-1)return -1;
+    const english=nameOf(row,'en');
+    if(!rowsOf(foldPlaceName(english)).some(other=>other!==row&&types[other]===CITY&&countryOf(other)===country&&nameOf(other,'en')===english))return -1;
+    return ancestors(row).find(outer=>types[outer]===REGION_TYPE)??-1;
+  }
+  /**
+   * Structured place for API responses: `{ id, name, names, region, country, countryCode }`.
+   * `name` is English; `names` holds only the other interface languages (`de`, `fr`, `it`, `es`) whose name differs.
+   * `region` is sent only when the country has another city with the same English name.
+   * `countryCode` is the ISO 3166-1 code when known; `country` is sent only when there is no code (e.g. Kosovo).
+   */
+  function describe(id) {
+    const row=rowOf(id);if(row===-1)return null;
+    const country=countryOf(row),name=displayName(row,country,'en'),localized={};
+    for(const locale of LANGUAGES){
+      if(locale==='en')continue;
+      const value=displayName(row,country,locale);
+      if(value&&value!==name)localized[locale]=value;
+    }
+    const regionRow=disambiguatingRegion(row,country),region=regionRow===-1?null:nameOf(regionRow,'en');
+    const code=country===-1?null:isoOf(country);
+    const countryName=country===-1||country===row||code!==null?null:nameOf(country,'en');
+    return {id:idOf(row),name,names:localized,region,country:countryName,countryCode:code};
+  }
   /**
    * "Zurich, Switzerland". The region of a city is named only where the country has another city of that name, and a
    * region is called one where the country or one of its cities has that name: "New York (region), United States".
    */
   function label(id,locale='en') {
     const row=rowOf(id);if(row===-1)return null;
-    const name=nameOf(row,locale),country=countryOf(row);if(country===-1||country===row)return name;
-    const parts=[name],english=nameOf(row,'en');
-    if(types[row]===CITY&&rowsOf(foldPlaceName(english)).some(other=>other!==row&&types[other]===CITY&&countryOf(other)===country&&nameOf(other,'en')===english))
-      for(const outer of ancestors(row))if(types[outer]===REGION_TYPE)parts.push(nameOf(outer,locale));
+    const raw=nameOf(row,locale),country=countryOf(row);if(country===-1||country===row)return raw;
+    const parts=[displayName(row,country,locale)];
+    const regionRow=disambiguatingRegion(row,country);
+    if(regionRow!==-1)parts.push(nameOf(regionRow,locale));
     const last=nameOf(country,locale);
-    if(types[row]===REGION_TYPE&&(last===name||rowsOf(foldPlaceName(name)).some(other=>types[other]===CITY&&countryOf(other)===country)))parts[0]+=` (${REGION[locale]})`;
-    if(last!==name)parts.push(last);
+    if(last!==raw)parts.push(last);
     return parts.join(', ');
   }
   /** The places a name can mean, at most six of `total`: none, one, or several when nothing settles it. */
@@ -318,7 +350,7 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     }
     return [...all];
   }
-  return {size:count,has,place,parents:parentsOf,countryCode,label,find,mentioned,names,states,expand};
+  return {size:count,has,place,describe,parents:parentsOf,countryCode,label,find,mentioned,names,states,expand};
 }
 
 let shared=null;
@@ -339,3 +371,14 @@ export const widerPlaces=value=>isSentName(value)?[]:places().parents(value);
 export const placeValueName=(value,locale)=>isSentName(value)?value.slice(SENT.length):places().label(value,locale)??value;
 /** The name of a posting's place: the label of a known one, or else the name the source sent. */
 export const placeName=({id,name},locale)=>(id?places().label(id,locale):null)??name??null;
+/** A posting's place in the public API shape: `{ id, name, names, region, country, countryCode, workplace }`. */
+export function publicPlace({id=null,name=null,workplace=null}) {
+  const known=id?places().describe(id):null;
+  if(known)return {...known,workplace};
+  return {id:id??null,name:name??null,names:{},region:null,country:null,countryCode:null,workplace};
+}
+/** A filter or warning place value in the public API shape: `{ id, name, names, region, country, countryCode }`. */
+export function describePlaceValue(value) {
+  if(isSentName(value))return {id:value,name:value.slice(SENT.length),names:{},region:null,country:null,countryCode:null};
+  return places().describe(value)??{id:value,name:value,names:{},region:null,country:null,countryCode:null};
+}

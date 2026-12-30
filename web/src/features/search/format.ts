@@ -1,6 +1,7 @@
-import type { Salary } from "../../api/types.ts";
+import type { Place, Salary, Warning } from "../../api/types.ts";
 import type { InterfaceLocale } from "../../i18n/locales.ts";
 import { translate } from "../../i18n/messages.ts";
+import { geonamesCountryCode } from "../../../../shared/geonames-country-codes.mjs";
 /**
  * The salary as "CHF 135,000–165,000 / year". `compact` is the result-row and report form: whole amounts from
  * 1,000 in thousands ("135k", "92.55k"), whole thousands from 1,000,000 in millions ("10m", "10.5m"), and no unit
@@ -48,4 +49,87 @@ export function metadataText(value: string, locale: InterfaceLocale): string {
 export function workplaceKind(value: string): 'remote' | 'hybrid' | 'onsite' | null {
   const key = knownMetadata[value.toLowerCase() as keyof typeof knownMetadata];
   return key === 'Remote' ? 'remote' : key === 'Hybrid' ? 'hybrid' : key === 'On-site' ? 'onsite' : null;
+}
+
+const regionDisplay = new Map<string, Intl.DisplayNames | null>();
+function regionName(code: string, locale: InterfaceLocale, style: 'long' | 'short' = 'long'): string | null {
+  const key = `${locale}:${style}`;
+  let formatter = regionDisplay.get(key);
+  if (formatter === undefined) {
+    try { formatter = new Intl.DisplayNames([locale], { type: 'region', style, fallback: 'none' }); } catch { formatter = null; }
+    regionDisplay.set(key, formatter);
+  }
+  try { return formatter?.of(code) ?? null; } catch { return null; }
+}
+
+/**
+ * Formats one structured place in the reader's interface language:
+ * "Zurich, Switzerland" / "Zürich, Schweiz", "Portland, Oregon, United States", "Singapore", "Kosovo", "DACH".
+ * A country and a city of the same name are shown once; groups, areas and unknown places show no country.
+ */
+export function placeText(place: Place, locale: InterfaceLocale = 'en'): string {
+  const localized = (locale !== 'en' ? place.names?.[locale] : undefined) ?? place.name;
+  const country = place.countryCode ? regionName(place.countryCode, locale) : place.country ?? null;
+  if (place.id && place.countryCode && geonamesCountryCode(place.id) === place.countryCode) {
+    return country ?? localized ?? '';
+  }
+  if (!localized) return country ?? '';
+  const parts = [localized];
+  if (place.region) parts.push(place.region);
+  const shortCountry = place.countryCode ? regionName(place.countryCode, locale, 'short') : null;
+  if (country && country !== localized && shortCountry !== localized) parts.push(country);
+  return parts.join(', ');
+}
+
+const MAX_ROW_PLACES = 2;
+/** Formats a posting's places for a result row: up to two joined by " · ", then "+N" with the full list for label/title. */
+export function formatRowPlaces(locations: readonly Place[], locale: InterfaceLocale = 'en'): {
+  visible: string;
+  overflow: number;
+  full: string;
+} {
+  const labels = [...new Set(locations.map(location => placeText(location, locale)).filter(Boolean))];
+  if (!labels.length) return { visible: '', overflow: 0, full: '' };
+  const full = labels.join(' · ');
+  if (labels.length <= MAX_ROW_PLACES) return { visible: full, overflow: 0, full };
+  const overflow = labels.length - MAX_ROW_PLACES;
+  return { visible: `${labels.slice(0, MAX_ROW_PLACES).join(' · ')} · +${overflow}`, overflow, full };
+}
+
+/** Renders a search warning in the reader's interface language when structured place metadata is present. */
+export function warningText(warning: Warning, locale: InterfaceLocale = 'en'): string {
+  if (warning.code === 'ambiguous_place' && warning.places?.length) {
+    const labels = warning.places.map(place => placeText(place, locale)).filter(Boolean);
+    if (labels.length) {
+      const places = labels.join('; ');
+      if (warning.input && labels.length >= 2) {
+        const total = warning.total ?? labels.length;
+        if (total > labels.length) {
+          return translate(
+            locale,
+            '“{name}” can mean {total} places, and the {shown} largest are searched: {places}. Add a country or a region to choose one.',
+            {
+              name: warning.input,
+              total: new Intl.NumberFormat(locale).format(total),
+              shown: new Intl.NumberFormat(locale).format(labels.length),
+              places,
+            },
+          );
+        }
+        return translate(
+          locale,
+          '“{name}” can mean several places, and all of these are searched: {places}. Add a country or a region to choose one.',
+          { name: warning.input, places },
+        );
+      }
+      if (warning.text) {
+        return translate(
+          locale,
+          'The search is limited to {places}, but “{text}” may mean something else. Name the place, as in “in {places}”, to be certain.',
+          { places, text: warning.text },
+        );
+      }
+    }
+  }
+  return warning.message;
 }

@@ -178,7 +178,7 @@ test('anywhere is no limit, so the search has no filter on places',()=>{
 test('a name with several meanings searches all of them and asks once',()=>{
   const {value}=inPlace('Quebec'),[warning]=value.warnings;
   assert.deepEqual(value.configuration.filters.locations,['6115047','6325494']);assert.equal(value.warnings.length,1);
-  assert.deepEqual({...warning,message:null},{code:'ambiguous_place',message:null,requirementIds:['where'],places:['6115047','6325494'],total:2});
+  assert.deepEqual({...warning,message:null},{code:'ambiguous_place',message:null,requirementIds:['where'],input:'Quebec',places:['6115047','6325494'],total:2});
   assert.match(warning.message,/^"Quebec" can mean several places, and all of these are searched: Quebec \(region\), Canada; Québec, Canada\. /u);
   const many=inPlace('Springfield').value.warnings[0];assert.ok(many.places.length<=6&&many.total>=many.places.length);
   assert.deepEqual(inPlace('Quebec',['Quebec'],{prior:value}).value.warnings,[]);
@@ -197,10 +197,28 @@ test('a reader confirms an ambiguous place once, and a refined search keeps it',
   const inputs=[],f=fixture({search_intent:async input=>{inputs.push(input);return output(input.query.includes('on site')?{locations:['Quebec'],workplaces:['onsite']}:{locations:['Quebec']});}});t.after(()=>f.db.close());
   const created=await f.route('POST','/searches',{query:'Jobs in Quebec',requestKey:'one'}),asked=await f.run(created.body.task.id),{proposal}=asked.projection,id=created.body.search.id;
   assert.equal(asked.task.status,'warning');assert.equal(proposal.warnings[0].code,'ambiguous_place');
-  await f.route('POST',`/searches/${id}/confirm`,{proposalId:proposal.proposalId,expectedRevision:0});
+  assert.equal(proposal.warnings[0].input,'Quebec');
+  assert.deepEqual(proposal.warnings[0].places,[
+    {id:'6115047',name:'Quebec (region)',names:{de:'Quebec (Region)',fr:'Québec (région)',it:'Quebec (regione)',es:'Quebec (región)'},region:null,country:null,countryCode:'CA'},
+    {id:'6325494',name:'Québec',names:{de:'Quebec',es:'Quebec'},region:null,country:null,countryCode:'CA'},
+  ]);
+  assert.deepEqual(proposal.places,proposal.warnings[0].places);
+  const confirmed=await f.route('POST',`/searches/${id}/confirm`,{proposalId:proposal.proposalId,expectedRevision:0});
+  assert.deepEqual(confirmed.body.search.places,proposal.places);
+  assert.deepEqual(confirmed.body.search.warnings[0].places,proposal.warnings[0].places);
   const edited=await f.route('PATCH',`/searches/${id}`,{query:'Jobs in Quebec, on site',requestKey:'two',expectedRevision:1}),done=await f.run(edited.body.task.id);
   assert.equal(done.task.status,'succeeded');assert.deepEqual(done.projection.search.configuration.filters,{locations:['6115047','6325494'],workplaces:['onsite']});
+  assert.deepEqual(done.projection.search.places,proposal.places);
   assert.deepEqual(inputs[1].prior.configuration.filters.locations,['Quebec (region), Canada','Québec, Canada']);assert.doesNotMatch(JSON.stringify(inputs),/6115047|6325494/u);
+});
+test('ambiguous place warnings with more than six meanings project the six largest structured places and total',async t=>{
+  const f=fixture({search_intent:async()=>output({locations:['Santa Cruz']},[{id:'where',text:'in Santa Cruz',handling:'primary',reason:'Named place.'}])});t.after(()=>f.db.close());
+  const created=await f.route('POST','/searches',{query:'Jobs in Santa Cruz',requestKey:'santa'}),asked=await f.run(created.body.task.id),{proposal}=asked.projection;
+  assert.equal(asked.task.status,'warning');
+  const [warning]=proposal.warnings;
+  assert.equal(warning.code,'ambiguous_place');assert.equal(warning.input,'Santa Cruz');
+  assert.equal(warning.places.length,6);assert.ok(warning.total>6);
+  assert.ok(warning.places.every(p=>typeof p.id==='string'&&typeof p.name==='string'&&typeof p.names==='object'&&p.names!==null));
 });
 test('the model is given the places a query can name, and no place for a word that is none',()=>{
   const seen=query=>intentModelInput({query,capabilities:intentCapabilities([job('a')])}).capabilities.values.locations.map(({name})=>name);
