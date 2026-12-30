@@ -6,6 +6,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { applySchema } from './schema.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 import { createApplication } from './main.mjs';
 import { FREE_WEEK_CONFIG, endFreeWeek } from './sign-in-test-helper.mjs';
 import { createIntentService } from './intent.mjs';
@@ -318,7 +319,7 @@ test('oversize canonical events close safely without publishing a partial snapsh
 });
 
 test('slow consumers retain one bounded frame and release their connection after the drain deadline', async t => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db);
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close()); applySchema(db); ensureOwner(db, 'a');
   db.exec("INSERT INTO justup_searches(id,owner_id,revision,accepted_json,created_at,updated_at) VALUES('search-a','a',1,'{}',1,1)");
   let reads = 0;
   const live = createLiveResultsService({ db, feed: { generation: () => null, newestVisible: () => null }, intent: { snapshotKey: () => '', snapshot() { reads++; return {}; } },

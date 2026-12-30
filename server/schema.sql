@@ -200,10 +200,18 @@ CREATE TABLE justup_company_monitoring (
 
 CREATE INDEX justup_company_monitoring_company ON justup_company_monitoring(company_id);
 
+-- owners
+
+CREATE TABLE justup_owners (
+  id TEXT PRIMARY KEY
+) STRICT;
+
+INSERT INTO justup_owners (id) VALUES ('__hiring_wire__');
+
 -- auth.mjs
 
 CREATE TABLE auth_accounts (
-  id TEXT PRIMARY KEY,
+  id TEXT PRIMARY KEY REFERENCES justup_owners(id) ON DELETE CASCADE,
   email TEXT NOT NULL UNIQUE,
   created_at INTEGER NOT NULL,
   browser_secret BLOB NOT NULL DEFAULT (randomblob(16)),
@@ -263,7 +271,7 @@ CREATE TABLE justup_sign_in_challenges (
   token_hash TEXT PRIMARY KEY,
   mail_id TEXT NOT NULL UNIQUE,
   purpose TEXT NOT NULL CHECK (purpose IN ('sign_in','delete_account','change_address')),
-  account_id TEXT,
+  account_id TEXT REFERENCES auth_accounts(id) ON DELETE CASCADE,
   email TEXT NOT NULL,
   locale TEXT NOT NULL,
   acceptance_json TEXT,
@@ -275,6 +283,8 @@ CREATE TABLE justup_sign_in_challenges (
 ) STRICT;
 
 CREATE INDEX justup_sign_in_challenges_state ON justup_sign_in_challenges(state, created_at);
+CREATE INDEX justup_sign_in_challenges_account ON justup_sign_in_challenges(account_id);
+CREATE INDEX justup_sign_in_challenges_email ON justup_sign_in_challenges(email);
 
 CREATE TABLE justup_sign_in_mail_usage (
   period TEXT PRIMARY KEY,
@@ -430,7 +440,7 @@ CREATE TABLE justup_billing_scope (
 -- visitor.mjs
 
 CREATE TABLE justup_visitors (
-  id TEXT PRIMARY KEY,
+  id TEXT PRIMARY KEY REFERENCES justup_owners(id) ON DELETE CASCADE,
   token_hash TEXT NOT NULL UNIQUE,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
@@ -451,7 +461,7 @@ CREATE TABLE justup_retired_visitor_tokens (
 CREATE INDEX justup_retired_visitor_tokens_expiry ON justup_retired_visitor_tokens(expires_at);
 
 CREATE TABLE justup_workspaces (
-  owner_id TEXT PRIMARY KEY,
+  owner_id TEXT PRIMARY KEY REFERENCES justup_owners(id) ON DELETE CASCADE,
   state_json TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
   revision INTEGER NOT NULL DEFAULT 0
@@ -459,7 +469,7 @@ CREATE TABLE justup_workspaces (
 
 CREATE TABLE justup_recovered_drafts (
   id TEXT PRIMARY KEY,
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE,
   text TEXT NOT NULL,
   created_at INTEGER NOT NULL
 ) STRICT;
@@ -467,7 +477,7 @@ CREATE TABLE justup_recovered_drafts (
 CREATE INDEX justup_recovered_drafts_owner ON justup_recovered_drafts(owner_id);
 
 CREATE TABLE justup_viewed (
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE,
   job_id TEXT NOT NULL,
   first_viewed_at INTEGER NOT NULL,
   PRIMARY KEY (owner_id, job_id)
@@ -477,16 +487,15 @@ CREATE TABLE justup_viewed (
 
 CREATE TABLE justup_searches (
   id TEXT PRIMARY KEY,
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE,
   revision INTEGER NOT NULL DEFAULT 0,
   accepted_json TEXT,
   draft_json TEXT,
   task_id TEXT,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  UNIQUE (owner_id, id)
 ) STRICT;
-
-CREATE INDEX justup_searches_owner ON justup_searches(owner_id);
 
 CREATE TABLE justup_search_submissions (
   owner_id TEXT NOT NULL,
@@ -494,8 +503,11 @@ CREATE TABLE justup_search_submissions (
   search_id TEXT NOT NULL,
   input_hash TEXT NOT NULL,
   task_id TEXT NOT NULL,
-  PRIMARY KEY (owner_id, request_key)
+  PRIMARY KEY (owner_id, request_key),
+  FOREIGN KEY (owner_id, search_id) REFERENCES justup_searches(owner_id, id) ON UPDATE CASCADE ON DELETE CASCADE
 ) STRICT;
+
+CREATE INDEX justup_search_submissions_search ON justup_search_submissions(owner_id, search_id);
 
 CREATE TABLE justup_search_proposals (
   id TEXT PRIMARY KEY,
@@ -503,7 +515,8 @@ CREATE TABLE justup_search_proposals (
   search_id TEXT NOT NULL,
   expected_revision INTEGER NOT NULL,
   task_id TEXT NOT NULL,
-  proposal_json TEXT NOT NULL
+  proposal_json TEXT NOT NULL,
+  FOREIGN KEY (owner_id, search_id) REFERENCES justup_searches(owner_id, id) ON UPDATE CASCADE ON DELETE CASCADE
 ) STRICT;
 
 CREATE INDEX justup_search_proposals_owner ON justup_search_proposals(owner_id, search_id);
@@ -512,7 +525,7 @@ CREATE TABLE justup_intent_cache (
   key TEXT PRIMARY KEY,
   output_json TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  first_owner_id TEXT NOT NULL
+  first_owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE INDEX justup_intent_cache_owner ON justup_intent_cache(first_owner_id);
@@ -520,7 +533,7 @@ CREATE INDEX justup_intent_cache_owner ON justup_intent_cache(first_owner_id);
 -- reading-preferences.mjs
 
 CREATE TABLE justup_company_follows (
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE,
   company_id TEXT NOT NULL,
   followed INTEGER NOT NULL CHECK (followed IN (0,1)),
   followed_at INTEGER NOT NULL,
@@ -528,12 +541,12 @@ CREATE TABLE justup_company_follows (
 ) STRICT;
 
 CREATE TABLE justup_follow_revisions (
-  owner_id TEXT PRIMARY KEY,
+  owner_id TEXT PRIMARY KEY REFERENCES justup_owners(id) ON DELETE CASCADE,
   revision INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE justup_preferences (
-  owner_id TEXT PRIMARY KEY,
+  owner_id TEXT PRIMARY KEY REFERENCES justup_owners(id) ON DELETE CASCADE,
   revision INTEGER NOT NULL,
   interface_locale TEXT
 ) STRICT;
@@ -542,7 +555,8 @@ CREATE TABLE justup_search_options (
   owner_id TEXT NOT NULL,
   search_id TEXT NOT NULL,
   options_json TEXT NOT NULL,
-  PRIMARY KEY (owner_id, search_id)
+  PRIMARY KEY (owner_id, search_id),
+  FOREIGN KEY (owner_id, search_id) REFERENCES justup_searches(owner_id, id) ON UPDATE CASCADE ON DELETE CASCADE
 ) STRICT;
 
 -- match-verdicts.mjs & matching.mjs
@@ -575,7 +589,8 @@ CREATE TABLE justup_match_links (
   search_id TEXT NOT NULL,
   condition_id INTEGER NOT NULL,
   used_at INTEGER NOT NULL,
-  PRIMARY KEY (owner_id, search_id, condition_id)
+  PRIMARY KEY (owner_id, search_id, condition_id),
+  FOREIGN KEY (owner_id, search_id) REFERENCES justup_searches(owner_id, id) ON UPDATE CASCADE ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX justup_match_links_condition ON justup_match_links(condition_id);
@@ -595,14 +610,15 @@ CREATE TABLE justup_match_work (
   pause_code TEXT,
   retry_at INTEGER,
   updated_at INTEGER NOT NULL,
-  PRIMARY KEY (owner_id, search_id, cohort)
+  PRIMARY KEY (owner_id, search_id, cohort),
+  FOREIGN KEY (owner_id, search_id) REFERENCES justup_searches(owner_id, id) ON UPDATE CASCADE ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 
 -- companies.mjs
 
 CREATE TABLE justup_company_requests (
   id TEXT PRIMARY KEY,
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE RESTRICT,
   input_text TEXT NOT NULL,
   domain TEXT,
   career_url TEXT,
@@ -619,13 +635,12 @@ CREATE TABLE justup_company_requests (
   monitoring_boards_json TEXT,
   monitoring_started_at INTEGER,
   reason TEXT,
-  UNIQUE (owner_id, fingerprint)
+  UNIQUE (owner_id, fingerprint),
+  UNIQUE (owner_id, id)
 ) STRICT;
 
-CREATE INDEX justup_company_requests_owner ON justup_company_requests(owner_id);
-
 CREATE TABLE justup_company_request_keys (
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE,
   request_key TEXT NOT NULL,
   input_json TEXT NOT NULL,
   request_id TEXT NOT NULL,
@@ -636,7 +651,8 @@ CREATE TABLE justup_company_evidence (
   request_id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL,
   preview_revision INTEGER NOT NULL,
-  provenance_json TEXT NOT NULL
+  provenance_json TEXT NOT NULL,
+  FOREIGN KEY (owner_id, request_id) REFERENCES justup_company_requests(owner_id, id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE INDEX justup_company_evidence_owner ON justup_company_evidence(owner_id, request_id);
@@ -645,18 +661,19 @@ CREATE TABLE justup_company_request_tasks (
   owner_id TEXT NOT NULL,
   request_id TEXT NOT NULL,
   task_id TEXT NOT NULL,
-  PRIMARY KEY (owner_id, request_id, task_id)
+  PRIMARY KEY (owner_id, request_id, task_id),
+  FOREIGN KEY (owner_id, request_id) REFERENCES justup_company_requests(owner_id, id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE TABLE justup_company_request_deletions (
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE,
   created_at INTEGER NOT NULL
 ) STRICT;
 
 CREATE INDEX justup_company_request_deletions_owner ON justup_company_request_deletions(owner_id, created_at);
 
 CREATE TABLE justup_company_host_asks (
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE,
   network_key TEXT,
   host TEXT NOT NULL,
   asked_at INTEGER NOT NULL
@@ -669,7 +686,7 @@ CREATE INDEX justup_company_host_asks_network ON justup_company_host_asks(networ
 
 CREATE TABLE justup_tasks (
   id TEXT PRIMARY KEY,
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE,
   kind TEXT NOT NULL,
   request_key TEXT NOT NULL,
   payload_json TEXT NOT NULL,
@@ -704,15 +721,18 @@ CREATE TABLE justup_model_spend (
   provider TEXT NOT NULL,
   day INTEGER NOT NULL,
   scope TEXT NOT NULL,
-  scope_key TEXT NOT NULL,
+  scope_key TEXT NOT NULL DEFAULT '',
+  owner_id TEXT REFERENCES justup_owners(id) ON DELETE CASCADE,
   workload TEXT NOT NULL,
   calls INTEGER NOT NULL,
   reserved_nano INTEGER NOT NULL,
   settled_nano INTEGER NOT NULL,
-  PRIMARY KEY (provider, day, scope, scope_key, workload)
+  CHECK ((scope IN ('visitor','account')) = (owner_id IS NOT NULL)),
+  CHECK ((scope = 'mailbox') = (scope_key <> ''))
 ) STRICT;
 
-CREATE INDEX justup_model_spend_owner ON justup_model_spend(scope_key) WHERE scope <> 'app';
+CREATE UNIQUE INDEX justup_model_spend_key ON justup_model_spend(provider, day, scope, scope_key, coalesce(owner_id, ''), workload);
+CREATE INDEX justup_model_spend_owner ON justup_model_spend(owner_id);
 
 CREATE TABLE justup_model_spend_reservations (
   id TEXT PRIMARY KEY,
@@ -720,14 +740,14 @@ CREATE TABLE justup_model_spend_reservations (
   day INTEGER NOT NULL,
   workload TEXT NOT NULL,
   scope TEXT,
-  scope_key TEXT,
+  owner_id TEXT REFERENCES justup_owners(id) ON DELETE SET NULL,
   amount_nano INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   tier TEXT CHECK (tier IN ('open','trial')),
   mailbox_key TEXT
 ) STRICT;
 
-CREATE INDEX justup_model_spend_reservations_owner ON justup_model_spend_reservations(scope_key) WHERE scope_key IS NOT NULL;
+CREATE INDEX justup_model_spend_reservations_owner ON justup_model_spend_reservations(owner_id);
 
 CREATE TABLE justup_model_spend_halts (
   provider TEXT PRIMARY KEY,
@@ -738,7 +758,7 @@ CREATE TABLE justup_model_spend_halts (
 -- product-records.mjs
 
 CREATE TABLE justup_journey_events (
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE,
   event_key TEXT NOT NULL,
   event TEXT NOT NULL,
   at INTEGER NOT NULL,
@@ -753,7 +773,7 @@ CREATE TABLE justup_journey_events (
 CREATE INDEX justup_journey_events_time ON justup_journey_events(at);
 
 CREATE TABLE justup_model_executions (
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE,
   task_id TEXT NOT NULL,
   attempt INTEGER NOT NULL,
   kind TEXT NOT NULL,
@@ -788,7 +808,7 @@ CREATE TABLE justup_evaluation_cases (
 ) STRICT;
 
 CREATE TABLE justup_evaluation_candidates (
-  owner_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES justup_owners(id) ON DELETE CASCADE,
   reference_id TEXT NOT NULL,
   revision INTEGER NOT NULL,
   task TEXT NOT NULL,

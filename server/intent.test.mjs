@@ -12,6 +12,7 @@ import { GEMINI_PROVIDER,createModelClient,readModelLimits } from './gemini.mjs'
 import { createFakeModelClient,FAKE_MODEL,providerError } from './model-fake.mjs';
 import { createRunner } from './runner.mjs';
 import { createTasks } from './tasks.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 
 const at=Date.parse('2026-10-31T16:00:00Z');
 const FIELDS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
@@ -42,7 +43,7 @@ function fixture(answers={search_intent:async()=>output({titleAny:['backend']})}
   sweep();
   let deletions=0;
   const service=createIntentService({db,feed,tasks,now:()=>clock,recordDeletion:()=>{deletions++;},client,ownerAuthority:id=>({account:{id},access:currentAccess}),...config});
-  const ctx=(method,path,body,owner='owner')=>({method,path:path.split('?')[0],url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:owner?{account:{id:owner},access:{kind:'free'}}:null});
+  const ctx=(method,path,body,owner='owner')=>{if(typeof owner==='string'&&owner)ensureOwner(db,owner);return {method,path:path.split('?')[0],url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:owner?{account:{id:owner},access:{kind:'free'}}:null};};
   const route=(method,path,body,owner)=>service.route(ctx(method,path,body,owner));
   async function run(id) { const t=records.get(id);Object.assign(t,{status:'running',leaseToken:`lease-${id}`,leaseUntil:clock+60000});const result=await service.runTask({...t});if(!result.committed)tasks.complete(id,t.leaseToken,result);return {result,task:t,projection:service.taskResult(t,{accountId:t.ownerId})}; }
   return {db,sweep,ledger,tasks,records,jobs,feed,service,ctx,route,run,get deletions(){return deletions;},setClock:v=>clock=v,setAccess:v=>currentAccess=v};
@@ -57,10 +58,11 @@ test('a reader deleted while a provider call waits to retry gets no new spend ro
   const feed=createFeed({db,now,cursorSecret:'x'.repeat(32)});
   sweepWindow(store,[{sourceUrl:'https://example.org/a',active:true,reserved:false,hasContent:true,lastObserved:new Date(at-600_000).toISOString(),salary:null,...job('a'),evidence:{source:'jobseek_public'}}],at-600_000);
   const service=createIntentService({db,feed,tasks,now,client,recordDeletion:()=>{},ownerAuthority:id=>({account:{id},access:{kind:'free'}})});
+  ensureOwner(db,'owner');
   await service.route({method:'POST',path:'/searches',url:new URL('https://preview.example/api/v1/searches'),body:{query:'backend',requestKey:'one'},accountId:'owner',viewer:{account:{id:'owner'},access:{kind:'free'}}});
   const running=createRunner({tasks,handlers:{search_intent:(task,options)=>service.runTask(task,options)}}).runOnce();
-  await pausing;const rows=()=>db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope_key='owner'").get().n;
-  assert.equal(rows(),1);tasks.deleteOwner('owner');ledger.deleteOwner('owner');resume();await running;
+  await pausing;const rows=()=>db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE owner_id='owner'").get().n;
+  assert.equal(rows(),1);db.prepare('DELETE FROM justup_owners WHERE id=?').run('owner');resume();await running;
   assert.equal(rows(),0);assert.equal(requests,1);
 });
 
@@ -378,7 +380,7 @@ test('account deletion composes synchronously and a missing deletion journal pre
   const f=fixture();t.after(()=>f.db.close());const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'});
   const noDelete=createIntentService({db:f.db,feed:f.feed,tasks:f.tasks,ownerAuthority:id=>({account:{id},access:{kind:'free'}})});
   await assert.rejects(()=>noDelete.route(f.ctx('DELETE',`/searches/${a.body.search.id}`)),{status:503});assert.equal(f.records.size,1);
-  f.db.exec('BEGIN');f.service.deleteAccountData('owner');f.db.exec('COMMIT');assert.equal(f.records.size,0);assert.deepEqual((await f.route('GET','/searches')).body.items,[]);
+  f.db.exec('BEGIN');f.db.prepare('DELETE FROM justup_owners WHERE id=?').run('owner');f.db.exec('COMMIT');assert.deepEqual((await f.route('GET','/searches')).body.items,[]);
 });
 test('an account search is recorded in the transaction that deletes it; a visitor search is not',async t=>{
   const f=fixture();t.after(()=>f.db.close());const recorded=[];
@@ -386,6 +388,7 @@ test('an account search is recorded in the transaction that deletes it; a visito
     recordDeletion:(kind,id)=>{assert.equal(f.db.isTransaction,true);assert.ok(f.db.prepare('SELECT 1 FROM justup_searches WHERE id=?').get(id));recorded.push([kind,id]);}});
   const first=(await f.route('POST','/searches',{query:'backend',requestKey:'one'})).body.search.id,second=(await f.route('POST','/searches',{query:'frontend',requestKey:'two'})).body.search.id;
   assert.equal((await service.route(f.ctx('DELETE',`/searches/${first}`))).status,200);assert.deepEqual(recorded,[['search',first]]);
+  ensureOwner(f.db,'visitor');
   f.db.prepare('UPDATE justup_searches SET owner_id=? WHERE id=?').run('visitor',second);
   assert.equal((await service.route({...f.ctx('DELETE',`/searches/${second}`),accountId:null,viewer:{visitor:{id:'visitor'}}})).status,200);assert.equal(recorded.length,1);
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_searches').get().n,0);
@@ -403,7 +406,7 @@ test('identical model input is answered from the cache for ten minutes and compi
   const first=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'one'});assert.equal((await f.run(first.body.task.id)).task.status,'succeeded');
   const second=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'two'},'someone-else');assert.equal((await f.run(second.body.task.id)).task.status,'succeeded');
   assert.equal(calls,1,'a second owner with identical input reuses the answer');
-  assert.equal(f.db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND scope_key='someone-else'").get().n,0,'a hit spends nothing');
+  assert.equal(f.db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND owner_id='someone-else'").get().n,0,'a hit spends nothing');
   // A changed catalogue changes the model input, so the answer is asked for again; a cached answer the catalogue rejects is never accepted.
   f.sweep(f.jobs.map(j=>({...j,seniority:null})));
   const third=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'three'});await f.run(third.body.task.id);assert.equal(calls,3,'a new input misses, and its rejected answer gets one repair');
@@ -411,7 +414,7 @@ test('identical model input is answered from the cache for ten minutes and compi
   f.sweep();f.setClock(at+INTENT_CACHE_TTL_MS+1);
   const fourth=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'four'});await f.run(fourth.body.task.id);assert.equal(calls,6,'an expired entry misses');
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_intent_cache').get().n,1,'expired entries are removed on write');
-  f.db.exec('BEGIN');f.service.deleteAccountData('owner');f.db.exec('COMMIT');
+  f.db.exec('BEGIN');f.db.prepare('DELETE FROM justup_owners WHERE id=?').run('owner');f.db.exec('COMMIT');
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_intent_cache').get().n,0,'entries first written for a deleted owner go with it');
 });
 test('a search the budget cannot cover is refused at submission without a task',async t=>{
@@ -434,6 +437,7 @@ test('the runner refuses at dispatch when the ledger has no room, with the same 
   const b=await g.route('POST','/searches',{query:'backend',requestKey:'one'}),refused=await g.run(b.body.task.id);
   assert.deepEqual([refused.task.status,refused.task.errorCode],['failed','model_budget_exhausted']);
   const h=fixture(undefined,{});t.after(()=>h.db.close());
+  ensureOwner(h.db,'someone','someone-else','a-third');
   h.ledger.reserve({provider:GEMINI_PROVIDER,workload:'search_intent',subject:{scope:'account',id:'someone',tier:'trial'},amountNanodollars:250_000_000});
   h.ledger.reserve({provider:GEMINI_PROVIDER,workload:'search_intent',subject:{scope:'account',id:'someone-else'},amountNanodollars:250_000_000});
   h.ledger.reserve({provider:GEMINI_PROVIDER,workload:'search_intent',subject:{scope:'account',id:'a-third'},amountNanodollars:150_000_000});
@@ -456,6 +460,7 @@ test('the cleanup cycle prunes expired answers and a transfer re-owns cached one
   const created=await f.route('POST','/searches',{query:'Backend jobs',requestKey:'cache'},'visitor-owner');await f.run(created.body.task.id);
   const owners=()=>f.db.prepare('SELECT first_owner_id o FROM justup_intent_cache').all().map(r=>r.o);
   assert.deepEqual(owners(),['visitor-owner']);
+  ensureOwner(f.db,'account-owner');
   f.db.exec('BEGIN');f.service.transferOwner('visitor-owner','account-owner');f.db.exec('COMMIT');
   assert.deepEqual(owners(),['account-owner']);
   f.service.cleanup();assert.deepEqual(owners(),['account-owner']);
@@ -479,6 +484,7 @@ test('two spellings of one mailbox and a re-registered account share one daily s
   const accounts=new Map([['acc-1',{account:{id:'acc-1',email:'alice+one@gmail.com'},access:{kind:'expired',fullAccess:false}}],
     ['acc-2',{account:{id:'acc-2',email:'a.l.i.c.e@gmail.com'},access:{kind:'expired',fullAccess:false}}],
     ['acc-3',{account:{id:'acc-3',email:'bob@gmail.com'},access:{kind:'expired',fullAccess:false}}]]);
+  ensureOwner(db,'acc-1','acc-2','acc-3','acc-reborn');
   const service=createIntentService({db,feed,tasks,now:()=>clock,client,ownerAuthority:id=>accounts.get(id)??null,
     budget:({subject})=>ledger.check({provider:GEMINI_PROVIDER,workload:'search_intent',subject,amountNanodollars:1})});
   const submit=(owner,query,requestKey)=>service.route({method:'POST',path:'/searches',url:new URL('https://preview.example/api/v1/searches'),body:{query,requestKey},accountId:owner,viewer:accounts.get(owner)});
@@ -487,8 +493,8 @@ test('two spellings of one mailbox and a re-registered account share one daily s
   // A second spelling of the same mailbox is refused at API submission with 429 search_limit.
   await assert.rejects(submit('acc-2','Backend jobs','k-variant'),e=>e.code==='search_limit'&&e.status===429&&e.retryAfter>0);
   // Deleting acc-1 wipes its account row, while a re-registered account on the same mailbox still hits the cap.
-  ledger.deleteOwner('acc-1');
-  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND scope_key='acc-1'").get().n,0);
+  db.prepare('DELETE FROM justup_owners WHERE id=?').run('acc-1');
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND owner_id='acc-1'").get().n,0);
   accounts.set('acc-reborn',{account:{id:'acc-reborn',email:'alice+reborn@googlemail.com'},access:{kind:'expired',fullAccess:false}});
   await assert.rejects(submit('acc-reborn','Backend jobs','k-reborn'),e=>e.code==='search_limit'&&e.status===429);
   // A different mailbox still submits and runs cleanly.

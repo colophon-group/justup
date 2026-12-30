@@ -33,6 +33,5 @@ export function createTermsAcceptance({ db, config = {}, now = Date.now }) {
     const valid = new Set(Object.values(policyScopes(config)).filter(scope => scope.reviewed).map(scope => scope.version));
     return db.prepare('SELECT usage_version FROM auth_terms_acceptances WHERE account_id = ?').all(accountId).some(row => valid.has(row.usage_version));
   }
-  const remove = accountId => db.prepare('DELETE FROM auth_terms_acceptances WHERE account_id = ?').run(accountId);
-  return { declared, current, record, accepted, remove };
+  return { declared, current, record, accepted };
 }

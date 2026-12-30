@@ -5,7 +5,22 @@ import { POLICY_LOCALES } from './policies.mjs';
 import { tidy } from './maintenance.mjs';
 import { databaseBusy,lastingLimit,problem,transaction } from './store.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
+import { createDeletion } from './deletion.mjs';
 import { createProcessingAdmission } from './processing-admission.mjs';
+import { TABLES } from './schema.mjs';
+
+const EMPTY_VISITOR_IGNORED = new Set([
+  'justup_owners',
+  'justup_visitors',
+  'justup_workspaces',
+  'justup_journey_events',
+  'justup_model_executions',
+  'justup_evaluation_candidates',
+  'justup_model_spend',
+  'justup_model_spend_reservations',
+  'justup_intent_cache',
+  'justup_sign_in_challenges',
+]);
 
 const DAY = 86_400_000;
 const CLEANUP_BATCH = 100;
@@ -49,8 +64,9 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
   const tokenRetired=token=>TOKEN.test(token??'')&&Boolean(db.prepare('SELECT 1 FROM justup_visitors WHERE token_hash=? AND (handed_to IS NOT NULL OR expires_at<=?)').get(hash(token),now())
     ??db.prepare('SELECT 1 FROM justup_retired_visitor_tokens WHERE token_hash=?').get(hash(token)));
   function remove(id) {
-    const row=db.prepare('DELETE FROM justup_visitors WHERE id=? RETURNING token_hash').get(id);if(!row)return false;
-    db.prepare('INSERT OR REPLACE INTO justup_retired_visitor_tokens VALUES(?,?)').run(row.token_hash,now()+Math.max(ttl,DAY));
+    const row=db.prepare('SELECT token_hash FROM justup_visitors WHERE id=?').get(id);if(!row)return false;
+    db.prepare('DELETE FROM justup_owners WHERE id=?').run(id);
+    db.prepare('INSERT INTO justup_retired_visitor_tokens(token_hash,expires_at) VALUES(?,?) ON CONFLICT(token_hash) DO UPDATE SET expires_at=max(expires_at,excluded.expires_at)').run(row.token_hash,now()+Math.max(ttl,DAY));
     return true;
   }
   // beforeAllocate runs inside the allocating transaction, only for a new visitor.
@@ -61,6 +77,7 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
       if(!TOKEN.test(token??'')||tokenRetired(token))throw problem('unauthenticated',401);
       beforeAllocate?.();
       const id=`visitor:${randomUUID()}`,at=now();
+      db.prepare('INSERT INTO justup_owners(id) VALUES(?)').run(id);
       db.prepare('INSERT INTO justup_visitors(id,token_hash,created_at,expires_at,interface_locale) VALUES(?,?,?,?,?)').run(id,hash(token),at,at+ttl,locale);
       const owner=principal(id,{locale});if(!owner)throw problem('dependency_unavailable',503);
       return {principal:owner,token};
@@ -88,8 +105,9 @@ export function expireRestoredVisitors(db) {
   db.prepare('UPDATE justup_visitors SET expires_at=0').run();
 }
 
-export function createVisitorService({db,feed,tasks,intent,matching,identity,config={},now=Date.now,recordDeletion=noDeletionJournal,records}={}) {
+export function createVisitorService({db,feed,tasks,intent,matching,identity,config={},now=Date.now,recordDeletion=noDeletionJournal,deleteRecord,records}={}) {
   if(!identity||!intent||!feed||!tasks||!db)throw new TypeError('Visitor services are required.');
+  const removeRecord=deleteRecord??createDeletion({db,now,recordDeletion,tasks,records,visitorRetireMs:config.visitor?.ttlMs}).deleteRecord;
   const ownerOf=viewer=>viewer?.visitor?.id??viewer?.account?.id??null;
   // The public ID only lets a page recognise its own reader. It opens nothing and is not the stored ID.
   const publicVisitor=viewer=>viewer?.visitor?{id:hash(`visitor-reader:${viewer.visitor.id}`).slice(0,32),expiresAt:new Date(viewer.expiresAt).toISOString()}:null;
@@ -97,10 +115,16 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
   // Visitor deletions are not recorded in the deletion journal: preparing a
   // restored database expires every visitor (expireRestoredVisitors).
   const visitorDeletion=work=>db.isTransaction?work():transaction(db,work);
-  function deleteVisitor(id) {
-    intent.deleteAccountData(id);matching?.deleteAccountData?.(id);tasks.deleteOwner(id);deleteAccountData(id);
-    return identity.remove(id);
-  }
+  const deleteVisitor=id=>removeRecord('visitor',id);
+  const quote=name=>'"'+name.replaceAll('"','""')+'"';
+  const ownedChecks=Object.entries(TABLES)
+    .filter(([name,meta])=>meta.person!==null&&!EMPTY_VISITOR_IGNORED.has(name))
+    .map(([name])=>{
+      const fks=db.prepare(`PRAGMA foreign_key_list("${name}")`).all();
+      const cols=[...new Set(fks.filter(fk=>['justup_owners','auth_accounts','justup_searches','justup_company_requests'].includes(fk.table)&&fk.seq===0).map(fk=>fk.from))];
+      return cols.length?{stmt:db.prepare(`SELECT 1 FROM ${quote(name)} WHERE ${cols.map(c=>`${quote(c)}=?`).join(' OR ')} LIMIT 1`),count:cols.length}:null;
+    })
+    .filter(Boolean);
   function cleanup() {
     const at=now(),expired=db.prepare('SELECT id FROM justup_visitors WHERE expires_at<=? ORDER BY expires_at,id LIMIT ? OFFSET ?');
     let kept=0,failure=null;
@@ -129,13 +153,9 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
       let state;try{state=JSON.parse(saved.state_json);}catch{return false;}
       if(!state||typeof state!=='object'||Array.isArray(state)||Object.keys(state).some(k=>!['activeSearchId','drafts'].includes(k))||state.activeSearchId!==null&&typeof state.activeSearchId!=='string'||!state.drafts||typeof state.drafts!=='object'||Array.isArray(state.drafts)||Object.values(state.drafts).some(v=>typeof v!=='string'||v.length>0))return false;
     }
-    // Count every persisted owner-scoped record, including a future feature's
-    // private work. Empty workspace bookkeeping alone has no user content.
-    const quote=name=>'"'+name.replaceAll('"','""')+'"';
-    for(const table of db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('justup_workspaces','justup_journey_events','justup_model_executions','justup_evaluation_candidates')").all()){
-      const columns=db.prepare("SELECT name FROM pragma_table_info(?) WHERE name IN ('owner_id','account_id','principal_id','visitor_id')").all(table.name);
-      if(columns.length&&db.prepare(`SELECT 1 FROM ${quote(table.name)} WHERE ${columns.map(c=>quote(c.name)+'=?').join(' OR ')} LIMIT 1`).get(...columns.map(()=>owner)))return false;
-    }
+    // Count every persisted owner-scoped record derived from schema.mjs keys.
+    // Empty workspace bookkeeping and telemetry alone have no user content.
+    for(const check of ownedChecks)if(check.stmt.get(...Array(check.count).fill(owner)))return false;
     return true;
   }
   function reclaimEmptyVisitor(owner) {
@@ -144,9 +164,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
       // The write transaction serializes this final check with a concurrent
       // draft, viewed action, search submission or another feature's work.
       if(!semanticallyEmpty(owner))return false;
-      records?.deleteAccountData(owner);
-      db.prepare('DELETE FROM justup_workspaces WHERE owner_id=?').run(owner);
-      return identity.remove(owner);
+      return deleteVisitor(owner);
     });
   }
   function workspace(owner) {
@@ -215,15 +233,6 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     const budget=db.prepare('SELECT count(*) AS n,coalesce(sum(length(CAST(text AS BLOB))),0) AS bytes FROM justup_recovered_drafts WHERE owner_id=?').get(owner);
     if(budget.n>100||budget.bytes>128_000)throw lastingLimit();
   }
-  function deleteAccountData(owner) {
-    records?.deleteAccountData(owner);
-    db.prepare('DELETE FROM justup_workspaces WHERE owner_id=?').run(owner);
-    db.prepare('DELETE FROM justup_viewed WHERE owner_id=?').run(owner);
-    db.prepare('DELETE FROM justup_recovered_drafts WHERE owner_id=?').run(owner);
-    // An account deletion removes only its non-secret handoff receipts. A replay
-    // of the spent cookie cannot recreate or attach the deleted account's data.
-    for(const row of db.prepare('SELECT id FROM justup_visitors WHERE handed_to=?').all(owner))identity.remove(row.id);
-  }
   function handoff(token,{db:authenticatedDb,accountId}={}) {
     if(authenticatedDb!==db||!db.isTransaction||typeof accountId!=='string'||!accountId)throw problem('unauthenticated',401);
     if(!TOKEN.test(token??''))return {status:'none'};
@@ -240,7 +249,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
       const total=db.prepare('SELECT count(*) AS n FROM justup_searches WHERE owner_id IN (?,?)').get(row.id,accountId).n;
       if(total>100)throw lastingLimit();
       intent.transferOwner(row.id,accountId);
-      matching?.transferOwner?.(row.id,accountId);tasks.cancelOwner(row.id);tasks.deleteOwner(row.id);
+      tasks.cancelOwner(row.id);tasks.deleteOwner(row.id);
       for(const viewed of db.prepare('SELECT job_id,first_viewed_at FROM justup_viewed WHERE owner_id=?').all(row.id))db.prepare('INSERT INTO justup_viewed VALUES(?,?,?) ON CONFLICT(owner_id,job_id) DO UPDATE SET first_viewed_at=min(first_viewed_at,excluded.first_viewed_at)').run(accountId,viewed.job_id,viewed.first_viewed_at);
       keepNewestViewed(accountId,MAX_VIEWED);
       // The visitor's active tab stays selected; account drafts retain their own
@@ -259,7 +268,12 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
       if(Object.keys(state.drafts).length>100||Buffer.byteLength(JSON.stringify(state))>60_000)throw lastingLimit();
       db.prepare('INSERT INTO justup_workspaces(owner_id,state_json,updated_at,revision) VALUES(?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at,revision=excluded.revision').run(accountId,JSON.stringify(state),now(),accountWorkspace.revision+1);
       records?.transferOwner(row.id,accountId);
-      deleteAccountData(row.id);
+      records?.dropPending?.(row.id);
+      db.prepare('DELETE FROM justup_workspaces WHERE owner_id=?').run(row.id);
+      db.prepare('DELETE FROM justup_viewed WHERE owner_id=?').run(row.id);
+      db.prepare('DELETE FROM justup_recovered_drafts WHERE owner_id=?').run(row.id);
+      db.prepare('DELETE FROM justup_model_spend WHERE owner_id=?').run(row.id);
+      db.prepare('UPDATE justup_model_spend_reservations SET owner_id=NULL WHERE owner_id=?').run(row.id);
       db.prepare('UPDATE justup_visitors SET handed_to=?,handed_at=? WHERE id=? AND handed_to IS NULL').run(accountId,now(),row.id);
       return {status:'complete',...(recoveredDraftId?{recoveredDraftId}:{})};
     });
@@ -302,8 +316,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
           if(previous&&previous!==draft.text)db.prepare('UPDATE justup_recovered_drafts SET id=?,text=?,created_at=? WHERE owner_id=? AND id=?').run(randomUUID(),previous,now(),owner,id);
           else db.prepare('DELETE FROM justup_recovered_drafts WHERE owner_id=? AND id=?').run(owner,id);
         }else {
-          if(!ctx.viewer.visitor)recordDeletion('recovered_draft',id);
-          db.prepare('DELETE FROM justup_recovered_drafts WHERE owner_id=? AND id=?').run(owner,id);
+          removeRecord('recovered_draft',id,{ownerId:owner,journal:!ctx.viewer.visitor});
         }
         recoveryBudget(owner);
         if(Buffer.byteLength(JSON.stringify(state))>60_000)throw lastingLimit();
@@ -335,8 +348,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     }
     return null;
   }
-  return {name:'visitors',identity,publicVisitor,cleanup,handoff,visitorRoute,route:stateRoute,deleteAccountData,
-    replayDeletion:{recovered_draft(id){db.prepare('DELETE FROM justup_recovered_drafts WHERE id=?').run(id);}},emptyWorkspace,bootstrapWorkspace,searchCreated,searchDeleted,
+  return {name:'visitors',identity,publicVisitor,cleanup,handoff,visitorRoute,route:stateRoute,emptyWorkspace,bootstrapWorkspace,searchCreated,searchDeleted,
     currentSession(token,options){tidy(cleanup);return identity.fromToken(token,options);},
     // Who the cookie belongs to, also while processing is closed. It names the visitor, admits nothing and writes nothing.
     liveSession:token=>identity.fromToken(token,{allowUnavailable:true}),

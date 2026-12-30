@@ -27,6 +27,7 @@ import { createAccessReader } from './entitlements.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { request as httpRequest } from 'node:http';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureAccount, ensureOwner } from './fixtures/owners.mjs';
 const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
 const START=Date.parse('2026-10-31T12:00:00Z'),DAY=86_400_000,ORIGIN='https://preview.example.org';
@@ -47,13 +48,13 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
   const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:ORIGIN,policiesReviewed,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policyVersion:'test-reviewed',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-reviewed'}),visitor:visitorConfig,...SIGN_IN_CONFIG,...runtime,rateLimits:{...runtime.rateLimits}};
   databaseFile(config.dbPath,{now:()=>time});
   const app=await createApplication({now:()=>time,config,
-    authFactory:realAuth?undefined:({db,deleteAccountData})=>({cleanup:accountCleanup,acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
+    authFactory:realAuth?undefined:({db,deleteAccountData})=>{ensureAccount(db,'one','one@example.test',START);ensureAccount(db,'two','two@example.test',START);return {cleanup:accountCleanup,acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
       session:token=>{const id=sessions.get(token),a=accounts.get(id);return a?{account:{id:a.id,email:a.email},expiresAt:time+DAY,access:a.access}:null;},
       browsersOf:()=>null,
       signIn({email},{consume,afterAuthenticated}) {const a=[...accounts.values()].find(account=>account.email===email);const token=randomBytes(32).toString('base64url');db.exec('BEGIN IMMEDIATE');try{consume();sessions.set(token,a.id);const result={token,account:a,expiresAt:time+DAY};afterAuthenticated({db,accountId:a.id});if(failNextHandoff){failNextHandoff=false;throw Object.assign(new Error('safe'),{code:'dependency_unavailable',status:503});}db.exec('COMMIT');return {...result,created:false};}catch(error){db.exec('ROLLBACK');sessions.delete(token);throw error;}},
       logout:token=>sessions.delete(token),
       deleteAccount:(token,{consume})=>{const id=sessions.get(token);db.exec('BEGIN IMMEDIATE');try{consume();deleteAccountData(id);accounts.delete(id);sessions.delete(token);db.exec('COMMIT');return {deleted:true};}catch(e){db.exec('ROLLBACK');throw e;}},
-    }),serviceFactories:[deps=>{
+    };},serviceFactories:[deps=>{
       identity=createVisitorIdentity(deps);
       if(measurement){records=createProductRecords({...deps,ownerAuthority:identity.principal});deps={...deps,records};}
       const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
@@ -436,14 +437,14 @@ test('a full list of viewed positions gives up its oldest mark for a new one and
 });
 
 test('a failing visitor cleanup never fails a visitor request',async t=>{
-  const s=await setup(t),c=s.client();await c.session();await s.create(c);s.app.store.db.prepare("INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES('visitor:expired','expired',1,2)").run();
+  const s=await setup(t),c=s.client();await c.session();await s.create(c);ensureOwner(s.app.store.db,'visitor:expired');s.app.store.db.prepare("INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES('visitor:expired','expired',1,2)").run();
   s.app.store.db.exec("CREATE TRIGGER keep_expired BEFORE DELETE ON justup_visitors BEGIN SELECT raise(ABORT,'synthetic damage'); END");
   assert.throws(()=>s.visitor.cleanup(),/synthetic damage/);const read=await c.session();assert.equal(read.status,200);assert(read.body.visitor);
   const other=s.client();await other.session();await s.create(other);
 });
 
 test('an expired visitor that cannot be deleted keeps neither the others nor a new visitor',async t=>{
-  const s=await setup(t,{visitor:{maxVisitors:3}}),db=s.app.store.db,add=(id,expires)=>db.prepare('INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES(?,?,1,?)').run(`visitor:${id}`,id,expires);
+  const s=await setup(t,{visitor:{maxVisitors:3}}),db=s.app.store.db,add=(id,expires)=>{ensureOwner(db,`visitor:${id}`);db.prepare('INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES(?,?,1,?)').run(`visitor:${id}`,id,expires);};
   for(const [id,expires] of [['first',2],['stuck',3],['last',4]])add(id,expires);
   db.exec("CREATE TRIGGER keep_stuck BEFORE DELETE ON justup_visitors WHEN OLD.id='visitor:stuck' BEGIN SELECT raise(ABORT,'synthetic damage'); END");
   assert.throws(()=>s.visitor.cleanup(),/synthetic damage/);const left=()=>db.prepare('SELECT id FROM justup_visitors ORDER BY created_at,id').all().map(row=>row.id);assert.deepEqual(left(),['visitor:stuck']);
@@ -720,14 +721,14 @@ test('last-search deletion preserves every nonempty draft, recovered record, vie
     if(kind==='recovery')db.prepare('INSERT INTO justup_recovered_drafts VALUES(?,?,?,?)').run('retained',owner,'Keep this recovered draft',START);
     if(kind==='viewed')assert.equal((await c.request('/visitor/viewed',{method:'POST',body:{jobId:'visible-accepted'}})).status,200);
     const otherTask=kind==='other-task'?s.app.tasks.enqueue({ownerId:owner,kind:'company_resolution',requestKey:'other-work',payload:{requestId:'retained'}}):null;
-    if(kind==='other-table'){db.exec('CREATE TABLE other_owned_state(account_id TEXT NOT NULL,amount INTEGER NOT NULL)');db.prepare('INSERT INTO other_owned_state VALUES(?,123)').run(owner);}
+    if(kind==='other-table'){db.prepare("INSERT INTO justup_preferences(owner_id,revision,interface_locale) VALUES(?,1,'de')").run(owner);}
     assert.equal((await c.request(`/visitor/searches/${id}`,{method:'DELETE',body:{}})).status,200);assert(s.identity.principal(owner));
     const workspace=(await c.request('/visitor/workspace')).body;
     if(kind==='draft')assert.equal(workspace.state.drafts.new,'Keep this unsent draft');
     if(kind==='recovery')assert.equal(workspace.recoveredDrafts[0].text,'Keep this recovered draft');
     if(kind==='viewed')assert.equal(workspace.viewed[0].jobId,'visible-accepted');
     if(otherTask)assert.equal(s.app.tasks.get(owner,otherTask.id).status,'pending');
-    if(kind==='other-table')assert.equal(db.prepare('SELECT amount FROM other_owned_state WHERE account_id=?').get(owner).amount,123);
+    if(kind==='other-table')assert.equal(db.prepare('SELECT interface_locale FROM justup_preferences WHERE owner_id=?').get(owner).interface_locale,'de');
   });
 });
 

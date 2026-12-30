@@ -13,6 +13,7 @@ import { createSpendLedger } from './spend-ledger.mjs';
 import { applySchema } from './schema.mjs';
 import { CLASSIFIER_VERSION,JEV_PROVIDER,readJevLimits } from './jev.mjs';
 import { LANGUAGES,REQUIRED_CALLS } from './jev-qualification.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 
 const env={JUSTUP_SOURCE_COMMIT:'a'.repeat(40),JUSTUP_BUILD_ID:'b'.repeat(64)};
 const config=()=>({dbPath:'/preview/state/application.sqlite'});
@@ -125,6 +126,7 @@ test('the runner removes finished task records past 30 days when it starts, and 
   let old, deps;
   t.after(async () => { await deps?.close(); rmSync(root, { recursive: true, force: true }); });
   { const store = openStore(dbPath), tasks = createTasks({ db: store.db });
+    ensureOwner(store.db, 'a', 'b');
     old = tasks.enqueue({ ownerId: 'a', kind: 'search_intent', requestKey: 'old', payload: { query: 'Private text' } });
     const lease = tasks.claim({ workerId: 'worker' }); tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded' });
     store.db.prepare('UPDATE justup_tasks SET updated_at=? WHERE id=?').run(Date.now() - 30 * DAY - 1000, old.id); store.close(); }

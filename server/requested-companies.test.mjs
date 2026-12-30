@@ -16,11 +16,14 @@ import {readMonitoringApproval} from './company-monitoring.mjs';
 import {requestedCompanyId,requestedEntry} from './requested-companies.mjs';
 import {createHandler} from './http.mjs';
 import {find,remove} from './remove-posting.mjs';
+import {createDeletion} from './deletion.mjs';
+import {ensureOwner} from './fixtures/owners.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),DAY=86_400_000,TOKENS={alice:'a'.repeat(43),bob:'b'.repeat(43)};
 const candidate=(name='Quillmoss',extra={})=>({name,domain:'quillmoss.example.org',websiteUrl:'https://quillmoss.example.org/',evidenceUrls:['https://quillmoss.example.org/about'],...extra});
 async function fixture(t) {
   const store=openStore(),db=store.db;let clock=AT;const now=()=>clock;
+  ensureOwner(db,'alice','bob');
   const feed=createFeed({db,now,cursorSecret:'requested-test-secret'.repeat(2)}),tasks=createTasks({db,now});
   /** Imports a listed company and these postings, observed now, with the websites of some of their companies. */
   function sweep(postings=[],companyIdentities=[]) {
@@ -321,11 +324,12 @@ test('deleting a request or an account leaves nothing of it, and the company goe
   assert.equal((await f.get(`/companies/${own.companyId}`,'bob')).status,200);
   // Alice's account still exists; of her request nothing is left beside Bob's.
   for(const trace of [first.id,first.companyId,'Quillmoss"','/about'])assert.equal(f.stored().includes(trace),false,trace);
-  for(const [owner,request,order] of [['bob',own,['companies','reading']],['alice',await f.request('alice'),['reading','companies']]]) {
+  const deletion=createDeletion({db:f.db,tasks:f.tasks,feed:f.feed,companies:f.companies,readingPreferences:f.reading});
+  for(const [owner,request] of [['bob',own],['alice',await f.request('alice')]]) {
     f.db.exec('BEGIN IMMEDIATE');
-    for(const service of order)f[service].deleteAccountData(owner);
-    f.tasks.deleteOwner(owner);f.db.exec('COMMIT');
-    for(const trace of [owner,request.id,request.companyId])assert.equal(f.stored().includes(trace),false,`${trace} after ${order.join(', ')}`);
+    deletion.deleteRecord('account',owner,{journal:false});
+    f.db.exec('COMMIT');
+    for(const trace of [owner,request.id,request.companyId])assert.equal(f.stored().includes(trace),false,trace);
   }
   assert.doesNotMatch(f.stored(),/quillmoss|moosfeder/iu);
   for(const table of ['justup_requested_companies','justup_requested_company_handles','justup_company_setups'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);

@@ -12,6 +12,7 @@ import { createCodeMailbox,FREE_WEEK_CONFIG,SIGN_IN_CONFIG } from './sign-in-tes
 import { listRequestedCompany } from './company-test-fixtures.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { applySchema } from './schema.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 const AT=Date.parse('2026-10-31T16:00:00Z'),sourceCommit='a'.repeat(40),buildIdentity='sha256:immutable';
 function fixture(t){const dir=mkdtempSync(join(tmpdir(),'justup-composition-')),path=join(dir,'runner-status.json');t.after(()=>rmSync(dir,{recursive:true,force:true}));return {dir,path,config:{sourceCommit,buildIdentity,runnerStatusPath:path},write(extra={}){const value={schemaVersion:1,identity:'queue-build',sourceCommit,buildIdentity,ready:true,updatedAt:new Date(AT).toISOString(),capabilities:{search:true,companyRequests:true,aiMatching:false},...extra};writeFileSync(path,JSON.stringify(value),{mode:0o640});return value;}};}
 test('missing/stale/wrong-build or malformed heartbeat fails closed without model access',t=>{
@@ -45,7 +46,7 @@ test('private observation retains verified stale heartbeat age while API readine
   assert.equal(readRunnerObservation(options), null);
 });
 test('API advertises queue availability and enqueues work without constructing inference providers',async t=>{
-  const f=fixture(t);f.write();const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);let serial=0;const queued=new Map();
+  const f=fixture(t);f.write();const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);ensureOwner(db,'owner');let serial=0;const queued=new Map();
   const tasks={enqueue(input){const task={...input,id:`task-${++serial}`,status:'pending',createdAt:new Date(AT).toISOString(),updatedAt:new Date(AT).toISOString()};queued.set(task.id,task);return task;},get:(owner,id)=>queued.get(id)?.ownerId===owner?queued.get(id):null,delete:(owner,id)=>queued.delete(id),complete:()=>false,publicView:task=>({id:task.id,status:task.status,result:null,error:null})};
   const feed={companyJobs:()=>[],publicJob:j=>j,companies:()=>({items:[]}),companiesNamed:()=>[],company:id=>({id}),generation:()=>null,newestVisible:()=>null,coverage:()=>({stale:true})};
   const config={...f.config,dbPath:':memory:',allowedOrigin:'https://preview.example',policiesReviewed:true,privacyUrl:'https://preview.example/privacy.html',usageUrl:'https://preview.example/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin:'https://preview.example',sourceCommit,version:'fixture'}),get harness(){throw Error('API read harness config');},get jev(){throw Error('API read provider key');},get hiringWire(){throw Error('API read Wire proof/socket');},get sourceCoverage(){throw Error('API read source history path');}};

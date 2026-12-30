@@ -8,10 +8,15 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { connectDatabase, newDatabase } from './database.mjs';
+import { DELETION_RULES } from './deletion.mjs';
+import { JOURNAL_RECORD_TABLES } from './deletion-journal.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureAccount, ensureOwner } from './fixtures/owners.mjs';
 import { SEARCH_RULES, buildSearchTables, dropLeftovers, swapSearchTables } from './job-search.mjs';
+import { createRunner } from './runner.mjs';
 import { SCHEMA, SCHEMA_VERSION, TABLES, applySchema, assertCurrentSchema, checkSchema, normalizedSql, schemaFingerprint, tableText } from './schema.mjs';
 import { openStore, transaction } from './store.mjs';
+import { createTasks, ownerGoneError, storeTaskResult } from './tasks.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const userTables = (db) => {
@@ -21,6 +26,7 @@ const userTables = (db) => {
     .filter((name) => !shadows.has(name));
 };
 const indexPrefixes = (db, table) => db.prepare(`PRAGMA index_list("${table}")`).all()
+  .filter((index) => index.partial === 0)
   .map((index) => db.prepare(`PRAGMA index_info("${index.name}")`).all().sort((a, b) => a.seqno - b.seqno).map((col) => col.name));
 const leadsIndex = (prefixes, cols) => prefixes.some((indexed) => cols.every((col, i) => indexed[i] === col));
 
@@ -121,10 +127,196 @@ test('every foreign key column and personal key column leads an index', (t) => {
       if (keyCol) assert.ok(leadsIndex(prefixes, [keyCol]), `${table}.${keyCol} does not lead an index`);
     }
   }
-  // Explicit check for justup_company_evidence (section 4 test 3).
+  // Explicit check for justup_company_evidence and justup_search_submissions (section 4 test 3).
   const evidencePrefixes = indexPrefixes(store.db, 'justup_company_evidence');
   assert.ok(leadsIndex(evidencePrefixes, ['owner_id', 'request_id']), 'justup_company_evidence must index (owner_id, request_id)');
   assert.ok(leadsIndex(evidencePrefixes, ['request_id']), 'justup_company_evidence must index (request_id)');
+  const submissionPrefixes = indexPrefixes(store.db, 'justup_search_submissions');
+  assert.ok(leadsIndex(submissionPrefixes, ['owner_id', 'search_id']), 'justup_search_submissions must index (owner_id, search_id)');
+});
+
+test('every personal table reaches justup_owners via CASCADE, SET NULL or RESTRICT with a named rule, without dual CASCADE+RESTRICT paths, and composite FKs are NOT NULL (section 4 test 2)', (t) => {
+  const store = openStore(); t.after(() => store.close());
+  const db = store.db;
+  // Build directed FK graph: table -> [{ target, onDelete, cols }].
+  const edges = new Map();
+  for (const table of userTables(db)) {
+    const colInfo = new Map(db.prepare(`PRAGMA table_info("${table}")`).all().map((c) => [c.name, c]));
+    const groups = new Map();
+    for (const fk of db.prepare(`PRAGMA foreign_key_list("${table}")`).all()) {
+      const entry = groups.get(fk.id) ?? { target: fk.table, onDelete: fk.on_delete, onUpdate: fk.on_update, cols: [] };
+      entry.cols[fk.seq] = fk.from;
+      groups.set(fk.id, entry);
+    }
+    const list = [...groups.values()];
+    edges.set(table, list);
+    // Every column of every composite foreign key must be NOT NULL (SQLite skips FK checks when any column is NULL).
+    for (const fk of list) {
+      if (fk.cols.length > 1) {
+        for (const col of fk.cols) {
+          assert.equal(colInfo.get(col)?.notnull, 1, `${table}(${fk.cols.join(',')}): composite FK column ${col} must be NOT NULL`);
+        }
+      }
+    }
+  }
+
+  // Enumerate all simple paths from `start` to `justup_owners` through allowed delete actions.
+  const ALLOWED_DELETE = new Set(['CASCADE', 'SET NULL', 'RESTRICT']);
+  function pathsToOwners(start, visited = new Set([start])) {
+    if (start === 'justup_owners') return [[]];
+    const results = [];
+    for (const edge of edges.get(start) ?? []) {
+      if (visited.has(edge.target)) continue;
+      assert.ok(ALLOWED_DELETE.has(edge.onDelete), `${start} -> ${edge.target}: unexpected ON DELETE ${edge.onDelete}`);
+      const next = new Set(visited); next.add(edge.target);
+      for (const tail of pathsToOwners(edge.target, next)) results.push([edge, ...tail]);
+    }
+    return results;
+  }
+
+  for (const [table, meta] of Object.entries(TABLES)) {
+    const directEdges = edges.get(table) ?? [];
+    if (meta.person === null) {
+      assert.equal(pathsToOwners(table).length, 0, `${table}: person:null table must not reference justup_owners`);
+      continue;
+    }
+    if (table === 'justup_owners') continue;
+    const paths = pathsToOwners(table);
+    assert.ok(paths.length >= 1, `${table}: personal table must reach justup_owners via foreign keys`);
+    // [P4]: A table reachable via RESTRICT must have no second CASCADE/SET NULL-only path to justup_owners.
+    const hasRestrictPath = paths.some((path) => path.some((edge) => edge.onDelete === 'RESTRICT'));
+    if (hasRestrictPath) {
+      assert.ok(paths.every((path) => path.some((edge) => edge.onDelete === 'RESTRICT')), `${table}: RESTRICT table must not also have a CASCADE-only path to justup_owners`);
+    }
+    // Every table with a direct RESTRICT edge (or address-keyed deletion) must declare a named rule in DELETION_RULES.
+    if (directEdges.some((edge) => edge.onDelete === 'RESTRICT') || meta.person === 'address') {
+      assert.ok(DELETION_RULES.includes(meta.rule), `${table}: missing named deletion rule in DELETION_RULES`);
+    }
+  }
+});
+
+test('every alone kind in TABLES matches a journal record kind and vice versa (section 4 test 5)', () => {
+  const aloneTables = Object.fromEntries(
+    Object.entries(TABLES).filter(([, meta]) => meta.alone !== null).map(([table, meta]) => [meta.alone, table]),
+  );
+  assert.deepEqual(aloneTables, JOURNAL_RECORD_TABLES);
+});
+
+test('no non-test server module writes to any parent table with INSERT OR REPLACE or REPLACE INTO ([P5])', (t) => {
+  const store = openStore(); t.after(() => store.close());
+  const parents = new Set();
+  for (const table of userTables(store.db)) {
+    for (const fk of store.db.prepare(`PRAGMA foreign_key_list("${table}")`).all()) parents.add(fk.table);
+  }
+  assert.ok(parents.has('justup_owners') && parents.has('auth_accounts') && parents.has('justup_searches') && parents.has('justup_company_requests'));
+  const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'server'], { cwd: ROOT, encoding: 'utf8' })
+    .split('\n')
+    .filter((file) => file.endsWith('.mjs') && !file.endsWith('.test.mjs') && existsSync(join(ROOT, file)));
+  const parentPattern = new RegExp(`\\b(?:INSERT\\s+OR\\s+REPLACE|REPLACE)\\s+INTO\\s+"?(?:${[...parents].join('|')})"?\\b`, 'iu');
+  for (const file of files) {
+    const code = readFileSync(join(ROOT, file), 'utf8').replace(/\/\/[^\n]*/gu, '');
+    assert.equal(parentPattern.test(code), false, `${file} must not write a parent table with REPLACE`);
+  }
+});
+
+test('SQLite foreign key proofs from section 13 hold on this Node runtime (*)', async (t) => {
+  // 1. Composite key (*), ON UPDATE CASCADE (*), and INSERT OR REPLACE vs upsert ([P5]).
+  const s = openStore(); t.after(() => s.close());
+  const db = s.db;
+  ensureOwner(db, 'visitor:1', 'account:1', 'account:2');
+  db.prepare("INSERT INTO justup_searches(id,owner_id,revision,created_at,updated_at) VALUES('s1','visitor:1',1,1,1),('s2','account:2',1,1,1)").run();
+  db.prepare("INSERT INTO justup_search_options VALUES('visitor:1','s1','{}')").run();
+  db.prepare("INSERT INTO justup_search_proposals VALUES('p1','visitor:1','s1',1,'t1','{}')").run();
+  db.prepare("INSERT INTO justup_search_submissions VALUES('visitor:1','rk1','s1','h1','t1')").run();
+  db.prepare("INSERT INTO justup_match_conditions(id,hash) VALUES(1,'cond-1')").run();
+  db.prepare("INSERT INTO justup_match_links VALUES('visitor:1','s1',1,1)").run();
+  db.prepare("INSERT INTO justup_match_work VALUES('visitor:1','s1','visible',1,1,'g',NULL,NULL,1,NULL,NULL,NULL,1)").run();
+
+  // Cross-owner child for another person's search is refused (787).
+  assert.throws(() => db.prepare("INSERT INTO justup_search_options VALUES('visitor:1','s2','{}')").run(), { errcode: 787 });
+  // ON UPDATE CASCADE moves children to an existing owner and refuses a missing owner (787).
+  assert.throws(() => db.prepare("UPDATE justup_searches SET owner_id='missing' WHERE id='s1'").run(), { errcode: 787 });
+  db.prepare("DELETE FROM justup_search_submissions WHERE owner_id='visitor:1'").run();
+  db.prepare("UPDATE justup_searches SET owner_id='account:1' WHERE owner_id='visitor:1'").run();
+  for (const table of ['justup_search_options', 'justup_search_proposals', 'justup_match_links', 'justup_match_work']) {
+    assert.equal(db.prepare(`SELECT count(*) n FROM ${table} WHERE owner_id='account:1'`).get().n, 1, `ON UPDATE CASCADE: ${table}`);
+    assert.equal(db.prepare(`SELECT count(*) n FROM ${table} WHERE owner_id='visitor:1'`).get().n, 0, `ON UPDATE CASCADE old: ${table}`);
+  }
+  // Upsert preserves children whereas INSERT OR REPLACE wipes children ([P5]).
+  db.prepare("INSERT INTO justup_searches(id,owner_id,revision,created_at,updated_at) VALUES('s1','account:1',2,1,2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision").run();
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_search_options WHERE search_id='s1'").get().n, 1);
+  db.prepare("INSERT OR REPLACE INTO justup_searches(id,owner_id,revision,created_at,updated_at) VALUES('s1','account:1',3,1,3)").run();
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_search_options WHERE search_id='s1'").get().n, 0);
+
+  // 2. RESTRICT beside cascade in one delete (*, [P4]): billing (2 levels) and company_requests (1 level) both raise 1811 and change nothing.
+  ensureAccount(db, 'account:1', 'a1@example.test', 1);
+  db.prepare("INSERT INTO justup_preferences VALUES('account:1',1,'en')").run();
+  db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('account:1','ref-1','en','p')").run();
+  db.prepare("INSERT INTO justup_company_requests(id,owner_id,input_text,fingerprint,status,preview_revision,created_at) VALUES('req-1','account:1','Acme','fp1','pending',0,1)").run();
+  db.prepare("INSERT INTO justup_company_evidence VALUES('req-1','account:1',1,'[]')").run();
+  db.prepare("INSERT INTO justup_model_spend_reservations(id,provider,day,workload,scope,owner_id,amount_nano,created_at,tier,mailbox_key) VALUES('res-1','gemini',1,'search_intent','account','account:1',100,1,'open','mb1')").run();
+  db.prepare("INSERT INTO justup_model_spend(provider,day,scope,scope_key,owner_id,workload,calls,reserved_nano,settled_nano) VALUES('gemini',1,'app','',NULL,'search_intent',1,0,50)").run();
+  db.prepare("INSERT INTO justup_model_spend(provider,day,scope,scope_key,owner_id,workload,calls,reserved_nano,settled_nano) VALUES('gemini',1,'account','','account:1','search_intent',1,0,50)").run();
+  assert.throws(() => db.prepare("INSERT INTO justup_model_spend(provider,day,scope,scope_key,owner_id,workload,calls,reserved_nano,settled_nano) VALUES('gemini',1,'app','',NULL,'search_intent',1,0,10)").run(), /UNIQUE/);
+
+  db.exec('BEGIN IMMEDIATE');
+  assert.throws(() => db.prepare("DELETE FROM justup_owners WHERE id='account:1'").run(), { errcode: 1811 });
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_preferences WHERE owner_id='account:1'").get().n, 1, 'failed RESTRICT delete leaves siblings untouched');
+  db.prepare("DELETE FROM justup_billing_accounts WHERE account_id='account:1'").run();
+  assert.throws(() => db.prepare("DELETE FROM justup_owners WHERE id='account:1'").run(), { errcode: 1811 }, 'company_requests still restricts');
+  db.prepare("DELETE FROM justup_company_requests WHERE id='req-1'").run();
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_company_evidence WHERE request_id='req-1'").get().n, 0, 'child cascades from request');
+  db.prepare("DELETE FROM justup_owners WHERE id='account:1'").run();
+  db.exec('COMMIT');
+  assert.equal(db.prepare("SELECT count(*) n FROM auth_accounts WHERE id='account:1'").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_preferences WHERE owner_id='account:1'").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE owner_id='account:1'").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='app'").get().n, 1);
+  assert.deepEqual({ ...db.prepare("SELECT owner_id,amount_nano,tier,mailbox_key FROM justup_model_spend_reservations WHERE id='res-1'").get() }, { owner_id: null, amount_nano: 100, tier: 'open', mailbox_key: 'mb1' });
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+
+  // 3. Late runner write on two WAL connections (*, [P2]): INSERT / OR IGNORE / upsert fail with 787, UPDATE changes 0, storeTaskResult & runner treat deleted-owner 787 as cancelled while keeping other 787 loud.
+  const dir = mkdtempSync(join(tmpdir(), 'justup-schema-p2-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = databaseFile(join(dir, 'application.sqlite'));
+  const apiDb = connectDatabase(path), runnerDb = connectDatabase(path);
+  t.after(() => { runnerDb.close(); apiDb.close(); });
+  ensureOwner(apiDb, 'late-owner', 'live-owner');
+  apiDb.prepare("INSERT INTO justup_searches(id,owner_id,revision,created_at,updated_at) VALUES('live-search','live-owner',1,1,1)").run();
+  const tasks = createTasks({ db: runnerDb });
+  const task = tasks.enqueue({ ownerId: 'late-owner', kind: 'search_intent', requestKey: 'k1', payload: {} });
+  apiDb.prepare("DELETE FROM justup_owners WHERE id='late-owner'").run();
+
+  for (const sql of [
+    "INSERT INTO justup_preferences VALUES('late-owner',1,'en')",
+    "INSERT OR IGNORE INTO justup_preferences VALUES('late-owner',1,'en')",
+    "INSERT INTO justup_preferences VALUES('late-owner',1,'en') ON CONFLICT(owner_id) DO UPDATE SET revision=2",
+  ]) {
+    assert.throws(() => runnerDb.prepare(sql).run(), { errcode: 787 }, sql);
+  }
+  assert.equal(runnerDb.prepare("UPDATE justup_preferences SET revision=2 WHERE owner_id='late-owner'").run().changes, 0);
+  // storeTaskResult turns deleted-owner 787 into cancelled, while keeping a real bug (787 for a live owner) loud.
+  assert.deepEqual(storeTaskResult(runnerDb, 'late-owner', () => runnerDb.prepare("INSERT INTO justup_preferences VALUES('late-owner',1,'en')").run()), { status: 'cancelled' });
+  assert.throws(() => storeTaskResult(runnerDb, 'live-owner', () => runnerDb.prepare("INSERT INTO justup_search_options VALUES('live-owner','missing-search','{}')").run()), { errcode: 787 });
+  assert.equal(ownerGoneError(runnerDb, 'live-owner', { code: 'ERR_SQLITE_ERROR', errcode: 787 }), false);
+
+  // Runner treats a handler throwing a deleted-owner 787 as cancelled (metric 'cancelled', no retry/error).
+  ensureOwner(apiDb, 'vanishing-owner');
+  const vanishingTask = tasks.enqueue({ ownerId: 'vanishing-owner', kind: 'search_intent', requestKey: 'k2', payload: {} });
+  assert.ok(task.id && vanishingTask.id);
+  const metrics = [];
+  const runner = createRunner({
+    tasks,
+    onMetric: (m) => metrics.push(m),
+    handlers: {
+      search_intent: () => {
+        apiDb.prepare("DELETE FROM justup_owners WHERE id='vanishing-owner'").run();
+        runnerDb.prepare("INSERT INTO justup_preferences VALUES('vanishing-owner',1,'en')").run();
+        return { status: 'succeeded' };
+      },
+    },
+  });
+  assert.equal(await runner.runOnce(), true);
+  assert.deepEqual(metrics, [{ kind: 'search_intent', code: 'cancelled' }]);
 });
 
 test('schemaFingerprint stays equal during and after a search rebuild and another service can open mid-rebuild', (t) => {

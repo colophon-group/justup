@@ -8,7 +8,7 @@ import { updateCatalogue } from './catalogue.mjs';
 import { EMPLOYMENT_TYPES } from './employment-types.mjs';
 import { buildSearchTables, dropLeftovers, dropSearchStages, dropStepRows, mergeTitles, removeFeedRows, SEARCH_RULES, searchRules, stageSearchRows, swapSearchTables, UNUSED_SETS } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
-import { dateCompanies, registerRemovalFunctions, REMOVAL_KINDS, removalCheck, removeForGood, STAGED_REMOVED, storedPostings, withholdRemoved } from './removals.mjs';
+import { dateCompanies, registerRemovalFunctions, removalCheck, STAGED_REMOVED, withholdRemoved } from './removals.mjs';
 import { places } from './places.mjs';
 
 import { applySchema, SCHEMA_VERSION } from './schema.mjs';
@@ -459,9 +459,5 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
     transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,found,error,answer_ms_median,answer_ms_max)
       VALUES ('failed',?,?,?,?,?,?)`).run(startedAt, finishedAt, found, error, answerMs?.median ?? null, answerMs?.max ?? null));
   }
-  // Repeats a removal in a restored database, which may never have held the posting.
-  const replayDeletion = Object.fromEntries(REMOVAL_KINDS.map((kind) => [kind, (id, at, postings = []) => {
-    removeForGood(db, kind, id, at, [...new Set([...postings, ...storedPostings(db, kind, id)])]);
-  }]));
-  return { replayDeletion, db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, truncateLog: () => truncateLog(db), close: () => db.close() };
+  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, truncateLog: () => truncateLog(db), close: () => db.close() };
 }

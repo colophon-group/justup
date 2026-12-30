@@ -159,8 +159,6 @@ export function createVerdicts({ db, now, generation }) {
         db.prepare('DELETE FROM justup_match_conditions WHERE id=?').run(id);
       }
     },
-    /** Copy a visitor's links to the account it became. */
-    copyLinks: (from, to) => db.prepare('INSERT OR IGNORE INTO justup_match_links SELECT ?,search_id,condition_id,used_at FROM justup_match_links WHERE owner_id=?').run(to, from),
   };
 }
 /** Identifies a condition as one classifier version judges it. */

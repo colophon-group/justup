@@ -100,6 +100,32 @@ function checkedNetworkKey(key) {
   if (typeof key !== 'string' || !key || key.length > 128) throw problem('invalid_input');
   return key;
 }
+const SQLITE_CONSTRAINT_FOREIGNKEY = 787;
+
+/**
+ * Whether `error` is a foreign-key failure (787) caused by `ownerId` no longer existing
+ * in `justup_owners` (a late runner insert for a deleted owner). Any other 787 is a bug
+ * and returns false so callers rethrow loudly.
+ */
+export function ownerGoneError(db, ownerId, error) {
+  return error?.code === 'ERR_SQLITE_ERROR' && error.errcode === SQLITE_CONSTRAINT_FOREIGNKEY
+    && typeof ownerId === 'string' && !db.prepare('SELECT 1 FROM justup_owners WHERE id=?').get(ownerId);
+}
+
+/**
+ * Runs `work()` where a task stores its result and treats a foreign-key 787 for a
+ * deleted owner as `{ status: 'cancelled' }` (no retry, no error log, no alert).
+ * Any other 787 rethrows loudly.
+ */
+export function storeTaskResult(db, ownerId, work) {
+  try {
+    return work();
+  } catch (error) {
+    if (ownerGoneError(db, ownerId, error)) return { status: 'cancelled' };
+    throw error;
+  }
+}
+
 // The admission of work a signed-in reader or visitor asked for in a request.
 export function readerAdmission(ctx) {
   return { networkKey: ctx.networkKey ?? null, access: accessTier(ctx.viewer?.access) };
@@ -333,5 +359,6 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
     db.prepare("DELETE FROM justup_tasks WHERE updated_at<=? AND kind<>? AND status IN ('succeeded','warning','failed','cancelled')")
       .run(now() - retentionMs, CLEANUP_KIND);
   }
-  return { enqueue, cleanup, get, claim, heartbeat, complete, release, recover, onTerminalFailure, waitingAhead, pauseBackground, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView };
+  const ownerGone = (ownerId, error) => ownerGoneError(db, ownerId, error);
+  return { enqueue, cleanup, get, claim, heartbeat, complete, release, recover, onTerminalFailure, waitingAhead, pauseBackground, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView, ownerGone };
 }

@@ -8,8 +8,8 @@ import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { DATABASE, JOURNAL, PACKED, journalIdentity, readManifest, reading, unpackDatabase } from './backup-set.mjs';
 
 const refuse = code => { throw Object.assign(new Error('The backup cannot be restored.'), { code }); };
-// A set of another release is not damaged.
-const unpack = set => unpackDatabase(set).catch(({ code }) => refuse(code === 'database_other_release' ? code : 'set_damaged'));
+// A set of another release or schema is not damaged.
+const unpack = set => unpackDatabase(set).catch(({ code }) => refuse(['database_other_release', 'database_wrong_schema'].includes(code) ? code : 'set_damaged'));
 // Why the journal does not cover the database, or null when it does.
 function gap(path, journal) { try { reading(path, db => deletionsToReplay({ db, path: journal })); return null; } catch (error) { return error; } }
 const covers = (path, journal) => gap(path, journal) === null;

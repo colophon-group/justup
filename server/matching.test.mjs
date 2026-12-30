@@ -13,6 +13,8 @@ import { MAX_VERDICTS } from './match-verdicts.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { DAY_MS, openStore } from './store.mjs';
 import { createTasks } from './tasks.mjs';
+import { createDeletion } from './deletion.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 import { generatedJobs, misleadStatistics, postingAccess, recordReads, seededRandom, sweepWindow, windowJobs, WINDOW_AT as START } from './fixtures/window-store.mjs';
 
 const HOUR = 3_600_000, MINUTE = 60_000, CONDITION = 'A documented four day week.';
@@ -33,9 +35,10 @@ function setup(t, { jobs = postings(FULL), decide = () => 'accepted', matching =
   let time = START, version = 1;
   const now = () => time, checked = [], viewers = new Map(), hold = { until: null };
   const access = (fullAccess) => typeof fullAccess === 'object' ? fullAccess : { kind: fullAccess ? 'paid' : 'limited', fullAccess };
-  const signIn = (owner, fullAccess = true) => { viewers.set(owner, { ...(owner.startsWith('visitor:') ? { visitor: { id: owner } } : { account: { id: owner } }), access: access(fullAccess) }); return owner; };
+  const signIn = (owner, fullAccess = true) => { ensureOwner(db, owner); viewers.set(owner, { ...(owner.startsWith('visitor:') ? { visitor: { id: owner } } : { account: { id: owner } }), access: access(fullAccess) }); return owner; };
   const feed = createFeed({ db, now }), tasks = createTasks({ db, now }), ownerAuthority = (owner) => viewers.get(owner) ?? null;
-  createIntentService({ db, feed, tasks, now, ownerAuthority });
+  const intent = createIntentService({ db, feed, tasks, now, ownerAuthority });
+  const deletion = createDeletion({ db, now, tasks });
   const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: limits }, now, openedAt });
   const fake = createFakeJevClient({ ledger, now, decide: (job) => decide(job.title) });
   const refused = { active: false };
@@ -52,6 +55,7 @@ function setup(t, { jobs = postings(FULL), decide = () => 'accepted', matching =
   function sweep(next) { jobs = next; sweepWindow(store, jobs.map((job) => ({ ...job, lastObserved: new Date(time).toISOString() })), time); }
   // Store a new revision of a search, as the intent service does.
   function save({ owner = 'one', search = 'search-1', filters = {}, condition = CONDITION } = {}) {
+    ensureOwner(db, owner);
     const accepted = JSON.stringify({ id: search, configuration: { schemaVersion: 1, filters, residualAi: { condition, requirementIds: ['r1'] } } });
     db.prepare('INSERT INTO justup_searches(id,owner_id,revision,accepted_json,created_at,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET revision=excluded.revision,accepted_json=excluded.accepted_json')
       .run(search, owner, version++, accepted, time, time);
@@ -89,7 +93,7 @@ function setup(t, { jobs = postings(FULL), decide = () => 'accepted', matching =
   const total = (table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
   const queued = () => total('justup_tasks', "status='pending'");
   signIn('one'); sweep(jobs); save();
-  return { store, db, feed, tasks, ledger, service, provider, descriptions, reads, fake, checked, viewers, signIn, sweep, save, request, page, pages, exhaust, hidden, claim, run, walk, total, queued, hold, now, ownerAuthority,
+  return { store, db, feed, tasks, intent, deletion, ledger, service, provider, descriptions, reads, fake, checked, viewers, signIn, sweep, save, request, page, pages, exhaust, hidden, claim, run, walk, total, queued, hold, now, ownerAuthority,
     jobs: () => jobs, verdicts: () => total('justup_match_decisions'), advance: (ms) => { time += ms; } };
 }
 
@@ -339,7 +343,11 @@ test('a stopping runner cancels the request, and an answer without its lease com
 });
 
 test('nothing is kept for a search or owner deleted during the call, or whose processing ended', async (t) => {
-  for (const end of [(s) => s.service.deleteSearchData('one', 'search-1'), (s) => s.service.deleteAccountData('one'), (s) => s.viewers.delete('one')]) {
+  for (const end of [
+    (s) => s.store.transaction(() => s.deletion.deleteRecord('search', 'search-1', { ownerId: 'one', journal: false })),
+    (s) => s.store.transaction(() => s.deletion.deleteRecord('account', 'one', { journal: false })),
+    (s) => s.viewers.delete('one'),
+  ]) {
     const s = setup(t); s.page(); s.hold.until = deferred();
     const running = s.run(); await new Promise(setImmediate); end(s); s.hold.until.resolve();
     assert.equal((await running).committed, undefined, end.toString()); assert.equal(s.verdicts(), 0, end.toString());
@@ -351,16 +359,16 @@ test('verdicts are shared by condition and go with the last search that uses it'
   s.save({ search: 'search-2' }); s.save({ owner: 'two', search: 'search-3' });
   assert.equal(s.page({ search: 'search-2' }).items.length, FULL); assert.equal(s.page({ owner: 'two', search: 'search-3' }).items.length, FULL); assert.equal(s.checked.length, 1);
   assert.equal(s.db.prepare("SELECT count(*) AS n FROM pragma_table_info('justup_match_decisions') WHERE name LIKE '%owner%' OR name LIKE '%search%'").get().n, 0);
-  s.service.deleteSearchData('one', 'search-1'); assert.equal(s.verdicts(), FULL);
-  s.service.deleteAccountData('one'); assert.equal(s.verdicts(), FULL); assert.equal(s.total('justup_match_links', "owner_id='one'"), 0);
-  s.service.deleteSearchData('two', 'search-3');
+  s.store.transaction(() => s.deletion.deleteRecord('search', 'search-1', { ownerId: 'one', journal: false })); assert.equal(s.verdicts(), FULL);
+  s.store.transaction(() => s.deletion.deleteRecord('account', 'one', { journal: false })); assert.equal(s.verdicts(), FULL); assert.equal(s.total('justup_match_links', "owner_id='one'"), 0);
+  s.store.transaction(() => s.deletion.deleteRecord('search', 'search-3', { ownerId: 'two', journal: false }));
   for (const table of ['justup_match_decisions', 'justup_match_links', 'justup_match_work']) assert.equal(s.total(table), 0, table);
 });
 
 test('a visitor who signs up keeps verdicts and work, without the visitor\'s tasks', async (t) => {
   const s = setup(t, { jobs: postings(40), matching: { batchSize: 5 } }), visitor = s.signIn('visitor:one');
   s.save({ owner: visitor, search: 'theirs' }); s.page({ owner: visitor, search: 'theirs' }); await s.run(); s.page({ owner: visitor, search: 'theirs' }); assert.equal(s.queued(), 1);
-  s.service.transferOwner(visitor, 'one'); s.db.prepare("UPDATE justup_searches SET owner_id='one' WHERE id='theirs'").run();
+  s.store.transaction(() => { s.intent.transferOwner(visitor, 'one'); s.tasks.cancelOwner(visitor); s.tasks.deleteOwner(visitor); });
   assert.equal(s.queued(), 0); assert.equal(s.total('justup_match_links', "owner_id='visitor:one'"), 0); assert.equal(s.total('justup_match_work', "owner_id='visitor:one'"), 0);
   assert.equal(s.page({ search: 'theirs' }).items.length, 5); assert.equal(s.checked.length, 1); assert.equal(s.queued(), 1);
 });
@@ -410,6 +418,7 @@ test('a used-up daily limit pauses that reader each minute, keeps decided rows a
 test('a used-up share pauses only readers without paid access, and the month pauses with its own status', async (t) => {
   const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 }, decide: () => 'rejected' });
   s.signIn('one', { kind: 'free', fullAccess: false });
+  ensureOwner(s.db, 'a', 'b');
   for (const owner of ['a', 'b']) s.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: owner, tier: 'trial' }, amountNanodollars: 175_000_000 });
   s.page(); assert.equal((await s.run()).output.pause, 'free_checks_used'); assert.equal(s.checked.length, 0);
   const paused = s.page(); assert.deepEqual([paused.continuation.state, paused.ai.status], ['paused', 'free_checks_used']);
@@ -424,6 +433,7 @@ test('a used-up share pauses only readers without paid access, and the month pau
   const small = { ...readJevLimits({}), monthlyNanodollars: 500_000_000 }, f = setup(t, { jobs: postings(5), limits: small });
   f.signIn('one', { kind: 'free', fullAccess: false });
   const earlier = createSpendLedger({ db: f.db, limits: { [JEV_PROVIDER]: small }, now: () => START - 2 * DAY_MS, openedAt: () => 0 });
+  ensureOwner(f.db, 'a', 'b');
   for (const owner of ['a', 'b']) earlier.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: owner, tier: 'trial' }, amountNanodollars: 175_000_000 });
   f.page(); assert.equal((await f.run()).output.pause, 'free_checks_used_month');
 });
@@ -445,6 +455,7 @@ test('before Plus is on sale a used-up visitors’ share pauses with its own sta
     const visitor = s.signIn('visitor:one', { kind: 'none', fullAccess: false });
     s.save({ owner: visitor, search: 'theirs' });
     const spent = createSpendLedger({ db: s.db, limits: { [JEV_PROVIDER]: limits }, now: () => START - earlier, openedAt: () => null });
+    ensureOwner(s.db, 'v0', 'v1', 'v2', 'v3');
     for (let n = 0; n < 4; n++) spent.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'visitor', id: `v${n}` }, amountNanodollars: 50_000_000 });
     s.page({ owner: visitor, search: 'theirs' }); assert.equal((await s.run()).output.pause, pause);
     assert.equal(s.page({ owner: visitor, search: 'theirs' }).ai.status, pause);
@@ -460,6 +471,7 @@ test('a used-up month still reports the monthly pause past 00:00 UTC, for an exi
     } else {
       s.signIn('one', { kind: 'free', fullAccess: false });
       const earlier = createSpendLedger({ db: s.db, limits: { [JEV_PROVIDER]: limits }, now: () => START - 2 * DAY_MS, openedAt: () => 0 });
+      ensureOwner(s.db, 'a', 'b');
       for (const owner of ['a', 'b']) earlier.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: owner, tier: 'trial' }, amountNanodollars: 175_000_000 });
     }
     s.page(); assert.equal((await s.run()).output.pause, expected);
@@ -542,7 +554,7 @@ test('the reason of a pause stays until a check succeeds, also while the retry w
 test('a visitor is held to the visitor limit', async (t) => {
   const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 }, limits: { ...readJevLimits({}), visitorDailyNanodollars: oneBatch() } }), owner = s.signIn('visitor:one');
   s.save({ owner, search: 'theirs' }); s.page({ owner, search: 'theirs' }); await s.run(); s.page({ owner, search: 'theirs' });
-  assert.equal((await s.run()).output.pause, 'own_checks_used'); assert.equal(s.total('justup_model_spend', "scope='visitor' AND scope_key='visitor:one'"), 1);
+  assert.equal((await s.run()).output.pause, 'own_checks_used'); assert.equal(s.total('justup_model_spend', "scope='visitor' AND owner_id='visitor:one'"), 1);
 });
 
 test('a provider failure or malformed answer pauses with every undecided row left, grows on outages, and resumes', async (t) => {
@@ -772,7 +784,7 @@ test('two spellings of one mailbox and a re-registered account share one daily A
   let time = Date.parse('2026-03-10T23:50:00Z');
   const now = () => time;
   const viewers = new Map();
-  const signIn = (owner, email) => { viewers.set(owner, { account: { id: owner, email }, access: { kind: 'expired', fullAccess: false } }); return owner; };
+  const signIn = (owner, email) => { ensureOwner(db, owner); viewers.set(owner, { account: { id: owner, email }, access: { kind: 'expired', fullAccess: false } }); return owner; };
   const feed = createFeed({ db, now }), tasks = createTasks({ db, now }), ownerAuthority = (owner) => viewers.get(owner) ?? null;
   createIntentService({ db, feed, tasks, now, ownerAuthority });
   const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) }, now, openedAt: () => 0, mailboxKey });
@@ -793,8 +805,8 @@ test('two spellings of one mailbox and a re-registered account share one daily A
   assert.equal((await runOne()).output.pause, 'own_checks_used', 'pm.me variant shares the proton.me quarter');
 
   // Deleting acc-1 removes its account spend row immediately, but a recreated account on the same mailbox still pauses with own_checks_used.
-  service.deleteAccountData('acc-1');
-  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='account' AND scope_key='acc-1'").get().n, 0);
+  db.prepare('DELETE FROM justup_owners WHERE id=?').run('acc-1');
+  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='account' AND owner_id='acc-1'").get().n, 0);
   assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='mailbox'").get().n, 1);
   signIn('acc-3', 'f-o_o@protonmail.ch');
   save('acc-3', 's-3', 'Condition after deletion.');

@@ -10,10 +10,12 @@ import {createCompanyService} from './companies.mjs';
 import {listRequestedCompany} from './company-test-fixtures.mjs';
 import {createReadingPreferencesService} from './reading-preferences.mjs';
 import {createHandler} from './http.mjs';
+import {ensureOwner} from './fixtures/owners.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z');
 function fixture(t) {
   const store=openStore(),db=store.db; t.after(()=>store.close());
+  ensureOwner(db,'alice','bob');
   let clock=AT;
   const feed=createFeed({db,now:()=>clock,cursorSecret:'catalogue-test-secret'.repeat(2)}),tasks=createTasks({db,now:()=>clock});
   const authority=id=>['alice','bob'].includes(id)?{account:{id},access:{fullAccess:false,premium:false}}:null;
@@ -56,7 +58,7 @@ test('requested pages contain only accepted canonical relationships and deletion
   await f.companies.route(f.ctx('DELETE',`/company-requests/${accepted.id}`));
   assert.deepEqual((await f.page('view=requested')).body.items.map(c=>c.id),[f.ids[41]]);
   assert.deepEqual((await f.page(`view=requested&cursor=${first.nextCursor}`)).body.items.map(c=>c.id),[f.ids[41]]);
-  f.companies.deleteAccountData('alice');f.reading.deleteAccountData('alice');
+  f.companies.deleteAccountData('alice');f.db.prepare('DELETE FROM justup_owners WHERE id=?').run('alice');
   assert.deepEqual((await f.page('view=requested')).body.items,[]);assert.deepEqual((await f.page()).body.items,[]);
   assert.equal(f.feed.company(f.ids[40]).id,f.ids[40]);assert.equal((await f.page('view=requested','bob')).body.items[0].id,f.ids[59]);
 });
