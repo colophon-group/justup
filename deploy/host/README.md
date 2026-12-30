@@ -485,9 +485,9 @@ link, after Justup was [stopped](#stop-justup). The first moves the present one 
 gives the restore a signed copy with its manifest:
 
 ```sh
-mv -T /srv/justup_preview/journal/deletion-journal.jsonl /srv/justup_preview/restore/deletion-journal.jsonl
+install -d -m 700 /srv/justup_preview/restore && mv -T /srv/justup_preview/journal/deletion-journal.jsonl /srv/justup_preview/restore/deletion-journal.jsonl
 install -T -o justup-preview-api -g justup-backup -m 640 <copy> /srv/justup_preview/journal/deletion-journal.jsonl
-rm -rf /srv/justup_preview/backups/journal && cp -RPT <opened copy> /srv/justup_preview/backups/journal
+rm -rf /srv/justup_preview/backups/journal && cp -RPT <opened copy> /srv/justup_preview/backups/journal && chown -RP justup-backup:justup-backup /srv/justup_preview/backups/journal
 ```
 
 When the database file is gone while the API or the runner still runs, the first request stops nothing and says so. The same
