@@ -521,6 +521,37 @@ test('attack 5 & 13: cross-purpose, cross-account, cross-browser code rejection 
   b1.jar.set('__Host-justup_code', guest.jar.get('__Host-justup_code'));
   assert.equal((await b1.call('POST', '/account/address', { code: signCode })).code, 'code_expired');
   assert.equal((await b1.call('DELETE', '/account', { code: signCode })).code, 'code_expired');
+
+  // After POST /session/logout: codeCookie is cleared AND the account-bound challenge row is deleted.
+  assert.equal((await b1.call('POST', '/account/address-code', { email: 'after-logout@example.test', personCheck: TEST_TOKEN })).status, 202);
+  const afterLogoutCode = await f.codeFor('after-logout@example.test');
+  const savedCodeCookie = b1.jar.get('__Host-justup_code');
+  assert.ok(savedCodeCookie);
+  assert.equal((await b1.call('POST', '/session/logout', {})).status, 200);
+  assert.equal(b1.jar.has('__Host-justup_code'), false, 'logout clears codeCookie');
+  // Even signing back in and replaying the saved codeCookie cannot use the revoked challenge.
+  assert.equal((await b1.signIn('one@example.test')).status, 200);
+  b1.jar.set('__Host-justup_code', savedCodeCookie);
+  assert.equal((await b1.call('POST', '/account/address', { code: afterLogoutCode })).code, 'code_expired');
+
+  // POST /session/logout-others revokes earlier account-bound change_address challenges,
+  // while leaving guest sign_in challenges for a reserved old_email intact.
+  const older = f.browser(), newer = f.browser(), oldGuest = f.browser();
+  assert.equal((await older.signIn('two@example.test')).status, 200);
+  assert.equal((await older.call('POST', '/account/address-code', { email: 'stale-target@example.test', personCheck: TEST_TOKEN })).status, 202);
+  const staleChangeCode = await f.codeFor('stale-target@example.test');
+  const staleCookie = older.jar.get('__Host-justup_code');
+  // Also create a guest sign_in challenge for an unrelated reserved old_email (account_id IS NULL).
+  await oldGuest.session();
+  assert.equal((await oldGuest.call('POST', '/auth/code', { email: 'reserved-guest@example.test', acceptance: { usageVersion: VERSION, locale: 'en', adultAndCapable: true }, personCheck: TEST_TOKEN })).status, 202);
+  const guestSignCode = await f.codeFor('reserved-guest@example.test');
+  f.advance(2000);
+  assert.equal((await newer.signIn('two@example.test')).status, 200);
+  assert.equal((await newer.call('POST', '/session/logout-others', {})).status, 200);
+  // Stale change_address challenge was deleted; guest sign_in challenge still exists!
+  newer.jar.set('__Host-justup_code', staleCookie);
+  assert.equal((await newer.call('POST', '/account/address', { code: staleChangeCode })).code, 'code_expired');
+  assert.equal((await oldGuest.call('POST', '/auth/session', { code: guestSignCode })).status, 201);
 });
 
 test('attack 7: races — two accounts targeting the same address, and change vs sign-up', async t => {
@@ -900,6 +931,82 @@ test('attack 14: closed account with Stripe billing — stops renewal, blocks re
   assert.equal(f.app.auth.finishDeletion(accountId), true);
   assert.equal(state.subscription.status, 'canceled');
   assert.deepEqual(scanDatabase(f.db, [accountId, 'payer@example.test', 'payer-again@example.test']), []);
+});
+
+test('attack 14 regression: transient expireCheckout failure on a closed account retries instead of marking expired, and stalled closing_revision does not starve other expired closed accounts', async t => {
+  const f = await setup(t, { stripe: true });
+  const api = f.app.services.find(s => s.stripeBilling);
+  const openSession = {
+    id: 'cs_test_LostId', object: 'checkout.session', livemode: false, mode: 'subscription', status: 'open',
+    customer: 'cus_Retry', client_reference_id: 'ref-retry', metadata: { justup_reference: 'ref-retry' },
+    expires_at: Math.floor((AT + 1800_000) / 1000), url: 'https://checkout.stripe.com/c/pay/cs_test_LostId#s', subscription: null,
+  };
+  let failExpire = true;
+  const list = data => ({ object: 'list', has_more: false, data });
+  const client = {
+    async listOpenCheckouts() { return list(openSession.status === 'open' ? [structuredClone(openSession)] : []); },
+    async listLiveSubscriptions() { return list([]); },
+    async retrieveCheckout(id) { assert.equal(id, openSession.id); return structuredClone(openSession); },
+    async expireCheckout(id) {
+      assert.equal(id, openSession.id);
+      if (failExpire) throw Object.assign(new Error('transient stripe outage'), { code: 'provider_unavailable' });
+      openSession.status = 'expired';
+      return structuredClone(openSession);
+    },
+  };
+  const queue = createStripeBillingRunner({
+    db: f.db, tasks: f.app.tasks, now: f.now, client,
+    config: { ...f.config, stripeBilling: { mode: 'test', accountId: 'acct_ChangeAddr', portalConfigurationId: 'bpc_ChangeAddr', origin: ORIGIN, apiKey: 'rk_test_Synthetic' } },
+  });
+  const runOneBillingTask = async () => {
+    api.refreshAvailability();
+    queue.scheduleChecks();
+    const task = f.app.tasks.claim({ workerId: 'w', kinds: queue.kinds, leaseMs: 90_000 });
+    assert.ok(task, 'expected scheduled billing check');
+    const result = await queue.runTask(task);
+    f.app.tasks.complete(task.id, task.leaseToken, { status: result.status, errorCode: result.errorCode ?? null, output: result.output ?? null });
+    return result;
+  };
+
+  // Seed a closed account with an ambiguous lost-response checkout (resource_id IS NULL, resource_kind='checkout').
+  const b = f.browser();
+  const s1 = await b.signIn('lost-ck@example.test');
+  const id = s1.body.user.id;
+  f.db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,customer_id,locale,policy_key,current_checkout_operation_id) VALUES(?,'ref-retry','cus_Retry','en','pol','op-lost')").run(id);
+  f.db.prepare("INSERT INTO justup_billing_operations(id,account_id,kind,request_key,input_hash,plan,locale,policy_key,configuration_hash,created_at,updated_at,status,resource_kind) VALUES('op-lost',?,'checkout','rk','ih','weekly','en','pol','ch',?,?,'ambiguous','checkout')").run(id, AT, AT);
+  assert.equal((await b.changeAddress('lost-ck-new@example.test')).status, 200);
+  assert.equal((await b.call('POST', '/account/deletion-code', { target: 'current' })).status, 202);
+  assert.equal((await b.call('DELETE', '/account', { code: await f.codeFor('lost-ck-new@example.test') })).body.closed, true);
+
+  // First attempt: expireCheckout fails while session.status === 'open' -> task MUST fail, NOT mark expired_checkout, and schedule retry!
+  const first = await runOneBillingTask();
+  assert.equal(first.status, 'failed');
+  assert.equal(f.db.prepare("SELECT resource_kind FROM justup_billing_operations WHERE id='op-lost'").get().resource_kind, 'checkout');
+  const nextCheck = f.db.prepare('SELECT next_check_at FROM justup_billing_accounts WHERE account_id=?').get(id).next_check_at;
+  assert.ok(nextCheck > f.now(), 'retry check must remain scheduled while checkout is open');
+
+  // Once Stripe recovers, the retry expires the open checkout and marks it expired_checkout!
+  failExpire = false;
+  f.setTime(nextCheck);
+  const second = await runOneBillingTask();
+  assert.equal(second.status, 'succeeded');
+  assert.equal(openSession.status, 'expired');
+  assert.equal(f.db.prepare("SELECT resource_kind FROM justup_billing_operations WHERE id='op-lost'").get().resource_kind, 'expired_checkout');
+
+  // Also verify stalled closing_revision=1 accounts do not starve other expired closed accounts past the 32-row batch!
+  for (let i = 0; i < 33; i++) {
+    const stalled = f.app.auth.signIn({ email: `stalled-${i}@example.test` }).account.id;
+    f.db.prepare('INSERT INTO auth_address_changes(id,account_id,old_email,changed_at,undo_until,closed_at) VALUES(?,?,?,?,?,?)')
+      .run(randomUUID(), stalled, `stalled-old-${i}@example.test`, AT, AT + 1000 + i, AT + 10);
+    f.db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key,closing_revision) VALUES(?,?, 'en','pol',1)")
+      .run(stalled, `ref-stalled-${i}`);
+  }
+  const victim = f.app.auth.signIn({ email: 'starved-victim@example.test' }).account.id;
+  f.db.prepare('INSERT INTO auth_address_changes(id,account_id,old_email,changed_at,undo_until,closed_at) VALUES(?,?,?,?,?,?)')
+    .run(randomUUID(), victim, 'starved-old@example.test', AT, AT + 5000, AT + 10);
+  f.setTime(AT + 10_000);
+  f.app.auth.cleanup();
+  assert.equal(f.db.prepare('SELECT count(*) n FROM auth_accounts WHERE id=?').get(victim).n, 0, 'non-stalled expired closed account must not be starved');
 });
 
 test('attack 11 & section 6: restore replay covers every row of section 6 table, second change, undo-of-closed, rollback, and double cycle', async t => {

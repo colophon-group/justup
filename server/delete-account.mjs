@@ -21,10 +21,10 @@ export function findAccount({ db, address, now = Date.now }) {
   try { email = normalizedEmail(address.trim()); } catch { throw new Error('Standard input has to hold one email address.'); }
   const at = now();
   let account = db.prepare('SELECT id,email,created_at FROM auth_accounts WHERE email=?').get(email);
-  let matched = account ? 'current' : null;
   let change = account
     ? db.prepare('SELECT * FROM auth_address_changes WHERE account_id=? AND (undo_until>? OR closed_at IS NOT NULL)').get(account.id, at) ?? null
     : null;
+  let matched = account ? (change?.old_email === email ? 'previous' : 'current') : null;
   if (!account) {
     const reserved = db.prepare(`SELECT c.*,a.email AS current_email,a.created_at FROM auth_address_changes c
       JOIN auth_accounts a ON a.id=c.account_id WHERE c.old_email=? AND (c.undo_until>? OR c.closed_at IS NOT NULL)`).get(email, at);

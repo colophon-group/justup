@@ -354,12 +354,12 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if (method === 'POST' && path === '/session/logout') {
         // Another process may have revoked this session since it was checked.
         // Only its first live transition may publish cookies.
-        if(auth.logout(sessionToken)===false)throw problem('unauthenticated',401);
+        if(auth.logout(sessionToken, parsedCookies[codeCookie])===false)throw problem('unauthenticated',401);
         const seed=randomBytes(32).toString('base64url');
         const hint=visitorService?visitorHint(seed):null;
         // Establish shared guest authority before either tab revalidates. Reads
         // then retain this pair rather than racing to publish independent seeds.
-        res.setHeader('Set-Cookie',[cookie(cookieName,'',now()),cookie(csrfCookie,seed,now()+3_600_000),cookie(visitorCookie,hint??'',hint==null?now():now()+86_400_000)]);
+        res.setHeader('Set-Cookie',[cookie(cookieName,'',now()),cookie(codeCookie,'',now()),cookie(csrfCookie,seed,now()+3_600_000),cookie(visitorCookie,hint??'',hint==null?now():now()+86_400_000)]);
         return finish(200, { loggedOut: true });
       }
       if (method === 'POST' && path === '/session/logout-others') {
@@ -381,7 +381,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const proof = confirmCode({ purpose: 'change_address', accountId: viewer.account.id });
         const result = auth.changeAddress(sessionToken, { email: proof.email, locale: interfaceLocale, consume: proof.consume });
         const updated = auth.session(sessionToken);
-        const known = rememberBrowser({ account: result.account, createdAt: now() });
+        const known = rememberBrowser({ account: result.account, createdAt: Math.max(now(), result.createdAt) });
         res.setHeader('Set-Cookie', [...known.cookies, cookie(codeCookie, '', now())]);
         return finish(200, { ...sessionBody(updated, sessionToken, guestToken, null, interfaceLocale, { known: known.token, check: browser.check }), hasStripeCustomer: billing?.hasCustomer?.(result.account.id) === true });
       }

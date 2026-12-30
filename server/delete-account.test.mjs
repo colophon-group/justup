@@ -160,4 +160,16 @@ test('--find searches reserved previous addresses and reports closing state; --d
   );
   assert.equal(findAccount({ db: f.db, address: 'person@example.test', now: () => at + 1000 }), null);
   assert.equal(findAccount({ db: f.db, address: 'moved@example.test', now: () => at + 1000 }), null);
+
+  // Restore-from-before-change synthetic closing row (old_email === account.email): matched is 'previous' and --delete succeeds!
+  const otherId = f.other.account.id;
+  f.db.prepare('INSERT INTO auth_address_changes(id,account_id,old_email,changed_at,undo_until,closed_at) VALUES(?,?,?,?,?,?)')
+    .run('synthetic-close', otherId, 'other@example.test', at, at + 14 * 86_400_000, at);
+  const restoredFound = findAccount({ db: f.db, address: 'other@example.test', now: () => at + 1000 });
+  assert.equal(restoredFound.matched, 'previous');
+  assert.equal(restoredFound.closed, true);
+  assert.deepEqual(
+    await deleteAccount({ db: f.db, auth: f.app.auth, input: `other@example.test\n${otherId}`, now: () => at + 1000 }),
+    { accountId: otherId, deletion: 'done' },
+  );
 });

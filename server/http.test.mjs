@@ -195,8 +195,9 @@ test('logout and confirmed account deletion clear cookie and invalidate viewer',
   assert.equal((await s.request('/session', { headers: { Cookie: login.cookie } })).body.user, null);
   login = await s.login(); const logout = await s.request('/session/logout', { method: 'POST', headers: headers(), body: '{}' });
   assert.equal(logout.body.loggedOut, true);
-  const published=logout.res.headers.getSetCookie();assert.equal(published.length,3);
+  const published=logout.res.headers.getSetCookie();assert.equal(published.length,4);
   assert.match(published.find(value=>value.startsWith('__Host-justup_session=')),/Max-Age=0$/);
+  assert.match(published.find(value=>value.startsWith('__Host-justup_code=')),/Max-Age=0$/);
   assert.match(published.find(value=>value.startsWith('__Host-justup_csrf=')),/=[A-Za-z0-9_-]{43};.*Max-Age=3600$/);
   for(const value of published){for(const flag of ['HttpOnly','Secure','SameSite=Lax','Path=/'])assert.ok(value.includes(flag));assert.ok(!value.includes('Domain='));}
   const guestCookie=published.map(value=>value.split(';')[0]).join('; ');

@@ -6,7 +6,7 @@ import { accountLocale, clearPendingAccountNotices, queueAccountNotice } from '.
 import { normalizedEmail } from './account-provider-clients.mjs';
 import { createEntitlements } from './entitlements.mjs';
 import { createFreeWeekRecords } from './free-week.mjs';
-import { clearAccountChallenges, clearSignInChallenges, prepareRestoredSignIn } from './sign-in-codes.mjs';
+import { clearAccountChallenges, clearBrowserAccountChallenge, clearEarlierAccountChallenges, clearSignInChallenges, prepareRestoredSignIn } from './sign-in-codes.mjs';
 import { createTermsAcceptance } from './terms-acceptance.mjs';
 
 const MAX_TIMESTAMP = 8_640_000_000_000_000;
@@ -78,7 +78,14 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
   const changeByAccount = db.prepare('SELECT * FROM auth_address_changes WHERE account_id = ?');
   const changeByOldEmail = db.prepare('SELECT * FROM auth_address_changes WHERE old_email = ?');
   const pruneExpiredUnclosed = db.prepare('DELETE FROM auth_address_changes WHERE closed_at IS NULL AND undo_until <= ?');
-  const expiredClosedAccounts = db.prepare('SELECT account_id FROM auth_address_changes WHERE closed_at IS NOT NULL AND undo_until <= ? ORDER BY undo_until, account_id LIMIT 32');
+  const expiredClosedAccounts = db.prepare(`
+    SELECT c.account_id
+    FROM auth_address_changes c
+    LEFT JOIN justup_billing_accounts b ON b.account_id = c.account_id
+    WHERE c.closed_at IS NOT NULL AND c.undo_until <= ? AND coalesce(b.closing_revision, 0) = 0
+    ORDER BY c.undo_until, c.account_id
+    LIMIT 32
+  `);
   const billingClosing = db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id = ? AND closing_revision > 0');
   const knownBrowsers = db.prepare('SELECT browser_secret AS secret, browsers_known_from AS knownFrom FROM auth_accounts WHERE email = ?');
   const knownBrowsersByOldEmail = db.prepare(`
@@ -100,6 +107,7 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
   `);
   const earliestStart = db.prepare(`SELECT max(browsers_known_from,
     coalesce((SELECT max(created_at) + 1 FROM auth_sessions WHERE account_id = auth_accounts.id), 0)) AS at FROM auth_accounts WHERE id = ?`);
+  const sessionAccount = db.prepare('SELECT account_id FROM auth_sessions WHERE token_hash = ?');
   const removeSession = db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?');
   const removeOtherSessions = db.prepare('DELETE FROM auth_sessions WHERE account_id = ? AND token_hash <> ?');
   const removeAccountSessions = db.prepare('DELETE FROM auth_sessions WHERE account_id = ?');
@@ -224,10 +232,15 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     };
   }
 
-  function logout(token) {
+  function logout(token, codeToken = null) {
     const hash = tokenHash(token);
-    // SQLite chooses the one successful revocation across API processes.
-    return hash ? removeSession.run(hash).changes === 1 : false;
+    if (!hash) return false;
+    return transaction(() => {
+      const row = sessionAccount.get(hash);
+      if (!row || removeSession.run(hash).changes !== 1) return false;
+      if (codeToken) clearBrowserAccountChallenge(db, codeToken, row.account_id);
+      return true;
+    });
   }
 
   // What the known-browser cookies of the account with this address depend on (known-browser.mjs).
@@ -385,6 +398,7 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
       if (!current || current.closed_at != null) throw failure('unauthenticated');
       removeEarlierSessions.run(current.id, current.created_at);
       clearSignInChallenges(db, current.email, { before: current.created_at, keep: codeToken });
+      clearEarlierAccountChallenges(db, current.id, { before: current.created_at, keep: codeToken });
       forgetEarlierBrowsers.run(current.created_at, current.id);
       return !otherSession.get(current.id, hash, now());
     });

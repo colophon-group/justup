@@ -658,6 +658,18 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
   async function reconcile(task,signal) {
     const closed=isClosed(db,task.ownerId);
     const {operation,binding}=current(task,{cleanup:closed});if(binding.closing_revision>0)fail('billing_termination_pending',409);
+    async function expireOpenCheckouts(){
+      const open=await client.listOpenCheckouts(binding.customer_id,{signal});if(open.has_more)fail();
+      for(const session of open.data){
+        if(ref(session.customer)!==binding.customer_id)fail('billing_evidence_invalid');
+        try{await client.expireCheckout(session.id,providerOptions(operation,signal,`expire:${session.id}`));}
+        catch(error){
+          const latest=await client.retrieveCheckout(session.id,{signal});
+          if(latest.id!==session.id||ref(latest.customer)!==binding.customer_id)fail('billing_evidence_invalid');
+          if(latest.status==='open')throw error;
+        }
+      }
+    }
     let subscriptionId=binding.subscription_id,anchorKind='settled_checkout';
     const anchor=binding.current_checkout_operation_id?operationRow(db,task.ownerId,binding.current_checkout_operation_id):null;
     if(binding.current_checkout_operation_id){
@@ -669,9 +681,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
         if(anchorTask&&['pending','running'].includes(anchorTask.status))fail('billing_reconcile_required',409);
         anchorKind='unstarted_checkout';
         if(closed&&anchor.resource_kind==='checkout'&&binding.customer_id){
-          const open=await client.listOpenCheckouts(binding.customer_id,{signal});if(open.has_more)fail();
-          for(const session of open.data){if(ref(session.customer)!==binding.customer_id)fail('billing_evidence_invalid');
-            await client.expireCheckout(session.id,providerOptions(operation,signal,`expire:${session.id}`)).catch(()=>{});}
+          await expireOpenCheckouts();
           const live=await client.listLiveSubscriptions(binding.customer_id,{signal});if(live.has_more||live.data.length>1)fail('billing_evidence_invalid');
           if(live.data.length){subscriptionId=live.data[0].id;anchorKind='settled_checkout';}
           else anchorKind='expired_checkout';
@@ -703,11 +713,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
       }
     }
     else if(!subscriptionId){
-      if(closed&&binding.customer_id){
-        const open=await client.listOpenCheckouts(binding.customer_id,{signal});if(open.has_more)fail();
-        for(const session of open.data){if(ref(session.customer)!==binding.customer_id)fail('billing_evidence_invalid');
-          await client.expireCheckout(session.id,providerOptions(operation,signal,`expire:${session.id}`)).catch(()=>{});}
-      }
+      if(closed&&binding.customer_id)await expireOpenCheckouts();
       const values=await client.listLiveSubscriptions(binding.customer_id,{signal});if(values.has_more||values.data.length>1)fail('billing_evidence_invalid');
       if(!values.data.length)return save(task,()=>finishCheck(operation));
       subscriptionId=values.data[0].id;

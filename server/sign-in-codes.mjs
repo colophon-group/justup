@@ -52,6 +52,16 @@ export function clearAccountChallenges(db, accountId, emails = []) {
   for (const email of new Set(emails.filter(Boolean))) db.prepare('DELETE FROM justup_sign_in_challenges WHERE email=?').run(email);
 }
 
+// Ends one browser's account-bound challenge (e.g. change_address or delete_account) on sign-out.
+export function clearBrowserAccountChallenge(db, token, accountId) {
+  if (token && accountId) db.prepare('DELETE FROM justup_sign_in_challenges WHERE token_hash=? AND account_id=?').run(sha256(token), accountId);
+}
+
+// Ends earlier account-bound challenges (change_address, delete_account) while leaving guest sign-in challenges intact.
+export function clearEarlierAccountChallenges(db, accountId, { before = Number.MAX_SAFE_INTEGER, keep = '' } = {}) {
+  if (accountId) db.prepare('DELETE FROM justup_sign_in_challenges WHERE account_id=? AND created_at<? AND token_hash<>?').run(accountId, before, sha256(keep));
+}
+
 const periods = at => { const day = new Date(at).toISOString().slice(0, 10); return { day, month: day.slice(0, 7) }; };
 
 // What the runner wrote at its start: its key and the code mails a day and a month,
