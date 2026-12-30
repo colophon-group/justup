@@ -17,7 +17,13 @@ export const SET_ASIDE_MS = 86_400_000, UNREADABLE_ASIDE_MS = 3 * 86_400_000;
 const SEEN_WINDOW_MS = 3 * 60_000;
 // What an entry can name. Each table has a random `id` that stands for one record for good.
 // `account_closing` is an account whose confirmed deletion still waits for its billing to end.
-const TABLES = { account: 'auth_accounts', account_closing: 'auth_accounts', search: 'justup_searches', company_request: 'justup_company_requests', recovered_draft: 'justup_recovered_drafts' };
+export const JOURNAL_RECORD_TABLES = Object.freeze({
+  account: 'auth_accounts',
+  search: 'justup_searches',
+  company_request: 'justup_company_requests',
+  recovered_draft: 'justup_recovered_drafts',
+});
+const TABLES = { ...JOURNAL_RECORD_TABLES, account_closing: 'auth_accounts' };
 const known = kind => Object.hasOwn(TABLES, kind) || REMOVAL_KINDS.includes(kind);
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const RESTORED = 'The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.';

@@ -105,7 +105,7 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEv
   function taskFinished(task) {
     try{const current=tasks?.get(task.ownerId,task.id);if(taskAuthority(task)&&task.kind==='search_intent'&&current?.attempts===task.attempts&&['succeeded','warning','failed'].includes(current.status))observe({ownerId:task.ownerId,event:'search_completed',key:task.id,referenceId:task.payload.searchId,outcome:current.status,locale:task.payload.presentationLocale});}catch{}
   }
-  function deleteAccountData(owner) {take(row=>row[0]===owner);evaluations.deleteAccountData(owner);for(const table of ['justup_journey_events','justup_model_executions'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(owner);}
+  function dropPending(owner) {take(row=>row[0]===owner);}
   function deleteReference(owner,reference) {take(row=>row[0]===owner&&row[8]===reference);evaluations.deleteReference(owner,reference);for(const row of db.prepare('SELECT task_id FROM justup_model_executions WHERE owner_id=?').all(owner)){const task=tasks?.get(owner,row.task_id);if(!task||task.payload?.searchId===reference||task.payload?.requestId===reference)db.prepare('DELETE FROM justup_model_executions WHERE owner_id=? AND task_id=?').run(owner,row.task_id);}
     db.prepare('DELETE FROM justup_journey_events WHERE owner_id=? AND reference_id=?').run(owner,reference);}
   function transferOwner(from,to) {
@@ -118,7 +118,7 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEv
     const ownerId=ctx.viewer?.account?.id??ctx.viewer?.visitor?.id;if(!ownerId)return false;
     return observe({ownerId,event,key:`day:${Math.floor(now()/DAY_MS)}`,outcome:'accepted',locale:ctx.interfaceLocale});
   }
-  return {name:'product_records',observe,onModelMetric,compilation,runTask,taskFinished,cleanup,flush,close(){try{flush();}catch{ /* Events of the last minute are lost. */ }},evaluations,deleteAccountData,deleteReference,transferOwner,inspect,report:()=>productReport({db,now})};
+  return {name:'product_records',observe,onModelMetric,compilation,runTask,taskFinished,cleanup,flush,close(){try{flush();}catch{ /* Events of the last minute are lost. */ }},evaluations,dropPending,deleteReference,transferOwner,inspect,report:()=>productReport({db,now})};
 }
 
 export function productReport({db,now=Date.now}={}) {

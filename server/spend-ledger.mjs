@@ -111,10 +111,10 @@ export function createSpendLedger({ db, limits = {}, now = Date.now, openedAt, m
     return email === null ? null : mailboxHash(day, email);
   }
   // No upper bound: if the clock steps back, rows dated after "today" still count.
-  const spent = (provider, scope, key, fromDay) => db.prepare(`SELECT coalesce(sum(settled_nano+reserved_nano),0) AS n
-    FROM justup_model_spend WHERE provider=? AND scope=? AND scope_key=? AND day>=?`).get(provider, scope, key, fromDay).n;
-  const spentOn = (provider, scope, workload, fromDay, key = '') => db.prepare(`SELECT coalesce(sum(settled_nano+reserved_nano),0) AS n
-    FROM justup_model_spend WHERE provider=? AND scope=? AND scope_key=? AND workload=? AND day>=?`).get(provider, scope, key, workload, fromDay).n;
+  const spent = (provider, scope, key, ownerId, fromDay) => db.prepare(`SELECT coalesce(sum(settled_nano+reserved_nano),0) AS n
+    FROM justup_model_spend WHERE provider=? AND scope=? AND scope_key=? AND coalesce(owner_id,'')=? AND day>=?`).get(provider, scope, key, ownerId ?? '', fromDay).n;
+  const spentOn = (provider, scope, workload, fromDay, key = '', ownerId = null) => db.prepare(`SELECT coalesce(sum(settled_nano+reserved_nano),0) AS n
+    FROM justup_model_spend WHERE provider=? AND scope=? AND scope_key=? AND coalesce(owner_id,'')=? AND workload=? AND day>=?`).get(provider, scope, key, ownerId ?? '', workload, fromDay).n;
   const opened = () => { const at = openedAt(); return at !== null && now() >= at; };
   // The tier whose share a subject's spend is taken from, or null for the whole limit.
   const shareOf = (subject) => !subject || tierOf(subject) === 'paid' || (subject.scope === 'account' && !opened()) ? null : tierOf(subject);
@@ -122,7 +122,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now, openedAt, m
   // Spend of these scopes on the given number of days before today.
   const spentBefore = (provider, scopes, today) => {
     const rows = db.prepare(`SELECT day, sum(settled_nano+reserved_nano) AS n FROM justup_model_spend
-      WHERE provider=? AND scope IN (SELECT value FROM json_each(?)) AND scope_key='' AND day BETWEEN ? AND ? GROUP BY day`)
+      WHERE provider=? AND scope IN (SELECT value FROM json_each(?)) AND scope_key='' AND owner_id IS NULL AND day BETWEEN ? AND ? GROUP BY day`)
       .all(provider, JSON.stringify(scopes), monthStart(today), today - 1);
     return (days) => rows.reduce((sum, row) => row.day >= today - days ? sum + row.n : sum, 0);
   };
@@ -132,15 +132,16 @@ export function createSpendLedger({ db, limits = {}, now = Date.now, openedAt, m
     if (!value) throw new SpendError('budget_unavailable');
     return value;
   }
-  function add(provider, day, scope, key, workload, calls, reserved, settled) {
-    db.prepare(`INSERT INTO justup_model_spend VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(provider,day,scope,scope_key,workload)
+  function add(provider, day, scope, key, ownerId, workload, calls, reserved, settled) {
+    db.prepare(`INSERT INTO justup_model_spend(provider,day,scope,scope_key,owner_id,workload,calls,reserved_nano,settled_nano) VALUES(?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(provider,day,scope,scope_key,coalesce(owner_id,''),workload)
       DO UPDATE SET calls=calls+excluded.calls,reserved_nano=reserved_nano+excluded.reserved_nano,settled_nano=settled_nano+excluded.settled_nano`)
-      .run(provider, day, scope, key, workload, calls, reserved, settled);
+      .run(provider, day, scope, key, ownerId, workload, calls, reserved, settled);
   }
-  function update(provider, day, scope, key, workload, reserved, settled) {
+  function update(provider, day, scope, key, ownerId, workload, reserved, settled) {
     // Owner rows are only updated, never recreated: a deleted owner stays deleted.
     db.prepare(`UPDATE justup_model_spend SET reserved_nano=reserved_nano+?,settled_nano=settled_nano+?
-      WHERE provider=? AND day=? AND scope=? AND scope_key=? AND workload=?`).run(reserved, settled, provider, day, scope, key, workload);
+      WHERE provider=? AND day=? AND scope=? AND scope_key=? AND coalesce(owner_id,'')=? AND workload=?`).run(reserved, settled, provider, day, scope, key, ownerId ?? '', workload);
   }
   // The first limit a new reservation would pass, or null. scope names it:
   // month, day, workload, or the subject's own 'visitor' or 'account'. For an
@@ -155,7 +156,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now, openedAt, m
     if (halted(provider)) return { code: 'budget_halted', scope: 'halt' };
     const today = utcDay(now()), exceeds = (used, limit) => used + amountNanodollars > limit;
     const heldBack = value.heldBackDailyNanodollars, workloadLimit = value.workloadDailyNanodollars[workload];
-    const spentBy = (tiers, fromDay) => tiers.reduce((sum, tier) => sum + spent(provider, tier, '', fromDay), 0);
+    const spentBy = (tiers, fromDay) => tiers.reduce((sum, tier) => sum + spent(provider, tier, '', null, fromDay), 0);
     // The two windows with reader shares, and what the shares of one are taken from: its
     // limit without the held-back parts, or without what those workloads have spent (with
     // extra, for this workload) where that is more.
@@ -166,7 +167,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now, openedAt, m
       .reduce((left, [name, part]) => left - Math.max(part * window.days, heldBackSpend(name, window, extra)), window.limit);
     // Whether a window is full: all of it, or for work nothing is held back for, what the held-back parts leave.
     const full = (window) => {
-      const used = spent(provider, 'app', '', window.from);
+      const used = spent(provider, 'app', '', null, window.from);
       return exceeds(used, window.limit) || (heldBack[workload] === undefined
         && exceeds(used - Object.keys(heldBack).reduce((sum, name) => sum + spentOn(provider, 'app', name, window.from), 0), window.limit - total(heldBack) * window.days));
     };
@@ -200,13 +201,13 @@ export function createSpendLedger({ db, limits = {}, now = Date.now, openedAt, m
     }
     const mailbox = mailboxKeyOf(subject, today);
     const partOf = workloadLimit ?? sharedBase(day);
-    const subjectWorkloadSpend = subject ? Math.max(spentOn(provider, subject.scope, workload, today, subject.id),
+    const subjectWorkloadSpend = subject ? Math.max(spentOn(provider, subject.scope, workload, today, '', subject.id),
       mailbox ? spentOn(provider, 'mailbox', workload, today, mailbox) : 0) : 0;
     if (subject && tierOf(subject) !== 'paid' && subjectWorkloadSpend * READER_PART >= (limited ? readerShare(partOf, limited) : partOf)) return { code: 'budget_exhausted', scope: subject.scope };
     // A paced day is often smaller than an account's limit, and one reader never gets more than half of it.
     const ownLimit = subject && Math.min(value[`${subject.scope}DailyNanodollars`], value.pacedByMonth ? Math.floor(day.limit / 2) : Infinity);
-    const subjectDaySpend = subject ? Math.max(spent(provider, subject.scope, subject.id, today),
-      mailbox ? spent(provider, 'mailbox', mailbox, today) : 0) : 0;
+    const subjectDaySpend = subject ? Math.max(spent(provider, subject.scope, '', subject.id, today),
+      mailbox ? spent(provider, 'mailbox', mailbox, null, today) : 0) : 0;
     if (subject && exceeds(subjectDaySpend, ownLimit)) return { code: 'budget_exhausted', scope: subject.scope };
     return null;
   }
@@ -244,14 +245,14 @@ export function createSpendLedger({ db, limits = {}, now = Date.now, openedAt, m
       const refused = refusal(provider, value, request);
       if (refused) throw Object.assign(new SpendError(refused.code), { scope: refused.scope });
       const at = now(), today = utcDay(at), mailbox = mailboxKeyOf(subject, today);
-      add(provider, today, 'app', '', workload, 1, amountNanodollars, 0);
-      if (subject) add(provider, today, subject.scope, subject.id, workload, 1, amountNanodollars, 0);
-      if (mailbox) add(provider, today, 'mailbox', mailbox, workload, 1, amountNanodollars, 0);
+      add(provider, today, 'app', '', null, workload, 1, amountNanodollars, 0);
+      if (subject) add(provider, today, subject.scope, '', subject.id, workload, 1, amountNanodollars, 0);
+      if (mailbox) add(provider, today, 'mailbox', mailbox, null, workload, 1, amountNanodollars, 0);
       // The reservation keeps its tier and mailbox hash, so settlement returns room to both, also after deletion.
       const tier = shareOf(subject);
-      if (tier) add(provider, today, tier, '', workload, 1, amountNanodollars, 0);
+      if (tier) add(provider, today, tier, '', null, workload, 1, amountNanodollars, 0);
       const id = randomUUID();
-      db.prepare('INSERT INTO justup_model_spend_reservations(id,provider,day,workload,scope,scope_key,amount_nano,created_at,tier,mailbox_key) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      db.prepare('INSERT INTO justup_model_spend_reservations(id,provider,day,workload,scope,owner_id,amount_nano,created_at,tier,mailbox_key) VALUES(?,?,?,?,?,?,?,?,?,?)')
         .run(id, provider, today, workload, subject?.scope ?? null, subject?.id ?? null, amountNanodollars, at, tier, mailbox);
       return { id, amountNanodollars };
     });
@@ -264,10 +265,10 @@ export function createSpendLedger({ db, limits = {}, now = Date.now, openedAt, m
       const r = db.prepare('SELECT * FROM justup_model_spend_reservations WHERE id=?').get(id);
       if (!r) return { overrun: false };
       const settled = actualNanodollars ?? r.amount_nano, overrun = settled > r.amount_nano;
-      update(r.provider, r.day, 'app', '', r.workload, -r.amount_nano, settled);
-      if (r.scope && r.scope_key !== null) update(r.provider, r.day, r.scope, r.scope_key, r.workload, -r.amount_nano, settled);
-      if (r.mailbox_key !== null) update(r.provider, r.day, 'mailbox', r.mailbox_key, r.workload, -r.amount_nano, settled);
-      if (r.tier) update(r.provider, r.day, r.tier, '', r.workload, -r.amount_nano, settled);
+      update(r.provider, r.day, 'app', '', null, r.workload, -r.amount_nano, settled);
+      if (r.scope && r.owner_id !== null) update(r.provider, r.day, r.scope, '', r.owner_id, r.workload, -r.amount_nano, settled);
+      if (r.mailbox_key !== null) update(r.provider, r.day, 'mailbox', r.mailbox_key, null, r.workload, -r.amount_nano, settled);
+      if (r.tier) update(r.provider, r.day, r.tier, '', null, r.workload, -r.amount_nano, settled);
       db.prepare('DELETE FROM justup_model_spend_reservations WHERE id=?').run(id);
       if (overrun) db.prepare('INSERT OR IGNORE INTO justup_model_spend_halts VALUES(?,?,?)').run(r.provider, 'usage_overrun', now());
       return { overrun };
@@ -286,18 +287,12 @@ export function createSpendLedger({ db, limits = {}, now = Date.now, openedAt, m
       const cleared = row !== undefined && row.reason === reason;
       if (cleared) db.prepare('DELETE FROM justup_model_spend_halts WHERE provider=?').run(provider);
       return { cleared, reason: row?.reason ?? null, haltedAt: row ? new Date(row.created_at).toISOString() : null,
-        todayNanodollars: spent(provider, 'app', '', today), monthNanodollars: spent(provider, 'app', '', monthStart(today)) };
+        todayNanodollars: spent(provider, 'app', '', null, today), monthNanodollars: spent(provider, 'app', '', null, monthStart(today)) };
     });
   }
   // What an operator has to look at. A reason is a code, never an amount or an owner.
   const halts = () => db.prepare('SELECT provider,reason,created_at FROM justup_model_spend_halts ORDER BY provider').all()
     .map((row) => ({ provider: row.provider, reason: row.reason, since: new Date(row.created_at).toISOString() }));
-  // Runs inside the caller's deletion transaction. App, share and today's mailbox rows stay.
-  function deleteOwner(ownerId) {
-    db.prepare(`DELETE FROM justup_model_spend WHERE scope<>'app' AND scope IN ('visitor','account') AND scope_key=?`).run(ownerId);
-    // The tier and mailbox hash stay, so a settling reservation still updates the share and mailbox rows.
-    db.prepare('UPDATE justup_model_spend_reservations SET scope_key=NULL WHERE scope_key=?').run(ownerId);
-  }
   function cleanup() {
     const today = utcDay(now()), oldest = today - RETAINED_DAYS;
     db.prepare('DELETE FROM justup_model_spend WHERE day<?').run(oldest);
@@ -305,5 +300,5 @@ export function createSpendLedger({ db, limits = {}, now = Date.now, openedAt, m
     db.prepare('UPDATE justup_model_spend_reservations SET mailbox_key=NULL WHERE mailbox_key IS NOT NULL AND day<?').run(today);
     db.prepare('DELETE FROM justup_model_spend_reservations WHERE day<?').run(oldest);
   }
-  return { status, check, reserve, settle, halt, halts, clearHalt, deleteOwner, cleanup };
+  return { status, check, reserve, settle, halt, halts, clearHalt, cleanup };
 }

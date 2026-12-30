@@ -13,7 +13,8 @@ import { createDatabase } from '../../server/create-database.mjs';
 import { LIVE_MARK, checkDatabase } from '../../server/database.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
-import { DATABASE, JOURNAL, PACKED, writeManifest } from './backup-set.mjs';
+import { ensureAccount } from '../../server/fixtures/owners.mjs';
+import { DATABASE, JOURNAL, PACKED, packDatabase, unpackDatabase, writeManifest } from './backup-set.mjs';
 import { backUp } from './backup.mjs';
 import { clearHalt, openingDate } from './operator.mjs';
 import { findStripe, restore } from './restore.mjs';
@@ -68,7 +69,7 @@ test('a set is prepared with the live journal, which stays where it is', async t
 
 test('never is refused for a backup that knows somebody who has begun to buy, before the backup is prepared', async t => {
   const site = host(t);
-  site.running(start, ({ db }) => db.exec("INSERT INTO auth_accounts(id,email,created_at) VALUES('a','a@example.test',1); INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('a','ref-a','en','p')"));
+  site.running(start, ({ db }) => { ensureAccount(db, 'a', 'a@example.test', 1); db.exec("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('a','ref-a','en','p')"); });
   await site.backUp(start);
   await assert.rejects(site.restore(start + HOUR, { plusOpenedAt: openingDate('never') }), { code: 'plus_has_opened' });
   assert.equal(existsSync(site.ready), false);
@@ -78,7 +79,7 @@ test('never is refused for a backup from before the opening while the present da
   const site = host(t), never = { plusOpenedAt: openingDate('never') };
   site.running(start, () => {});
   await site.backUp(start);
-  site.running(start + HOUR, ({ db }) => db.exec("INSERT INTO auth_accounts(id,email,created_at) VALUES('a','a@example.test',1); INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('a','ref-a','en','p')"));
+  site.running(start + HOUR, ({ db }) => { ensureAccount(db, 'a', 'a@example.test', 1); db.exec("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('a','ref-a','en','p')"); });
   await assert.rejects(site.restore(start + HOUR, never), { code: 'plus_has_opened' });
   assert.equal(existsSync(site.ready), false);
   // A database that cannot be read says nothing.
@@ -164,7 +165,7 @@ test('a present database with an unreadable table says nothing against a complet
     site.running(start, () => {});
     await site.backUp(start);
     site.running(start + HOUR, ({ db, remove }) => {
-      db.exec("INSERT INTO auth_accounts(id,email,created_at) VALUES('account-stays','stays@example.test',1)");
+      ensureAccount(db, 'account-stays', 'stays@example.test', 1);
       remove('account-gone');
     });
     await site.backUp(start + HOUR);
@@ -204,6 +205,19 @@ test('a set without any journal, a changed one, one under another name and one o
   writeFileSync(join(site.backups, SET, JOURNAL), 'changed\n');
   await assert.rejects(site.restore(start + HOUR), { code: 'files_differ' });
   rmSync(join(site.backups, SET), { recursive: true }); rmSync(join(site.backups, 'journal'), { recursive: true });
+
+  // A backup whose DDL fingerprint differs under the same user_version is refused as database_wrong_schema, not set_damaged.
+  const wrong = host(t), wrongSet = join(wrong.backups, SET);
+  wrong.running(start, () => {});
+  await wrong.backUp(start);
+  await unpackDatabase(wrongSet);
+  rmSync(join(wrongSet, PACKED));
+  const wrongDb = new DatabaseSync(join(wrongSet, DATABASE));
+  wrongDb.exec('ALTER TABLE justup_companies ADD COLUMN extra TEXT');
+  wrongDb.close();
+  await packDatabase(wrongSet);
+  writeManifest(wrongSet, { set: SET, copied: { [PACKED]: start, [JOURNAL]: start }, privateKey: wrong.privateKey });
+  await assert.rejects(wrong.restore(start + HOUR), { code: 'database_wrong_schema' });
 
   // This set is taken while the journal is away.
   rmSync(site.journalPath);
@@ -299,7 +313,7 @@ test('before a restore without a Stripe key, the set and the present database ar
     return found;
   };
   // The tables of server/stripe-billing.mjs that name Stripe.
-  site.running(start, ({ db }) => db.exec("INSERT INTO auth_accounts(id,email,created_at) VALUES('a','a@example.test',1); INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('a','ref-a','en','p')"));
+  site.running(start, ({ db }) => { ensureAccount(db, 'a', 'a@example.test', 1); db.exec("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('a','ref-a','en','p')"); });
   another.running(start, () => {});
   await site.backUp(start);
   assert.equal(await look(), 'none');

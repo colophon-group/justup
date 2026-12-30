@@ -15,6 +15,7 @@ import { createFakeModelClient,fakeWireItem,providerError } from './model-fake.m
 import { GEMINI_PROVIDER,readModelLimits } from './gemini.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { applySchema } from './schema.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 
 const model={enabled:true};
 const sourceCoverage={directory:'/protected/history',sourceVersion:SOURCE_COVERAGE_VERSION};
@@ -105,6 +106,7 @@ test('a source delivered late on Monday publishes after durable bounded polling'
   });
   const initial=await composition(s,fake);
   assert.equal(await initial.runner.runOnce(),false);
+  ensureOwner(s.db,'fixture-foreground');
   const foreground=s.tasks.enqueue({ownerId:'fixture-foreground',kind:'search_intent',requestKey:'ready-query',payload:{}});
   const shared=createRunner({tasks:s.tasks,handlers:{search_intent:async()=>({status:'succeeded',output:{ready:true}})},beforeClaim:initial.wire.beforeClaim});
   assert.equal(await shared.runOnce(),true);
@@ -241,6 +243,7 @@ test('a weekly editorial runs beside a paid search and is not interrupted by it'
     hiring_wire:wire.runTask,search_intent:()=>({status:'succeeded'})
   }});
   const pending=runner.runPlace('background');await active;
+  ensureOwner(s.db,'account');
   const foreground=s.tasks.enqueue({ownerId:'account',kind:'search_intent',requestKey:'interactive',admission:{networkKey:'k',access:'paid'},payload:{}});
   assert.equal(await runner.runPlace('reader'),true);assert.equal(s.tasks.get('account',foreground.id).status,'succeeded');
   finish();assert.equal(await pending,true);
@@ -261,6 +264,7 @@ test('preempted weekly editorial settles, publishes nothing, then resumes the sa
   }});
   const pending=runner.runPlace('background');await active;
   const wireId=s.db.prepare("SELECT id FROM justup_tasks WHERE kind='hiring_wire'").get().id;
+  ensureOwner(s.db,'account');
   const company=s.tasks.enqueue({ownerId:'account',kind:'company_resolution',requestKey:'lookup',admission:{networkKey:'k',access:'paid'},payload:{}});
   await pending;
   assert.equal(s.tasks.get('__hiring_wire__',wireId).status,'pending');assert.equal(published(api).state,'unavailable');

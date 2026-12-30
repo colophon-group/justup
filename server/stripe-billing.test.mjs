@@ -23,6 +23,7 @@ import {PRICES,currentPrice,portalFields} from './plus-catalogue.mjs';
 import {policyScopes} from './policies.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 import {host} from '../deploy/host/alert-test-helper.mjs';
 import {createCodeMailbox,deleteAccountWithCode,endFreeWeek,FREE_WEEK_CONFIG,SIGN_IN_CONFIG,signInWithCode} from './sign-in-test-helper.mjs';
 
@@ -119,7 +120,9 @@ async function fixture(t,{storage={},hooks={},catalogue=PRICES,mode='test'}={}) 
 function retainSyntheticHistory(f,count){
   const receipts=[];
   for(let index=0;index<count;index++){
-    const input={ownerId:`retained-history-owner-${index%32}`,kind:'synthetic_history',requestKey:`history-${index}`,payload:{entry:index}};
+    const ownerId=`retained-history-owner-${index%32}`;
+    ensureOwner(f.app.store.db,ownerId);
+    const input={ownerId,kind:'synthetic_history',requestKey:`history-${index}`,payload:{entry:index}};
     const task=f.app.tasks.enqueue(input),lease=f.app.tasks.claim({workerId:'history-worker',kinds:['synthetic_history'],leaseMs:90_000});
     assert.equal(lease.id,task.id);assert.equal(f.app.tasks.complete(task.id,lease.leaseToken,{status:'succeeded',output:{recorded:index}}),true);
     receipts.push({input,id:task.id});
@@ -691,7 +694,7 @@ test('a full system lane keeps billing closed and its single termination reserva
   const active=f.app.tasks.enqueue({ownerId:f.owner.account.id,kind:'synthetic_foreground',requestKey:'active',payload:{}});
   const claim=f.app.tasks.claim({workerId:'active-worker',kinds:['synthetic_foreground'],leaseMs:90_000});assert.equal(claim.id,active.id);
   // Other system work takes all but the two places kept for termination and the Wire; two Wire tasks take those.
-  for(let index=0;index<DEFAULT_LANES.system-3;index++)f.app.tasks.enqueue({ownerId:`synthetic-owner-${index}`,kind:'synthetic_foreground',requestKey:`capacity-${index}`,payload:{}});
+  for(let index=0;index<DEFAULT_LANES.system-3;index++){ensureOwner(f.app.store.db,`synthetic-owner-${index}`);f.app.tasks.enqueue({ownerId:`synthetic-owner-${index}`,kind:'synthetic_foreground',requestKey:`capacity-${index}`,payload:{}});}
   for(const week of ['one','two'])f.app.tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:`week-${week}`,payload:{}});
   assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM justup_tasks WHERE status IN ('pending','running')").get().n,DEFAULT_LANES.system);
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});

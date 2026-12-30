@@ -116,9 +116,6 @@ export function createEntitlements({ db, now = Date.now, freeWeeks = createFreeW
   const billingEvent = db.prepare('SELECT canonical_hash FROM access_billing_events WHERE event_hash=?');
   const insertBillingEvent = db.prepare('INSERT INTO access_billing_events VALUES (?,?,?,?,?,?)');
   const forgetBillingEvents = db.prepare('DELETE FROM access_billing_events WHERE account_id=? AND received_at<?');
-  const deletePeriod = db.prepare('DELETE FROM access_free_periods WHERE account_id=?');
-  const deleteSubscriptions = db.prepare('DELETE FROM access_subscriptions WHERE account_id=?');
-  const deleteBillingEvents = db.prepare('DELETE FROM access_billing_events WHERE account_id=?');
 
   function transaction(work) {
     db.exec('BEGIN IMMEDIATE');
@@ -208,10 +205,5 @@ export function createEntitlements({ db, now = Date.now, freeWeeks = createFreeW
       return { applied: true, access: accessForAccount(event.accountId) };
     });
   }
-  function deleteAccount(accountId) {
-    deleteBillingEvents.run(accountId);
-    deleteSubscriptions.run(accountId);
-    deletePeriod.run(accountId);
-  }
-  return { accessForAccount, startFreeWeek, applyBillingEvent, deleteAccount };
+  return { accessForAccount, startFreeWeek, applyBillingEvent };
 }

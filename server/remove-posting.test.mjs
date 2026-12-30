@@ -11,6 +11,7 @@ import { deletionJournalPath } from './database.mjs';
 import { openDeletionJournal } from './deletion-journal.mjs';
 import { createFeed } from './feed.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 import { createFakeSource, FAKE_SOURCE, sourceDocument } from './fixtures/job-source.mjs';
 import { createSourceClient, runIngest } from './ingest.mjs';
 import { createConfiguredApplication, prepareRestoredDatabase } from './main.mjs';
@@ -59,6 +60,8 @@ function traces(db, id) {
 
 test('a removed posting leaves every table at once, and no import brings it back', async (t) => {
   const f = await start(t); await f.ingest();
+  ensureOwner(f.db, 'reader', 'visitor');
+  for (const id of ['search-4', 'search-5']) f.db.prepare("INSERT INTO justup_searches(id,owner_id,created_at,updated_at) VALUES(?,'reader',?,?)").run(id, START, START);
   const view = f.db.prepare('INSERT INTO justup_viewed VALUES(?,?,?)');
   view.run('reader', 'job-4', START); view.run('visitor', 'job-4', START); view.run('reader', 'job-5', START);
   f.db.prepare("INSERT INTO justup_match_conditions(id,hash) VALUES(1,'cond-hash')").run();

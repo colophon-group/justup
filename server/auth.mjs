@@ -38,11 +38,11 @@ function publicAccount(row) {
 // Identifies a session in private tables without storing its token.
 export const sessionHash = token => digest(token).toString('hex');
 
-export function createAuth({ db, config = {}, now = Date.now, terms = createTermsAcceptance({ db, config, now }), freeWeeks = createFreeWeekRecords({ db, config, now }), deleteAccountData = () => {}, recordDeletion = () => {},
+export function createAuth({ db, config = {}, now = Date.now, terms = createTermsAcceptance({ db, config, now }), freeWeeks = createFreeWeekRecords({ db, config, now }), deleteAccountData = () => {}, deleteAccountRecord = null, recordDeletion = () => {},
   billingEventVerifier = null, onAccessTransition, beforeAccountDelete = () => true }) {
   const sessionTtlMs = config.sessionTtlMs ?? SESSION_DAYS * 86_400_000;
   if (!Number.isSafeInteger(sessionTtlMs) || sessionTtlMs < 1 || sessionTtlMs > MAX_TIMESTAMP
-      || typeof now !== 'function' || typeof deleteAccountData !== 'function' || typeof recordDeletion !== 'function' || typeof beforeAccountDelete !== 'function') {
+      || typeof now !== 'function' || typeof deleteAccountData !== 'function' || (deleteAccountRecord !== null && typeof deleteAccountRecord !== 'function') || typeof recordDeletion !== 'function' || typeof beforeAccountDelete !== 'function') {
     throw new TypeError('Invalid authentication configuration.');
   }
 
@@ -65,10 +65,10 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
   const removeSession = db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?');
   const removeExpired = db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?');
   const removeAllSessions = db.prepare('DELETE FROM auth_sessions');
-  const removeAccountSessions = db.prepare('DELETE FROM auth_sessions WHERE account_id = ?');
   const removeEarlierSessions = db.prepare('DELETE FROM auth_sessions WHERE account_id = ? AND created_at < ?');
   const otherSession = db.prepare('SELECT 1 FROM auth_sessions WHERE account_id = ? AND token_hash <> ? AND expires_at > ? LIMIT 1');
-  const removeAccount = db.prepare('DELETE FROM auth_accounts WHERE id = ?');
+  const insertOwner = db.prepare('INSERT INTO justup_owners (id) VALUES (?)');
+  const removeOwner = db.prepare('DELETE FROM justup_owners WHERE id = ?');
   const insertAccount = db.prepare('INSERT INTO auth_accounts (id, email, created_at) VALUES (?, ?, ?)');
 
   // Checks the declaration made with a request for a sign-in code and returns the
@@ -126,6 +126,7 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
       if (created) {
         beforeCreate?.();
         account = { id: randomUUID(), email };
+        insertOwner.run(account.id);
         insertAccount.run(account.id, email, timestamp);
         entitlements.startFreeWeek(account.id, email, timestamp);
       }
@@ -182,15 +183,17 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
 
   // Feature deletion runs in this hook and may throw to abort the whole SQL transaction.
   function deleteStoredAccount(accountId) {
-    removeAccountSessions.run(accountId);
+    if (deleteAccountRecord) {
+      deleteAccountRecord(accountId);
+      return;
+    }
+    recordDeletion('account', accountId);
     const result = deleteAccountData(accountId);
     if (result && typeof result.then === 'function') {
       throw new TypeError('Account deletion callback must be synchronous.');
     }
-    entitlements.deleteAccount(accountId);
     const stored = accountEmail.get(accountId); if (stored) clearSignInChallenges(db, stored.email);
-    terms.remove(accountId);
-    removeAccount.run(accountId);
+    removeOwner.run(accountId);
   }
 
   // consume spends the deletion code in the transaction that deletes the account.
@@ -203,7 +206,6 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     return transaction(() => {
       if (!session(token)) throw failure('unauthenticated');
       consume?.();
-      recordDeletion('account', current.account.id);
       deleteStoredAccount(current.account.id);
       return { deleted: true };
     });
@@ -213,7 +215,6 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
   function finishDeletion(accountId) {
     return transaction(() => {
       if (!accountEmail.get(accountId)) return false;
-      recordDeletion('account', accountId);
       deleteStoredAccount(accountId);
       return true;
     });
@@ -239,7 +240,7 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     return { sessionsDeleted: removeAllSessions.run().changes };
   }
 
-  return { acceptPolicy, signIn, session, logout, logoutOthers, deleteAccount, deleteAccountById, finishDeletion, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
+  return { acceptPolicy, signIn, session, logout, logoutOthers, deleteAccount, deleteAccountById, finishDeletion, cleanup, invalidateAllSessions,
     browsersOf,
     accessForAccount: entitlements.accessForAccount,
     applyBillingEvent: entitlements.applyBillingEvent };

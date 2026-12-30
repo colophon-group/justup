@@ -11,6 +11,7 @@ import { compareEvaluation,checkedCase,CASE_RETENTION_MS } from './evaluation-re
 import { createTasks } from './tasks.mjs';
 import { runProductRecordsCli } from './product-records-cli.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 import { applySchema } from './schema.mjs';
 
 const AT=Date.parse('2026-11-01T16:00:00Z');
@@ -18,6 +19,7 @@ const cases=JSON.parse(readFileSync(new URL('./evals/reviewed-cases.json',import
 function fixture(t,options={}) {
   const db=new DatabaseSync(databaseFile(options.path??':memory:',{now:()=>AT}));let time=AT;
   if(!db.prepare('PRAGMA user_version').get().user_version)applySchema(db);
+  ensureOwner(db,'owner','visitor:one');
   const owners=new Map([['owner',{account:{id:'owner'},access:{kind:'free',fullAccess:true},interfaceLocale:'de'}],['visitor:one',{visitor:{id:'visitor:one'},access:{kind:'guest'},interfaceLocale:'en'}]]);
   const now=()=>time,tasks=createTasks({db,now});
   const records=createProductRecords({db,tasks,now,ownerAuthority:id=>owners.get(id),...options});
@@ -45,8 +47,9 @@ test('an API collects events without writing, and stores them with the cleanup',
   f.records.observe(event('three'));f.records.observe(event('one','visitor:one'));assert.equal(f.records.observe(event('four')),false,'the memory is bounded');assert.equal(changes(),before);
   f.records.deleteReference('owner','two');f.db.exec('BEGIN IMMEDIATE');f.records.transferOwner('visitor:one','owner');f.db.exec('COMMIT');
   f.records.cleanup();assert.equal(rows('owner'),2);assert.equal(rows('visitor:one'),0);
-  f.records.observe(event('five'));f.records.observe(event('five','visitor:one'));f.records.deleteAccountData('owner');f.owners.delete('visitor:one');f.records.close();
+  f.records.observe(event('five'));f.records.observe(event('five','visitor:one'));f.records.dropPending('owner');f.db.prepare('DELETE FROM justup_owners WHERE id=?').run('owner');f.owners.delete('visitor:one');f.records.close();
   assert.equal(rows('owner'),0);assert.equal(rows('visitor:one'),0,'an owner deleted elsewhere gets no late row');
+  ensureOwner(f.db,'owner');
   f.records.observe(event('six'));f.db.exec('BEGIN IMMEDIATE');f.records.observe(event('seven'));f.db.exec('ROLLBACK');f.records.close();assert.equal(rows('owner'),1);
 });
 test('collected events survive a locked database',t=>{
@@ -63,7 +66,7 @@ test('execution joins real queue attempts, repair counts and numeric metrics; re
   const rows=f.db.prepare('SELECT * FROM justup_model_executions').all();assert.equal(rows.length,1);assert.equal(rows[0].input_tokens,12);assert.equal(rows[0].compilation_failures,1);assert.equal(rows[0].repairs,1);assert.equal(rows[0].cost_nanodollars,3200);assert.equal(rows[0].prompt_version,'intent-0123456789abcdef');assert.equal(rows[0].model,'fake-model');
   assert(!JSON.stringify(rows).includes('private'));assert.equal(f.records.report().executions[0].unknownCostRuns,0);
   let release;const pending=f.records.runTask(task,async()=>{await new Promise(resolve=>release=resolve);return {status:'failed',errorCode:'private exception'};});
-  f.db.exec('BEGIN IMMEDIATE');f.records.deleteAccountData('owner');f.tasks.deleteOwner('owner');f.owners.delete('owner');f.db.exec('COMMIT');release();await pending;
+  f.db.exec('BEGIN IMMEDIATE');f.records.dropPending('owner');f.db.prepare('DELETE FROM justup_owners WHERE id=?').run('owner');f.owners.delete('owner');f.db.exec('COMMIT');release();await pending;
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_model_executions').get().n,0);assert.equal(f.tasks.get('owner',queued.id),null);
 });
 test('reviewed versions are immutable, bounded, split from tuning and never auto-copy referenced user content',t=>{

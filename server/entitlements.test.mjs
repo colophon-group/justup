@@ -11,6 +11,7 @@ import { createFeed } from './feed.mjs';
 import { applySchema } from './schema.mjs';
 import { openStore } from './store.mjs';
 import { FREE_WEEK_CONFIG, endFreeWeek, openPlus } from './sign-in-test-helper.mjs';
+import { ensureAccount } from './fixtures/owners.mjs';
 
 const START = Date.UTC(2026, 9, 31, 12);
 const DAY = 86_400_000;
@@ -22,7 +23,7 @@ function fixture(t, options = {}) {
   let at = START,records;
   openPlus(db); const auth = createAuth({ db, now: () => at, config: FREE_WEEK_CONFIG,
     billingEventVerifier: options.billingEventVerifier ?? (async (event) => event),
-    onAccessTransition:data=>records?.observe(data),deleteAccountData:id=>records?.deleteAccountData(id) });
+    onAccessTransition:data=>records?.observe(data),deleteAccountData:id=>records?.dropPending(id) });
   if(options.measurement)records=createProductRecords({db,tasks:createTasks({db,now:()=>at}),now:()=>at,ownerAuthority:id=>{const access=auth.accessForAccount(id);return access?{account:{id},access}:null;}});
   t.after(() => db.close());
   const register = () => {
@@ -263,7 +264,7 @@ test('grants survive restore and a failed deletion, and erasure removes them', a
 test('a read-only lookup without entitlement rows grants no access', t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   applySchema(db);
-  db.exec("INSERT INTO auth_accounts (id, email, created_at) VALUES ('reader', 'reader@example.test', 1)"); openPlus(db);
+  ensureAccount(db, 'reader', 'reader@example.test', 1); openPlus(db);
   const read = createAccessReader({ db, now: () => START });
   assert.equal(read('reader').fullAccess, false);
   assert.equal(read('missing'), null);

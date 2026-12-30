@@ -77,7 +77,15 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
           return true;
         }
         else if(stopping&&!task.kind.startsWith('billing_'))return giveBack(task);
-        else {const {code}=settled?.cause??error;result={status:'failed',errorCode:['task_timeout','revision_conflict','task_interrupted'].includes(code)?code:code==='runner_stopping'?'task_interrupted':'task_failed'};}
+        else {
+          const cause=settled?.cause??error;
+          if(tasks.ownerGone?.(task.ownerId,cause))result={status:'cancelled'};
+          else {const {code}=cause;result={status:'failed',errorCode:['task_timeout','revision_conflict','task_interrupted'].includes(code)?code:code==='runner_stopping'?'task_interrupted':'task_failed'};}
+        }
+      }
+      if(result?.status==='cancelled'){
+        try{onMetric({kind:task.kind,code:'cancelled'});}catch{}
+        return true;
       }
       if(!result||!['succeeded','warning','failed'].includes(result.status))result={status:'failed',errorCode:'invalid_output'};
       const terminal=result.committed===true?tasks.get(task.ownerId,task.id):null;

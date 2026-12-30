@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { applySchema } from './schema.mjs';
+import { ensureOwner } from './fixtures/owners.mjs';
 import { COMPANY_EVIDENCE_MAX_BYTES, requestWebsites, validateCompanyUrl } from './companies.mjs';
 import { createCompanyResolver, fetchCompanyEvidence, publicIpv4, resolveCompanyIdentity as resolveIdentity } from './company-resolution.mjs';
 import { createFakeCompanyResearch, createFakeHarness, withToolCalls } from './harness-fake.mjs';
@@ -484,6 +485,7 @@ test('company clarification locale is enum-only and cannot translate identity ev
 function ledgerDb(t){const db=new DatabaseSync(':memory:');t.after(()=>db.close());applySchema(db);return db;}
 test('the resolver runs both stages through the harness and the ledger and records model, usage and cost',async t=>{
   const db=ledgerDb(t),metrics=[],requests=[];
+  ensureOwner(db,'owner-1');
   const harness=createFakeHarness({db,onRequest:request=>requests.push(request),answers:{
     web_discovery:()=>withToolCalls({status:'discovered_domain',domain:'acme.com',sourceUrls:['https://acme.com/'],clarification:null},{WebSearch:1},
       [{query:'Acme',results:[{title:'Acme',url:'https://acme.com/'}]}]),
@@ -500,7 +502,7 @@ test('the resolver runs both stages through the harness and the ledger and recor
   assert.ok(metric.costNanodollars>10_000_000,'one web search is priced');assert.ok(metric.usage.inputTokens>0);
   const settled=db.prepare("SELECT sum(settled_nano) n FROM justup_model_spend WHERE scope='app' AND workload='company_resolution'").get().n;
   assert.equal(settled,metric.costNanodollars);
-  assert.equal(db.prepare("SELECT sum(settled_nano) n FROM justup_model_spend WHERE scope='account' AND scope_key='owner-1'").get().n,settled);
+  assert.equal(db.prepare("SELECT sum(settled_nano) n FROM justup_model_spend WHERE scope='account' AND owner_id='owner-1'").get().n,settled);
 });
 test('a ledger refusal stops resolution before any agent runs and a halt makes research unavailable',async t=>{
   const db=ledgerDb(t);let calls=0;
