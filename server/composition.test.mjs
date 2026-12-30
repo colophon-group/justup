@@ -109,7 +109,7 @@ test('composed public reads allocate no visitors and localized first-search retr
   const {createConfiguredApplication}=await import('./main.mjs');
   const f=fixture(t),capabilities={search:true,companyRequests:true,aiMatching:false,signInCodes:true};f.write({capabilities});const origin='http://127.0.0.1:18787';
   const de={privacyUrl:origin+'/privacy.de.html',usageUrl:origin+'/usage.de.html',version:'reviewed-de',reviewed:true};
-  const policyAssetProof={origin,sourceCommit,assetsSha256:'b'.repeat(64),locales:{de:{version:de.version,privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}}};
+  const policyAssetProof={origin,sourceCommit,assetsSha256:'b'.repeat(64),plus:false,locales:{de:{version:de.version,privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}}};
   const app=await createConfiguredApplication({config:{...f.config,dbPath:':memory:',servicesEnabled:true,
     allowedOrigin:origin,allowInsecureLocalhost:true,policiesReviewed:true,policyLocales:{de},
     policyAssetProof},now:()=>AT});

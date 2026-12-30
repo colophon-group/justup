@@ -52,15 +52,15 @@ function sourceCommit(root) {
   catch { return '0'.repeat(40); }
 }
 
-// The notices the dev server renders, approved as they are and bound by hash like a release binds its web build.
+// The notices of this checkout, taken as approved also while they are drafts, and bound by hash like a release binds its web build.
 async function localPolicies(origin, commit) {
-  const { policyDocuments } = await import('../web/policies/render.ts');
-  const documents = policyDocuments(), { noticesSha256, locales } = await describeNotices(path => documents.get(`/${path}`));
+  const { POLICY_DATE } = await import('../web/policies/content.ts'), { policyDocuments } = await import('../web/policies/render.ts');
+  const documents = policyDocuments({ date: POLICY_DATE ?? '2000-01-01' }), { noticesSha256, plus, locales } = await describeNotices(path => documents.get(`/${path}`));
   return {
     policiesReviewed: true,
     policyLocales: Object.fromEntries(Object.entries(locales).map(([locale, { version }]) => [locale, { reviewed: true, version,
       privacyUrl: `${origin}/${noticePath('privacy', locale)}`, usageUrl: `${origin}/${noticePath('usage', locale)}` }])),
-    policyAssetProof: { origin, sourceCommit: commit, assetsSha256: noticesSha256, locales },
+    policyAssetProof: { origin, sourceCommit: commit, assetsSha256: noticesSha256, plus, locales },
   };
 }
 

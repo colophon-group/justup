@@ -101,6 +101,8 @@ for (const path of ['en', 'de', 'fr', 'it', 'es'].flatMap(locale => ['privacy', 
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto(path);
   await page.evaluate(() => document.fonts.load('900 54px Anton'));
-  for (const selector of ['h1', '.policy-brand']) expect(await renderedFamilies(page, selector)).toEqual(['Anton']);
+  expect(await renderedFamilies(page, 'h1')).toEqual(['Anton']);
   expect(await brokenWords(page, 'h1')).toEqual([]);
+  await expect(page.locator('.policy-brand img')).toHaveJSProperty('complete', true);
+  expect(await page.locator('.policy-brand img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
 });

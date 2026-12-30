@@ -1,4 +1,4 @@
-// Emit public, no-JavaScript notices and their stylesheet from the same source served during development.
+// Emit public, no-JavaScript notices with their stylesheet, wordmark and icon from the same source served during development.
 import { readFileSync } from "node:fs";
 import type { Plugin } from "vite";
 import { policyDocuments } from "./render.ts";
@@ -8,11 +8,12 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf
 export function policyStylesheet(): string {
   return read("../src/styles/display-face.css") + read("./policies.css");
 }
-/** Every public file of the notices by path, with the content type it is served with. */
+/** Every public file of the notices by path, with the content type it is served with. The app's own wordmark and icon get a fixed path here, because the notices are written without the bundler's file names. */
 function policyFiles(): ReadonlyMap<string, { source: string; type: string }> {
   return new Map<string, { source: string; type: string }>([
     ...[...policyDocuments()].map(([path, source]) => [path, { source, type: "text/html; charset=utf-8" }] as const),
     ["/policies.css", { source: policyStylesheet(), type: "text/css; charset=utf-8" }] as const,
+    ...["justup-wordmark.svg", "justup-icon.svg"].map(name => [`/${name}`, { source: read(`../src/app/${name}`), type: "image/svg+xml" }] as const),
   ]);
 }
 export function policyDocumentsPlugin(): Plugin {

@@ -24,7 +24,7 @@ import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } 
 
 const USAGE = 'Usage: node deploy/host/config.mjs write [--allow-test-payments] <extracted-release> <new-directory>/config | check [--allow-test-payments] <extracted-release> <directory>/config | guide';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const RUNNER = 'runner.json';
+const RUNNER = 'runner.json', STRIPE = 'JUSTUP_STRIPE_MODE';
 // The mails a day of justup-deploy about changes. They use the same plan.
 export const CHANGE_MAX_DAILY = 6;
 const byName = new Map(SETTINGS.map(setting => [setting.name, setting]));
@@ -106,12 +106,12 @@ export function render(values) {
 
 const environment = content => Object.fromEntries(content.split('\n').filter(Boolean).map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
 
-// A complete set of valid settings for a release, with every switch on.
-export function exampleSettings(origin, { noticesSha256, locales }) {
+// A complete set of valid settings for a release, with every switch on. The Stripe switch follows the release's notices.
+export function exampleSettings(origin, { noticesSha256, plus, locales }) {
   const approved = Object.fromEntries(Object.entries(locales).map(([locale, { version }]) => [locale,
     { reviewed: true, version, privacyUrl: `${origin}/${noticePath('privacy', locale)}`, usageUrl: `${origin}/${noticePath('usage', locale)}` }]));
   return new Map([...SETTINGS.filter(({ example }) => example).map(({ name, example }) => [name, example]),
-    ['JUSTUP_ORIGIN', origin], ['JUSTUP_NOTICES_SHA256', noticesSha256], ['JUSTUP_POLICY_LOCALES', JSON.stringify(approved)]]);
+    ['JUSTUP_ORIGIN', origin], ['JUSTUP_NOTICES_SHA256', noticesSha256], ['JUSTUP_POLICY_LOCALES', JSON.stringify(approved)], [STRIPE, plus ? 'live' : 'off']]);
 }
 
 // The API's configuration on a host, from the content of the files and the environment of its unit.
@@ -149,6 +149,8 @@ async function refusedFile(values, unit, release) {
 // are fine alone but not together are found by exchanging one after the other for its example.
 async function serverProblems(values, release, qualify) {
   const unit = await unitEnvironment('justup-preview-api.service'), { proof } = release, problems = [];
+  // First, because no setting beside it is accepted while these two disagree.
+  if (proof.plus !== on(values, STRIPE)) return [`The notices of this release ${proof.plus ? 'describe' : 'do not describe'} Plus, but ${STRIPE} is ${on(values, STRIPE) ? 'on' : 'off'}. Build the release with the other notices (PLUS in web/policies/content.ts), or change the setting`];
   const examples = exampleSettings(values.get('JUSTUP_ORIGIN'), proof), names = SETTINGS.filter(setting => values.has(setting.name) && used(setting, values));
   for (const tried of Map.groupBy(names, ({ name, group }) => group ?? name).values()) {
     if (!await refusedFile(new Map([...examples, ...tried.map(({ name }) => [name, values.get(name)])]), unit, release)) continue;

@@ -55,9 +55,9 @@ const units = new Map();
 for (const dir of [here, ingest]) for (const name of await readdir(dir)) if (isUnit(name)) units.set(name, await readFile(join(dir, name), 'utf8'));
 const releases = {};
 let config;
-const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f', unmerged: '1', raised: '2' };
+const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f', unmerged: '1', raised: '2', withoutPlus: '9' };
 for (const [kind, sha] of Object.entries(kinds)) {
-  const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
+  const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-plus" content="${kind !== 'withoutPlus'}"><meta name="justup-policy-reviewed" content="true">`;
   const served = page(kind === 'changed' ? 'new text' : 'text');
   await mkdir(join(root, 'web/assets'), { recursive: true });
   await describeNotices(async path => { await writeFile(join(root, 'web/assets', path), served(path)); return served(path); });
@@ -115,7 +115,8 @@ def approving(kind):
     return replaced("api.env", BUILDS["first"][2], BUILDS[kind][2])
 
 SWITCH = "JUSTUP_STRIPE_MODE"
-NOT_SELLING = {**replaced("api.env", f"{SWITCH}=live", f"{SWITCH}=off"),
+NOT_SELLING = {**approving("withoutPlus"),
+               "api.env": approving("withoutPlus")["api.env"].replace(f"{SWITCH}=live".encode(), f"{SWITCH}=off".encode()),
                "runner.json": json.dumps({key: value for key, value in json.loads(CONFIG["runner.json"]).items() if key != "stripeBilling"}).encode()}
 
 
@@ -380,7 +381,7 @@ class DeployTest(unittest.TestCase):
     def with_backup(self, sells=True):
         """A deployed release with a live database, a set of the day and the latest journal."""
         self.install()
-        self.deploy(0, config=CONFIG if sells else NOT_SELLING)
+        self.deploy(0) if sells else self.deploy_kind("withoutPlus", config=NOT_SELLING)
         for name, content in {"preview.sqlite": database("live"), "preview.sqlite-wal": b"live log", "deletion-journal.jsonl": b"live journal"}.items():
             (self.volume / ("journal" if name.endswith(".jsonl") else "state") / name).write_bytes(content)
         for directory, names in {SET: tuple(tool.SET_FILES), "journal": ("manifest.json", "manifest.sig", "deletion-journal.jsonl")}.items():
@@ -1185,7 +1186,18 @@ class DeployTest(unittest.TestCase):
         off = "\n".join(line.replace("=true", "=false").replace("=live", "=off") if not line.startswith("JUSTUP_POLICIES") else line for line in CONFIG["api.env"].decode().splitlines()
                         if not line.startswith(("JUSTUP_STRIPE_A", "JUSTUP_STRIPE_P", "JUSTUP_STRIPE_W")))
         runner = json.loads(CONFIG["runner.json"])
-        self.deploy(0, config={**CONFIG, "api.env": f"{off}\n".encode(), "runner.env": b"", "runner.json": json.dumps({key: runner[key] for key in ("dbPath", "sharedState", "signInMail")}).encode()})
+        config = {**CONFIG, "api.env": f"{off}\n".encode(), "runner.env": b"", "runner.json": json.dumps({key: runner[key] for key in ("dbPath", "sharedState", "signInMail")}).encode()}
+        with self.assertRaisesRegex(tool.Refused, "describe Plus, but JUSTUP_STRIPE_MODE is off"):
+            self.deploy(0, config=config)
+        config["api.env"] = config["api.env"].replace(BUILDS["first"][2].encode(), BUILDS["withoutPlus"][2].encode())
+        self.deploy_kind("withoutPlus", config=config)
+        self.assertIs(self.active_proof()["plus"], False)
+
+    def test_a_site_that_sells_needs_the_notices_with_plus(self):
+        self.install()
+        with self.assertRaisesRegex(tool.Refused, "do not describe Plus, but JUSTUP_STRIPE_MODE is on"):
+            self.deploy_kind("withoutPlus", config=approving("withoutPlus"))
+        self.assertEqual(self.slots(), [])
 
     def deploy_kind(self, kind, **options):
         archive, build, _ = BUILDS[kind]
@@ -1202,7 +1214,7 @@ class DeployTest(unittest.TestCase):
         self.deploy(0)
         first = self.active_proof()
         self.assertEqual((first["origin"], first["sourceCommit"]), (ORIGIN, "a" * 40))
-        self.assertEqual(set(first), {"origin", "sourceCommit", "assetsSha256", "locales"})
+        self.assertEqual(set(first), {"origin", "sourceCommit", "assetsSha256", "plus", "locales"})
         # New notices need a new approval; the old release keeps the one it was deployed with.
         with self.assertRaisesRegex(tool.Refused, f"not the approved ones.*JUSTUP_NOTICES_SHA256 to {BUILDS['changed'][2]}"):
             self.deploy_kind("changed")
@@ -2134,12 +2146,12 @@ class DeployTest(unittest.TestCase):
                 with self.assertRaisesRegex(tool.Refused, "not new"):
                     tool.handle(self.host, ["create-database", *extracted], "", None)
                 self.commands.clear()
-                self.deploy(0, config=CONFIG if sells else NOT_SELLING)
+                self.deploy(0) if sells else self.deploy_kind("withoutPlus", config=NOT_SELLING)
                 self.assertEqual((self.started(), self.ask("status")["database"]), ([], "live"))
                 self.billing = {"restoredBilling": "checked" if sells else "skipped"}
                 self.ask("check-billing" if sells else "skip-billing")
                 status = self.ask("status")
-                self.assertEqual((status["current"]["buildId"], status["previous"], status["activating"], status["restoreUnfinished"]), (RELEASES[0][1], None, False, False))
+                self.assertEqual((status["current"]["buildId"], status["previous"], status["activating"], status["restoreUnfinished"]), (RELEASES[0][1] if sells else BUILDS["withoutPlus"][1], None, False, False))
                 self.assertIn(tool.SERVICES, self.started())
                 with self.assertRaisesRegex(tool.Refused, "leave out the extracted one"):
                     restore(*extracted)
@@ -2148,7 +2160,7 @@ class DeployTest(unittest.TestCase):
         restore = self.lost_host()
         self.stripe = "found"
         self.assertIn("so the configuration needs the key", restore(*self.extracted)["next"])
-        self.deploy(0, config=NOT_SELLING)
+        self.deploy_kind("withoutPlus", config=NOT_SELLING)
         with self.assertRaisesRegex(tool.Refused, "people may have paid"):
             self.ask("skip-billing")
         self.assertEqual(self.started(), [])
@@ -2282,7 +2294,7 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "send check-billing"):
             self.ask("skip-billing")
         # Neither a configuration without the key nor another restore changes that.
-        self.deploy(1, config=NOT_SELLING)
+        self.deploy_kind("withoutPlus", config=NOT_SELLING)
         with self.assertRaisesRegex(tool.Refused, "had a Stripe key when it was restored"):
             self.ask("skip-billing")
         with self.assertRaisesRegex(tool.Refused, "people may have paid.*Deploy a configuration with the key"):
@@ -2304,7 +2316,7 @@ class DeployTest(unittest.TestCase):
             with self.subTest(stripe):
                 self.setUp()
                 self.with_backup()
-                self.deploy(1, config=NOT_SELLING)
+                self.deploy_kind("withoutPlus", config=NOT_SELLING)
                 self.stripe, self.billing = stripe, self.failure("stripe_key_missing") if stripe == "unknown" else {"restoredBilling": "skipped"}
                 if stripe == "unknown":
                     with self.assertRaisesRegex(tool.Refused, "people may have paid while it had one, so Justup stays stopped"):

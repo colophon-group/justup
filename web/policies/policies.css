@@ -20,8 +20,8 @@ a:focus-visible { outline: 3px solid var(--ink); outline-offset: 5px; }
 [hidden] { display: none !important; }
 .policy-paper { max-width: 1120px; margin: auto; padding: 0 40px; }
 .policy-header { display: flex; justify-content: space-between; align-items: center; gap: 30px; padding: 26px 0; border-bottom: 4px solid var(--ink); }
-.policy-brand { font: 900 42px/1 var(--display); letter-spacing: -2px; text-decoration: none; }
-.policy-brand span { color: var(--cream); }
+.policy-brand { flex: none; width: 184px; }
+.policy-brand img { display: block; width: 100%; height: auto; }
 nav { display: flex; gap: 22px; flex-wrap: wrap; font-size: 12px; font-weight: 700; }
 nav [aria-current] { text-decoration-thickness: 2px; }
 .policy-languages { justify-content: flex-end; margin: 18px 0 0; gap: 12px 20px; }
@@ -61,7 +61,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 20
   :root { font-size: 13px; }
   .policy-paper { padding: 0 20px; }
   .policy-header { align-items: flex-start; gap: 20px; }
-  .policy-brand { font-size: 32px; }
+  .policy-brand { width: 132px; }
   /* The longest title word, NUTZUNGSBEDINGUNGEN., is 8.9em wide in Anton and at most 9.2em in the rescaled local faces: this keeps it whole down to 320px. */
   h1 { font-size: min(54px, 9.9vw); }
   nav { justify-content: flex-end; gap: 10px 16px; font-size: 11px; }

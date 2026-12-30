@@ -74,7 +74,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   const policyLocales = Object.fromEntries(locales.map(locale => { const suffix = locale === 'en' ? '' : `.${locale}`; return [locale, { reviewed: true, version, privacyUrl: `${origin}/privacy${suffix}.html`, usageUrl: `${origin}/usage${suffix}.html` }]; }));
   // Local synthetic admission only: these hashes bind the exact built drafts;
   // they do not approve any notice or activate a deployment.
-  const policyAssetProof = { origin, sourceCommit: API_COMMIT, assetsSha256: 'f'.repeat(64), locales: Object.fromEntries(locales.map(locale => {
+  const policyAssetProof = { origin, sourceCommit: API_COMMIT, assetsSha256: 'f'.repeat(64), plus: false, locales: Object.fromEntries(locales.map(locale => {
     const suffix = locale === 'en' ? '' : `.${locale}`, hash = kind => createHash('sha256').update(readFileSync(`web/dist/${kind}${suffix}.html`)).digest('hex');
     return [locale, { version, privacySha256: hash('privacy'), usageSha256: hash('usage') }];
   })) };

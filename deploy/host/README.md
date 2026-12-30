@@ -1217,8 +1217,9 @@ the verified signer, origin and reason in the operator mail.
 Put `statement.json`, `statement.json.sig` and the [configuration](#configuration) in `config/` beside `justup-release.tar.gz`.
 
 The build identity and the proof of the notices are not settings; `justup-deploy` takes them from the release and
-refuses them in `config/`. It also refuses a release without a proof, with the proof of another release, or with
-notices other than the approved ones. Each release keeps its proof and signed statement beside its configuration, so a
+refuses them in `config/`. It also refuses a release without a proof, with the proof of another release, with
+notices other than the approved ones, or with notices that describe Plus while `JUSTUP_STRIPE_MODE` is
+`off`, or the other way round. `PLUS` in `web/policies/content.ts` decides what the notices of a release describe. Each release keeps its proof and signed statement beside its configuration, so a
 rollback verifies the stored statement against `/etc/justup/release-signers` and returns both. Without a proof the API
 keeps sign-in and search closed ([admission](../../docs/processing-admission.md)).
 

@@ -14,9 +14,6 @@ export const UNFINISHED = new RegExp(`(?<![\\p{L}])(?:${[
   'essai', 'bientôt disponible', 'code d’invitation',
   '(?:versione|periodo|giorni|settimana|mese) di prova', 'eventuale prova', 'in prova', 'prova gratuita', 'prossimamente', 'codice di invito',
   '(?:versión|per[ií]odo|días|semana|mes) de prueba', 'cualquier prueba', 'a prueba', 'prueba gratuita', 'próximamente', 'código de invitación'].join('|')})(?![\\p{L}])`, 'giu');
-// Places that still have such a word. An entry whose word is gone fails the check and is deleted.
-const KNOWN = { '/usage.html': ['trial'], '/usage.de.html': ['Testzeitraum'], '/usage.fr.html': ['essai'],
-  '/usage.it.html': ['eventuale prova'], '/usage.es.html': ['cualquier prueba'] };
 // Employers' own words: listings, company names and descriptions, roles and skills.
 const EMPLOYERS = ['[data-job]', '.company-info', '.company-industry', '.report-identity h1', '.company-subtitle', '.report-description',
   '.report-role-list', '.report-skills', 'a[rel="noopener noreferrer"]'];
@@ -38,7 +35,7 @@ export async function checkWording(page, path) {
     const head = company ? [] : [document.title, document.querySelector('meta[name="description"]')?.content ?? ''];
     return [...head, body.textContent].join('\n');
   }, EMPLOYERS);
-  expect(text.match(UNFINISHED) ?? [], `Unfinished wording on ${path}`).toEqual(KNOWN[path] ?? []);
+  expect(text.match(UNFINISHED) ?? [], `Unfinished wording on ${path}`).toEqual([]);
 }
 
 // The first company of the catalogue, in every language.

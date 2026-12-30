@@ -175,6 +175,5 @@ listings at most four days old. Each run makes one paid model call for that sear
 it deletes.
 
 It also reads the landing page, the catalogue, one company page and both notices in every language, and fails on
-words of an unfinished product. `KNOWN` in `tests/browser/site-checks.mjs` lists the places that still have such a
-word; the check fails when one of them no longer does, so the list stays exact. Employers' own words are not
-checked. CI runs the same checks against the built app on the real server.
+words of an unfinished product. Employers' own words are not checked. CI runs the same checks against the built app on
+the real server.

@@ -29,7 +29,7 @@ async function seeded(t) {
 }
 
 async function host({ root, open, dbPath }) {
-  const notices = await describeNotices(path => `<title>${path}</title><meta name="justup-policy-version" content="${VERSION}"><meta name="justup-policy-reviewed" content="true">`);
+  const notices = await describeNotices(path => `<title>${path}</title><meta name="justup-policy-version" content="${VERSION}"><meta name="justup-policy-plus" content="true"><meta name="justup-policy-reviewed" content="true">`);
   const values = exampleSettings(ORIGIN, notices);
   // Plus is off sale by default; put it on sale here so checkout is exercised too.
   values.set('JUSTUP_PLUS_ON_SALE', 'true');

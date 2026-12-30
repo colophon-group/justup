@@ -39,7 +39,7 @@ async function standIn(executable) {
   }
   return async url => downloads.get(url);
 }
-const notice = path => `${path}<meta name="justup-policy-version" content="synthetic-1"><meta name="justup-policy-reviewed" content="true">`;
+const notice = path => `${path}<meta name="justup-policy-version" content="synthetic-1"><meta name="justup-policy-plus" content="false"><meta name="justup-policy-reviewed" content="true">`;
 // A web build as another machine hands it over; `change` edits its files before the manifest is made.
 let builds = 0;
 async function webBuild(sourceSha, treeSha, change = () => {}) {
@@ -106,6 +106,8 @@ test('a web build with a missing or unapproved notice is not a release', async (
   await assert.rejects(build('not-served', path => rm(path)), { code: 'ENOENT' });
   await assert.rejects(build('not-approved', path => writeFile(path, notice('x').replace('"true"', '"false"'))), /Not an approved notice/u);
   await assert.rejects(build('not-aligned', path => writeFile(path, notice('x').replace('synthetic-1', 'synthetic-2'))), /different versions/u);
+  await assert.rejects(build('mixed', path => writeFile(path, notice('x').replace('plus" content="false"', 'plus" content="true"'))), /Some notices describe Plus/u);
+  await assert.rejects(build('unmarked', path => writeFile(path, notice('x').replace('justup-policy-plus', 'other'))), /Not an approved notice/u);
 });
 
 test('of the web build only what its manifest names is taken, and only from the same commit', async () => {

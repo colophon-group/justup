@@ -245,7 +245,7 @@ for(const grant of ['standard','paid'])test(`known-company priority HTTP admits 
   const f=fixture(t),origin='https://preview.example',token='a'.repeat(43);
   const config={allowedOrigin:origin,sourceCommit:'a'.repeat(40),csrfSecret:'x'.repeat(32),policiesReviewed:true,
     policyLocales:{fr:{privacyUrl:origin+'/privacy.fr.html',usageUrl:origin+'/usage.fr.html',version:'reviewed-fr',reviewed:true}},
-    policyAssetProof:{origin,sourceCommit:'a'.repeat(40),assetsSha256:'b'.repeat(64),locales:{fr:{version:'reviewed-fr',privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}}}};
+    policyAssetProof:{origin,sourceCommit:'a'.repeat(40),assetsSha256:'b'.repeat(64),plus:false,locales:{fr:{version:'reviewed-fr',privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}}}};
   const auth={cleanup:()=>{},session:value=>value===token?{account:{id:'alice'},expiresAt:AT+100_000,access:{premium:true,fullAccess:true}}:null};
   const server=createServer(createHandler({auth,db:f.db,feed:f.feed,tasks:f.tasks,services:[f.companies,f.reading],config,now:()=>AT}));
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve);}));

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { applySchema } from './schema.mjs';
-import { policyState,requestLocale,validatePolicyConfig } from './policies.mjs';
+import { policyState,requestLocale,validateNoticeSet,validatePolicyConfig } from './policies.mjs';
 import { createProcessingAdmission } from './processing-admission.mjs';
 import { configFromEnv } from './main.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
@@ -37,7 +37,7 @@ test('localized approval needs exact retained asset proof and changed hashes rev
   const c={...config,dbPath:':memory:',buildIdentity:'synthetic-build',policyLocales:{fr:entry('fr')}};
   assert.equal(policyState(c,'fr').reviewed,false);
   c.policyAssetProof=assetProof(['fr']);validatePolicyConfig(c);assert.equal(policyState(c,'fr').reviewed,true);
-  for(const patch of [{origin:'https://other.example'},{sourceCommit:'e'.repeat(40)},{assetsSha256:'bad'},{extra:true},{locales:{fr:{version:'synthetic-reviewed',privacySha256:'c'.repeat(64)}}}])assert.throws(()=>validatePolicyConfig({...c,policyAssetProof:{...c.policyAssetProof,...patch}}),/asset proof/);
+  for(const patch of [{origin:'https://other.example'},{sourceCommit:'e'.repeat(40)},{assetsSha256:'bad'},{extra:true},{plus:'false'},{plus:undefined},{locales:{fr:{version:'synthetic-reviewed',privacySha256:'c'.repeat(64)}}}])assert.throws(()=>validatePolicyConfig({...c,policyAssetProof:{...c.policyAssetProof,...patch}}),/asset proof/);
   assert.equal(policyState({...c,policiesReviewed:false},'fr').reviewed,false);
   assert.equal(policyState({...c,policyLocales:{fr:entry('fr',false)}},'fr').reviewed,false);
   assert.equal(policyState({...c,policyAssetProof:{...c.policyAssetProof,locales:{fr:{...c.policyAssetProof.locales.fr,version:'other'}}}},'fr').reviewed,false);
@@ -47,6 +47,16 @@ test('localized approval needs exact retained asset proof and changed hashes rev
     c.policyAssetProof.locales.fr.privacySha256='f'.repeat(64);api.refreshAvailability();assert.notEqual(api.processingPolicy('fr').key,prior);
     delete c.policyAssetProof;api.refreshAvailability();assert.equal(api.processingAvailable('fr'),false);
   }finally{db.close();}
+});
+
+test('the notices have to match the Stripe connection',()=>{
+  const off={...config,policyAssetProof:assetProof(['en'])},on={...config,policyAssetProof:{...assetProof(['en']),plus:true}};
+  for(const stripeBilling of [undefined,{mode:'off'}])assert.equal(validateNoticeSet({...off,stripeBilling}).policyAssetProof,off.policyAssetProof);
+  for(const mode of ['test','live']){validateNoticeSet({...on,stripeBilling:{mode}});validateNoticeSet({...config,stripeBilling:{mode}});}
+  assert.throws(()=>validateNoticeSet({...off,stripeBilling:{mode:'live'}}),/do not describe Plus/);
+  assert.throws(()=>validateNoticeSet(on),/Stripe connection is off/);
+  const env={JUSTUP_ORIGIN:origin,JUSTUP_TRUSTED_INGRESS_SECRET:Buffer.alloc(32,1).toString('base64url'),JUSTUP_SOURCE_COMMIT:config.sourceCommit,JUSTUP_POLICY_ASSET_PROOF:JSON.stringify(on.policyAssetProof)};
+  assert.throws(()=>configFromEnv(env),/Stripe connection is off/);
 });
 
 test('saved account override or browser default ignores guest locale cookies while guests retain their explicit choice',()=>{

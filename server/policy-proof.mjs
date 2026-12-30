@@ -9,18 +9,20 @@ const meta = (page, name) => new RegExp(`<meta name="justup-policy-${name}" cont
 export const noticePath = (kind, locale) => `${kind}${locale === 'en' ? '' : `.${locale}`}.html`;
 
 // read(path) returns the text of a notice as it is served. The version is the one the page itself shows.
+// `plus` says which of the two sets the pages are: with Plus and Stripe, or without.
 // noticesSha256 names the text of all notices: it stays the same from release to release until one of them changes.
 export async function describeNotices(read) {
-  const locales = {}, hashes = [];
+  const locales = {}, hashes = [], sets = new Set();
   for (const locale of POLICY_LOCALES) {
     const entry = locales[locale] = {};
     for (const kind of ['privacy', 'usage']) {
-      const path = noticePath(kind, locale), page = await read(path), version = meta(page, 'version');
-      if (!version || meta(page, 'reviewed') !== 'true') throw new Error(`Not an approved notice with a version: ${path}`);
+      const path = noticePath(kind, locale), page = await read(path), version = meta(page, 'version'), plus = meta(page, 'plus');
+      if (!version || !['true', 'false'].includes(plus) || meta(page, 'reviewed') !== 'true') throw new Error(`Not an approved notice with a version: ${path}`);
       if ((entry.version ??= version) !== version) throw new Error(`The notices in one language have different versions: ${path}`);
+      if (sets.add(plus).size > 1) throw new Error(`Some notices describe Plus and others do not: ${path}`);
       entry[`${kind}Sha256`] = sha256(page);
       hashes.push(`${path} ${entry[`${kind}Sha256`]}\n`);
     }
   }
-  return { noticesSha256: sha256(hashes.join('')), locales };
+  return { noticesSha256: sha256(hashes.join('')), plus: sets.has('true'), locales };
 }

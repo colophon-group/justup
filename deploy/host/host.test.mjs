@@ -238,9 +238,9 @@ test('systemd runs that command beside a running API', { skip: isRunner ? false 
   for (const directory of ['state', 'journal', 'restore/work', 'current/config', 'current/runtime/bin']) await mkdir(join(volume, directory), { recursive: true });
   await chmod(join(volume, 'state'), 0o2770);
   await symlink(process.execPath, join(current, 'runtime/bin/node')); await symlink(fileURLToPath(new URL('../../', import.meta.url)), join(current, 'app'));
-  const notices = await describeNotices(path => `${path}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`);
+  const notices = await describeNotices(path => `${path}<meta name="justup-policy-version" content="1"><meta name="justup-policy-plus" content="true"><meta name="justup-policy-reviewed" content="true">`);
   const values = exampleSettings(origin, notices), sourceCommit = 'a'.repeat(40), buildId = 'b'.repeat(64);
-  const proof = JSON.stringify({ origin, sourceCommit, assetsSha256: 'c'.repeat(64), locales: notices.locales });
+  const proof = JSON.stringify({ origin, sourceCommit, assetsSha256: 'c'.repeat(64), plus: notices.plus, locales: notices.locales });
   await writeFile(join(current, 'config/api.env'), render(values).get('api.env'));
   await writeFile(join(current, 'identity.env'), `JUSTUP_SOURCE_COMMIT=${sourceCommit}\nJUSTUP_BUILD_ID=${buildId}\nJUSTUP_POLICY_ASSET_PROOF=${proof}\n`);
   const umask = process.umask(0o007); t.after(() => process.umask(umask));
@@ -266,10 +266,10 @@ test('justup-deploy installs, activates, rolls back and refuses against a tempor
   const directory = await temporary(t), releases = {};
   let config;
   // Two good releases with the same notices, one with changed notices, three with a proof that is not theirs, one that was not built from main,
-  // and one with another schema.
-  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f', unmerged: '1', raised: '2' };
+  // one with another schema, and one whose notices leave Plus out.
+  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f', unmerged: '1', raised: '2', withoutPlus: '9' };
   for (const [kind, sha] of Object.entries(kinds)) {
-    const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
+    const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-plus" content="${kind !== 'withoutPlus'}"><meta name="justup-policy-reviewed" content="true">`;
     const served = page(kind === 'changed' ? 'new text' : 'text');
     await mkdir(join(root, 'web/assets'), { recursive: true });
     await describeNotices(async path => { await writeFile(join(root, 'web/assets', path), served(path)); return served(path); });
