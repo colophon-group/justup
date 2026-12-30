@@ -1,4 +1,5 @@
-"""Deployments against a temporary root with a recording service manager. Run by host.test.mjs, which builds the releases."""
+"""Deployments against a temporary root with a recording service manager. Run by host.test.mjs or directly with unittest."""
+import atexit
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import datetime
@@ -33,6 +34,63 @@ import urllib.error
 import urllib.parse
 
 HERE = Path(__file__).resolve().parent
+
+
+def _bootstrap_fixtures():
+    """Build synthetic releases when run standalone via `python3 -m unittest` instead of host.test.mjs."""
+    directory = Path(tempfile.mkdtemp(prefix="justup-host-standalone-"))
+    atexit.register(shutil.rmtree, directory, True)
+    script = """
+import { chmod, copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { describeRelease, packRelease } from './deploy/release/release.mjs';
+import { describeNotices } from './server/policy-proof.mjs';
+import { exampleSettings, render } from './deploy/host/config.mjs';
+import { shippedSettings } from './deploy/host/settings.mjs';
+process.umask(0o022);
+const directory = process.argv[1], here = join(process.cwd(), 'deploy/host'), ingest = join(process.cwd(), 'deploy/ingest');
+const isUnit = name => /\\.(?:service|timer|slice|mount)$/u.test(name);
+const units = new Map();
+for (const dir of [here, ingest]) for (const name of await readdir(dir)) if (isUnit(name)) units.set(name, await readFile(join(dir, name), 'utf8'));
+const releases = {};
+let config;
+const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f', unmerged: '1', raised: '2' };
+for (const [kind, sha] of Object.entries(kinds)) {
+  const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
+  const served = page(kind === 'changed' ? 'new text' : 'text');
+  await mkdir(join(root, 'web/assets'), { recursive: true });
+  await describeNotices(async path => { await writeFile(join(root, 'web/assets', path), served(path)); return served(path); });
+  const proof = { sourceCommit: (kind === 'stale' ? 'a' : sha).repeat(40), assetsSha256: '0'.repeat(64), ...await describeNotices(kind === 'foreign' ? page('of another build') : served) };
+  await writeFile(join(root, 'settings.json'), JSON.stringify(shippedSettings()));
+  config ??= Object.fromEntries(render(exampleSettings('https://site.example.test', proof)));
+  if (kind !== 'missing') await writeFile(join(root, 'policy-proof.json'), JSON.stringify(proof));
+  await mkdir(join(root, 'units'), { recursive: true }); await mkdir(join(root, 'host')); await mkdir(join(root, 'app/server'), { recursive: true });
+  for (const [name, text] of units) await writeFile(join(root, 'units', name), text);
+  for (const name of await readdir(here)) if (name.startsWith('justup') && !isUnit(name)) await writeFile(join(root, 'host', name), await readFile(join(here, name)));
+  await writeFile(join(root, 'app/server/main.mjs'), `// release ${sha}\\n`);
+  await mkdir(join(root, 'runtime/bin'), { recursive: true });
+  await writeFile(join(root, 'runtime/bin/node'), 'x'.repeat(70_000)); await chmod(join(root, 'runtime/bin/node'), 0o755);
+  const release = await describeRelease(root, { sourceSha: sha.repeat(40), treeSha: sha.repeat(40), runtimes: { node: '1.0.0' }, schemaVersion: kind === 'raised' ? 43 : 42, unmerged: kind === 'unmerged' });
+  const archive = join(directory, `${sha}.tar.gz`);
+  await packRelease(root, archive);
+  releases[kind] = [archive, release.buildId, proof.noticesSha256];
+}
+const lost = new DatabaseSync(join(directory, 'lost.sqlite'));
+lost.exec("PRAGMA cache_size=1; CREATE TABLE t(x); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500) INSERT INTO t SELECT hex(randomblob(200)) FROM n; BEGIN; UPDATE t SET x='new'||x;");
+await copyFile(join(directory, 'lost.sqlite-journal'), join(directory, 'cut-off-journal')); lost.close();
+console.log(JSON.stringify({ releases, config, journal: join(directory, 'cut-off-journal') }));
+"""
+    output = subprocess.run(["node", "--input-type=module", "-e", script, str(directory)], cwd=HERE.parent.parent, check=True, capture_output=True, text=True).stdout
+    data = json.loads(output)
+    os.environ["JUSTUP_TEST_RELEASES"] = json.dumps(data["releases"])
+    os.environ["JUSTUP_TEST_CONFIG"] = json.dumps(data["config"])
+    os.environ["JUSTUP_TEST_JOURNAL"] = data["journal"]
+
+
+if "JUSTUP_TEST_RELEASES" not in os.environ:
+    _bootstrap_fixtures()
+
 BUILDS = {kind: (Path(archive), build, notices) for kind, (archive, build, notices) in json.loads(os.environ["JUSTUP_TEST_RELEASES"]).items()}
 RELEASES = [BUILDS[kind][:2] for kind in ("first", "second")]
 loader = importlib.machinery.SourceFileLoader("justup_deploy", str(HERE / "justup-deploy"))
@@ -61,11 +119,50 @@ NOT_SELLING = {**replaced("api.env", f"{SWITCH}=live", f"{SWITCH}=off"),
                "runner.json": json.dumps({key: value for key, value in json.loads(CONFIG["runner.json"]).items() if key != "stripeBilling"}).encode()}
 
 
-def request(archive, config=None, extra=()):
+def archive_commit(archive_bytes):
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as opened:
+            return json.loads(opened.extractfile("release.json").read())["sourceSha"]
+    except Exception:
+        return "a" * 40
+
+
+def ssh_sign(statement_bytes: bytes, key_path: Path, namespace: str = tool.RELEASE_NAMESPACE) -> bytes:
+    with tempfile.TemporaryDirectory(prefix="justup-sign-") as temp_dir:
+        stmt = Path(temp_dir) / "statement.json"
+        stmt.write_bytes(statement_bytes)
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key_path), "-n", namespace, str(stmt)], check=True, capture_output=True)
+        return Path(f"{stmt}.sig").read_bytes()
+
+
+def build_statement(archive_bytes, build_id, config=None, *, commit=None, origin="main", reason=None, signed_at="2026-01-01T00:00:00Z", oldest_allowed=None, config_digests=None):
+    cfg = CONFIG if config is None else config
+    digests = config_digests if config_digests is not None else {name: hashlib.sha256(content).hexdigest() for name, content in sorted(cfg.items())}
+    statement = {
+        "buildId": build_id,
+        "commit": commit or archive_commit(archive_bytes),
+        "archiveSha256": hashlib.sha256(archive_bytes).hexdigest(),
+        "configSha256": digests,
+        "origin": origin,
+        "signedAt": signed_at,
+        "oldestAllowed": oldest_allowed,
+    }
+    if reason is not None:
+        statement["reason"] = reason
+    return (json.dumps(statement, indent=2) + "\n").encode("utf-8")
+
+
+def request(archive, config=None, extra=(), *, statement=None, signature=None, statement_first=True):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as outer:
-        entries = [(f"config/{name}", content) for name, content in (CONFIG if config is None else config).items()]
-        for name, content in [*entries, *extra, ("justup-release.tar.gz", archive)]:
+        header_entries = []
+        if statement is not None:
+            header_entries.append((tool.STATEMENT_FILE, statement))
+        if signature is not None:
+            header_entries.append((tool.SIGNATURE_FILE, signature))
+        config_entries = [(f"config/{name}", content) for name, content in (CONFIG if config is None else config).items()]
+        ordered = [*header_entries, *config_entries, *extra, ("justup-release.tar.gz", archive)] if statement_first else [*config_entries, *header_entries, *extra, ("justup-release.tar.gz", archive)]
+        for name, content in ordered:
             member = tarfile.TarInfo(name)
             member.size = len(content)
             outer.addfile(member, io.BytesIO(content))
@@ -89,6 +186,21 @@ def text_of(path):
 
 
 class DeployTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.key_dir = Path(tempfile.mkdtemp(prefix="justup-keys-"))
+        cls.keys = {}
+        cls.pubs = {}
+        for name in ("owner", "spare", "rogue"):
+            path = cls.key_dir / f"{name}_ed25519"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(path)], check=True)
+            cls.keys[name] = path
+            cls.pubs[name] = Path(f"{path}.pub").read_text().strip()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.key_dir, ignore_errors=True)
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="justup-host-"))
         self.addCleanup(shutil.rmtree, self.root)
@@ -110,8 +222,24 @@ class DeployTest(unittest.TestCase):
         # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
         self.addCleanup(lambda violations: self.assertEqual(violations, []), self.violations)
         (self.root / "etc/systemd/system").mkdir(parents=True)
+        (self.root / "etc/justup").mkdir(parents=True)
+        self.write_signers(("owner", "owner@justup"), ("spare", "spare@justup"))
         (self.root / "var/lib").mkdir(parents=True)
         self.host = self.make_host()
+
+    def write_signers(self, *entries):
+        lines = [f"{principal} {self.pubs[key_name]}\n" for key_name, principal in entries]
+        (self.root / "etc/justup/release-signers").write_text("".join(lines))
+
+    def signed(self, archive_bytes, build_id, config=None, *, key="owner", namespace=tool.RELEASE_NAMESPACE, signed_at=None, **options):
+        timestamp = signed_at or f"{self.clock():%Y-%m-%dT%H:%M:%SZ}"
+        statement = build_statement(archive_bytes, build_id, config=config, signed_at=timestamp, **options)
+        signature = ssh_sign(statement, self.keys[key], namespace=namespace)
+        return statement, signature
+
+    def signed_request(self, archive_bytes, build_id, config=None, extra=(), *, key="owner", namespace=tool.RELEASE_NAMESPACE, signed_at=None, statement_first=True, **statement_options):
+        statement, signature = self.signed(archive_bytes, build_id, config=config, key=key, namespace=namespace, signed_at=signed_at, **statement_options)
+        return request(archive_bytes, config=config, extra=extra, statement=statement, signature=signature, statement_first=statement_first)
 
     def make_host(self, **options):
         host = tool.Host(root=self.root, run=self.run_command, version=self.version, health=lambda slot: {"ingest": {"lastSuccess": self.accepted}}, free=lambda path: self.free,
@@ -173,6 +301,10 @@ class DeployTest(unittest.TestCase):
             return f"{self.device}\n"
         if command[0] == "openssl":
             return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+        if command[0] == "ssh-keygen":
+            if isinstance(stdin, bytes):
+                return subprocess.run(command, check=True, capture_output=True, input=stdin).stdout.decode("utf-8", "replace")
+            return subprocess.run(command, check=True, capture_output=True, text=True, encoding="utf-8", input=stdin).stdout
         if command[0] == "journalctl":
             return self.old_logs if "--until=-7days" in command else self.ingest_log
         if command[1] in ("start", "restart", "enable") and tool.SERVICES[1] in command and self.uncompared():
@@ -207,12 +339,16 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(release["buildId"], running["buildId"])
         return {"sourceCommit": release["sourceSha"], "buildIdentity": release["buildId"], "open": self.api_open, "runner": {"ready": release["buildId"] not in self.broken}}
 
-    def install(self, index=0, *size):
+    def install(self, index=0, *size, **sign_options):
         archive, build = RELEASES[index]
         directory = Path(tempfile.mkdtemp(prefix="release-", dir=self.root))
         with tarfile.open(archive) as opened:
             opened.extractall(directory, filter="data")
-        result = tool.handle(self.host, ["install", str(directory), build, *size], "", None)
+        statement, signature = self.signed(archive.read_bytes(), build, **sign_options)
+        stmt_path = Path(tempfile.mkdtemp(prefix="statement-", dir=self.root)) / tool.STATEMENT_FILE
+        stmt_path.write_bytes(statement)
+        Path(f"{stmt_path}.sig").write_bytes(signature)
+        result = tool.handle(self.host, ["install", str(directory), build, str(stmt_path), *size], "", None)
         self.extracted = (str(directory), build)
         path = self.volume / "state/preview.sqlite"
         if self.creates and not path.exists():
@@ -221,7 +357,7 @@ class DeployTest(unittest.TestCase):
 
     def deploy(self, index=0, **options):
         archive, build = RELEASES[index]
-        return tool.handle(self.host, [], f"deploy {build}", request(archive.read_bytes(), **options))
+        return tool.handle(self.host, [], f"deploy {build}", self.signed_request(archive.read_bytes(), build, **options))
 
     def back(self):
         return tool.handle(self.host, [], f"rollback {self.host.link('previous').name}", None)
@@ -291,7 +427,7 @@ class DeployTest(unittest.TestCase):
         self.mounted, self.free = False, 13 * 1000**3
         with self.assertRaisesRegex(tool.Refused, "13.0 GB free; a Justup volume of 8 GiB needs 13.6 GB"):
             self.install()
-        self.assertEqual((self.commands, list((self.root / "var/lib").iterdir()), list((self.root / "etc/systemd/system").iterdir())), ([], [], []))
+        self.assertEqual(([c for c in self.commands if c[0] != "ssh-keygen"], list((self.root / "var/lib").iterdir()), list((self.root / "etc/systemd/system").iterdir())), ([], [], []))
         self.free = 20 * 1000**3
         self.install()
         self.free = 6 * 1000**3
@@ -306,7 +442,7 @@ class DeployTest(unittest.TestCase):
             for wanted in ((), ("16",)):
                 with self.subTest(size=size, wanted=wanted), self.assertRaisesRegex(tool.Refused, "earlier installation"):
                     self.install(0, *wanted)
-            self.assertEqual((image.stat().st_size, self.commands), (size, []))
+            self.assertEqual((image.stat().st_size, [c for c in self.commands if c[0] != "ssh-keygen"]), (size, []))
 
     def test_the_volume_grows_to_the_size_an_installation_names_and_never_shrinks(self):
         image = self.root / "var/lib/justup-preview.disk"
@@ -328,7 +464,7 @@ class DeployTest(unittest.TestCase):
         for size in ((), ("12",)):
             with self.assertRaisesRegex(tool.Refused, "larger than .* never made smaller.*: 16$"):
                 self.install(0, *size)
-        self.assertEqual(self.commands, [])
+        self.assertEqual([c for c in self.commands if c[0] != "ssh-keygen"], [])
         # An enlargement that was cut off after the file had grown is completed by the same command, also without room for more.
         self.free = 0
         self.install(0, "16")
@@ -352,7 +488,7 @@ class DeployTest(unittest.TestCase):
             with self.subTest(device=device, loops=loops), self.assertRaisesRegex(tool.Refused, "not mounted from"):
                 self.install(0, "20")
             # It was looked at before anything was written, and the file did not grow.
-            self.assertLessEqual({command[0] for command in self.commands}, {"findmnt", "losetup"})
+            self.assertLessEqual({command[0] for command in self.commands}, {"findmnt", "losetup", "ssh-keygen"})
             self.assertEqual(image.stat().st_size, 19 * 1024**3)
         # The same when it is mounted only by this installation, after the file was found.
         self.device, self.loops = "/dev/sda1", "/dev/loop3\n"
@@ -512,7 +648,8 @@ class DeployTest(unittest.TestCase):
             self.commands.clear()
             with self.subTest(group), self.assertRaisesRegex(tool.Refused, f"murmur is in {group}[.]"):
                 self.install()
-            self.assertEqual(([path for path in self.root.rglob("*") if path.is_file() and "release-" not in str(path)], self.commands), ([], []))
+            self.assertEqual(([path for path in self.root.rglob("*") if path.is_file() and not any(part in str(path) for part in ("release-", "statement-", "release-signers"))],
+                              [c for c in self.commands if c[0] != "ssh-keygen"]), ([], []))
         self.members = made
         self.install()
         self.deploy(0)
@@ -529,7 +666,7 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "justup-preview-model.service"):
             self.install()
         self.assertTrue(old.exists())
-        self.assertEqual(self.commands, [])
+        self.assertEqual([c for c in self.commands if c[0] != "ssh-keygen"], [])
 
     def test_deploy_activates_a_release_with_its_identity_and_configuration(self):
         self.install()
@@ -560,7 +697,7 @@ class DeployTest(unittest.TestCase):
             self.assertLessEqual(set(command[2:]), {*tool.MANAGED, tool.ACCEPTED_DROPS})
         self.assertEqual(tool.ACCEPTED_DROPS.replace("*", ""), "justup-ingest-accept-drop@.service")
         self.assertIn("justup-ingest-accept-drop@.service", tool.UNITS)
-        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "ip", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4", "findmnt", "losetup", "resize2fs"})
+        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "ip", "visudo", "systemd-sysusers", "journalctl", "openssl", "ssh-keygen", "fallocate", "mkfs.ext4", "findmnt", "losetup", "resize2fs"})
 
     def test_rollback_returns_to_the_previous_release(self):
         self.install()
@@ -999,20 +1136,20 @@ class DeployTest(unittest.TestCase):
         self.commands.clear()
         archive, build = RELEASES[0]
         cases = {
-            "manifest does not match": lambda: tool.handle(self.host, [], f"deploy {'a' * 64}", request(archive.read_bytes())),
+            "manifest does not match": lambda: tool.handle(self.host, [], f"deploy {'a' * 64}", self.signed_request(archive.read_bytes(), "a" * 64)),
             "tunnel.env is missing": lambda: self.deploy(config={name: value for name, value in CONFIG.items() if name != "tunnel.env"}),
             "JUSTUP_BUILD_ID is not a setting of api.env": lambda: self.deploy(config={**CONFIG, "api.env": CONFIG["api.env"] + f"JUSTUP_BUILD_ID={build}\n".encode()}),
             "JUSTUP_POLICY_ASSET_PROOF is not a setting of api.env": lambda: self.deploy(config={**CONFIG, "api.env": CONFIG["api.env"] + b"JUSTUP_POLICY_ASSET_PROOF={}\n"}),
             "has a line that is not a setting": lambda: self.deploy(config={**CONFIG, "api.env": CONFIG["api.env"] + b"export X=1\n"}),
             "Unexpected entry in the request: ../escape": lambda: self.deploy(extra=[("../escape", b"")]),
-            "other is not a configuration file": lambda: self.deploy(extra=[("config/other", b"")]),
-            "could not be stored|lacks files|ends early": lambda: tool.handle(self.host, [], f"deploy {build}", request(archive.read_bytes()[:-2000])),
+            "other is not a configuration file": lambda: self.deploy(config={**CONFIG, "other": b""}),
+            "could not be stored|lacks files|ends early": lambda: tool.handle(self.host, [], f"deploy {build}", self.signed_request(archive.read_bytes()[:-2000], build)),
         }
         for message, act in cases.items():
             with self.subTest(message), self.assertRaisesRegex(tool.Refused, message):
                 act()
         self.assertEqual(self.slots(), [])
-        self.assertEqual(self.commands, [])
+        self.assertEqual([c for c in self.commands if c[0] != "ssh-keygen"], [])
 
     def test_a_configuration_with_a_missing_or_unknown_setting_is_refused_before_anything_changes(self):
         self.install()
@@ -1052,7 +1189,7 @@ class DeployTest(unittest.TestCase):
 
     def deploy_kind(self, kind, **options):
         archive, build, _ = BUILDS[kind]
-        return tool.handle(self.host, [], f"deploy {build}", request(archive.read_bytes(), **options))
+        return tool.handle(self.host, [], f"deploy {build}", self.signed_request(archive.read_bytes(), build, **options))
 
     def active_proof(self):
         identity = (self.host.link("current") / "identity.env").read_text()
@@ -1203,7 +1340,7 @@ class DeployTest(unittest.TestCase):
                 return data or bytes(wanted)
 
         for kind in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.SYMTYPE):
-            inner = request(gzip.compress(extended(kind) + bytes(1024)))
+            inner = self.signed_request(gzip.compress(extended(kind) + bytes(1024)), RELEASES[0][1])
             for name, stream in (("request", Zeros(extended(kind))), ("release", inner)):
                 with self.subTest(name, kind=kind):
                     tracemalloc.start()
@@ -2692,7 +2829,7 @@ class DeployTest(unittest.TestCase):
         self.on_mail = lambda command: seen.append((self.host.link("current").name, command))
         self.deploy(1)
         started, ended = self.mails
-        self.assertIn(f"switching from build {RELEASES[0][1]} of commit {commits[0]}, which says it was built from main to build {RELEASES[1][1]} of commit {commits[1]}", started)
+        self.assertIn(f"switching from build {RELEASES[0][1]} of commit {commits[0]}, signed by owner@justup (origin: main) to build {RELEASES[1][1]} of commit {commits[1]}, signed by owner@justup (origin: main)", started)
         self.assertRegex(ended, rf"^2026-01-01T[0-9:]+Z deploy {RELEASES[1][1]}: done\n$")
         self.assertEqual(seen[0][0], old.name, "The first mail left before the switch")
         # Both use the code and the settings that were there before.
@@ -2869,8 +3006,10 @@ class DeployTest(unittest.TestCase):
     def test_a_release_that_was_not_built_from_main_is_named_in_the_mail(self):
         self.install()
         self.deploy(0)
-        self.deploy_kind("unmerged", config=approving("unmerged"))
-        self.assertIn(f"to build {BUILDS['unmerged'][1]} of commit {'1' * 40}, NOT built from main", self.mails[1])
+        with self.assertRaisesRegex(tool.Refused, "unmerged release requires an emergency"):
+            self.deploy_kind("unmerged", config=approving("unmerged"))
+        self.deploy_kind("unmerged", config=approving("unmerged"), origin="emergency", reason="Urgent outage patch")
+        self.assertIn(f"to build {BUILDS['unmerged'][1]} of commit {'1' * 40}, signed by owner@justup (origin: emergency, reason: Urgent outage patch, unmerged)", self.mails[-2])
         # The mark is part of the ID, so it cannot be taken off.
         manifest = json.loads((self.host.link("current") / "release.json").read_text())
         del manifest["unmerged"]
@@ -2929,6 +3068,244 @@ class DeployTest(unittest.TestCase):
                       "clear-halt gemini provider_auth --help", "clear-halt --db provider_auth", "restore ../state ../state", "accept-drop justup-ingest justup-ingest", "accept-drop -1 5"):
             with self.subTest(words), self.assertRaisesRegex(tool.Refused, "Send one of"):
                 tool.handle(self.host, [], words, None)
+
+    def test_signed_deploy_idempotent_redeploy_and_old_rollback(self):
+        self.install()
+        archive0, build0 = RELEASES[0]
+        raw0 = archive0.read_bytes()
+        stmt0, sig0 = self.signed(raw0, build0)
+        first = tool.handle(self.host, [], f"deploy {build0}", request(raw0, statement=stmt0, signature=sig0))
+        self.assertEqual(first["current"]["signer"], "owner@justup")
+        self.assertEqual(first["current"]["origin"], "main")
+        # Sending the exact same signed statement again is allowed (idempotent retry / key rotation double-deploy).
+        again = tool.handle(self.host, [], f"deploy {build0}", request(raw0, statement=stmt0, signature=sig0))
+        self.assertEqual(again["current"]["buildId"], build0)
+        self.assertEqual(again["previous"]["buildId"], build0)
+        # Deploy a second release, then advance clock past 24 hours; rollback still succeeds without 24h age limit.
+        first_slot = again["current"]["slot"]
+        self.deploy(1)
+        self.ticks += 48 * 3600
+        rolled = self.ask(f"rollback {first_slot}")
+        self.assertEqual(rolled["current"]["slot"], first_slot)
+        self.assertEqual(rolled["current"]["signer"], "owner@justup")
+
+    def test_statement_must_come_first_be_bounded_and_verify_against_release_signers(self):
+        self.install()
+        self.deploy(0)
+        self.deploy(1)
+        previous = self.host.link("previous")
+        archive0, build0 = RELEASES[0]
+        raw0 = archive0.read_bytes()
+        stmt, sig = self.signed(raw0, build0)
+        # Make free space tight so make_room WOULD delete previous if verification did not run first.
+        self.free = tool.ROOT_DISK_FLOOR
+        cases = [
+            ("missing statement", request(raw0), "must come first"),
+            ("missing signature", request(raw0, statement=stmt), "must come first"),
+            ("statement after config", request(raw0, statement=stmt, signature=sig, statement_first=False), "must come first"),
+            ("oversize statement", request(raw0, statement=b" " * (tool.STATEMENT_LIMIT + 1), signature=sig), "Too large: statement.json"),
+            ("oversize signature", request(raw0, statement=stmt, signature=b"x" * (tool.SIGNATURE_LIMIT + 1)), "Too large: statement.json.sig"),
+            ("tampered statement", request(raw0, statement=stmt.replace(b'"main"', b'"Main"'), signature=sig), "not valid for this statement"),
+            ("tampered signature", request(raw0, statement=stmt, signature=sig[:-10] + b"AAAAAAAAAA"), "does not match any allowed signer|not valid"),
+            ("wrong namespace", self.signed_request(raw0, build0, namespace="wrong-namespace"), "not valid for this statement"),
+            ("rogue key", self.signed_request(raw0, build0, key="rogue"), "does not match any allowed signer"),
+        ]
+        for label, stream, pattern in cases:
+            with self.subTest(label), self.assertRaisesRegex(tool.Refused, pattern):
+                tool.handle(self.host, [], f"deploy {build0}", stream)
+            self.assertTrue(previous.is_dir(), f"{label} must not free previous before verification")
+            self.assertEqual(self.host.link("previous"), previous)
+        # Missing release-signers file refuses immediately.
+        (self.root / "etc/justup/release-signers").unlink()
+        with self.assertRaisesRegex(tool.Refused, "No release signers file"):
+            self.deploy(0)
+
+    def test_statement_age_replay_digests_and_schema_are_enforced(self):
+        self.install()
+        archive0, build0 = RELEASES[0]
+        raw0 = archive0.read_bytes()
+        archive1, build1 = RELEASES[1]
+        raw1 = archive1.read_bytes()
+        # Advance clock to day 3 so we can test 24h expiry cleanly.
+        self.ticks = 3 * 86400
+        now = self.clock()
+        expired = f"{(now - datetime.timedelta(hours=24, seconds=10)):%Y-%m-%dT%H:%M:%SZ}"
+        future = f"{(now + datetime.timedelta(minutes=6)):%Y-%m-%dT%H:%M:%SZ}"
+        with self.assertRaisesRegex(tool.Refused, "more than 24 hours old"):
+            tool.handle(self.host, [], f"deploy {build0}", self.signed_request(raw0, build0, signed_at=expired))
+        with self.assertRaisesRegex(tool.Refused, "signed in the future"):
+            tool.handle(self.host, [], f"deploy {build0}", self.signed_request(raw0, build0, signed_at=future))
+
+        # Malformed statements (signed by a real allowed key) are refused.
+        bad_main_reason = build_statement(raw0, build0, origin="main", reason="not allowed", signed_at=f"{self.clock():%Y-%m-%dT%H:%M:%SZ}")
+        bad_emergency = build_statement(raw0, build0, origin="emergency", reason=None, signed_at=f"{self.clock():%Y-%m-%dT%H:%M:%SZ}")
+        for label, raw_stmt, pattern in (
+            ("main with reason", bad_main_reason, "must not carry a reason"),
+            ("emergency without reason", bad_emergency, "requires a reason"),
+        ):
+            with self.subTest(label), self.assertRaisesRegex(tool.Refused, pattern):
+                tool.handle(self.host, [], f"deploy {build0}", request(raw0, statement=raw_stmt, signature=ssh_sign(raw_stmt, self.keys["owner"])))
+
+        # Mismatched buildId, commit, archiveSha256, and configSha256 are refused.
+        stmt_for_0, sig_for_0 = self.signed(raw0, build0)
+        with self.assertRaisesRegex(tool.Refused, "statement does not match the requested build ID"):
+            tool.handle(self.host, [], f"deploy {build1}", request(raw1, statement=stmt_for_0, signature=sig_for_0))
+        with self.assertRaisesRegex(tool.Refused, "commit does not match the signed statement"):
+            tool.handle(self.host, [], f"deploy {build0}", self.signed_request(raw0, build0, commit="9" * 40))
+        # Trailing bytes on archive fail archiveSha256 even when inner gzip matches release.json.
+        with self.assertRaisesRegex(tool.Refused, "archive does not match the signed statement"):
+            stmt_bad_arch, sig_bad_arch = self.signed(raw0, build0)
+            tool.handle(self.host, [], f"deploy {build0}", request(raw0 + b"trailing", statement=stmt_bad_arch, signature=sig_bad_arch))
+        # Config file changed, missing, or extra compared to signed configSha256.
+        with self.assertRaisesRegex(tool.Refused, "configuration does not match the signed statement: changed api.env"):
+            stmt_cfg, sig_cfg = self.signed(raw0, build0, config=CONFIG)
+            changed_cfg = {**CONFIG, "api.env": CONFIG["api.env"] + b"# tampered\n"}
+            tool.handle(self.host, [], f"deploy {build0}", request(raw0, config=changed_cfg, statement=stmt_cfg, signature=sig_cfg))
+        with self.assertRaisesRegex(tool.Refused, "configuration does not match the signed statement: missing tunnel.env"):
+            stmt_cfg, sig_cfg = self.signed(raw0, build0, config=CONFIG)
+            missing_cfg = {k: v for k, v in CONFIG.items() if k != "tunnel.env"}
+            tool.handle(self.host, [], f"deploy {build0}", request(raw0, config=missing_cfg, statement=stmt_cfg, signature=sig_cfg))
+        with self.assertRaisesRegex(tool.Refused, "configuration does not match the signed statement: unexpected extra.env"):
+            stmt_cfg, sig_cfg = self.signed(raw0, build0, config=CONFIG)
+            tool.handle(self.host, [], f"deploy {build0}", request(raw0, extra=[("config/extra.env", b"X=1\n")], statement=stmt_cfg, signature=sig_cfg))
+
+        # Replay of strictly older signedAt, and different statement with same signedAt, are refused.
+        older_ts = f"{self.clock():%Y-%m-%dT%H:%M:%SZ}"
+        older_stream = self.signed_request(raw0, build0, signed_at=older_ts)
+        newer_ts = f"{(self.clock() + datetime.timedelta(seconds=5)):%Y-%m-%dT%H:%M:%SZ}"
+        self.ticks += 5
+        tool.handle(self.host, [], f"deploy {build1}", self.signed_request(raw1, build1, signed_at=newer_ts))
+        with self.assertRaisesRegex(tool.Refused, "older than the newest accepted statement"):
+            tool.handle(self.host, [], f"deploy {build0}", older_stream)
+        with self.assertRaisesRegex(tool.Refused, "not newer than the newest accepted statement"):
+            tool.handle(self.host, [], f"deploy {build0}", self.signed_request(raw0, build0, signed_at=newer_ts))
+
+    def test_no_return_allows_auto_rollback_on_failure_and_blocks_manual_rollback_once_healthy(self):
+        self.install()
+        first = self.deploy(0)["current"]["slot"]
+        self.assertIsNone(self.ask("status")["oldestAllowed"])
+        # Broken release signed with --no-return (oldestAllowed == signedAt): automatic rollback still works and floor does not move!
+        self.broken = {RELEASES[1][1]}
+        ts_broken = f"{self.clock():%Y-%m-%dT%H:%M:%SZ}"
+        with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
+            self.deploy(1, signed_at=ts_broken, oldest_allowed=ts_broken)
+        self.assertEqual(self.host.status()["current"]["slot"], first)
+        self.assertIsNone(self.ask("status")["oldestAllowed"])
+        # Now the --no-return release becomes healthy; oldestAllowed advances and blocks manual rollback to first!
+        self.broken = set()
+        ts_healthy = f"{self.clock():%Y-%m-%dT%H:%M:%SZ}"
+        status = self.deploy(1, signed_at=ts_healthy, oldest_allowed=ts_healthy)
+        self.assertEqual(status["oldestAllowed"], ts_healthy)
+        with self.assertRaisesRegex(tool.Refused, f"older than oldestAllowed \\({ts_healthy}\\)"):
+            self.ask(f"rollback {first}")
+
+    def test_removing_a_stolen_key_blocks_rollback_to_its_releases(self):
+        self.install()
+        first = self.deploy(0, key="owner")["current"]["slot"]
+        # Remove stolen owner key, leaving only spare@justup.
+        self.write_signers(("spare", "spare@justup"))
+        self.mails.clear()
+        self.deploy(1, key="spare")
+        self.assertIn("signed by owner@justup (origin: main)", self.mails[0])
+        self.assertIn("signed by spare@justup (origin: main)", self.mails[0])
+        with self.assertRaisesRegex(tool.Refused, "does not match any allowed signer"):
+            self.ask(f"rollback {first}")
+
+    def test_install_enforces_signed_statement_and_unmerged_rules(self):
+        archive, build = RELEASES[0]
+        directory = Path(tempfile.mkdtemp(prefix="release-", dir=self.root))
+        with tarfile.open(archive) as opened:
+            opened.extractall(directory, filter="data")
+        stmt_dir = Path(tempfile.mkdtemp(prefix="stmt-", dir=self.root))
+        stmt_path = stmt_dir / tool.STATEMENT_FILE
+        sig_path = Path(f"{stmt_path}.sig")
+        # Missing statement.
+        with self.assertRaisesRegex(tool.Refused, "Missing statement.json"):
+            tool.handle(self.host, ["install", str(directory), build, str(stmt_path)], "", None)
+        # Rogue key / wrong namespace / tampered statement / expired statement.
+        stmt, sig = self.signed(archive.read_bytes(), build, key="rogue")
+        stmt_path.write_bytes(stmt)
+        sig_path.write_bytes(sig)
+        with self.assertRaisesRegex(tool.Refused, "does not match any allowed signer"):
+            tool.handle(self.host, ["install", str(directory), build, str(stmt_path)], "", None)
+        stmt, sig = self.signed(archive.read_bytes(), build, namespace="other")
+        stmt_path.write_bytes(stmt)
+        sig_path.write_bytes(sig)
+        with self.assertRaisesRegex(tool.Refused, "not valid for this statement"):
+            tool.handle(self.host, ["install", str(directory), build, str(stmt_path)], "", None)
+        self.ticks = 2 * 86400
+        old_ts = f"{(self.clock() - datetime.timedelta(hours=25)):%Y-%m-%dT%H:%M:%SZ}"
+        stmt, sig = self.signed(archive.read_bytes(), build, signed_at=old_ts)
+        stmt_path.write_bytes(stmt)
+        sig_path.write_bytes(sig)
+        with self.assertRaisesRegex(tool.Refused, "more than 24 hours old"):
+            tool.handle(self.host, ["install", str(directory), build, str(stmt_path)], "", None)
+        # Unmerged release requires emergency statement on install too.
+        unmerged_archive, unmerged_build, _ = BUILDS["unmerged"]
+        unmerged_dir = Path(tempfile.mkdtemp(prefix="unmerged-", dir=self.root))
+        with tarfile.open(unmerged_archive) as opened:
+            opened.extractall(unmerged_dir, filter="data")
+        stmt, sig = self.signed(unmerged_archive.read_bytes(), unmerged_build, origin="main")
+        stmt_path.write_bytes(stmt)
+        sig_path.write_bytes(sig)
+        with self.assertRaisesRegex(tool.Refused, "unmerged release requires an emergency"):
+            tool.handle(self.host, ["install", str(unmerged_dir), unmerged_build, str(stmt_path)], "", None)
+        stmt, sig = self.signed(unmerged_archive.read_bytes(), unmerged_build, origin="emergency", reason="Emergency host install")
+        stmt_path.write_bytes(stmt)
+        sig_path.write_bytes(sig)
+        result = tool.handle(self.host, ["install", str(unmerged_dir), unmerged_build, str(stmt_path)], "", None)
+        self.assertEqual((result["signer"], result["origin"]), ("owner@justup", "emergency"))
+
+    def test_same_second_redeploy_collision_does_not_delete_live_slot(self):
+        self.install()
+        archive0, build0 = RELEASES[0]
+        raw0 = archive0.read_bytes()
+        frozen = datetime.datetime(2026, 1, 2, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        self.host.clock = lambda: frozen
+        stmt0, sig0 = self.signed(raw0, build0, signed_at="2026-01-02T12:00:00Z")
+        first = tool.handle(self.host, [], f"deploy {build0}", request(raw0, statement=stmt0, signature=sig0))
+        live_slot = self.host.link("current")
+        self.assertTrue((live_slot / "release.json").is_file())
+        with self.assertRaisesRegex(tool.Refused, "FileExistsError"):
+            tool.handle(self.host, [], f"deploy {build0}", request(raw0, statement=stmt0, signature=sig0))
+        # The existing live release directory must remain completely intact.
+        self.assertEqual(self.host.link("current"), live_slot)
+        self.assertTrue((live_slot / "release.json").is_file())
+        self.assertTrue((live_slot / tool.STATEMENT_FILE).is_file())
+        self.assertEqual(first["current"]["slot"], live_slot.name)
+
+    def test_hardening_policy_principal_and_stored_manifest_checks(self):
+        self.install()
+        first = self.deploy(0)["current"]["slot"]
+        second = self.deploy(1)["current"]["slot"]
+        # Principal starting with '-' is rejected before calling ssh-keygen -Y verify.
+        self.write_signers(("owner", "-bad-principal"))
+        self.commands.clear()
+        with self.assertRaisesRegex(tool.Refused, "unsupported characters"):
+            self.deploy(0)
+        self.assertFalse([c for c in self.commands if c[:3] == ("ssh-keygen", "-Y", "verify")])
+        self.write_signers(("owner", "owner@justup"))
+        # Policy file with newestAcceptedSignedAt set but newestAcceptedStatementSha256 missing fails closed.
+        policy_path = self.volume / tool.RELEASE_POLICY
+        saved_policy = policy_path.read_bytes()
+        policy_path.write_text(json.dumps({"newestAcceptedSignedAt": "2026-01-01T00:00:01Z", "newestAcceptedStatementSha256": None, "oldestAllowed": None}))
+        with self.assertRaisesRegex(tool.Refused, "release policy state on the volume cannot be read"):
+            self.deploy(0)
+        # Dangling symlink in place of policy file fails closed (lexists).
+        policy_path.unlink()
+        policy_path.symlink_to(self.root / "nonexistent-policy")
+        with self.assertRaisesRegex(tool.Refused, "not a regular file|cannot be read"):
+            self.deploy(0)
+        policy_path.unlink()
+        policy_path.write_bytes(saved_policy)
+        # Tampered stored release.json is caught by read_manifest during rollback.
+        prev_manifest = self.volume / "releases" / first / "release.json"
+        data = json.loads(prev_manifest.read_text())
+        data["schemaVersion"] = 999
+        prev_manifest.write_text(json.dumps(data))
+        with self.assertRaisesRegex(tool.Refused, "manifest does not match"):
+            self.ask(f"rollback {first}")
+        self.assertEqual(self.host.link("current").name, second)
 
 
 if __name__ == "__main__":

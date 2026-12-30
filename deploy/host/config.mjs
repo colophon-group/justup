@@ -1,6 +1,7 @@
 // The operator's command for a host's config/ files: write them from the environment, or check existing ones, against
 // one extracted release. It runs on the operator's machine, contacts nothing, and never prints a value.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -191,13 +192,17 @@ async function checked(values, release, qualify, { allowTestPayments = false } =
   return render(values);
 }
 
-// Names only.
-function report(values) {
+// Names and file digests only; never a value.
+const sha256 = content => createHash('sha256').update(content).digest('hex');
+const configDigests = files => Object.fromEntries([...files.keys()].sort().map(name => [name, sha256(files.get(name))]));
+
+function report(values, files) {
   const names = test => SETTINGS.filter(test).map(({ name }) => name);
   const given = setting => values.has(setting.name);
   return { noticesApproved: on(values, 'JUSTUP_POLICIES_REVIEWED'), payments: values.get('JUSTUP_STRIPE_MODE'),
     given: names(setting => given(setting) && used(setting, values)),
-    default: names(setting => !given(setting) && used(setting, values)), notUsed: names(setting => given(setting) && !used(setting, values)) };
+    default: names(setting => !given(setting) && used(setting, values)), notUsed: names(setting => given(setting) && !used(setting, values)),
+    configDigests: configDigests(files) };
 }
 
 export async function writeConfig(releaseDirectory, output, { env = process.env, commit, qualify = assertJevQualified, allowTestPayments = false } = {}) {
@@ -215,12 +220,12 @@ export async function writeConfig(releaseDirectory, output, { env = process.env,
   try {
     for (const [file, content] of files) await writeFile(join(directory, file), content, { flag: 'wx', mode: 0o600 });
   } catch (error) { await rm(directory, { recursive: true, force: true }); throw error; }
-  return report(values);
+  return report(values, files);
 }
 
 // Existing files must be private, and exactly what their own settings would write.
 export async function checkConfig(releaseDirectory, input, { commit, qualify = assertJevQualified, allowTestPayments = false } = {}) {
-  const directory = resolve(input), release = await readRelease(releaseDirectory, commit), problems = [], files = new Map();
+  const directory = resolve(input), release = await readRelease(releaseDirectory, commit), problems = [], files = new Map(), rawFiles = new Map();
   const isPrivate = (info, label) => { if (info.uid !== process.getuid() || info.mode & 0o077) problems.push(`${label} must belong to you, without access for others`); };
   const info = await lstat(directory);
   if (!info.isDirectory()) throw new Unfit(['The configuration is not a directory']);
@@ -229,7 +234,9 @@ export async function checkConfig(releaseDirectory, input, { commit, qualify = a
     const file = await lstat(join(directory, name));
     if (!FILES.includes(name) || !file.isFile()) { problems.push(`${name} is not a configuration file`); continue; }
     isPrivate(file, name);
-    files.set(name, await readFile(join(directory, name), 'utf8'));
+    const bytes = await readFile(join(directory, name));
+    rawFiles.set(name, bytes);
+    files.set(name, bytes.toString('utf8'));
   }
   for (const file of FILES) if (!files.has(file)) problems.push(`${file} is missing`);
   if (problems.length) throw new Unfit(problems);
@@ -241,7 +248,7 @@ export async function checkConfig(releaseDirectory, input, { commit, qualify = a
     if (!same) problems.push(`${file} does not hold exactly what its settings give; write the files again`);
   }
   if (problems.length) throw new Unfit(problems);
-  return report(values);
+  return report(values, rawFiles);
 }
 
 // The settings the files hold. A name twice, an unknown name and two different values for one setting are problems.
