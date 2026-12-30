@@ -42,6 +42,37 @@ test('a public posting names at most three technologies, in source order and wit
   ];
   assert.deepEqual(publicJob({ ...posting, technologies: messy }).skills, ['Go', 'Terraform', 'Kafka']);
 });
+test('a public posting projects structured places for cities, countries, city-states, Kosovo, groups, duplicate cities and unknown IDs', () => {
+  const posting = {
+    id: 'p', title: 'Engineer', companyId: 'company', companyName: 'Example',
+    sourceUrl: 'https://example.org/p', firstObserved: '2026-10-29T10:00:00Z',
+    employmentTypes: ['full_time'], locales: ['en'], seniority: null, salary: null, technologies: [],
+    locations: [
+      { id: '2657896', workplace: 'hybrid' },
+      { id: '2867714', workplace: 'onsite' },
+      { id: '2921044', workplace: 'remote' },
+      { id: '1880252', workplace: 'onsite' },
+      { id: '831053', workplace: 'onsite' },
+      { id: '786714', workplace: 'onsite' },
+      { id: '5', workplace: 'remote' },
+      { id: '5746545', workplace: 'hybrid' },
+      { id: '999', name: 'Neustadt', workplace: 'onsite' },
+      { id: '998', name: null, workplace: 'remote' },
+    ],
+  };
+  assert.deepEqual(publicJob(posting).locations, [
+    { id: '2657896', name: 'Zurich', names: { de: 'Zürich', it: 'Zurigo', es: 'Zúrich' }, region: null, country: null, countryCode: 'CH', workplace: 'hybrid' },
+    { id: '2867714', name: 'Munich', names: { de: 'München', it: 'Monaco di Baviera', es: 'Múnich' }, region: null, country: null, countryCode: 'DE', workplace: 'onsite' },
+    { id: '2921044', name: 'Germany', names: { de: 'Deutschland', fr: 'Allemagne', it: 'Germania', es: 'Alemania' }, region: null, country: null, countryCode: 'DE', workplace: 'remote' },
+    { id: '1880252', name: 'Singapore', names: { de: 'Singapur', fr: 'Singapour', es: 'Singapur' }, region: null, country: null, countryCode: 'SG', workplace: 'onsite' },
+    { id: '831053', name: 'Kosovo', names: {}, region: null, country: null, countryCode: null, workplace: 'onsite' },
+    { id: '786714', name: 'Pristina', names: { it: 'Priština', es: 'Priština' }, region: null, country: 'Kosovo', countryCode: null, workplace: 'onsite' },
+    { id: '5', name: 'DACH', names: {}, region: null, country: null, countryCode: null, workplace: 'remote' },
+    { id: '5746545', name: 'Portland', names: {}, region: 'Oregon', country: null, countryCode: 'US', workplace: 'hybrid' },
+    { id: '999', name: 'Neustadt', names: {}, region: null, country: null, countryCode: null, workplace: 'onsite' },
+    { id: '998', name: null, names: {}, region: null, country: null, countryCode: null, workplace: 'remote' },
+  ]);
+});
 test('independent age expiry and sweep age never invent closure', (t) => {
   const { s, feed, add, advance } = setup(t); add([['expiry', 14], ['valid', 3]]);
   advance(1); assert.deepEqual(list(feed).items.map((j) => j.id), ['valid']);

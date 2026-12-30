@@ -405,5 +405,6 @@ test('no non-test server module creates or alters durable tables or toggles fore
     if (!['server/database.mjs', 'server/store.mjs', 'server/schema.mjs'].includes(file)) {
       assert.equal(/\b(?:foreign_keys|enableForeignKeyConstraints)\b/iu.test(code), false, `${file} must not toggle foreign_keys`);
     }
+    assert.equal(/\bdefer_foreign_keys\b/iu.test(code), false, `${file} must not use defer_foreign_keys`);
   }
 });

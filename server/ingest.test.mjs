@@ -615,13 +615,19 @@ test('a search for a place finds the postings in it, and not those of a wider gr
   assert.deepEqual(f.found('2951839'), ['bavaria', 'munich']);
   assert.deepEqual(f.found('5'), ['bavaria', 'berlin', 'dach', 'germany', 'munich', 'zurich']);
   assert.deepEqual([f.found('2643743'), f.found('6058560')], [['london'], ['ontario']]);
-  assert.deepEqual([f.shown('london'), f.shown('ontario')], [[{ name: 'London, United Kingdom', workplace: 'onsite' }], [{ name: 'London, Canada', workplace: 'onsite' }]]);
+  assert.deepEqual([f.shown('london'), f.shown('ontario')], [
+    [{ id: '2643743', name: 'London', names: { fr: 'Londres', it: 'Londra', es: 'Londres' }, region: null, country: null, countryCode: 'GB', workplace: 'onsite' }],
+    [{ id: '6058560', name: 'London', names: {}, region: null, country: null, countryCode: 'CA', workplace: 'onsite' }],
+  ]);
 });
 
 test('an unknown place is stored with its name, shown, found by it and counted, and becomes a known one when the table has it', async (t) => {
   const f = placed(t), run = await f.run(), counted = () => f.feed.ingestStatus().lastSuccess.unknownPlaces;
   assert.deepEqual([run.status, run.unknownPlaces, counted()], ['succeeded', { count: 1, ids: ['1000000001'] }, 1]);
-  assert.deepEqual([f.stored('newtown'), f.shown('newtown')], [[{ id: '1000000001', name: 'Newtown', workplace: 'onsite' }], [{ name: 'Newtown', workplace: 'onsite' }]]);
+  assert.deepEqual([f.stored('newtown'), f.shown('newtown')], [
+    [{ id: '1000000001', name: 'Newtown', workplace: 'onsite' }],
+    [{ id: '1000000001', name: 'Newtown', names: {}, region: null, country: null, countryCode: null, workplace: 'onsite' }],
+  ]);
   assert.deepEqual([f.found('sent:newtown'), f.found('1000000001')], [['newtown'], []]);
   // As a sweep stored it before the table had Berlin.
   f.store.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locations',json(?)) WHERE id='berlin'").run(JSON.stringify([{ id: '2950159', name: 'Berlin', workplace: 'onsite' }]));

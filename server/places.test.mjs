@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
-import {MAX_MEANINGS,foldPlaceName,openPlaces} from './places.mjs';
+import {MAX_MEANINGS,describePlaceValue,foldPlaceName,openPlaces,publicPlace} from './places.mjs';
 import {buildPlaces,csv} from '../scripts/places.mjs';
 
 const places=openPlaces(),ids=text=>places.find(text).ids;
@@ -137,6 +137,25 @@ test('a place knows its names, its parents and its country code',()=>{
   assert.deepEqual(places.parents(ZURICH),['2657895','2658434']);assert.deepEqual(places.parents(GERMANY),[]);
   assert.deepEqual([ZURICH,GERMANY,'831053','5','area:europe','999'].map(places.countryCode),['CH','DE',null,null,null,null]);
   assert.equal(places.place('999'),null);assert.deepEqual(places.parents('sent:neustadt'),[]);
+});
+
+test('structured API place descriptions carry differing names, disambiguating regions and country codes',()=>{
+  assert.deepEqual(places.describe(ZURICH),{id:ZURICH,name:'Zurich',names:{de:'Zürich',it:'Zurigo',es:'Zúrich'},region:null,country:null,countryCode:'CH'});
+  assert.deepEqual(places.describe('2867714'),{id:'2867714',name:'Munich',names:{de:'München',it:'Monaco di Baviera',es:'Múnich'},region:null,country:null,countryCode:'DE'});
+  assert.deepEqual(places.describe(GERMANY),{id:GERMANY,name:'Germany',names:{de:'Deutschland',fr:'Allemagne',it:'Germania',es:'Alemania'},region:null,country:null,countryCode:'DE'});
+  assert.deepEqual(places.describe('1880251'),{id:'1880251',name:'Singapore',names:{de:'Singapur',fr:'Singapour',es:'Singapur'},region:null,country:null,countryCode:'SG'});
+  assert.deepEqual(places.describe('1880252'),{id:'1880252',name:'Singapore',names:{de:'Singapur',fr:'Singapour',es:'Singapur'},region:null,country:null,countryCode:'SG'});
+  assert.deepEqual(places.describe('831053'),{id:'831053',name:'Kosovo',names:{},region:null,country:null,countryCode:null});
+  assert.deepEqual(places.describe('786714'),{id:'786714',name:'Pristina',names:{it:'Priština',es:'Priština'},region:null,country:'Kosovo',countryCode:null});
+  assert.deepEqual(places.describe('5'),{id:'5',name:'DACH',names:{},region:null,country:null,countryCode:null});
+  assert.deepEqual(places.describe('area:europe'),{id:'area:europe',name:'Europe',names:{de:'Europa',it:'Europa',es:'Europa'},region:null,country:null,countryCode:null});
+  assert.deepEqual(places.describe('5746545'),{id:'5746545',name:'Portland',names:{},region:'Oregon',country:null,countryCode:'US'});
+  assert.deepEqual(places.describe('6115047'),{id:'6115047',name:'Quebec (region)',names:{de:'Quebec (Region)',fr:'Québec (région)',it:'Quebec (regione)',es:'Quebec (región)'},region:null,country:null,countryCode:'CA'});
+  assert.equal(places.describe('999'),null);
+  assert.deepEqual(publicPlace({id:ZURICH,workplace:'hybrid'}),{id:ZURICH,name:'Zurich',names:{de:'Zürich',it:'Zurigo',es:'Zúrich'},region:null,country:null,countryCode:'CH',workplace:'hybrid'});
+  assert.deepEqual(publicPlace({id:'999',name:'Neustadt',workplace:'onsite'}),{id:'999',name:'Neustadt',names:{},region:null,country:null,countryCode:null,workplace:'onsite'});
+  assert.deepEqual(publicPlace({id:'999',name:null,workplace:'remote'}),{id:'999',name:null,names:{},region:null,country:null,countryCode:null,workplace:'remote'});
+  assert.deepEqual(describePlaceValue('sent:newtown'),{id:'sent:newtown',name:'newtown',names:{},region:null,country:null,countryCode:null});
 });
 
 // What a filter covers, without the names for postings whose place is not in the table.

@@ -29,6 +29,9 @@ import type {
   HiringWire,
   HiringWireItem,
   Job,
+  JobLocation,
+  LocalizedPlaceNames,
+  Place,
   RequestSubmission,
   Requirement,
   ResultPage,
@@ -546,6 +549,65 @@ function decodePrefill(value: unknown): CompanyRequestPrefill | undefined {
     scope: o.scope === null ? null : o.scope.trim(),
   };
 }
+const PLACE_LOCALES = ["de", "fr", "it", "es"] as const;
+function decodePlaceNames(value: unknown): LocalizedPlaceNames {
+  const o = record(value, "location names");
+  const result: LocalizedPlaceNames = {};
+  for (const [locale, entry] of Object.entries(o)) {
+    const label = text(entry, "location name");
+    if ((PLACE_LOCALES as readonly string[]).includes(locale)) {
+      result[locale as (typeof PLACE_LOCALES)[number]] = label;
+    }
+  }
+  return result;
+}
+function decodePlace(value: unknown): Place {
+  const l = record(value, "location");
+  let countryCode: string | null | undefined;
+  if (l.countryCode !== undefined) {
+    if (l.countryCode === null) countryCode = null;
+    else {
+      const code = text(l.countryCode, "country code");
+      if (!isKnownCountryCode(code)) fail("country code");
+      countryCode = code;
+    }
+  }
+  return {
+    ...(l.id === undefined ? {} : { id: nullableText(l.id, "location identity") }),
+    name: nullableText(l.name, "location name"),
+    ...(l.names == null ? {} : { names: decodePlaceNames(l.names) }),
+    ...(l.region === undefined ? {} : { region: nullableText(l.region, "location region") }),
+    ...(l.country === undefined ? {} : { country: nullableText(l.country, "location country") }),
+    ...(countryCode === undefined ? {} : { countryCode }),
+  };
+}
+function decodeLocation(value: unknown): JobLocation {
+  const l = record(value, "location");
+  return {
+    ...decodePlace(l),
+    ...optionalText(l, "workplace"),
+  };
+}
+function decodeAmbiguousPlace(o: Record<string, unknown>): Pick<Warning, "input" | "text" | "places" | "total"> {
+  if (!Array.isArray(o.places) || o.places.length < 1 || o.places.length > 64) return {};
+  let places: Place[];
+  try {
+    places = o.places.map(decodePlace);
+  } catch {
+    return {};
+  }
+  const total = typeof o.total === "number" && Number.isSafeInteger(o.total) && o.total >= places.length ? o.total : places.length;
+  const bounded = (v: unknown): string | undefined =>
+    typeof v === "string" && v.trim().length > 0 && v.length <= 4000 && !/[\u0000-\u001f\u007f]/u.test(v) ? v : undefined;
+  const input = bounded(o.input), textValue = bounded(o.text);
+  if (!input && !textValue) return {};
+  return {
+    places,
+    total,
+    ...(input ? { input } : {}),
+    ...(textValue ? { text: textValue } : {}),
+  };
+}
 const decodeWarning = (value: unknown): Warning => {
   if (typeof value === "string") return { message: value };
   const o = record(value, "warning");
@@ -553,10 +615,13 @@ const decodeWarning = (value: unknown): Warning => {
     o.code === "company_not_found"
       ? decodePrefill(o.companyRequestPrefill)
       : undefined;
+  const ambiguous =
+    o.code === "ambiguous_place" ? decodeAmbiguousPlace(o) : {};
   return {
     message: text(o.message, "warning"),
     ...optionalText(o, "code"),
     ...(prefill ? { companyRequestPrefill: prefill } : {}),
+    ...ambiguous,
   };
 };
 const decodeRequirement = (value: unknown): Requirement => {
@@ -599,6 +664,7 @@ export function decodeSearch(value: unknown): Search {
     title: text(o.title, "search title"),
     status: text(o.status, "search status"),
     ...optionalText(o, "description"),
+    ...(o.places === undefined ? {} : { places: list(o.places, decodePlace, "search places") }),
     ...(o.options === undefined ? {} : { options: decodeSearchOptions(o.options) }),
     requirements: list(o.requirements ?? [], decodeRequirement, "requirements"),
     warnings: list(o.warnings ?? [], decodeWarning, "warnings"),
@@ -648,6 +714,7 @@ function decodeProposal(value: unknown): SearchProposal {
     expectedRevision: count(o.expectedRevision, "proposal revision"),
     query: text(o.query, "proposed text"),
     title: text(o.title, "proposed title"),
+    ...(o.places === undefined ? {} : { places: list(o.places, decodePlace, "search places") }),
     requirements: list(o.requirements ?? [], decodeRequirement, "requirements"),
     warnings: list(o.warnings ?? [], decodeWarning, "warnings"),
     ...optionalText(o, "message"),
@@ -775,17 +842,7 @@ export function decodeJob(value: unknown): Job {
     company: decodeCompany(o.company),
     sourceUrl: safeSourceURL(o.sourceUrl) ?? fail("position source URL"),
     firstObserved: date(o.firstObserved),
-    locations: list(
-      o.locations ?? [],
-      (v) => {
-        const l = record(v, "location");
-        return {
-          name: nullableText(l.name, "location name"),
-          ...optionalText(l, "workplace"),
-        };
-      },
-      "locations",
-    ),
+    locations: list(o.locations ?? [], decodeLocation, "locations"),
     employmentTypes: list(
       o.employmentTypes ?? [],
       (v) => text(v, "employment type"),

@@ -219,3 +219,54 @@ test('policy metadata preserves exact locale approval and rejects inconsistent d
     assert.throws(() => decodePolicies({...policy,...patch}), /policy|privacy/);
   }
 });
+
+test('structured posting locations and ambiguous-place warnings decode cleanly and reject invalid country codes', () => {
+  const zurich = { id: '2657896', name: 'Zurich', names: { de: 'Zürich', it: 'Zurigo', es: 'Zúrich', pt: 'Zurique' }, region: null, country: null, countryCode: 'CH', workplace: 'hybrid' };
+  const portland = { id: '5746545', name: 'Portland', names: {}, region: 'Oregon', country: null, countryCode: 'US', workplace: 'onsite' };
+  const pristina = { id: '786714', name: 'Pristina', names: { it: 'Priština', es: 'Priština' }, region: null, country: 'Kosovo', countryCode: null, workplace: 'onsite' };
+  const page = decodeResults({
+    searchId: 's', revision: 1,
+    items: [{
+      id: 'job-1', title: 'Engineer', company: { id: 'c', name: 'Company' },
+      sourceUrl: 'https://example.test/job-1', firstObserved: '2026-11-01T12:00:00Z',
+      locations: [zurich, portland, pristina], employmentTypes: ['full_time'], salary: null, skills: [],
+    }],
+    continuation: { state: 'exhausted', cursor: null },
+  });
+  assert.deepEqual(page.items[0]?.locations, [
+    { id: '2657896', name: 'Zurich', names: { de: 'Zürich', it: 'Zurigo', es: 'Zúrich' }, region: null, country: null, countryCode: 'CH', workplace: 'hybrid' },
+    { id: '5746545', name: 'Portland', names: {}, region: 'Oregon', country: null, countryCode: 'US', workplace: 'onsite' },
+    { id: '786714', name: 'Pristina', names: { it: 'Priština', es: 'Priština' }, region: null, country: 'Kosovo', countryCode: null, workplace: 'onsite' },
+  ]);
+  assert.throws(() => decodeResults({
+    searchId: 's', revision: 1,
+    items: [{
+      id: 'job-bad', title: 'Engineer', company: { id: 'c', name: 'Company' },
+      sourceUrl: 'https://example.test/job-bad', firstObserved: '2026-11-01T12:00:00Z',
+      locations: [{ id: '1', name: 'Nowhere', names: {}, region: null, country: null, countryCode: 'ZZ', workplace: 'onsite' }],
+      employmentTypes: [], salary: null, skills: [],
+    }],
+    continuation: { state: 'exhausted', cursor: null },
+  }), /country code/);
+
+  const ambiguous = {
+    code: 'ambiguous_place',
+    message: '"Quebec" can mean several places, and all of these are searched: Quebec (region), Canada; Québec, Canada. Add a country or a region to choose one.',
+    input: 'Quebec',
+    places: [
+      { id: '6115047', name: 'Quebec (region)', names: { de: 'Quebec (Region)', fr: 'Québec (région)', it: 'Quebec (regione)', es: 'Quebec (región)' }, region: null, country: null, countryCode: 'CA' },
+      { id: '6325494', name: 'Québec', names: { de: 'Quebec', es: 'Quebec' }, region: null, country: null, countryCode: 'CA' },
+    ],
+    total: 2,
+  };
+  const decoded = decodeSearch({ ...search([ambiguous]), places: ambiguous.places });
+  assert.deepEqual(decoded.places, ambiguous.places);
+  assert.deepEqual(decoded.warnings[0]?.places, ambiguous.places);
+  assert.equal(decoded.warnings[0]?.input, 'Quebec');
+  assert.equal(decoded.warnings[0]?.total, 2);
+
+  // Malformed ambiguous_place metadata leaves the warning message usable.
+  const broken = decodeSearch(search([{ code: 'ambiguous_place', message: 'Fallback.', input: 'Quebec', places: [{ name: 'Bad', countryCode: 'ZZ' }], total: 2 }]));
+  assert.equal(broken.warnings[0]?.message, 'Fallback.');
+  assert.equal(broken.warnings[0]?.places, undefined);
+});

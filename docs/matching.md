@@ -71,13 +71,14 @@ role's actual worker or trusted queue readiness. Do not set a separate optimisti
 capability flag. The
 module's `taskResult` deliberately returns no raw task output to the browser.
 
-Register `deleteAccountData(ownerId)` with the auth deletion transaction. The
-intent service calls `deleteSearchData(ownerId,searchId)` from its deletion
-transaction, after the deletion is recorded, and `resetSearch` after an
-option or follow change, which keeps links and verdicts. These synchronous hooks
-open no nested transaction. Deletion removes matching tasks, work rows, the
-owner's links, verdicts no other search links, and the owner's spend rows.
-App-wide spend remains without an identity, so deletion does not return spend.
+Account, visitor, and search deletions run through `server/deletion.mjs` inside the
+caller's transaction: deleting the owner or search row lets SQLite foreign-key
+cascades remove matching work rows, the owner's links, and owner-scoped spend rows,
+while `server/deletion.mjs` removes matching tasks and prunes verdicts no other
+search links. The intent service still calls `resetSearch` after an option or follow
+change, which keeps links and verdicts without opening a nested transaction.
+App-wide and mailbox spend rows stay without an `owner_id`, so deletion does not
+return spend.
 
 `cleanup()` enforces retention and prunes old spend rows. The API's
 [maintenance](../server/README.md#maintenance) and the runner call it at startup and
@@ -240,7 +241,7 @@ evidence. A posting whose description was not asked for, because the host's rate
 the time for reads was used up, stays undecided, and the search pauses until the
 host can be asked again. No provider call starts in the last 15 seconds of a task.
 Evidence is never cut down silently to fit.
-An answer needs at least 0.9 selected-option probability and 0.85 confidence for
+An answer needs at least 0.8 selected-option probability and 0.7 confidence for
 accept/reject; otherwise it becomes insufficient evidence. The
 thresholds are part of the classifier version.
 

@@ -102,6 +102,18 @@ export interface Requirement {
   handling: string;
   reason?: string;
 }
+export type LocalizedPlaceNames = Partial<Record<Exclude<InterfaceLocale, "en">, string>>;
+export interface Place {
+  id?: string | null;
+  name: string | null;
+  names?: LocalizedPlaceNames;
+  region?: string | null;
+  country?: string | null;
+  countryCode?: string | null;
+}
+export interface JobLocation extends Place {
+  workplace?: string;
+}
 export interface CompanyRequestPrefill {
   input: string;
   scope: string | null;
@@ -110,6 +122,10 @@ export interface Warning {
   code?: string;
   message: string;
   companyRequestPrefill?: CompanyRequestPrefill;
+  input?: string;
+  text?: string;
+  places?: Place[];
+  total?: number;
 }
 export interface FollowSnapshot {
   accountId: string;
@@ -134,6 +150,7 @@ export interface Search {
   title: string;
   status: string;
   description?: string;
+  places?: Place[];
   requirements: Requirement[];
   warnings: Warning[];
   options?: SearchOptions;
@@ -146,6 +163,7 @@ export interface SearchProposal {
   expectedRevision: number;
   query: string;
   title: string;
+  places?: Place[];
   requirements: Requirement[];
   warnings: Warning[];
   message?: string;
@@ -296,7 +314,7 @@ export interface Job {
   sourceUrl: string;
   firstObserved: string;
   /** A place without a name still has its workplace. */
-  locations: { name: string | null; workplace?: string }[];
+  locations: JobLocation[];
   employmentTypes: string[];
   salary: Salary | null;
   /** Technology names from the source, three at most; never translated. */
